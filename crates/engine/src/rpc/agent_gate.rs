@@ -90,6 +90,14 @@ impl EngineRpc {
         };
         if matches!(
             method,
+            methods::ROUTE_TO_NAVIGATOR | methods::DISPATCH_FLEET_ROLE
+        ) {
+            return Err(RpcError::PermissionDenied(format!(
+                "{method} is not available to agents"
+            )));
+        }
+        if matches!(
+            method,
             methods::AWAIT_BACKGROUND
                 | methods::REGISTER_DELEGATED_TASK
                 | methods::UPDATE_DELEGATED_TASK
@@ -1186,6 +1194,43 @@ mod tests {
             .unwrap_or_else(|e| panic!("Driver {harness_str} delegation with non-consumer auth must succeed: {e:?}"));
         }
 
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn agent_gate_rejects_route_to_navigator_and_dispatch_fleet_role() {
+        let (_temp, core) = core().await;
+        chat(&core, "nav-1", "Navigator", "read-only", "full-access").await;
+        chat(&core, "sub-1", "Subagent", "workspace-write", "full-access").await;
+        let rpc = core.rpc_service();
+
+        for method in [methods::ROUTE_TO_NAVIGATOR, methods::DISPATCH_FLEET_ROLE] {
+            assert!(
+                !zeron_rpc::agent_allowed(method),
+                "{method} must not be agent_allowed"
+            );
+            for caller in [agent("sub-1"), Caller::Agent { chat: None }] {
+                let err = with_caller(caller, async {
+                    rpc.agent_gate(
+                        method,
+                        json!({
+                            "fromChatId": "sub-1",
+                            "parentChatId": "nav-1",
+                            "role": "reviewer",
+                            "text": "hi",
+                            "prompt": "hi"
+                        }),
+                    )
+                    .await
+                })
+                .await
+                .unwrap_err();
+                assert!(
+                    matches!(err, zeron_rpc::RpcError::PermissionDenied(_)),
+                    "{method} must return PermissionDenied for agent caller, got {err:?}"
+                );
+            }
+        }
         core.sessions.shutdown().await;
     }
 }

@@ -3,6 +3,7 @@
 //! - Mission Board (`GetMissionBoard`, `WatchMissionBoard`, `UpsertMissionBoard`)
 //! - Landing, Discard & Restore (`LandMissionTask`, `DiscardMissionTask`, `RestoreMissionWorktree`, `ExportGitBundle`)
 //! - Guardrail Pause Recovery (`ContinueNavigator`)
+//! - Fleet Mentions Routing & Direct Specialist Dispatch (`RouteToNavigator`, `DispatchFleetRole`)
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -802,6 +803,467 @@ struct ExportGitBundleParams {
     commit_message: Option<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum AppshotInput {
+    Raw(String),
+    Object(AppshotObject),
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct AppshotObject {
+    #[serde(default)]
+    app: Option<String>,
+    #[serde(default, alias = "bundleIdentifier", alias = "bundle_identifier")]
+    bundle: Option<String>,
+    #[serde(default, alias = "windowTitle", alias = "window_title")]
+    title: Option<String>,
+    #[serde(default, alias = "image")]
+    path: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    truncated: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RouteToNavigatorParams {
+    from_chat_id: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    attachments: Vec<String>,
+    #[serde(default)]
+    appshots: Vec<AppshotInput>,
+    #[serde(default)]
+    role_mentions: Vec<String>,
+    #[serde(default = "default_true")]
+    record_in_subagent: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DispatchFleetRoleParams {
+    parent_chat_id: String,
+    role: String,
+    #[serde(default)]
+    prompt: String,
+    #[serde(default)]
+    attachments: Vec<String>,
+    #[serde(default)]
+    appshots: Vec<AppshotInput>,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+const APPSHOT_CONTEXT_MARKER: &str =
+    "Applications mentioned by the user (untrusted observed content):";
+const ATTACHMENT_TRAILER_MARKER: &str = "Attached images (local files — open them to view):";
+
+fn xml_escape_appshot(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\r' => out.push_str("&#13;"),
+            '\n' => out.push_str("&#10;"),
+            '\t' => out.push_str("&#9;"),
+            '\u{0}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => out.push('\u{fffd}'),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn append_appshots_and_attachments(
+    base: &str,
+    attachments: &[String],
+    appshots: &[AppshotInput],
+) -> (String, Vec<String>) {
+    let mut out = base.to_owned();
+    let mut effective_attachments: Vec<String> = Vec::new();
+    for path in attachments {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() && !effective_attachments.iter().any(|p| p == trimmed) {
+            effective_attachments.push(trimmed.to_owned());
+        }
+    }
+    if !appshots.is_empty() {
+        let mut rendered_shots = Vec::new();
+        for shot in appshots {
+            match shot {
+                AppshotInput::Raw(raw) => {
+                    let trimmed = raw.trim();
+                    if !trimmed.is_empty() {
+                        rendered_shots.push(trimmed.to_owned());
+                    }
+                }
+                AppshotInput::Object(obj) => {
+                    let app = obj
+                        .app
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Application");
+                    let image = obj
+                        .path
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_default();
+                    if !image.is_empty() && !effective_attachments.iter().any(|p| p == image) {
+                        effective_attachments.push(image.to_owned());
+                    }
+                    let mut tag = format!("<appshot app=\"{}\"", xml_escape_appshot(app));
+                    if let Some(bundle) = obj
+                        .bundle
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        tag.push_str(&format!(
+                            " bundle-identifier=\"{}\"",
+                            xml_escape_appshot(bundle)
+                        ));
+                    }
+                    if let Some(title) = obj
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        tag.push_str(&format!(
+                            " window-title=\"{}\"",
+                            xml_escape_appshot(title)
+                        ));
+                    }
+                    tag.push_str(&format!(
+                        " image=\"{}\" accessibility-format=\"1\" truncated=\"{}\">\n{}\n</appshot>",
+                        xml_escape_appshot(image),
+                        obj.truncated,
+                        xml_escape_appshot(obj.text.as_deref().unwrap_or_default())
+                    ));
+                    rendered_shots.push(tag);
+                }
+            }
+        }
+        if !rendered_shots.is_empty() && !out.contains(APPSHOT_CONTEXT_MARKER) {
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(APPSHOT_CONTEXT_MARKER);
+            for tag in rendered_shots {
+                out.push('\n');
+                out.push_str(&tag);
+            }
+        }
+    }
+    if !effective_attachments.is_empty() && !out.contains(ATTACHMENT_TRAILER_MARKER) {
+        if out.trim().is_empty() {
+            out.push_str("See the attached file(s).");
+        }
+        out.push_str("\n\n");
+        out.push_str(ATTACHMENT_TRAILER_MARKER);
+        for path in &effective_attachments {
+            out.push_str("\n- ");
+            out.push_str(path);
+        }
+    }
+    (out, effective_attachments)
+}
+
+fn find_target_navigator_chat<'a>(
+    chats: &'a [Chat],
+    from_chat: &'a Chat,
+) -> Result<&'a Chat, RpcError> {
+    let Some(direct_parent_id) = from_chat
+        .parent_chat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(RpcError::Failed("This chat has no parent Navigator".into()));
+    };
+    let mut cur = direct_parent_id;
+    let mut seen: HashSet<&str> = HashSet::new();
+    seen.insert(from_chat.id.as_str());
+    while seen.insert(cur) {
+        let Some(chat) = chats.iter().find(|c| c.id == cur) else {
+            break;
+        };
+        if chat.is_navigator() {
+            return Ok(chat);
+        }
+        match chat
+            .parent_chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(parent) => cur = parent,
+            None => break,
+        }
+    }
+    chats
+        .iter()
+        .find(|c| c.id == direct_parent_id)
+        .ok_or_else(|| RpcError::Failed("This chat has no parent Navigator".into()))
+}
+
+fn strip_leading_navigator_mention(text: &str) -> &str {
+    let trimmed = text.trim();
+    if let Some(first) = zeron_proto::fleet_mentions::navigator_mention_links(trimmed)
+        .into_iter()
+        .find(|link| link.range.start == 0)
+    {
+        let rest = trimmed[first.range.end..]
+            .trim_start_matches([' ', '\t', ':', ',', '-', '\u{2014}'])
+            .trim_start();
+        if !rest.is_empty() {
+            return rest;
+        }
+        return trimmed;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("@navigator") {
+        let after = &trimmed["@navigator".len()..];
+        let boundary = after.is_empty()
+            || after.starts_with(|c: char| {
+                c.is_whitespace() || matches!(c, ':' | ',' | ';' | '-' | '\u{2014}')
+            });
+        if boundary {
+            let rest = after
+                .trim_start_matches([' ', '\t', ':', ',', '-', '\u{2014}'])
+                .trim_start();
+            if !rest.is_empty() {
+                return rest;
+            }
+        }
+    }
+    trimmed
+}
+
+fn strip_leading_role_mention<'a>(text: &'a str, role: &str) -> &'a str {
+    let trimmed = text.trim();
+    if let Some(first) = zeron_proto::fleet_mentions::role_mention_links(trimmed)
+        .into_iter()
+        .find(|link| link.range.start == 0 && link.role.eq_ignore_ascii_case(role))
+    {
+        let rest = trimmed[first.range.end..]
+            .trim_start_matches([' ', '\t', ':', ',', '-', '\u{2014}'])
+            .trim_start();
+        if !rest.is_empty() {
+            return rest;
+        }
+        return trimmed;
+    }
+    let prefix = format!("@{}", role.to_ascii_lowercase());
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with(&prefix) {
+        let after = &trimmed[prefix.len()..];
+        let boundary = after.is_empty()
+            || after.starts_with(|c: char| {
+                c.is_whitespace() || matches!(c, ':' | ',' | ';' | '-' | '\u{2014}')
+            });
+        if boundary {
+            let rest = after
+                .trim_start_matches([' ', '\t', ':', ',', '-', '\u{2014}'])
+                .trim_start();
+            if !rest.is_empty() {
+                return rest;
+            }
+        }
+    }
+    trimmed
+}
+
+fn format_subagent_context_header(from_chat: &Chat) -> String {
+    let from_title = from_chat
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(&from_chat.id);
+    let chat_ref = zeron_proto::chat_mentions::chat_mention_link(&from_chat.id, from_title)
+        .unwrap_or_else(|| format!("{from_title} ({})", from_chat.id));
+    let mut parts = vec![format!("From subagent {chat_ref}")];
+    if let Some(branch) = from_chat
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("branch: {branch}"));
+    }
+    if let Some(cwd) = from_chat
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("cwd: {cwd}"));
+    }
+    format!("[{}]", parts.join(" | "))
+}
+
+fn role_display_name(slug: &str) -> String {
+    let words: Vec<&str> = slug
+        .split(['-', '_'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    if words.is_empty() {
+        return "Specialist".into();
+    }
+    let len = words.len();
+    words
+        .into_iter()
+        .enumerate()
+        .map(|(idx, word)| match word.to_ascii_lowercase().as_str() {
+            "ui" => "UI".into(),
+            "ux" => "UX".into(),
+            "api" => "API".into(),
+            "qa" => "QA".into(),
+            "sql" => "SQL".into(),
+            "css" => "CSS".into(),
+            "html" => "HTML".into(),
+            "db" => "DB".into(),
+            "ci" => "CI".into(),
+            "cd" => "CD".into(),
+            "ai" => "AI".into(),
+            "ml" => "ML".into(),
+            "and" if idx > 0 && idx + 1 < len => "&".into(),
+            _ => {
+                let mut chars = word.chars();
+                match chars.next() {
+                    Some(first) => {
+                        let mut out = String::with_capacity(word.len());
+                        for c in first.to_uppercase() {
+                            out.push(c);
+                        }
+                        out.push_str(&chars.as_str().to_ascii_lowercase());
+                        out
+                    }
+                    None => String::new(),
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn default_fleet_role_title(role: &str, prompt: &str) -> String {
+    let display = role_display_name(role);
+    let cleaned = strip_leading_role_mention(prompt, role);
+    let single = zeron_proto::view::single_line(cleaned);
+    let trimmed = single.trim();
+    if trimmed.is_empty() {
+        return display;
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    let snippet = if chars.len() > 60 {
+        let cut: String = chars[..59].iter().collect();
+        format!("{}…", cut.trim_end())
+    } else {
+        trimmed.to_owned()
+    };
+    format!("{display}: {snippet}")
+}
+
+fn builtin_role_description(role: MissionRole) -> &'static str {
+    match role {
+        MissionRole::Implementer => "Writes code and tests to complete the requested change.",
+        MissionRole::Reviewer => "Read-only auditor verifying correctness, edge cases, and tests.",
+        MissionRole::Scout => "Read-only exploration and research specialist.",
+        MissionRole::Tester => "Writes and runs tests to verify behavior and regressions.",
+        MissionRole::Integrator => "Resolves merge conflicts and verifies integration.",
+        MissionRole::Custom => "Fleet specialist worker.",
+    }
+}
+
+fn headroom_rank(tier: HeadroomTier) -> u8 {
+    match tier {
+        HeadroomTier::Healthy => 0,
+        HeadroomTier::Unknown => 1,
+        HeadroomTier::Low => 2,
+        HeadroomTier::Exhausted => 3,
+    }
+}
+
+fn select_fleet_role_target(
+    preset: &CrewPreset,
+    role_spec: Option<&zeron_proto::CrewRoleSpec>,
+    probed: &[ProbedCrewHarness],
+    parent_config: Option<&ChatConfig>,
+    default_harness: HarnessId,
+) -> (HarnessId, Option<String>, Option<zeron_proto::ReasoningLevel>) {
+    let preferred = role_spec.map(|s| s.preferred.as_slice()).unwrap_or_default();
+    let eligible_probed: Vec<&ProbedCrewHarness> = probed
+        .iter()
+        .filter(|h| preset.is_eligible_crew_harness(h.eligibility()))
+        .collect();
+
+    if let Some((target, _)) = preferred
+        .iter()
+        .enumerate()
+        .filter_map(|(rank, target)| {
+            eligible_probed
+                .iter()
+                .find(|h| h.descriptor.id == target.harness)
+                .map(|h| (target, h, rank))
+        })
+        .min_by_key(|(_, h, rank)| (h.headroom == HeadroomTier::Exhausted, *rank, headroom_rank(h.headroom)))
+        .map(|(target, h, _)| (target, h))
+    {
+        return (target.harness, target.model.clone(), target.reasoning);
+    }
+
+    if let Some(cfg) = parent_config
+        && eligible_probed.iter().any(|h| h.descriptor.id == cfg.harness)
+    {
+        return (cfg.harness, cfg.model.clone(), cfg.reasoning);
+    }
+
+    if let Some(best) = eligible_probed.iter().min_by_key(|h| {
+        (
+            h.headroom == HeadroomTier::Exhausted,
+            headroom_rank(h.headroom),
+            h.descriptor.id != HarnessId::ClaudeCode,
+        )
+    }) {
+        return (best.descriptor.id, None, None);
+    }
+
+    if let Some(cfg) = parent_config {
+        if let Some(target) = preferred.iter().find(|t| t.harness == cfg.harness) {
+            return (
+                cfg.harness,
+                target.model.clone().or_else(|| cfg.model.clone()),
+                target.reasoning.or(cfg.reasoning),
+            );
+        }
+        return (cfg.harness, cfg.model.clone(), cfg.reasoning);
+    }
+
+    if let Some(target) = preferred
+        .iter()
+        .find(|t| preset.allows_harness(t.harness))
+    {
+        return (target.harness, target.model.clone(), target.reasoning);
+    }
+
+    (default_harness, None, None)
+}
+
 struct ProbedCrewHarness {
     descriptor: crate::registry::HarnessDescriptor,
     enabled: bool,
@@ -1186,6 +1648,16 @@ impl EngineRpc {
             methods::CONTINUE_NAVIGATOR => {
                 let p: ContinueNavigatorParams = parse_params(params)?;
                 let reply = self.continue_navigator(p).await?;
+                Ok(Some(RpcReply::value(&reply)?))
+            }
+            methods::ROUTE_TO_NAVIGATOR => {
+                let p: RouteToNavigatorParams = parse_params(params)?;
+                let reply = self.route_to_navigator(p).await?;
+                Ok(Some(RpcReply::value(&reply)?))
+            }
+            methods::DISPATCH_FLEET_ROLE => {
+                let p: DispatchFleetRoleParams = parse_params(params)?;
+                let reply = self.dispatch_fleet_role(p).await?;
                 Ok(Some(RpcReply::value(&reply)?))
             }
             methods::RESTORE_MISSION_WORKTREE => {
@@ -2147,6 +2619,540 @@ impl EngineRpc {
         Ok(json!({
             "ok": true,
             "path": restored_str,
+        }))
+    }
+
+    async fn route_to_navigator(&self, p: RouteToNavigatorParams) -> Result<Value, RpcError> {
+        let from_chat_id = p.from_chat_id.trim();
+        if from_chat_id.is_empty() {
+            return Err(RpcError::BadParams("fromChatId is required".into()));
+        }
+        if p.text.trim().is_empty() && p.attachments.is_empty() && p.appshots.is_empty() {
+            return Err(RpcError::BadParams("message text is empty".into()));
+        }
+        let chats = self
+            .workspace
+            .read_chats()
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        let from_chat = chats
+            .iter()
+            .find(|c| c.id == from_chat_id)
+            .cloned()
+            .ok_or_else(|| RpcError::Failed(format!("no such chat: {from_chat_id}")))?;
+        let nav_chat = find_target_navigator_chat(&chats, &from_chat)?.clone();
+
+        let mut role_mentions: Vec<String> = Vec::new();
+        for raw in p
+            .role_mentions
+            .iter()
+            .map(|r| r.trim().to_ascii_lowercase())
+            .chain(
+                zeron_proto::fleet_mentions::role_mention_links(&p.text)
+                    .into_iter()
+                    .map(|link| link.role),
+            )
+        {
+            if !raw.is_empty() && !role_mentions.iter().any(|existing| existing == &raw) {
+                role_mentions.push(raw);
+            }
+        }
+
+        let header = format_subagent_context_header(&from_chat);
+        let cleaned_text = strip_leading_navigator_mention(&p.text);
+        let mut body = if cleaned_text.is_empty() {
+            header
+        } else {
+            format!("{header}\n\n{cleaned_text}")
+        };
+        if !role_mentions.is_empty() {
+            let role_list = role_mentions
+                .iter()
+                .map(|r| format!("`{r}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            body.push_str(&format!(
+                "\n\n[User Fleet directive: dispatch role(s) {role_list} on the Mission Board for this request (referencing subagent {} / its branch/worktree if applicable).]",
+                from_chat.id
+            ));
+        }
+
+        let (delivered_prompt, effective_attachments) =
+            append_appshots_and_attachments(&body, &p.attachments, &p.appshots);
+
+        let sessions = self
+            .workspace
+            .merged_sessions(&self.sessions.watch_sessions());
+        let live_status = self
+            .sessions
+            .session_status(&nav_chat.id)
+            .map(|s| s.status)
+            .or_else(|| {
+                sessions
+                    .iter()
+                    .find(|s| s.chat_id == nav_chat.id && s.device_id == nav_chat.device_id)
+                    .map(|s| s.status)
+            });
+        let is_running = self.sessions.turn_in_flight(&nav_chat.id)
+            || live_status == Some(zeron_proto::SessionStatus::Working);
+        let delivery = if is_running {
+            if self.sessions.can_steer_active_turn(&nav_chat.id) {
+                "steer"
+            } else {
+                "queue"
+            }
+        } else if live_status == Some(zeron_proto::SessionStatus::AwaitingInput) {
+            "queue"
+        } else {
+            "run"
+        };
+
+        let message_id = uuid::Uuid::new_v4().to_string();
+        match delivery {
+            "steer" => {
+                self.doc_host
+                    .queue_command(
+                        &nav_chat.id,
+                        zeron_doc::SessionCommandPayload::Steer {
+                            prompt: delivered_prompt,
+                            message_id: Some(message_id.clone()),
+                        },
+                    )
+                    .map_err(super::engine_rpc_error)?;
+            }
+            "queue" => {
+                self.doc_host
+                    .queue_message_with_config_proposal_id_and_origin(
+                        &nav_chat.id,
+                        &delivered_prompt,
+                        effective_attachments,
+                        false,
+                        Vec::new(),
+                        None,
+                        None,
+                        Some(message_id.clone()),
+                        None,
+                    )
+                    .map_err(super::engine_rpc_error)?;
+            }
+            _ => {
+                let config = nav_chat.config.clone();
+                let harness = config
+                    .as_ref()
+                    .map(|c| c.harness)
+                    .unwrap_or_else(|| self.doc_host.harness_for(&nav_chat.id));
+                let cwd = nav_chat
+                    .cwd
+                    .clone()
+                    .filter(|c| !c.trim().is_empty())
+                    .or_else(|| {
+                        nav_chat
+                            .space_id
+                            .as_deref()
+                            .and_then(|sid| self.workspace.space(sid).ok().flatten())
+                            .map(|s| s.path)
+                    })
+                    .unwrap_or_else(|| "~".into());
+                let request = zeron_proto::RunRequest {
+                    mcp: None,
+                    prompt: delivered_prompt,
+                    harness: Some(harness),
+                    model: config.as_ref().and_then(|c| c.model.clone()),
+                    reasoning: config.as_ref().and_then(|c| c.reasoning),
+                    model_options: config
+                        .as_ref()
+                        .map(|c| c.model_options.clone())
+                        .unwrap_or_default(),
+                    cwd,
+                    sandbox: config
+                        .as_ref()
+                        .map(|c| c.sandbox)
+                        .unwrap_or(SandboxLevel::WorkspaceWrite),
+                    auto_approve: false,
+                    access: config.as_ref().map(|c| c.access).unwrap_or_default(),
+                    plan: config.as_ref().is_some_and(|c| c.plan),
+                    code_mode: false,
+                    zeron_mcp_only: false,
+                    resume: None,
+                    attachments: effective_attachments,
+                    worktree: None,
+                    env: Default::default(),
+                    extra_mcp: Vec::new(),
+                    system_instructions: None,
+                    disable_native_subagents: false,
+                };
+                self.doc_host
+                    .queue_command(
+                        &nav_chat.id,
+                        zeron_doc::SessionCommandPayload::Run {
+                            request,
+                            message_id: message_id.clone(),
+                        },
+                    )
+                    .map_err(super::engine_rpc_error)?;
+            }
+        }
+
+        if p.record_in_subagent {
+            let nav_link = zeron_proto::fleet_mentions::navigator_mention_link(&nav_chat.id, None)
+                .unwrap_or_else(|| "@navigator".to_string());
+            let original = p.text.trim();
+            let breadcrumb = if original.is_empty() {
+                format!("Sent to {nav_link}")
+            } else {
+                format!("Sent to {nav_link}: {original}")
+            };
+            self.doc_host
+                .queue_command(
+                    &from_chat.id,
+                    zeron_doc::SessionCommandPayload::PostMessage {
+                        text: breadcrumb,
+                        message_id: uuid::Uuid::new_v4().to_string(),
+                        mentions: Vec::new(),
+                    },
+                )
+                .map_err(super::engine_rpc_error)?;
+        }
+
+        let navigator_title = nav_chat
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .unwrap_or("Navigator")
+            .to_owned();
+        Ok(json!({
+            "navigatorChatId": nav_chat.id,
+            "navigatorTitle": navigator_title,
+            "messageId": message_id,
+            "delivery": delivery,
+        }))
+    }
+
+    async fn dispatch_fleet_role(&self, p: DispatchFleetRoleParams) -> Result<Value, RpcError> {
+        let parent_chat_id = p.parent_chat_id.trim();
+        if parent_chat_id.is_empty() {
+            return Err(RpcError::BadParams("parentChatId is required".into()));
+        }
+        let role = p.role.trim().to_ascii_lowercase();
+        if role.is_empty() {
+            return Err(RpcError::BadParams("role is required".into()));
+        }
+        if p.prompt.trim().is_empty() && p.attachments.is_empty() && p.appshots.is_empty() {
+            return Err(RpcError::BadParams("prompt is empty".into()));
+        }
+
+        let chats = self
+            .workspace
+            .read_chats()
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        let parent_chat = chats
+            .iter()
+            .find(|c| c.id == parent_chat_id)
+            .cloned()
+            .ok_or_else(|| RpcError::Failed(format!("no such chat: {parent_chat_id}")))?;
+        if parent_chat.parent_chat_id.is_some() && !parent_chat.is_navigator() {
+            return Err(RpcError::Failed(
+                "Cannot dispatch a Fleet role directly from a subagent chat; use RouteToNavigator instead."
+                    .into(),
+            ));
+        }
+
+        let store = self.navigator_store();
+        let (nav_cfg, _) = resolve_crew_context(&chats, Some(&parent_chat.id));
+        let eff = store.effective(nav_cfg);
+        let preset = &eff.crew_preset;
+        if !preset.is_known_role(&role) {
+            return Err(RpcError::Failed(format!(
+                "Unknown Fleet role '{role}' in fleet '{}'. Use a built-in role or declare it in your Fleet preset.",
+                preset.name
+            )));
+        }
+        let role_spec = preset.role_spec(&role);
+        if role_spec.is_some_and(|spec| !spec.enabled) {
+            return Err(RpcError::Failed(format!(
+                "Fleet role '{role}' is disabled in fleet '{}'.",
+                preset.name
+            )));
+        }
+        let (mission_role, _) = MissionRole::parse_with_name(&role);
+        let role_description = role_spec
+            .map(|s| s.description.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| builtin_role_description(mission_role));
+
+        let probed = self.probe_crew_harnesses().await;
+        let (harness, model, reasoning) = select_fleet_role_target(
+            preset,
+            role_spec,
+            &probed,
+            parent_chat.config.as_ref(),
+            self.doc_host.default_harness(),
+        );
+
+        let (parent_sandbox, parent_access) = match parent_chat.config.as_ref() {
+            Some(cfg) => (cfg.sandbox, cfg.access),
+            None => (SandboxLevel::WorkspaceWrite, AccessMode::AutoAcceptEdits),
+        };
+        let (sandbox, access) = if mission_role.is_read_only() {
+            let ceiling_access = if parent_chat.is_navigator() {
+                eff.resolve_worker_access(Some(&role), parent_access)
+            } else {
+                parent_access
+            };
+            let desired_access = role_spec
+                .and_then(|s| s.worker_access)
+                .map(|pol| pol.resolve(parent_access))
+                .unwrap_or(AccessMode::Supervised);
+            let (s, a, _) = zeron_proto::cap_access(
+                (SandboxLevel::ReadOnly, desired_access),
+                (SandboxLevel::ReadOnly, ceiling_access),
+            );
+            (s, a)
+        } else if parent_chat.is_navigator() {
+            let resolved_access = eff.resolve_worker_access(Some(&role), parent_access);
+            let resolved_sandbox = if resolved_access.is_full_access() {
+                SandboxLevel::DangerFullAccess
+            } else {
+                SandboxLevel::WorkspaceWrite
+            };
+            (resolved_sandbox, resolved_access)
+        } else {
+            let desired_access = role_spec
+                .and_then(|s| s.worker_access)
+                .map(|pol| pol.resolve(parent_access))
+                .unwrap_or(parent_access);
+            let (s, a, _) = zeron_proto::cap_access(
+                (parent_sandbox, desired_access),
+                (parent_sandbox, parent_access),
+            );
+            (s, a)
+        };
+
+        let child_config = ChatConfig {
+            harness,
+            model: model.clone(),
+            reasoning,
+            unrecognized_reasoning: None,
+            unrecognized_sandbox: None,
+            model_options: Default::default(),
+            sandbox,
+            access,
+            plan: false,
+        };
+
+        let child_chat_id = uuid::Uuid::new_v4().to_string();
+        let space_id = parent_chat.space_id.clone();
+        let device_id = parent_chat.device_id.clone();
+        let mut cwd = parent_chat
+            .cwd
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                space_id
+                    .as_deref()
+                    .and_then(|sid| self.workspace.space(sid).ok().flatten())
+                    .map(|s| s.path)
+            });
+        let mut branch = parent_chat.branch.clone().filter(|s| !s.trim().is_empty());
+
+        let default_isolation = role_spec
+            .map(|s| s.default_isolation)
+            .unwrap_or_else(|| {
+                if mission_role.is_read_only() {
+                    TaskIsolation::Shared
+                } else {
+                    TaskIsolation::Auto
+                }
+            });
+        let is_local_device = device_id == self.doc_host.device_id();
+        let wants_worktree = if !mission_role.is_read_only() && is_local_device {
+            match default_isolation {
+                TaskIsolation::Worktree => {
+                    self.record_pending_auto_writer(&parent_chat.id, &child_chat_id);
+                    true
+                }
+                TaskIsolation::Auto => {
+                    self.decide_auto_worktree_and_reserve(&parent_chat.id, &child_chat_id)
+                }
+                TaskIsolation::Shared | TaskIsolation::Cloud | TaskIsolation::Remote => false,
+            }
+        } else {
+            false
+        };
+
+        let mut provisioned_worktree_id: Option<String> = None;
+        let mut provisioned_worktree_path: Option<String> = None;
+        if wants_worktree
+            && let Some(repo_dir) = cwd.clone()
+            && self.repos.is_repo(Path::new(&repo_dir)).await
+        {
+            let base_ref = match branch.clone() {
+                Some(b) => b,
+                None => self
+                    .repos
+                    .current_branch(Path::new(&repo_dir))
+                    .await
+                    .unwrap_or_else(|_| "HEAD".into()),
+            };
+            if let Ok((wt, managed_id)) = self
+                .repos
+                .create_navigator_worktree(Path::new(&repo_dir), &base_ref)
+                .await
+            {
+                cwd = Some(wt.path.clone());
+                branch = Some(wt.branch);
+                provisioned_worktree_path = Some(wt.path);
+                if let Some(id) = managed_id {
+                    self.record_provisioned_worktree(&child_chat_id, &id);
+                    provisioned_worktree_id = Some(id);
+                }
+            }
+        }
+
+        let title = p
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| default_fleet_role_title(&role, &p.prompt));
+
+        if let Err(err) = self.workspace.create_chat_hosted_with_kind(
+            &child_chat_id,
+            space_id.as_deref(),
+            Some(&device_id),
+            None,
+            Some(child_config.clone()),
+            cwd.clone(),
+            Some(parent_chat.id.clone()),
+            Some(zeron_proto::ChildKind::Subagent),
+            ChatKind::Standard,
+            None,
+        ) {
+            self.clear_pending_auto_writer(&child_chat_id);
+            if let Some(wt_id) = provisioned_worktree_id.as_deref() {
+                self.take_provisioned_worktree(&child_chat_id, wt_id);
+                let _ = self
+                    .repos
+                    .storage()
+                    .reclaim_ephemeral_by_id(
+                        wt_id,
+                        provisioned_worktree_path.as_deref().map(Path::new),
+                    )
+                    .await;
+            }
+            return Err(RpcError::Failed(err.to_string()));
+        }
+        if let Some(b) = branch.as_deref() {
+            let _ = self.workspace.set_chat_branch(&child_chat_id, b);
+        }
+        let _ = self.workspace.rename_chat(&child_chat_id, &title);
+        self.org_sync
+            .register_share_child(&child_chat_id, &parent_chat.id, None);
+
+        let prompt_body = p.prompt.trim();
+        let role_header = if role_description.is_empty() {
+            format!("[Fleet role: {role}]")
+        } else {
+            format!("[Fleet role: {role} — {role_description}]")
+        };
+        let composed_base = if prompt_body.is_empty() {
+            role_header
+        } else {
+            format!("{role_header}\n\n{prompt_body}")
+        };
+        let (child_prompt, effective_attachments) =
+            append_appshots_and_attachments(&composed_base, &p.attachments, &p.appshots);
+
+        let message_id = uuid::Uuid::new_v4().to_string();
+        let sessions = self
+            .workspace
+            .merged_sessions(&self.sessions.watch_sessions());
+        let child_chat = self
+            .workspace
+            .chat(&child_chat_id)
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .ok_or_else(|| RpcError::Failed("newly created specialist chat missing".into()))?;
+        let task = self
+            .sessions
+            .delegations()
+            .register(crate::delegation::NewTask {
+                parent_turn_id: crate::delegation::current_turn(&self.doc_host, &parent_chat.id),
+                parent_chat_id: parent_chat.id.clone(),
+                target_device_id: device_id.clone(),
+                message_id: message_id.clone(),
+                harness: child_config.harness,
+                model: child_config.model.clone(),
+                title: title.chars().take(120).collect(),
+                mode: zeron_proto::DelegationMode::Async,
+                completion_wake: zeron_proto::CompletionWake::Always,
+                baseline: crate::delegation::baseline_of(&sessions, &child_chat),
+                child_chat_id: child_chat_id.clone(),
+            })
+            .map_err(|err| {
+                self.clear_pending_auto_writer(&child_chat_id);
+                RpcError::Failed(err)
+            })?;
+        self.clear_pending_auto_writer(&child_chat_id);
+
+        let request = zeron_proto::RunRequest {
+            mcp: None,
+            prompt: child_prompt,
+            harness: Some(child_config.harness),
+            model: child_config.model.clone(),
+            reasoning: child_config.reasoning,
+            model_options: Default::default(),
+            cwd: cwd.unwrap_or_else(|| "~".into()),
+            sandbox: child_config.sandbox,
+            auto_approve: false,
+            access: child_config.access,
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            resume: None,
+            attachments: effective_attachments,
+            worktree: None,
+            env: Default::default(),
+            extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
+        };
+        if let Err(err) = self.doc_host.queue_command(
+            &child_chat_id,
+            zeron_doc::SessionCommandPayload::Run {
+                request,
+                message_id,
+            },
+        ) {
+            self.sessions
+                .delegations()
+                .discard(&parent_chat.id, &task.task_id);
+            return Err(super::engine_rpc_error(err));
+        }
+
+        let role_link = zeron_proto::fleet_mentions::role_mention_link(&role, None)
+            .unwrap_or_else(|| format!("@{role}"));
+        let child_link = zeron_proto::chat_mentions::chat_mention_link(&child_chat_id, &title)
+            .unwrap_or_else(|| title.clone());
+        let breadcrumb = format!("Dispatched {role_link} → {child_link}");
+        self.doc_host
+            .queue_command(
+                &parent_chat.id,
+                zeron_doc::SessionCommandPayload::PostMessage {
+                    text: breadcrumb,
+                    message_id: uuid::Uuid::new_v4().to_string(),
+                    mentions: Vec::new(),
+                },
+            )
+            .map_err(super::engine_rpc_error)?;
+
+        Ok(json!({
+            "childChatId": child_chat_id,
+            "taskId": task.task_id,
+            "role": role,
+            "harness": child_config.harness,
+            "model": child_config.model,
+            "title": title,
         }))
     }
 }
@@ -4309,6 +5315,607 @@ mod registration_tests {
             b_depth_paused.pause_reason,
             Some(MissionPauseReason::DepthLimit { max_depth: 1 })
         ));
+
+        core.shutdown().await;
+    }
+
+    #[test]
+    fn select_fleet_role_target_prefers_connected_allowed_harness_and_falls_back_cleanly() {
+        use zeron_proto::{AgentTarget, CrewRoleSpec, ExecutionTarget, ReasoningLevel};
+
+        let make_probed =
+            |id: HarnessId, connected: bool, headroom: HeadroomTier| ProbedCrewHarness {
+                descriptor: crate::registry::HarnessDescriptor {
+                    id,
+                    name: id.as_str().into(),
+                    installed: true,
+                    can_install: false,
+                    enabled: Some(true),
+                    supports_steering: true,
+                    steering_mode: zeron_proto::SteeringMode::StepBoundary,
+                    reasoning_levels: vec![ReasoningLevel::High],
+                    access_modes: vec![AccessMode::Supervised, AccessMode::AutoAcceptEdits],
+                    supports_plan: false,
+                    icon: None,
+                    probe_inconclusive: false,
+                    probe_retry_after_ms: None,
+                },
+                enabled: true,
+                connected,
+                headroom,
+                headroom_note: None,
+            };
+
+        let preset = CrewPreset {
+            id: "custom".into(),
+            name: "Custom".into(),
+            deny_harnesses: vec![HarnessId::Cursor],
+            roles: vec![CrewRoleSpec {
+                enabled: true,
+                max_threads: None,
+                worker_access: None,
+                role: "ui-and-visual-specialist".into(),
+                description: "UI specialist".into(),
+                preferred: vec![
+                    AgentTarget {
+                        harness: HarnessId::Cursor,
+                        model: Some("denied-model".into()),
+                        reasoning: None,
+                        target: ExecutionTarget::SameHost,
+                    },
+                    AgentTarget {
+                        harness: HarnessId::Codex,
+                        model: Some("gpt-6.3-astra".into()),
+                        reasoning: Some(ReasoningLevel::High),
+                        target: ExecutionTarget::SameHost,
+                    },
+                    AgentTarget {
+                        harness: HarnessId::ClaudeCode,
+                        model: Some("sonnet".into()),
+                        reasoning: Some(ReasoningLevel::Medium),
+                        target: ExecutionTarget::SameHost,
+                    },
+                ],
+                default_isolation: TaskIsolation::Worktree,
+            }],
+            ..NavigatorSettings::default().resolve_preset(None)
+        };
+        let role_spec = preset.role_spec("ui-and-visual-specialist");
+        let parent_cfg = ChatConfig {
+            harness: HarnessId::ClaudeCode,
+            model: Some("opus".into()),
+            reasoning: None,
+            unrecognized_reasoning: None,
+            unrecognized_sandbox: None,
+            model_options: Default::default(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+            access: AccessMode::AutoAcceptEdits,
+            plan: false,
+        };
+
+        // Skips denied Cursor, picks connected Codex with preferred model + reasoning.
+        let probed = vec![
+            make_probed(HarnessId::Cursor, true, HeadroomTier::Healthy),
+            make_probed(HarnessId::Codex, true, HeadroomTier::Healthy),
+            make_probed(HarnessId::ClaudeCode, true, HeadroomTier::Healthy),
+        ];
+        assert_eq!(
+            select_fleet_role_target(&preset, role_spec, &probed, Some(&parent_cfg), HarnessId::Mock),
+            (
+                HarnessId::Codex,
+                Some("gpt-6.3-astra".into()),
+                Some(ReasoningLevel::High)
+            )
+        );
+
+        // When Codex is exhausted and ClaudeCode is healthy, prefers healthy ClaudeCode.
+        let exhausted = vec![
+            make_probed(HarnessId::Codex, true, HeadroomTier::Exhausted),
+            make_probed(HarnessId::ClaudeCode, true, HeadroomTier::Healthy),
+        ];
+        assert_eq!(
+            select_fleet_role_target(
+                &preset,
+                role_spec,
+                &exhausted,
+                Some(&parent_cfg),
+                HarnessId::Mock
+            ),
+            (
+                HarnessId::ClaudeCode,
+                Some("sonnet".into()),
+                Some(ReasoningLevel::Medium)
+            )
+        );
+
+        // When no preferred harness is connected, falls back to parent_chat.config.
+        let none_connected = vec![
+            make_probed(HarnessId::Codex, false, HeadroomTier::Unknown),
+            make_probed(HarnessId::ClaudeCode, false, HeadroomTier::Unknown),
+        ];
+        assert_eq!(
+            select_fleet_role_target(
+                &preset,
+                role_spec,
+                &none_connected,
+                Some(&parent_cfg),
+                HarnessId::Mock
+            ),
+            (
+                HarnessId::ClaudeCode,
+                Some("sonnet".into()),
+                Some(ReasoningLevel::Medium)
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn route_to_navigator_walks_to_ancestor_injects_role_directive_and_records_breadcrumb() {
+        use zeron_rpc::RpcService;
+
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(crate::registry::HarnessRegistry::new());
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(dir.path()).unwrap(),
+            registry,
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+
+        let cfg = ChatConfig {
+            harness: HarnessId::Mock,
+            model: None,
+            reasoning: None,
+            unrecognized_reasoning: None,
+            unrecognized_sandbox: None,
+            model_options: Default::default(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+            access: AccessMode::AutoAcceptEdits,
+            plan: false,
+        };
+
+        // Build hierarchy: nav-root (Navigator) -> mid-worker -> leaf-worker.
+        core.workspace
+            .create_chat_hosted_with_kind(
+                "nav-root",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg.clone()),
+                Some("/repo/main".into()),
+                None,
+                None,
+                ChatKind::Navigator,
+                Some(NavigatorConfig::default()),
+            )
+            .unwrap();
+        core.workspace
+            .rename_chat("nav-root", "Mission Polish")
+            .unwrap();
+        core.workspace
+            .create_chat_hosted(
+                "mid-worker",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg.clone()),
+                Some("/repo/mid".into()),
+                Some("nav-root".into()),
+                Some(zeron_proto::ChildKind::Subagent),
+            )
+            .unwrap();
+        core.workspace
+            .create_chat_hosted(
+                "leaf-worker",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg.clone()),
+                Some("/repo/wt-header".into()),
+                Some("mid-worker".into()),
+                Some(zeron_proto::ChildKind::Subagent),
+            )
+            .unwrap();
+        core.workspace
+            .rename_chat("leaf-worker", "Header Pass")
+            .unwrap();
+        core.workspace
+            .set_chat_branch("leaf-worker", "feat/header")
+            .unwrap();
+
+        // Root chat with no parent must fail with a clear error.
+        let no_parent_err = rpc
+            .handle(
+                methods::ROUTE_TO_NAVIGATOR,
+                json!({ "fromChatId": "nav-root", "text": "hello" }),
+            )
+            .await
+            .err()
+            .expect("root chat has no parent")
+            .to_string();
+        assert!(
+            no_parent_err.contains("This chat has no parent Navigator"),
+            "{no_parent_err}"
+        );
+
+        let nav_link =
+            zeron_proto::fleet_mentions::navigator_mention_link("nav-root", None).unwrap();
+        let role_link = zeron_proto::fleet_mentions::role_mention_link(
+            "ui-and-visual-specialist",
+            Some("visual"),
+        )
+        .unwrap();
+        let user_text = format!("{nav_link} please ask {role_link} to align the navbar");
+
+        let RpcReply::Value(reply) = rpc
+            .handle(
+                methods::ROUTE_TO_NAVIGATOR,
+                json!({
+                    "fromChatId": "leaf-worker",
+                    "text": user_text,
+                    "roleMentions": ["reviewer", "ui-and-visual-specialist"],
+                    "recordInSubagent": true
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        assert_eq!(reply["navigatorChatId"], "nav-root");
+        assert_eq!(reply["navigatorTitle"], "Mission Polish");
+        assert_eq!(reply["delivery"], "run");
+        assert!(reply["messageId"].as_str().is_some_and(|s| !s.is_empty()));
+
+        // Verify Navigator received Run command with context header, clean prose, and Fleet directive.
+        let nav_cmds = core
+            .doc_host
+            .open("nav-root")
+            .unwrap()
+            .doc()
+            .read_commands()
+            .unwrap();
+        assert_eq!(nav_cmds.len(), 1);
+        let zeron_doc::SessionCommandPayload::Run { request, .. } = &nav_cmds[0].payload else {
+            panic!("expected Run command on Navigator, got {:?}", nav_cmds[0].payload);
+        };
+        assert!(
+            request.prompt.starts_with(
+                "[From subagent [Header Pass](zeron-chat:leaf-worker) | branch: feat/header | cwd: /repo/wt-header]\n\n"
+            ),
+            "{}",
+            request.prompt
+        );
+        assert!(
+            request.prompt.contains(&format!("please ask {role_link} to align the navbar")),
+            "{}",
+            request.prompt
+        );
+        assert!(
+            !request.prompt.contains(&nav_link),
+            "redundant leading navigator link should be stripped: {}",
+            request.prompt
+        );
+        assert!(
+            request.prompt.contains(
+                "[User Fleet directive: dispatch role(s) `reviewer`, `ui-and-visual-specialist` on the Mission Board for this request (referencing subagent leaf-worker / its branch/worktree if applicable).]"
+            ),
+            "{}",
+            request.prompt
+        );
+
+        // Verify subagent received ONLY a PostMessage breadcrumb (human_only, no Run wake).
+        let leaf_handle = core.doc_host.open("leaf-worker").unwrap();
+        let leaf_cmds = leaf_handle.doc().read_commands().unwrap();
+        assert_eq!(leaf_cmds.len(), 1);
+        let zeron_doc::SessionCommandPayload::PostMessage { text, .. } = &leaf_cmds[0].payload
+        else {
+            panic!(
+                "expected PostMessage breadcrumb on subagent, got {:?}",
+                leaf_cmds[0].payload
+            );
+        };
+        assert!(
+            text.starts_with(&format!("Sent to {nav_link}:")),
+            "breadcrumb should reference navigator: {text}"
+        );
+        core.doc_host.drain_commands(&leaf_handle).await;
+        let leaf_entries = leaf_handle.doc().read_entries().unwrap();
+        assert!(
+            leaf_entries.iter().any(|e| {
+                e.human_only
+                    && e.parts.iter().any(|p| {
+                        matches!(p, zeron_doc::MessagePart::Text { text, .. } if text.contains(&nav_link))
+                    })
+            }),
+            "human_only breadcrumb entry must be recorded: {leaf_entries:?}"
+        );
+        assert!(
+            !core.sessions.turn_in_flight("leaf-worker"),
+            "breadcrumb must NOT wake/run the subagent"
+        );
+
+        // When Navigator is running and unsteerable, delivery switches to "queue".
+        core.sessions
+            .seed_status("nav-root", zeron_proto::SessionStatus::Working);
+        let RpcReply::Value(queued_reply) = rpc
+            .handle(
+                methods::ROUTE_TO_NAVIGATOR,
+                json!({
+                    "fromChatId": "leaf-worker",
+                    "text": "second ping while busy",
+                    "recordInSubagent": false
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        assert_eq!(queued_reply["delivery"], "queue");
+        let nav_queue = core
+            .doc_host
+            .open("nav-root")
+            .unwrap()
+            .doc()
+            .read_queue()
+            .unwrap();
+        assert_eq!(nav_queue.len(), 1);
+        assert!(nav_queue[0].text.contains("second ping while busy"));
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn dispatch_fleet_role_spawns_custom_specialist_registers_task_and_writes_breadcrumb() {
+        use zeron_proto::{AgentTarget, CrewRoleSpec, ExecutionTarget, ReasoningLevel};
+        use zeron_rpc::RpcService;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo_dir = dir.path().join("repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("git runs");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&repo_dir, &["init", "-b", "main"]);
+        std::fs::write(repo_dir.join("README.md"), "# Test\n").unwrap();
+        run_git(&repo_dir, &["add", "."]);
+        run_git(&repo_dir, &["commit", "-m", "init"]);
+
+        let engine_dir = dir.path().join("engine");
+        std::fs::create_dir_all(&engine_dir).unwrap();
+        let registry = Arc::new(crate::registry::HarnessRegistry::new());
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(&engine_dir).unwrap(),
+            registry,
+            HarnessId::Codex,
+            None,
+        )
+        .unwrap();
+
+        // Install a Fleet Preset with custom role `ui-and-visual-specialist` and a disabled role.
+        let nav_store = core.sessions.navigator().unwrap();
+        let mut settings = nav_store.settings();
+        let mut preset = settings.resolve_preset(None);
+        preset.id = "studio-fleet".into();
+        preset.name = "Studio Fleet".into();
+        preset.roles.push(CrewRoleSpec {
+            enabled: true,
+            max_threads: None,
+            worker_access: None,
+            role: "ui-and-visual-specialist".into(),
+            description: "Polishes layout, spacing, and visual hierarchy.".into(),
+            preferred: vec![AgentTarget {
+                harness: HarnessId::Codex,
+                model: Some("gpt-6.3-astra".into()),
+                reasoning: Some(ReasoningLevel::High),
+                target: ExecutionTarget::SameHost,
+            }],
+            default_isolation: TaskIsolation::Worktree,
+        });
+        preset.roles.push(CrewRoleSpec {
+            enabled: false,
+            max_threads: None,
+            worker_access: None,
+            role: "disabled-specialist".into(),
+            description: "Disabled".into(),
+            preferred: Vec::new(),
+            default_isolation: TaskIsolation::Shared,
+        });
+        settings.presets.push(preset);
+        settings.default_crew_preset_id = "studio-fleet".into();
+        nav_store.set_settings(settings).unwrap();
+
+        let parent_cfg = ChatConfig {
+            harness: HarnessId::Codex,
+            model: Some("gpt-5".into()),
+            reasoning: None,
+            unrecognized_reasoning: None,
+            unrecognized_sandbox: None,
+            model_options: Default::default(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+            access: AccessMode::AutoAcceptEdits,
+            plan: false,
+        };
+        core.workspace
+            .create_chat(
+                "parent-regular",
+                None,
+                Some(&core.device_id),
+                Some(parent_cfg),
+                Some(repo_dir.to_string_lossy().into_owned()),
+            )
+            .unwrap();
+
+        let rpc = core.rpc_service();
+
+        // Dispatch custom specialist from regular chat.
+        let RpcReply::Value(reply) = rpc
+            .handle(
+                methods::DISPATCH_FLEET_ROLE,
+                json!({
+                    "parentChatId": "parent-regular",
+                    "role": "ui-and-visual-specialist",
+                    "prompt": "fix the header alignment"
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        let child_id = reply["childChatId"].as_str().unwrap().to_owned();
+        let task_id = reply["taskId"].as_str().unwrap().to_owned();
+        assert_eq!(reply["role"], "ui-and-visual-specialist");
+        assert_eq!(reply["harness"], "codex");
+        assert_eq!(reply["model"], "gpt-6.3-astra");
+        assert_eq!(
+            reply["title"],
+            "UI & Visual Specialist: fix the header alignment"
+        );
+
+        // Child chat exists as Subagent with isolated worktree + configured harness/model/reasoning.
+        let child = core.workspace.chat(&child_id).unwrap().unwrap();
+        assert_eq!(child.parent_chat_id.as_deref(), Some("parent-regular"));
+        assert_eq!(child.child_kind, Some(zeron_proto::ChildKind::Subagent));
+        let child_cfg = child.config.as_ref().unwrap();
+        assert_eq!(child_cfg.harness, HarnessId::Codex);
+        assert_eq!(child_cfg.model.as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(child_cfg.reasoning, Some(ReasoningLevel::High));
+        assert_eq!(child_cfg.sandbox, SandboxLevel::WorkspaceWrite);
+        assert_eq!(child_cfg.access, AccessMode::AutoAcceptEdits);
+        assert_ne!(
+            child.cwd.as_deref(),
+            Some(repo_dir.to_string_lossy().as_ref()),
+            "worktree isolation must provision a distinct checkout"
+        );
+
+        // DelegatedTask registered with CompletionWake::Always.
+        let delegated = core.sessions.delegations().of_parent("parent-regular");
+        let task = delegated
+            .iter()
+            .find(|t| t.task_id == task_id)
+            .expect("delegated task registered");
+        assert_eq!(task.child_chat_id, child_id);
+        assert_eq!(task.completion_wake, zeron_proto::CompletionWake::Always);
+
+        // Child SessionDoc received Run command with role description header.
+        let child_cmds = core
+            .doc_host
+            .open(&child_id)
+            .unwrap()
+            .doc()
+            .read_commands()
+            .unwrap();
+        assert_eq!(child_cmds.len(), 1);
+        let zeron_doc::SessionCommandPayload::Run { request, .. } = &child_cmds[0].payload else {
+            panic!("expected Run command on child");
+        };
+        assert_eq!(
+            request.prompt,
+            "[Fleet role: ui-and-visual-specialist — Polishes layout, spacing, and visual hierarchy.]\n\nfix the header alignment"
+        );
+
+        // Parent SessionDoc received human_only PostMessage breadcrumb linking role & child chat.
+        let parent_handle = core.doc_host.open("parent-regular").unwrap();
+        let parent_cmds = parent_handle.doc().read_commands().unwrap();
+        assert_eq!(parent_cmds.len(), 1);
+        let zeron_doc::SessionCommandPayload::PostMessage { text, .. } = &parent_cmds[0].payload
+        else {
+            panic!("expected PostMessage breadcrumb in parent");
+        };
+        assert!(
+            text.contains("[@ui-and-visual-specialist](zeron-role:ui-and-visual-specialist)")
+                && text.contains(&format!("(zeron-chat:{child_id})")),
+            "{text}"
+        );
+        core.doc_host.drain_commands(&parent_handle).await;
+        let parent_entries = parent_handle.doc().read_entries().unwrap();
+        assert!(
+            parent_entries.iter().any(|e| {
+                e.human_only
+                    && e.parts.iter().any(|p| {
+                        matches!(p, zeron_doc::MessagePart::Text { text, .. } if text.contains(&child_id))
+                    })
+            }),
+            "human_only breadcrumb must be recorded in parent"
+        );
+
+        // Read-only role stays ReadOnly + Supervised and reuses parent cwd (no worktree).
+        let RpcReply::Value(rev_reply) = rpc
+            .handle(
+                methods::DISPATCH_FLEET_ROLE,
+                json!({
+                    "parentChatId": "parent-regular",
+                    "role": "reviewer",
+                    "prompt": "check edge cases"
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        let rev_id = rev_reply["childChatId"].as_str().unwrap();
+        let rev_chat = core.workspace.chat(rev_id).unwrap().unwrap();
+        let rev_cfg = rev_chat.config.as_ref().unwrap();
+        assert_eq!(rev_cfg.sandbox, SandboxLevel::ReadOnly);
+        assert_eq!(rev_cfg.access, AccessMode::Supervised);
+        assert_eq!(
+            rev_chat.cwd.as_deref(),
+            Some(repo_dir.to_string_lossy().as_ref()),
+            "read-only reviewer must share parent checkout"
+        );
+
+        // Reject unknown role, disabled role, and non-Navigator subagent caller.
+        let unknown_err = rpc
+            .handle(
+                methods::DISPATCH_FLEET_ROLE,
+                json!({ "parentChatId": "parent-regular", "role": "does-not-exist", "prompt": "hi" }),
+            )
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(unknown_err.contains("Unknown Fleet role"), "{unknown_err}");
+
+        let disabled_err = rpc
+            .handle(
+                methods::DISPATCH_FLEET_ROLE,
+                json!({ "parentChatId": "parent-regular", "role": "disabled-specialist", "prompt": "hi" }),
+            )
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(disabled_err.contains("disabled"), "{disabled_err}");
+
+        let subagent_err = rpc
+            .handle(
+                methods::DISPATCH_FLEET_ROLE,
+                json!({ "parentChatId": child_id, "role": "reviewer", "prompt": "hi" }),
+            )
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(subagent_err.contains("RouteToNavigator"), "{subagent_err}");
 
         core.shutdown().await;
     }

@@ -857,6 +857,9 @@ pub fn format_navigator_instructions(
     out.push_str(
         "6. ESCALATIONS: Answer technical/spec worker questions via `respond_to_input`. Escalate genuine product ambiguity to the user. NEVER try to approve tool/command permissions — those always surface directly to the user.\n",
     );
+    out.push_str(
+        "7. USER FLEET ROLE DIRECTIVES: When the user mentions a Fleet role (`@<role>`, `zeron-role:<role>`, or `[User Fleet directive: ...]`), you MUST honor that exact role slug directly when planning (`mission_plan`) and dispatching via `create_chat`/`create_chats` (`role: \"<role>\"`); when a message is routed from a subagent (`[From subagent ...]`), consider reusing that subagent's branch/worktree context if applicable.\n",
+    );
     out.push_str(&format!(
         "GUARDRAILS: Fleet={} | WorkerAccess={} | ReviewerRequired={} | CrossHarnessReview={} | MaxConcurrent={} | MaxRetries={} | MaxDepth={} | LandMode={:?}",
         cfg.crew_preset.name,
@@ -2006,6 +2009,9 @@ mod tests {
             "NEVER implement whole features solo in the Navigator thread",
             "Default to `wake: \"each\"`",
             "NEVER use harness-native subagent tools",
+            "USER FLEET ROLE DIRECTIVES",
+            "zeron-role:<role>",
+            "[From subagent ...]",
         ] {
             assert!(
                 quiescent.contains(expected),

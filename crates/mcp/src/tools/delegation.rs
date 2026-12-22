@@ -8,6 +8,7 @@ use crate::zeron::{Delegation, short};
 
 pub(super) const TASK_STATUS: &str = "task_status";
 pub(super) const CANCEL_TASK: &str = "cancel_task";
+pub(super) const MESSAGE_NAVIGATOR: &str = "message_navigator";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -41,6 +42,14 @@ pub(super) struct TaskStatusArgs {
 #[derive(Deserialize)]
 pub(super) struct CancelTaskArgs {
     task: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct MessageNavigatorArgs {
+    #[serde(alias = "text")]
+    message: String,
+    #[serde(default, alias = "suggestRole")]
+    suggest_role: Option<String>,
 }
 
 pub(super) struct Started {
@@ -144,6 +153,26 @@ pub(super) fn adapt(tools: &mut Vec<ToolDef>, delegation: Delegation) {
             input_schema: json!({ "type": "object", "properties": {
                 "task": { "type": "string", "description": "The task's id." }
             }, "required": ["task"] }),
+        });
+    }
+    if delegation == Delegation::Child {
+        tools.push(ToolDef {
+            name: MESSAGE_NAVIGATOR,
+            description: "Send a mid-turn update, escalation, or specialist request directly to your parent Navigator chat without ending your turn. Use this when you hit a blocker, discover something urgent affecting other parallel workers, or want the Navigator to dispatch another Fleet specialist (pass suggest_role, e.g. 'ui-and-visual-specialist' or 'reviewer'). For normal completion results, just end your turn — your final reply goes back automatically.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "description": "The mid-turn update, escalation, or specialist request to send to your parent Navigator."
+                    },
+                    "suggest_role": {
+                        "type": "string",
+                        "description": "Optional Fleet role slug to ask the Navigator to dispatch (e.g. 'ui-and-visual-specialist' or 'reviewer')."
+                    }
+                },
+                "required": ["message"]
+            }),
         });
     }
 }
@@ -370,6 +399,126 @@ impl Tools {
             args.task
         );
         Ok(json!({ "taskId": args.task, "status": "cancelled" }))
+    }
+
+    pub(super) async fn resolve_parent_navigator(&self) -> anyhow::Result<(Chat, Chat)> {
+        let origin_id = self
+            .origin_chat()
+            .ok_or_else(|| anyhow::anyhow!("parent Navigator lookup requires a chat context"))?;
+        let chats = self.zeron.chats().await?;
+        let origin = chats
+            .iter()
+            .find(|c| c.id == origin_id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("origin chat {} not found", short(origin_id)))?;
+        let direct_parent_id = origin
+            .parent_chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("This chat has no parent Navigator"))?;
+
+        let mut cur = direct_parent_id;
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(origin.id.as_str());
+        while seen.insert(cur) {
+            let Some(chat) = chats.iter().find(|c| c.id == cur) else {
+                break;
+            };
+            if chat.is_navigator() {
+                return Ok((origin, chat.clone()));
+            }
+            match chat
+                .parent_chat_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(parent) => cur = parent,
+                None => break,
+            }
+        }
+
+        let parent = chats
+            .iter()
+            .find(|c| c.id == direct_parent_id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Parent Navigator chat not found"))?;
+        Ok((origin, parent))
+    }
+
+    pub(super) async fn message_navigator(
+        &self,
+        args: MessageNavigatorArgs,
+    ) -> anyhow::Result<Value> {
+        let message = args.message.trim();
+        anyhow::ensure!(!message.is_empty(), "message is empty");
+        let (origin, nav_chat) = self.resolve_parent_navigator().await?;
+        let (spaces, sessions) = tokio::try_join!(self.zeron.spaces(), self.zeron.sessions())?;
+        let harnesses = self
+            .zeron
+            .harnesses_on(Some(&nav_chat.device_id))
+            .await
+            .unwrap_or_default();
+        let space = nav_chat
+            .space_id
+            .as_deref()
+            .and_then(|id| spaces.iter().find(|s| s.id == id));
+        let baseline = crate::zeron::session_for(&sessions, &nav_chat);
+
+        let origin_title = origin
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .unwrap_or("Subagent");
+        let mut body = format!("[Subagent ping from {origin_title} ({})]", short(&origin.id));
+        if let Some(role) = args
+            .suggest_role
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            body.push_str(&format!("\n[Suggested Fleet role: {role}]"));
+        }
+        body.push_str("\n\n");
+        body.push_str(message);
+
+        let live = baseline
+            .as_ref()
+            .map(|s| s.status)
+            .unwrap_or(zeron_proto::SessionStatus::Idle);
+        let mode = match live {
+            zeron_proto::SessionStatus::Working => {
+                let steerable = nav_chat
+                    .config
+                    .as_ref()
+                    .and_then(|cfg| harnesses.iter().find(|h| h.id == cfg.harness))
+                    .map(crate::zeron::HarnessInfo::steers_mid_turn)
+                    .unwrap_or(false);
+                if steerable { "steer" } else { "queue" }
+            }
+            zeron_proto::SessionStatus::AwaitingInput => "queue",
+            zeron_proto::SessionStatus::Idle | zeron_proto::SessionStatus::Errored => "run",
+        };
+        let message_id = uuid::Uuid::new_v4().to_string();
+        let delivered = self
+            .deliver(
+                &nav_chat,
+                space,
+                &harnesses,
+                baseline.as_ref(),
+                body,
+                mode,
+                message_id,
+            )
+            .await?;
+        Ok(json!({
+            "navigatorChatId": nav_chat.id,
+            "navigatorTitle": nav_chat.title,
+            "messageId": delivered.message_id,
+            "sent": delivered.receipt,
+        }))
     }
 }
 
