@@ -195,6 +195,7 @@ struct Inner {
     settings_changed: watch::Sender<u64>,
     mission_changed: broadcast::Sender<String>,
     board_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    registration_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -237,6 +238,7 @@ impl NavigatorStore {
                 settings_changed,
                 mission_changed,
                 board_locks: Mutex::new(HashMap::new()),
+                registration_locks: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -276,6 +278,16 @@ impl NavigatorStore {
         let mut locks = lock(&self.inner.board_locks);
         locks
             .entry(chat_id.to_owned())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    /// Returns a per-root-navigator mutex for serializing worker guardrail checks
+    /// and delegation registration so parallel dispatches cannot race past caps.
+    pub fn registration_lock(&self, root_nav_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = lock(&self.inner.registration_locks);
+        locks
+            .entry(root_nav_id.to_owned())
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone()
     }
@@ -740,10 +752,64 @@ pub fn format_navigator_instructions(
 }
 
 /// Sets a Mission Board into `PausedGuardrail` state if not already stopped/completed.
+/// Returns a strictly monotonic Mission Board `updated_at` timestamp so
+/// optimistic concurrency checks always distinguish sequential updates.
+pub fn next_board_timestamp(prev: Option<chrono::DateTime<Utc>>) -> chrono::DateTime<Utc> {
+    let now = Utc::now();
+    match prev {
+        Some(prev) if now <= prev => prev + chrono::Duration::nanoseconds(1),
+        _ => now,
+    }
+}
+
 pub fn apply_guardrail_pause(board: &mut MissionBoard, reason: MissionPauseReason) {
     board.status = MissionStatus::PausedGuardrail;
     board.pause_reason = Some(reason);
-    board.updated_at = Utc::now();
+    board.updated_at = next_board_timestamp(Some(board.updated_at));
+}
+
+/// Enforces `RetryLimit` and accounts for a new attempt when a `Steer` command on a
+/// Navigator child worker does not genuinely steer an active turn (held until turn end
+/// or started as a new turn). Returns `Ok(true)` if the board changed, `Ok(false)` if
+/// `child_chat_id` is not bound on this board, or `Err(reason)` after pausing `board`.
+pub fn apply_steer_fallback_accounting(
+    board: &mut MissionBoard,
+    child_chat_id: &str,
+    max_retries_per_task: u32,
+) -> Result<bool, MissionPauseReason> {
+    let Some(task_idx) = board.tasks.iter().position(|t| {
+        t.worker_chat_id.as_deref() == Some(child_chat_id)
+            || t.reviewer_chat_id.as_deref() == Some(child_chat_id)
+    }) else {
+        return Ok(false);
+    };
+    let is_reviewer = board.tasks[task_idx].reviewer_chat_id.as_deref() == Some(child_chat_id);
+    let now = Utc::now();
+    if is_reviewer {
+        board.tasks[task_idx].status = zeron_proto::MissionTaskStatus::Reviewing;
+        board.tasks[task_idx].updated_at = now;
+        board.updated_at = next_board_timestamp(Some(board.updated_at));
+        return Ok(true);
+    }
+    let max_attempts = if board.tasks[task_idx].max_attempts > 0 {
+        board.tasks[task_idx].max_attempts
+    } else {
+        max_retries_per_task
+    };
+    if board.tasks[task_idx].attempts >= max_attempts {
+        let reason = MissionPauseReason::RetryLimit {
+            task_id: board.tasks[task_idx].id.clone(),
+            attempts: board.tasks[task_idx].attempts,
+        };
+        apply_guardrail_pause(board, reason.clone());
+        return Err(reason);
+    }
+    board.tasks[task_idx].attempts = board.tasks[task_idx].attempts.saturating_add(1);
+    board.tasks[task_idx].status = zeron_proto::MissionTaskStatus::Running;
+    board.tasks[task_idx].worktree_hibernated = false;
+    board.tasks[task_idx].updated_at = now;
+    board.updated_at = next_board_timestamp(Some(board.updated_at));
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -1260,5 +1326,67 @@ mod tests {
         assert!(!without_cross.contains("CROSS-HARNESS"));
         assert!(without_cross.contains("same or different harness"));
         assert!(without_cross.contains("CrossHarnessReview=false"));
+    }
+
+    #[test]
+    fn registration_lock_is_shared_per_root_and_board_timestamps_are_monotonic() {
+        let store = NavigatorStore::open(
+            &std::env::temp_dir().join(format!("cielon-nav-lock-{}", uuid::Uuid::new_v4())),
+        );
+        let a1 = store.registration_lock("root-a");
+        let a2 = store.registration_lock("root-a");
+        let b1 = store.registration_lock("root-b");
+        assert!(Arc::ptr_eq(&a1, &a2));
+        assert!(!Arc::ptr_eq(&a1, &b1));
+
+        let future = Utc::now() + chrono::Duration::seconds(60);
+        let next = next_board_timestamp(Some(future));
+        assert!(next > future);
+        let next2 = next_board_timestamp(Some(next));
+        assert!(next2 > next);
+    }
+
+    #[test]
+    fn steer_fallback_accounting_enforces_retry_limit_and_counts_new_turns() {
+        let mut board = MissionBoard {
+            mission_id: "m-steer-fb".into(),
+            tasks: vec![MissionTask {
+                id: "t1".into(),
+                title: "Implement".into(),
+                worker_chat_id: Some("w1".into()),
+                reviewer_chat_id: Some("r1".into()),
+                attempts: 1,
+                max_attempts: 2,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        // Unrelated chat does nothing.
+        assert_eq!(apply_steer_fallback_accounting(&mut board, "other", 3), Ok(false));
+
+        // Reviewer fallback updates status to Reviewing without incrementing worker attempts.
+        assert_eq!(apply_steer_fallback_accounting(&mut board, "r1", 3), Ok(true));
+        assert_eq!(board.task("t1").unwrap().status, MissionTaskStatus::Reviewing);
+        assert_eq!(board.task("t1").unwrap().attempts, 1);
+
+        // First worker steer fallback (1 -> 2) is under max_attempts=2, increments attempts.
+        assert_eq!(apply_steer_fallback_accounting(&mut board, "w1", 3), Ok(true));
+        assert_eq!(board.task("t1").unwrap().attempts, 2);
+        assert_eq!(board.task("t1").unwrap().status, MissionTaskStatus::Running);
+        assert_eq!(board.status, MissionStatus::Active);
+
+        // Second worker steer fallback (2 >= 2) trips RetryLimit and pauses the board!
+        let err = apply_steer_fallback_accounting(&mut board, "w1", 3).unwrap_err();
+        assert_eq!(
+            err,
+            MissionPauseReason::RetryLimit {
+                task_id: "t1".into(),
+                attempts: 2,
+            }
+        );
+        assert_eq!(board.status, MissionStatus::PausedGuardrail);
+        assert_eq!(board.pause_reason, Some(err));
+        assert_eq!(board.task("t1").unwrap().attempts, 2);
     }
 }

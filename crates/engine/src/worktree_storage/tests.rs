@@ -563,15 +563,62 @@ async fn hibernate_ephemeral_never_deletes_dirty_worktree_or_matches_subdirector
     assert!(f.tree.exists());
     assert!(dirty_file.exists());
 
-    // Dirty worktree with allow_unmerged=false MUST fail without --force deleting anything.
-    let err = f.storage.hibernate_ephemeral(&f.tree, false).await;
-    assert!(err.is_err(), "expected dirty worktree to refuse hibernation");
-    assert!(f.tree.exists());
+    // Dirty worktree with allow_unmerged=false AND allow_unmerged=true MUST both fail
+    // without `--force` deleting any uncommitted files.
+    for allow_unmerged in [false, true] {
+        let err = f.storage.hibernate_ephemeral(&f.tree, allow_unmerged).await;
+        assert!(
+            err.is_err(),
+            "expected dirty worktree to refuse hibernation (allow_unmerged={allow_unmerged})"
+        );
+        assert!(f.tree.exists());
+        assert_eq!(
+            fs::read_to_string(&dirty_file).unwrap(),
+            "important uncommitted work"
+        );
+        assert_eq!(f.entry().phase, Phase::Ready);
+    }
+
+    // Once clean (even with an unmerged commit), allow_unmerged=true hibernates cleanly
+    // without `--force` and preserves the commit in the recovery ref.
+    fs::remove_file(&dirty_file).unwrap();
+    fs::write(f.tree.join("committed.txt"), "unmerged commit").unwrap();
+    git(&f.tree, &["add", "committed.txt"]);
+    git(&f.tree, &["commit", "-m", "unmerged work"]);
+    assert!(f.storage.hibernate_ephemeral(&f.tree, true).await.unwrap());
+    assert!(!f.tree.exists());
+    assert_eq!(f.entry().phase, Phase::Sleeping);
+
+    let restored = f.storage.restore_ephemeral(&f.tree).await.unwrap();
+    assert_eq!(restored, f.tree);
     assert_eq!(
-        fs::read_to_string(&dirty_file).unwrap(),
-        "important uncommitted work"
+        fs::read_to_string(f.tree.join("committed.txt")).unwrap(),
+        "unmerged commit"
     );
-    assert_eq!(f.entry().phase, Phase::Ready);
+}
+
+#[tokio::test]
+async fn register_ephemeral_returns_existing_id_when_worktree_already_registered() {
+    let f = Fixture::new();
+    let existing_id = f.entry().id.clone();
+
+    // Re-registering an already-tracked worktree (as happens when global worktree storage
+    // is enabled during `create_worktree` + `create_navigator_worktree`) MUST return the
+    // existing managed ID instead of failing the UNIQUE(path) constraint.
+    let again = f
+        .storage
+        .register_ephemeral(&f.repo, &f.tree, "zeron/task", "main")
+        .await
+        .expect("duplicate register_ephemeral should succeed");
+    assert_eq!(again, existing_id);
+
+    // A second ephemeral registration also returns the exact same ID.
+    let third = f
+        .storage
+        .register_ephemeral(&f.repo, &f.tree, "zeron/task", "main")
+        .await
+        .expect("repeated register_ephemeral should be idempotent");
+    assert_eq!(third, existing_id);
 }
 
 #[tokio::test]

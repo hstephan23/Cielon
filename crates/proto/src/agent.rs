@@ -179,6 +179,25 @@ impl HarnessId {
         !matches!(self, HarnessId::Unrecognized(_))
     }
 
+    /// Returns true if this harness is managed by the engine's `AgentAccounts`
+    /// provider discovery (and therefore requires an active discovered account
+    /// to be treated as connected).
+    pub fn uses_agent_accounts(self) -> bool {
+        matches!(
+            self,
+            HarnessId::ClaudeCode
+                | HarnessId::Codex
+                | HarnessId::Cursor
+                | HarnessId::Grok
+                | HarnessId::Devin
+                | HarnessId::Opencode
+                | HarnessId::Pi
+                | HarnessId::Antigravity
+                | HarnessId::Muse
+                | HarnessId::Hermes
+        )
+    }
+
     pub fn from_slug(slug: &str) -> Option<HarnessId> {
         if let Some(agent) = RegistryAgent::from_slug(slug) {
             return Some(HarnessId::Registry(agent));

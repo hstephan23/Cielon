@@ -1059,6 +1059,31 @@ fn summarize_chat(chat: &Chat, spaces: &[Space], sessions: &[Session]) -> Value 
     })
 }
 
+fn paths_refer_to_same_checkout(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+/// Returns true only when `candidate` is a non-empty checkout path distinct from every
+/// Navigator/parent `cwd` (exact and canonicalized comparison).
+fn is_distinct_worktree_path(candidate: &str, nav_cwds: &[&str]) -> bool {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let path = std::path::Path::new(trimmed);
+    !nav_cwds
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .any(|nav| paths_refer_to_same_checkout(path, std::path::Path::new(nav)))
+}
+
 fn resolve_delivery_mode(
     mode: &str,
     session: Option<&Session>,
@@ -1075,7 +1100,11 @@ fn resolve_delivery_mode(
             ),
         },
         "run" => Ok("run"),
-        "steer" => Ok("steer"),
+        "steer" => match live {
+            SessionStatus::Working => Ok("steer"),
+            SessionStatus::Idle | SessionStatus::Errored => Ok("run"),
+            SessionStatus::AwaitingInput => Ok("queue"),
+        },
         "queue" => Ok("queue"),
         other => anyhow::bail!("unknown mode {other:?}; expected auto, run, steer, or queue"),
     }
@@ -1836,11 +1865,20 @@ impl Tools {
         let mut ceiling = AccessMode::FullAccess;
         let mut sandbox_ceiling = SandboxLevel::DangerFullAccess;
         let mut own: Option<Chat> = None;
+        let mut own_cwd: Option<String> = None;
+        let mut parent_cwd: Option<String> = None;
         let mut max_depth: u8 = 1;
+        let has_explicit_cwd = args
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|c| !c.is_empty());
+        let reusing_checkout = args.reuse_worktree_of.is_some() || has_explicit_cwd;
         if let Some(origin) = self.zeron.origin().chat_id.as_deref()
             && !zeron_proto::voice::is_orchestrator_chat(origin)
         {
             let origin = self.zeron.resolve_chat(origin).await?;
+            own_cwd = origin.cwd.clone();
             if origin.is_navigator() {
                 let mut implementer_harness = None;
                 let lookup_task_id = args.task_id.as_deref().or(args.reuse_worktree_of.as_deref());
@@ -1860,8 +1898,17 @@ impl Tools {
                             {
                                 args.role = Some(task.effective_role_name().to_string());
                             }
+                            let effective_role_read_only = args
+                                .role
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(zeron_proto::MissionRole::parse_with_name)
+                                .is_some_and(|(role, _)| role.is_read_only());
                             if args.isolation.is_none()
                                 && task.isolation != zeron_proto::TaskIsolation::Auto
+                                && !(task.isolation == zeron_proto::TaskIsolation::Worktree
+                                    && (reusing_checkout || effective_role_read_only))
                                 && !(task.isolation == zeron_proto::TaskIsolation::Cloud
                                     && args.cloud == Some(false))
                             {
@@ -1920,6 +1967,7 @@ impl Tools {
         }
         if let Some(parent) = parent_chat_id.as_deref() {
             let parent = self.zeron.resolve_chat(parent).await?;
+            parent_cwd = parent.cwd.clone();
             if parent.parent_chat_id.is_some() {
                 anyhow::ensure!(
                     parent.is_navigator() && max_depth >= 2,
@@ -2122,6 +2170,8 @@ impl Tools {
             .filter(|c| !c.is_empty())
             .map(str::to_owned);
         // Reuse another task's worktree/branch when requested (for Reviewer, Integrator, or failover).
+        let mut reused_worktree_path: Option<String> = None;
+        let mut reused_worktree_id: Option<String> = None;
         if let (Some(reuse_id), Some(parent_id)) =
             (args.reuse_worktree_of.as_deref(), parent_chat_id.as_deref())
             && let Ok(Some(board)) = self.fetch_mission_board(parent_id).await
@@ -2129,6 +2179,8 @@ impl Tools {
         {
             if effective_cwd_override.is_none() {
                 effective_cwd_override = prev.worktree_path.clone();
+                reused_worktree_path = prev.worktree_path.clone();
+                reused_worktree_id = prev.worktree_id.clone();
             }
             if effective_branch.is_none() {
                 effective_branch = prev.branch.clone();
@@ -2140,7 +2192,7 @@ impl Tools {
         let requested_isolation = args.isolation.or_else(|| {
             if cloud {
                 Some(zeron_proto::TaskIsolation::Cloud)
-            } else if args.reuse_worktree_of.is_some() || role_is_read_only {
+            } else if reusing_checkout || role_is_read_only {
                 Some(zeron_proto::TaskIsolation::Shared)
             } else if inherited.as_ref().is_some_and(Chat::is_navigator) {
                 Some(zeron_proto::TaskIsolation::Auto)
@@ -2205,7 +2257,32 @@ impl Tools {
         if let (Some(parent_id), Some(task_id)) =
             (parent_chat_id.as_deref(), args.task_id.as_deref())
         {
-            let resolved_iso = if created_worktree_id.is_some() {
+            let mut nav_cwds: Vec<&str> = Vec::new();
+            if let Some(c) = own_cwd.as_deref() {
+                nav_cwds.push(c);
+            }
+            if let Some(c) = parent_cwd.as_deref() {
+                nav_cwds.push(c);
+            }
+            let (bound_worktree_id, bound_worktree_path) = if created_worktree_id.is_some() {
+                let distinct_path = cwd
+                    .as_deref()
+                    .filter(|p| is_distinct_worktree_path(p, &nav_cwds))
+                    .map(str::to_owned);
+                (
+                    distinct_path.as_ref().and(created_worktree_id.clone()),
+                    distinct_path,
+                )
+            } else if let Some(reused_path) = reused_worktree_path
+                .as_deref()
+                .filter(|p| cwd.as_deref() == Some(*p) && is_distinct_worktree_path(p, &nav_cwds))
+            {
+                (reused_worktree_id.clone(), Some(reused_path.to_owned()))
+            } else {
+                // Never record Navigator's own shared checkout (or non-worktree cwd) as `worktree_path`.
+                (None, None)
+            };
+            let resolved_iso = if bound_worktree_path.is_some() {
                 zeron_proto::TaskIsolation::Worktree
             } else if cloud {
                 zeron_proto::TaskIsolation::Cloud
@@ -2222,8 +2299,8 @@ impl Tools {
                     harness,
                     model.clone(),
                     resolved_iso,
-                    created_worktree_id.clone(),
-                    cwd.clone(),
+                    bound_worktree_id,
+                    bound_worktree_path,
                     created_branch.clone(),
                     created_base_commit.clone(),
                 )
@@ -2467,8 +2544,8 @@ impl Tools {
         let message_id = uuid::Uuid::new_v4().to_string();
         let child = self.is_delegate(&chat);
         // Run guardrail registration checks BEFORE delivering or queueing executable work so
-        // rejected queued turns never leave work queued; pass `steer = true` when steering so
-        // an in-flight worker isn't paused by RetryLimit.
+        // rejected queued turns never leave work queued; pass `steer = true` only when the
+        // session appears active, and respect the engine's authoritative `steeredActiveTurn`.
         let task = if child {
             self.delegate(
                 &chat,
@@ -2482,6 +2559,20 @@ impl Tools {
         } else {
             None
         };
+        let effective_mode = if chosen == "steer"
+            && task.as_ref().is_some_and(|t| !t.steered_active_turn)
+        {
+            if baseline
+                .as_ref()
+                .is_some_and(|s| s.status == SessionStatus::Working)
+            {
+                "queue"
+            } else {
+                "run"
+            }
+        } else {
+            chosen
+        };
         let delivered = self
             .deliver(
                 &chat,
@@ -2489,14 +2580,14 @@ impl Tools {
                 &harnesses,
                 baseline.as_ref(),
                 body,
-                chosen,
+                effective_mode,
                 message_id,
             )
             .await;
         let delivered = self.sent_or_discard(task.as_ref(), delivered).await?;
-        // Count every new turn or queued attempt (run/queue), but NOT mid-turn steering.
+        // Count every new turn or queued attempt (run/queue), but NOT genuine mid-turn steering.
         if child
-            && chosen != "steer"
+            && effective_mode != "steer"
             && let Some(origin) = self.zeron.origin().chat_id.as_deref()
         {
             self.note_worker_message_dispatched(origin, &chat.id)
@@ -3016,6 +3107,10 @@ mod tests {
         stats: Option<Value>,
         mission_board: Mutex<Option<zeron_proto::MissionBoard>>,
         retry_limit: Option<u32>,
+        sessions: Vec<Value>,
+        steered_active_turn: Option<bool>,
+        upsert_conflict_once: Mutex<Option<zeron_proto::MissionBoard>>,
+        provision_worktree_reply: Option<(String, String)>,
     }
 
     fn stream(item: Value) -> RpcReply {
@@ -3105,10 +3200,13 @@ mod tests {
                 methods::LIST_AGENT_ACCOUNTS if self.accounts.is_some() && !remote => {
                     RpcReply::Value(self.accounts.clone().unwrap())
                 }
-                methods::WATCH_SESSIONS => stream(json!([])),
+                methods::WATCH_SESSIONS => stream(json!(self.sessions)),
                 methods::REGISTER_DELEGATED_TASK => {
                     self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    let steer_req = params["steer"] == true;
+                    let steered_active = self.steered_active_turn.unwrap_or(steer_req);
                     if let Some(limit) = self.retry_limit
+                        && !steered_active
                         && let Some(board) = self.mission_board.lock().unwrap().as_mut()
                         && let Some(child_id) = params["childChatId"].as_str()
                         && let Some(task) = board
@@ -3139,6 +3237,7 @@ mod tests {
                         "childChatId": params["childChatId"], "targetDeviceId": "dev-local",
                         "messageId": params["messageId"], "harness": "claude-code", "title": "T",
                         "mode": params["mode"], "status": "queued",
+                        "steeredActiveTurn": steered_active,
                         "createdAt": "2026-09-01T00:00:00Z", "updatedAt": "2026-09-01T00:00:00Z",
                     }))
                 }
@@ -3158,8 +3257,8 @@ mod tests {
                     "cohort": "open", "unreachable": true,
                 }])),
                 methods::GET_MISSION_BOARD => {
-                    let stored = self.mission_board.lock().unwrap().clone();
-                    let board = stored.unwrap_or_else(|| zeron_proto::MissionBoard {
+                    let mut guard = self.mission_board.lock().unwrap();
+                    let board = guard.get_or_insert_with(|| zeron_proto::MissionBoard {
                         tasks: vec![zeron_proto::MissionTask {
                             id: "scout-task".into(),
                             role: zeron_proto::MissionRole::Scout,
@@ -3167,12 +3266,35 @@ mod tests {
                         }],
                         ..Default::default()
                     });
-                    RpcReply::Value(json!({ "board": board }))
+                    RpcReply::Value(json!({ "board": board.clone() }))
                 }
                 methods::UPSERT_MISSION_BOARD => {
-                    let board: zeron_proto::MissionBoard =
+                    if let Some(concurrent) = self.upsert_conflict_once.lock().unwrap().take() {
+                        *self.mission_board.lock().unwrap() = Some(concurrent);
+                        return Err(RpcError::Failed(
+                            "MISSION_BOARD_CONFLICT: concurrent update".into(),
+                        ));
+                    }
+                    let mut board: zeron_proto::MissionBoard =
                         serde_json::from_value(params["board"].clone()).unwrap();
-                    *self.mission_board.lock().unwrap() = Some(board.clone());
+                    let mut guard = self.mission_board.lock().unwrap();
+                    if let Some(expected_raw) = params.get("expectedUpdatedAt")
+                        && !expected_raw.is_null()
+                    {
+                        let expected: chrono::DateTime<chrono::Utc> =
+                            serde_json::from_value(expected_raw.clone()).unwrap();
+                        if guard.as_ref().map(|b| b.updated_at) != Some(expected) {
+                            return Err(RpcError::Failed(
+                                "MISSION_BOARD_CONFLICT: expectedUpdatedAt mismatch".into(),
+                            ));
+                        }
+                    }
+                    if let Some(prev) = guard.as_ref()
+                        && board.updated_at <= prev.updated_at
+                    {
+                        board.updated_at = prev.updated_at + chrono::Duration::nanoseconds(1);
+                    }
+                    *guard = Some(board.clone());
                     RpcReply::Value(json!({"ok": true, "board": board}))
                 }
                 methods::LIST_CREW => RpcReply::Value(json!({
@@ -3226,6 +3348,9 @@ mod tests {
                     let cloud_create = method == methods::MUTATE
                         && params["op"] == "createChat"
                         && params["cloud"] == true;
+                    let wt_create = method == methods::MUTATE
+                        && params["op"] == "createChat"
+                        && params["isolation"] == "worktree";
                     self.writes
                         .lock()
                         .unwrap()
@@ -3233,6 +3358,19 @@ mod tests {
                     if cloud_create {
                         return Ok(RpcReply::Value(json!({
                             "ok": true, "deviceId": "cloud-child", "cwd": "/home/user/app",
+                        })));
+                    }
+                    if wt_create
+                        && let Some((wt_id, wt_path)) = &self.provision_worktree_reply
+                    {
+                        return Ok(RpcReply::Value(json!({
+                            "ok": true,
+                            "deviceId": "dev-local",
+                            "cwd": wt_path,
+                            "branch": "cielon/wt-1",
+                            "worktreeId": wt_id,
+                            "newlyProvisionedWorktree": true,
+                            "baseCommit": "abc1234",
                         })));
                     }
                     if method == methods::QUEUE_COMMAND
@@ -4228,6 +4366,255 @@ mod tests {
         assert_eq!(cfg.access, AccessMode::FullAccess);
         assert_eq!(cfg.sandbox, SandboxLevel::ReadOnly);
         assert_eq!(created["isolation"], "shared");
+    }
+
+    #[tokio::test]
+    async fn shared_worker_never_records_navigator_cwd_as_worktree_path_and_isolated_worktree_does() {
+        let board = zeron_proto::MissionBoard {
+            mission_id: "m-wt".into(),
+            tasks: vec![
+                zeron_proto::MissionTask {
+                    id: "shared-task".into(),
+                    title: "Shared edit".into(),
+                    isolation: zeron_proto::TaskIsolation::Shared,
+                    ..Default::default()
+                },
+                zeron_proto::MissionTask {
+                    id: "isolated-task".into(),
+                    title: "Isolated edit".into(),
+                    isolation: zeron_proto::TaskIsolation::Worktree,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let world = Arc::new(World {
+            extra_chats: vec![json!({
+                "id":"chat-nav","kind":"navigator","deviceId":"dev-local",
+                "cwd":"/repo/nav-checkout",
+                "archived":false,"spaceId":"space-1","createdAt":"2026-09-01T00:00:00Z",
+                "config":{"harness":"claude-code","sandbox":"read-only","access":"full-access"}
+            })],
+            mission_board: Mutex::new(Some(board)),
+            provision_worktree_reply: Some(("wt-managed-1".into(), "/repo/.worktrees/wt-1".into())),
+            ..Default::default()
+        });
+        let nav_tools = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-nav".into()),
+                delegation: Delegation::Parent,
+                ..Default::default()
+            },
+        );
+
+        // Shared worker inherits Navigator's cwd, MUST NOT stamp it into task.worktree_path!
+        nav_tools
+            .call(
+                "create_chat",
+                json!({"task_id":"shared-task","role":"implementer","prompt":"edit"}),
+            )
+            .await
+            .unwrap();
+        {
+            let b = world.mission_board.lock().unwrap();
+            let t = b.as_ref().unwrap().task("shared-task").unwrap();
+            assert_eq!(t.worktree_path, None);
+            assert_eq!(t.worktree_id, None);
+            assert_eq!(t.isolation, zeron_proto::TaskIsolation::Shared);
+        }
+
+        // Worktree worker with distinct managed worktree DOES record worktree_path & worktree_id.
+        nav_tools
+            .call(
+                "create_chat",
+                json!({"task_id":"isolated-task","role":"implementer","prompt":"edit"}),
+            )
+            .await
+            .unwrap();
+        {
+            let b = world.mission_board.lock().unwrap();
+            let t = b.as_ref().unwrap().task("isolated-task").unwrap();
+            assert_eq!(t.worktree_path.as_deref(), Some("/repo/.worktrees/wt-1"));
+            assert_eq!(t.worktree_id.as_deref(), Some("wt-managed-1"));
+            assert_eq!(t.isolation, zeron_proto::TaskIsolation::Worktree);
+        }
+    }
+
+    #[tokio::test]
+    async fn reuse_worktree_of_with_task_id_does_not_inherit_worktree_isolation() {
+        let board = zeron_proto::MissionBoard {
+            mission_id: "m-reuse".into(),
+            tasks: vec![zeron_proto::MissionTask {
+                id: "t1".into(),
+                title: "Implement feature".into(),
+                isolation: zeron_proto::TaskIsolation::Worktree,
+                worktree_id: Some("wt-1".into()),
+                worktree_path: Some("/repo/.worktrees/t1".into()),
+                branch: Some("cielon/t1".into()),
+                harness: Some(HarnessId::Codex),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let world = Arc::new(World {
+            extra_chats: vec![json!({
+                "id":"chat-nav","kind":"navigator","deviceId":"dev-local",
+                "cwd":"/repo/main",
+                "archived":false,"spaceId":"space-1","createdAt":"2026-09-01T00:00:00Z",
+                "config":{"harness":"claude-code","sandbox":"read-only","access":"full-access"}
+            })],
+            mission_board: Mutex::new(Some(board)),
+            ..Default::default()
+        });
+        let nav_tools = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-nav".into()),
+                delegation: Delegation::Parent,
+                ..Default::default()
+            },
+        );
+
+        // Reviewer inspecting t1 via task_id + reuse_worktree_of MUST reuse /repo/.worktrees/t1
+        // with isolation="shared", NOT inherit isolation="worktree".
+        nav_tools
+            .call(
+                "create_chat",
+                json!({
+                    "task_id": "t1",
+                    "reuse_worktree_of": "t1",
+                    "role": "reviewer",
+                    "harness": "claude-code"
+                }),
+            )
+            .await
+            .unwrap();
+        {
+            let writes = world.writes.lock().unwrap();
+            let (_, created) = writes.iter().find(|(_, w)| w["op"] == "createChat").unwrap();
+            assert_eq!(created["isolation"], "shared");
+            assert_eq!(created["cwd"], "/repo/.worktrees/t1");
+            assert_eq!(created["branch"], "cielon/t1");
+        }
+    }
+
+    #[tokio::test]
+    async fn mission_update_retries_on_optimistic_concurrency_conflict_without_clobbering() {
+        let t0 = chrono::Utc::now();
+        let initial = zeron_proto::MissionBoard {
+            mission_id: "m-cas".into(),
+            updated_at: t0,
+            tasks: vec![
+                zeron_proto::MissionTask {
+                    id: "t1".into(),
+                    title: "Task 1".into(),
+                    ..Default::default()
+                },
+                zeron_proto::MissionTask {
+                    id: "t2".into(),
+                    title: "Task 2".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut concurrent = initial.clone();
+        concurrent.updated_at = t0 + chrono::Duration::seconds(1);
+        concurrent.task_mut("t2").unwrap().status = zeron_proto::MissionTaskStatus::Landed;
+        concurrent.task_mut("t2").unwrap().landed_commit = Some("deadbeef".into());
+
+        let world = Arc::new(World {
+            extra_chats: vec![json!({
+                "id":"chat-nav","kind":"navigator","deviceId":"dev-local",
+                "archived":false,"spaceId":"space-1","createdAt":"2026-09-01T00:00:00Z",
+                "config":{"harness":"claude-code","sandbox":"read-only","access":"full-access"}
+            })],
+            mission_board: Mutex::new(Some(initial)),
+            upsert_conflict_once: Mutex::new(Some(concurrent)),
+            ..Default::default()
+        });
+        tools_from(&world, "chat-nav")
+            .call(
+                "mission_update",
+                json!({"task_id": "t1", "summary": "Updated cleanly"}),
+            )
+            .await
+            .unwrap();
+
+        let final_board = world.mission_board.lock().unwrap().clone().unwrap();
+        // Concurrent engine landing of t2 was preserved AND t1's update succeeded on retry!
+        assert_eq!(
+            final_board.task("t1").unwrap().summary.as_deref(),
+            Some("Updated cleanly")
+        );
+        assert_eq!(
+            final_board.task("t2").unwrap().status,
+            zeron_proto::MissionTaskStatus::Landed
+        );
+        assert_eq!(
+            final_board.task("t2").unwrap().landed_commit.as_deref(),
+            Some("deadbeef")
+        );
+    }
+
+    #[tokio::test]
+    async fn send_message_downgrades_unsteerable_steer_and_accounts_attempt() {
+        let board = zeron_proto::MissionBoard {
+            mission_id: "m-steer".into(),
+            tasks: vec![zeron_proto::MissionTask {
+                id: "t1".into(),
+                title: "Work".into(),
+                worker_chat_id: Some("chat-worker".into()),
+                attempts: 1,
+                max_attempts: 3,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let world = Arc::new(World {
+            extra_chats: vec![
+                json!({
+                    "id":"chat-nav","kind":"navigator","deviceId":"dev-local",
+                    "archived":false,"spaceId":"space-1","createdAt":"2026-09-01T00:00:00Z",
+                    "config":{"harness":"claude-code","sandbox":"read-only","access":"full-access"}
+                }),
+                json!({
+                    "id":"chat-worker","parentChatId":"chat-nav","childKind":"subagent","deviceId":"dev-local",
+                    "archived":false,"spaceId":"space-1","createdAt":"2026-09-01T00:00:00Z",
+                    "config":{"harness":"claude-code","sandbox":"workspace-write","access":"full-access"}
+                }),
+            ],
+            sessions: vec![json!({
+                "chatId": "chat-worker",
+                "deviceId": "dev-local",
+                "status": "working",
+                "updatedAt": "2026-09-01T00:00:00Z"
+            })],
+            mission_board: Mutex::new(Some(board)),
+            // Simulate engine reporting the live turn is NOT steerable mid-turn.
+            steered_active_turn: Some(false),
+            ..Default::default()
+        });
+        let nav_tools = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-nav".into()),
+                delegation: Delegation::Parent,
+                ..Default::default()
+            },
+        );
+        let reply = nav_tools
+            .call(
+                "send_message",
+                json!({"chat": "chat-worker", "text": "follow up", "mode": "steer"}),
+            )
+            .await
+            .unwrap();
+        // Delivery was downgraded to queue (NOT retry-exempt steer) AND attempt was incremented!
+        assert_eq!(reply["sent"]["delivery"], "queue");
+        let b = world.mission_board.lock().unwrap();
+        assert_eq!(b.as_ref().unwrap().task("t1").unwrap().attempts, 2);
     }
 
     #[tokio::test]

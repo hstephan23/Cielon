@@ -9,6 +9,13 @@ use zeron_rpc::methods;
 
 use super::{ToolDef, Tools, parse};
 
+const MAX_BOARD_CAS_RETRIES: usize = 8;
+
+fn is_mission_board_conflict(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|cause| cause.to_string().contains("MISSION_BOARD_CONFLICT"))
+}
+
 pub(super) struct BoundWorkerRollback {
     pub(super) task_id: String,
     pub(super) child_chat_id: String,
@@ -316,17 +323,52 @@ impl Tools {
         Ok(reply.board)
     }
 
-    pub(super) async fn save_mission_board(
+    pub(super) async fn save_mission_board_cas(
         &self,
         chat_id: &str,
         board: &MissionBoard,
+        expected_updated_at: Option<DateTime<Utc>>,
+        expect_absent: bool,
     ) -> anyhow::Result<Value> {
+        let mut params = json!({ "chatId": chat_id, "board": board });
+        if let Some(expected) = expected_updated_at {
+            params["expectedUpdatedAt"] = json!(expected);
+        } else if expect_absent {
+            params["expectAbsent"] = json!(true);
+        }
         self.zeron
-            .call(
-                methods::UPSERT_MISSION_BOARD,
-                json!({ "chatId": chat_id, "board": board }),
-            )
+            .call(methods::UPSERT_MISSION_BOARD, params)
             .await
+    }
+
+    async fn mutate_mission_board<T>(
+        &self,
+        chat_id: &str,
+        mut transform: impl FnMut(Option<MissionBoard>) -> anyhow::Result<Option<(MissionBoard, T)>>,
+    ) -> anyhow::Result<Option<(Value, T)>> {
+        let board_lock = self.board_lock(chat_id);
+        let _guard = board_lock.lock().await;
+        for attempt in 0..MAX_BOARD_CAS_RETRIES {
+            let existing = self.fetch_mission_board(chat_id).await?;
+            let expected_updated_at = existing.as_ref().map(|b| b.updated_at);
+            let expect_absent = existing.is_none();
+            let Some((next, out)) = transform(existing)? else {
+                return Ok(None);
+            };
+            match self
+                .save_mission_board_cas(chat_id, &next, expected_updated_at, expect_absent)
+                .await
+            {
+                Ok(reply) => return Ok(Some((reply, out))),
+                Err(err)
+                    if is_mission_board_conflict(&err) && attempt + 1 < MAX_BOARD_CAS_RETRIES =>
+                {
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        anyhow::bail!("Mission Board update conflicted repeatedly; retry the operation")
     }
 
     pub(super) async fn list_crew(&self) -> anyhow::Result<Value> {
@@ -356,133 +398,144 @@ impl Tools {
                 );
             }
         }
-        let board_lock = self.board_lock(&chat_id);
-        let _guard = board_lock.lock().await;
-        let now = Utc::now();
-        let existing = self
-            .fetch_mission_board(&chat_id)
-            .await?
-            .unwrap_or_else(|| MissionBoard {
-                mission_id: format!("m-{}", &uuid::Uuid::new_v4().to_string()[..8]),
-                wave: 1,
-                goal: args.goal.clone(),
-                status: MissionStatus::Active,
-                pause_reason: None,
-                tasks: Vec::new(),
-                completion_summary: None,
-                updated_at: now,
-            });
-        let mut tasks = Vec::with_capacity(args.tasks.len());
-        for item in args.tasks {
-            let parsed_role = item
-                .role
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(MissionRole::parse_with_name);
-            if let Some(mut prev) = existing.tasks.iter().find(|t| t.id == item.id).cloned() {
-                prev.title = item.title;
-                if let Some((role, role_name)) = parsed_role {
-                    prev.role = role;
-                    prev.role_name = role_name;
-                }
-                prev.depends_on = item.depends_on;
-                if let Some(iso) = item.isolation {
-                    prev.isolation = iso;
-                }
-                if let Some(max) = item.max_attempts {
-                    prev.max_attempts = max;
-                }
-                prev.updated_at = now;
-                tasks.push(prev);
-            } else {
-                let (role, role_name) = parsed_role.unwrap_or((MissionRole::Implementer, None));
-                tasks.push(MissionTask {
-                    id: item.id,
-                    title: item.title,
-                    role,
-                    role_name,
-                    depends_on: item.depends_on,
-                    isolation: item.isolation.unwrap_or(TaskIsolation::Auto),
-                    max_attempts: item.max_attempts.unwrap_or(0),
+        let Some((reply, ())) = self
+            .mutate_mission_board(&chat_id, |existing| {
+                let now = Utc::now();
+                let existing = existing.unwrap_or_else(|| MissionBoard {
+                    mission_id: format!("m-{}", &uuid::Uuid::new_v4().to_string()[..8]),
+                    wave: 1,
+                    goal: args.goal.clone(),
+                    status: MissionStatus::Active,
+                    pause_reason: None,
+                    tasks: Vec::new(),
+                    completion_summary: None,
                     updated_at: now,
-                    ..Default::default()
                 });
-            }
-        }
-        let board = MissionBoard {
-            mission_id: existing.mission_id,
-            wave: args.wave.unwrap_or(existing.wave.max(1)),
-            goal: args.goal,
-            status: MissionStatus::Active,
-            pause_reason: None,
-            tasks,
-            completion_summary: None,
-            updated_at: now,
+                let mut tasks = Vec::with_capacity(args.tasks.len());
+                for item in &args.tasks {
+                    let parsed_role = item
+                        .role
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(MissionRole::parse_with_name);
+                    if let Some(mut prev) =
+                        existing.tasks.iter().find(|t| t.id == item.id).cloned()
+                    {
+                        prev.title = item.title.clone();
+                        if let Some((role, role_name)) = parsed_role {
+                            prev.role = role;
+                            prev.role_name = role_name;
+                        }
+                        prev.depends_on = item.depends_on.clone();
+                        if let Some(iso) = item.isolation {
+                            prev.isolation = iso;
+                        }
+                        if let Some(max) = item.max_attempts {
+                            prev.max_attempts = max;
+                        }
+                        prev.updated_at = now;
+                        tasks.push(prev);
+                    } else {
+                        let (role, role_name) =
+                            parsed_role.unwrap_or((MissionRole::Implementer, None));
+                        tasks.push(MissionTask {
+                            id: item.id.clone(),
+                            title: item.title.clone(),
+                            role,
+                            role_name,
+                            depends_on: item.depends_on.clone(),
+                            isolation: item.isolation.unwrap_or(TaskIsolation::Auto),
+                            max_attempts: item.max_attempts.unwrap_or(0),
+                            updated_at: now,
+                            ..Default::default()
+                        });
+                    }
+                }
+                let board = MissionBoard {
+                    mission_id: existing.mission_id,
+                    wave: args.wave.unwrap_or(existing.wave.max(1)),
+                    goal: args.goal.clone(),
+                    status: MissionStatus::Active,
+                    pause_reason: None,
+                    tasks,
+                    completion_summary: None,
+                    updated_at: now,
+                };
+                Ok(Some((board, ())))
+            })
+            .await?
+        else {
+            anyhow::bail!("failed to save Mission Board");
         };
-        self.save_mission_board(&chat_id, &board).await
+        Ok(reply)
     }
 
     async fn mission_update(&self, args: MissionUpdateArgs) -> anyhow::Result<Value> {
         let chat_id = self.require_origin_chat()?;
-        let board_lock = self.board_lock(&chat_id);
-        let _guard = board_lock.lock().await;
-        let mut board = self
-            .fetch_mission_board(&chat_id)
+        let Some((reply, ())) = self
+            .mutate_mission_board(&chat_id, |existing| {
+                let mut board = existing.ok_or_else(|| {
+                    anyhow::anyhow!("No Mission Board yet; call mission_plan first")
+                })?;
+                let task = board.task_mut(&args.task_id).ok_or_else(|| {
+                    anyhow::anyhow!("No task '{}' on the Mission Board", args.task_id)
+                })?;
+                let now = Utc::now();
+                if let Some(status) = args.status {
+                    task.status = status;
+                }
+                if let Some(cid) = &args.worker_chat_id {
+                    task.worker_chat_id = Some(cid.clone());
+                }
+                if let Some(cid) = &args.reviewer_chat_id {
+                    task.reviewer_chat_id = Some(cid.clone());
+                }
+                if let Some(branch) = &args.branch {
+                    task.branch = Some(branch.clone());
+                }
+                if let Some(wt) = &args.worktree_path {
+                    task.worktree_path = Some(wt.clone());
+                }
+                if let Some(sha) = &args.head_commit {
+                    task.head_commit = Some(sha.clone());
+                }
+                if let Some(summary) = &args.summary {
+                    task.summary = Some(summary.clone());
+                }
+                if let Some(err) = &args.last_error {
+                    task.last_error = if err.trim().is_empty() {
+                        None
+                    } else {
+                        Some(err.clone())
+                    };
+                }
+                if let Some(rev) = &args.review {
+                    task.reviewer_chat_id = Some(rev.reviewer_chat_id.clone());
+                    task.review = Some(ReviewRecord {
+                        reviewer_chat_id: rev.reviewer_chat_id.clone(),
+                        harness: rev.harness,
+                        commit_sha: rev.commit_sha.clone(),
+                        verdict: rev.verdict,
+                        summary: rev.summary.clone(),
+                        reviewed_at: now,
+                    });
+                    if args.status.is_none() {
+                        task.status = match rev.verdict {
+                            ReviewVerdict::Approved => MissionTaskStatus::Reviewing,
+                            ReviewVerdict::ChangesRequested => MissionTaskStatus::FixRequested,
+                        };
+                    }
+                }
+                task.updated_at = now;
+                board.updated_at = now;
+                Ok(Some((board, ())))
+            })
             .await?
-            .ok_or_else(|| anyhow::anyhow!("No Mission Board yet; call mission_plan first"))?;
-        let task = board
-            .task_mut(&args.task_id)
-            .ok_or_else(|| anyhow::anyhow!("No task '{}' on the Mission Board", args.task_id))?;
-        let now = Utc::now();
-        if let Some(status) = args.status {
-            task.status = status;
-        }
-        if let Some(cid) = args.worker_chat_id {
-            task.worker_chat_id = Some(cid);
-        }
-        if let Some(cid) = args.reviewer_chat_id {
-            task.reviewer_chat_id = Some(cid);
-        }
-        if let Some(branch) = args.branch {
-            task.branch = Some(branch);
-        }
-        if let Some(wt) = args.worktree_path {
-            task.worktree_path = Some(wt);
-        }
-        if let Some(sha) = args.head_commit {
-            task.head_commit = Some(sha);
-        }
-        if let Some(summary) = args.summary {
-            task.summary = Some(summary);
-        }
-        if let Some(err) = args.last_error {
-            task.last_error = if err.trim().is_empty() {
-                None
-            } else {
-                Some(err)
-            };
-        }
-        if let Some(rev) = args.review {
-            task.reviewer_chat_id = Some(rev.reviewer_chat_id.clone());
-            task.review = Some(ReviewRecord {
-                reviewer_chat_id: rev.reviewer_chat_id,
-                harness: rev.harness,
-                commit_sha: rev.commit_sha,
-                verdict: rev.verdict,
-                summary: rev.summary,
-                reviewed_at: now,
-            });
-            if args.status.is_none() {
-                task.status = match rev.verdict {
-                    ReviewVerdict::Approved => MissionTaskStatus::Reviewing,
-                    ReviewVerdict::ChangesRequested => MissionTaskStatus::FixRequested,
-                };
-            }
-        }
-        task.updated_at = now;
-        board.updated_at = now;
-        self.save_mission_board(&chat_id, &board).await
+        else {
+            anyhow::bail!("failed to update Mission Board");
+        };
+        Ok(reply)
     }
 
     async fn mission_land(&self, args: MissionLandArgs) -> anyhow::Result<Value> {
@@ -515,28 +568,32 @@ impl Tools {
 
     async fn mission_complete(&self, args: MissionCompleteArgs) -> anyhow::Result<Value> {
         let chat_id = self.require_origin_chat()?;
-        let board_lock = self.board_lock(&chat_id);
-        let _guard = board_lock.lock().await;
-        let now = Utc::now();
-        let mut board = self
-            .fetch_mission_board(&chat_id)
+        let Some((reply, ())) = self
+            .mutate_mission_board(&chat_id, |existing| {
+                let now = Utc::now();
+                let mut board = existing.unwrap_or_else(|| MissionBoard {
+                    mission_id: format!("m-{}", &uuid::Uuid::new_v4().to_string()[..8]),
+                    wave: 1,
+                    goal: "Mission".into(),
+                    ..Default::default()
+                });
+                board.status = MissionStatus::Completed;
+                board.pause_reason = None;
+                board.completion_summary = Some(args.summary.clone());
+                board.updated_at = now;
+                Ok(Some((board, ())))
+            })
             .await?
-            .unwrap_or_else(|| MissionBoard {
-                mission_id: format!("m-{}", &uuid::Uuid::new_v4().to_string()[..8]),
-                wave: 1,
-                goal: "Mission".into(),
-                ..Default::default()
-            });
-        board.status = MissionStatus::Completed;
-        board.pause_reason = None;
-        board.completion_summary = Some(args.summary);
-        board.updated_at = now;
-        self.save_mission_board(&chat_id, &board).await
+        else {
+            anyhow::bail!("failed to complete Mission Board");
+        };
+        Ok(reply)
     }
 
-    /// Auto-binds a newly spawned worker chat onto its Mission Board task under a per-board
-    /// lock without incrementing `attempts` yet so engine guardrails check the pre-increment count.
-    /// Returns a conditional rollback record so callers can safely revert only their own binding.
+    /// Auto-binds a newly spawned worker chat onto its Mission Board task using optimistic
+    /// concurrency control without incrementing `attempts` yet so engine guardrails check the
+    /// pre-increment count. Returns a conditional rollback record so callers can safely revert
+    /// only their own binding.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn bind_worker_to_mission(
         &self,
@@ -553,52 +610,59 @@ impl Tools {
         branch: Option<String>,
         base_commit: Option<String>,
     ) -> anyhow::Result<Option<BoundWorkerRollback>> {
-        let board_lock = self.board_lock(parent_chat_id);
-        let _guard = board_lock.lock().await;
-        let Some(mut board) = self.fetch_mission_board(parent_chat_id).await? else {
-            return Ok(None);
-        };
-        let Some(task) = board.task_mut(task_id) else {
-            return Ok(None);
-        };
-        let previous = task.clone();
-        let now = Utc::now();
-        let is_reviewer = role.as_ref().is_some_and(|(r, _)| *r == MissionRole::Reviewer);
-        if is_reviewer {
-            task.reviewer_chat_id = Some(worker_chat_id.to_string());
-        } else {
-            if let Some((role, role_name)) = role {
-                task.role = role;
-                task.role_name = role_name;
-            }
-            task.worker_chat_id = Some(worker_chat_id.to_string());
-            task.target_device_id = Some(target_device_id.to_string());
-            task.harness = Some(harness);
-            task.model = model;
-            task.isolation = isolation;
-            if let Some(id) = worktree_id {
-                task.worktree_id = Some(id);
-            }
-            if let Some(path) = worktree_path {
-                task.worktree_path = Some(path);
-            }
-            if let Some(br) = branch {
-                task.branch = Some(br);
-            }
-            if let Some(base) = base_commit {
-                task.base_commit = Some(base);
-            }
-            task.worktree_hibernated = false;
-        }
-        task.updated_at = now;
-        board.updated_at = now;
-        self.save_mission_board(parent_chat_id, &board).await?;
-        Ok(Some(BoundWorkerRollback {
-            task_id: task_id.to_string(),
-            child_chat_id: worker_chat_id.to_string(),
-            is_reviewer,
-            previous,
-        }))
+        let is_reviewer = role
+            .as_ref()
+            .is_some_and(|(r, _)| *r == MissionRole::Reviewer);
+        let res = self
+            .mutate_mission_board(parent_chat_id, |existing| {
+                let Some(mut board) = existing else {
+                    return Ok(None);
+                };
+                let Some(task) = board.task_mut(task_id) else {
+                    return Ok(None);
+                };
+                let previous = task.clone();
+                let now = Utc::now();
+                if is_reviewer {
+                    task.reviewer_chat_id = Some(worker_chat_id.to_string());
+                } else {
+                    if let Some((role, role_name)) = role.clone() {
+                        task.role = role;
+                        task.role_name = role_name;
+                    }
+                    task.worker_chat_id = Some(worker_chat_id.to_string());
+                    task.target_device_id = Some(target_device_id.to_string());
+                    task.harness = Some(harness);
+                    task.model = model.clone();
+                    task.isolation = isolation;
+                    if let Some(id) = worktree_id.clone() {
+                        task.worktree_id = Some(id);
+                    }
+                    if let Some(path) = worktree_path.clone() {
+                        task.worktree_path = Some(path);
+                    }
+                    if let Some(br) = branch.clone() {
+                        task.branch = Some(br);
+                    }
+                    if let Some(base) = base_commit.clone() {
+                        task.base_commit = Some(base);
+                    }
+                    task.worktree_hibernated = false;
+                }
+                task.updated_at = now;
+                board.updated_at = now;
+                Ok(Some((
+                    board,
+                    BoundWorkerRollback {
+                        task_id: task_id.to_string(),
+                        child_chat_id: worker_chat_id.to_string(),
+                        is_reviewer,
+                        previous,
+                    },
+                )))
+            })
+            .await?;
+        Ok(res.map(|(_, rb)| rb))
     }
 
     /// Commits attempt count and running/reviewing status once delegation & delivery succeed,
@@ -610,15 +674,24 @@ impl Tools {
         child_chat_id: &str,
         is_reviewer: bool,
     ) -> anyhow::Result<()> {
-        let board_lock = self.board_lock(parent_chat_id);
-        let _guard = board_lock.lock().await;
-        let Some(mut board) = self.fetch_mission_board(parent_chat_id).await? else {
-            return Ok(());
-        };
-        if apply_commit_worker_dispatch(&mut board, task_id, child_chat_id, is_reviewer, Utc::now())
-        {
-            self.save_mission_board(parent_chat_id, &board).await?;
-        }
+        let _ = self
+            .mutate_mission_board(parent_chat_id, |existing| {
+                let Some(mut board) = existing else {
+                    return Ok(None);
+                };
+                if apply_commit_worker_dispatch(
+                    &mut board,
+                    task_id,
+                    child_chat_id,
+                    is_reviewer,
+                    Utc::now(),
+                ) {
+                    Ok(Some((board, ())))
+                } else {
+                    Ok(None)
+                }
+            })
+            .await?;
         Ok(())
     }
 
@@ -630,16 +703,18 @@ impl Tools {
         parent_chat_id: &str,
         rollback: &BoundWorkerRollback,
     ) -> anyhow::Result<bool> {
-        let board_lock = self.board_lock(parent_chat_id);
-        let _guard = board_lock.lock().await;
-        let Some(mut board) = self.fetch_mission_board(parent_chat_id).await? else {
-            return Ok(false);
-        };
-        if !apply_rollback_worker_binding(&mut board, rollback, Utc::now()) {
-            return Ok(false);
-        }
-        self.save_mission_board(parent_chat_id, &board).await?;
-        Ok(true)
+        let res = self
+            .mutate_mission_board(parent_chat_id, |existing| {
+                let Some(mut board) = existing else {
+                    return Ok(None);
+                };
+                if !apply_rollback_worker_binding(&mut board, rollback, Utc::now()) {
+                    return Ok(None);
+                }
+                Ok(Some((board, ())))
+            })
+            .await?;
+        Ok(res.is_some())
     }
 
     /// Tracks a new turn/queued attempt dispatched via `send_message` to an existing bound mission worker.
@@ -648,33 +723,37 @@ impl Tools {
         parent_chat_id: &str,
         child_chat_id: &str,
     ) -> anyhow::Result<()> {
-        let board_lock = self.board_lock(parent_chat_id);
-        let _guard = board_lock.lock().await;
-        let Some(mut board) = self.fetch_mission_board(parent_chat_id).await? else {
-            return Ok(());
-        };
-        let now = Utc::now();
-        let mut changed = false;
-        for task in &mut board.tasks {
-            if task.reviewer_chat_id.as_deref() == Some(child_chat_id) {
-                task.status = MissionTaskStatus::Reviewing;
-                task.updated_at = now;
-                changed = true;
-                break;
-            }
-            if task.worker_chat_id.as_deref() == Some(child_chat_id) {
-                task.attempts = task.attempts.saturating_add(1);
-                task.status = MissionTaskStatus::Running;
-                task.worktree_hibernated = false;
-                task.updated_at = now;
-                changed = true;
-                break;
-            }
-        }
-        if changed {
-            board.updated_at = now;
-            self.save_mission_board(parent_chat_id, &board).await?;
-        }
+        let _ = self
+            .mutate_mission_board(parent_chat_id, |existing| {
+                let Some(mut board) = existing else {
+                    return Ok(None);
+                };
+                let now = Utc::now();
+                let mut changed = false;
+                for task in &mut board.tasks {
+                    if task.reviewer_chat_id.as_deref() == Some(child_chat_id) {
+                        task.status = MissionTaskStatus::Reviewing;
+                        task.updated_at = now;
+                        changed = true;
+                        break;
+                    }
+                    if task.worker_chat_id.as_deref() == Some(child_chat_id) {
+                        task.attempts = task.attempts.saturating_add(1);
+                        task.status = MissionTaskStatus::Running;
+                        task.worktree_hibernated = false;
+                        task.updated_at = now;
+                        changed = true;
+                        break;
+                    }
+                }
+                if changed {
+                    board.updated_at = now;
+                    Ok(Some((board, ())))
+                } else {
+                    Ok(None)
+                }
+            })
+            .await?;
         Ok(())
     }
 }
@@ -754,10 +833,17 @@ impl DispatchCrew {
             "Role {effective_role} is disabled in {}. Choose an enabled role from list_crew.",
             self.preset.name
         );
-        if !role.is_read_only()
-            && args.isolation.is_none()
+        let has_explicit_cwd = args
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|c| !c.is_empty());
+        let reusing_checkout = args.reuse_worktree_of.is_some() || has_explicit_cwd;
+        if args.isolation.is_none()
             && let Some(spec) = spec
             && spec.default_isolation != TaskIsolation::Auto
+            && !(spec.default_isolation == TaskIsolation::Worktree
+                && (role.is_read_only() || reusing_checkout))
             && !(spec.default_isolation == TaskIsolation::Cloud && args.cloud == Some(false))
         {
             args.isolation = Some(spec.default_isolation);
@@ -1196,6 +1282,24 @@ mod routing_tests {
             "run"
         );
         assert_eq!(
+            super::super::resolve_delivery_mode("steer", Some(&working), "c1").unwrap(),
+            "steer"
+        );
+        // Explicit steer on an idle/absent session starts a new turn ("run") rather than a retry-exempt steer.
+        assert_eq!(
+            super::super::resolve_delivery_mode("steer", Some(&idle), "c1").unwrap(),
+            "run"
+        );
+        assert_eq!(
+            super::super::resolve_delivery_mode("steer", None, "c1").unwrap(),
+            "run"
+        );
+        // Explicit steer while awaiting input queues for turn end rather than a retry-exempt steer.
+        assert_eq!(
+            super::super::resolve_delivery_mode("steer", Some(&awaiting), "c1").unwrap(),
+            "queue"
+        );
+        assert_eq!(
             super::super::resolve_delivery_mode("queue", Some(&working), "c1").unwrap(),
             "queue"
         );
@@ -1204,5 +1308,58 @@ mod routing_tests {
             "queue"
         );
         assert!(super::super::resolve_delivery_mode("auto", Some(&awaiting), "c1").is_err());
+    }
+
+    #[test]
+    fn read_only_roles_honor_cloud_and_remote_isolation_and_reuse_skips_worktree() {
+        let crew: DispatchCrew = serde_json::from_value(json!({
+            "preset":{"id":"ro-iso","name":"RO Isolation","roles":[
+                {"role":"scout","defaultIsolation":"cloud","preferred":[{"harness":"codex"}]},
+                {"role":"reviewer","defaultIsolation":"remote","preferred":[{"harness":"codex"}]},
+                {"role":"integrator","defaultIsolation":"worktree","preferred":[{"harness":"codex"}]}
+            ]},
+            "maxDepth":1,"workerAccess":"inherit","harnesses":[
+                {"harness":"codex","connected":true,"headroom":"healthy"}
+            ]
+        }))
+        .unwrap();
+
+        // Read-only scout honors defaultIsolation=cloud.
+        let mut scout_args = serde_json::from_value(json!({"role":"scout"})).unwrap();
+        crew.configure(&mut scout_args, None).unwrap();
+        assert_eq!(scout_args.isolation, Some(TaskIsolation::Cloud));
+        assert_eq!(scout_args.cloud, Some(true));
+
+        // Read-only reviewer honors defaultIsolation=remote when a device is provided.
+        let mut rev_args =
+            serde_json::from_value(json!({"role":"reviewer","device":"linux-box"})).unwrap();
+        crew.configure(&mut rev_args, None).unwrap();
+        assert_eq!(rev_args.isolation, Some(TaskIsolation::Remote));
+        assert_eq!(rev_args.device.as_deref(), Some("linux-box"));
+
+        // Writable integrator with defaultIsolation=worktree skips Worktree when reusing a checkout.
+        let mut reuse_args =
+            serde_json::from_value(json!({"role":"integrator","reuse_worktree_of":"t1"})).unwrap();
+        crew.configure(&mut reuse_args, None).unwrap();
+        assert_eq!(reuse_args.isolation, None);
+
+        let mut explicit_cwd_args =
+            serde_json::from_value(json!({"role":"integrator","cwd":"/tmp/existing-wt"})).unwrap();
+        crew.configure(&mut explicit_cwd_args, None).unwrap();
+        assert_eq!(explicit_cwd_args.isolation, None);
+
+        // Read-only role with defaultIsolation=worktree skips Worktree.
+        let ro_wt_crew: DispatchCrew = serde_json::from_value(json!({
+            "preset":{"id":"ro-wt","name":"RO WT","roles":[
+                {"role":"reviewer","defaultIsolation":"worktree","preferred":[{"harness":"codex"}]}
+            ]},
+            "maxDepth":1,"workerAccess":"inherit","harnesses":[
+                {"harness":"codex","connected":true,"headroom":"healthy"}
+            ]
+        }))
+        .unwrap();
+        let mut ro_wt_args = serde_json::from_value(json!({"role":"reviewer"})).unwrap();
+        ro_wt_crew.configure(&mut ro_wt_args, None).unwrap();
+        assert_eq!(ro_wt_args.isolation, None);
     }
 }
