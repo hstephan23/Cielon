@@ -2757,15 +2757,39 @@ impl EngineRpc {
             .ok_or(VoiceRejection::Unsupported)
     }
 
-    fn sync_local_share_owner_driven_reason(&self, chat_id: &str, harness: HarnessId) {
+    fn known_chat_harness(
+        &self,
+        chat_id: &str,
+        chat: Option<&zeron_proto::Chat>,
+        param_harness: Option<HarnessId>,
+    ) -> Option<HarnessId> {
+        param_harness
+            .or_else(|| chat.and_then(|c| c.config.as_ref()).map(|c| c.harness))
+            .or_else(|| self.workspace.chat_config(chat_id).map(|c| c.harness))
+            .or_else(|| {
+                chat.and_then(|c| c.harness_session_harness.as_deref())
+                    .and_then(HarnessId::from_slug)
+            })
+            .or_else(|| self.sessions.live_harness(chat_id))
+            .or_else(|| self.sessions.last_request(chat_id).and_then(|r| r.harness))
+    }
+
+    fn sync_share_owner_driven_reason(&self, chat_id: &str, harness: HarnessId) {
         let Some(share) = self.org_sync.direct_share_for(chat_id) else {
             return;
         };
         if share.role != zeron_proto::ShareRole::Owner {
             return;
         }
+        let host_kind = effective_share_host_kind(&share);
+        if host_kind == zeron_proto::SessionHostKind::OrgCloud {
+            return;
+        }
         let local_device_id = self.doc_host.device_id();
-        if local_device_id.is_empty() || share.host_device_id != local_device_id {
+        let is_local_host = !local_device_id.is_empty() && share.host_device_id == local_device_id;
+        let is_remote_personal_cloud =
+            !is_local_host && host_kind == zeron_proto::SessionHostKind::PersonalCloud;
+        if !is_local_host && !is_remote_personal_cloud {
             return;
         }
         if !self.org_sync.has_edge() || self.org_sync.active_org_id().is_none() {
@@ -2774,17 +2798,42 @@ impl EngineRpc {
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let doc_host = self.doc_host.clone();
+        let workspace = self.workspace.clone();
         let org_sync = self.org_sync.clone();
         let chat_id = chat_id.to_owned();
-        let host_kind = share.host_kind;
-        rt.spawn(async move {
-            let reason = doc_host
-                .owner_driven_reason_for_chat(host_kind, harness)
-                .await
-                .map(str::to_owned);
-            org_sync.sync_share_owner_driven_reason(&chat_id, reason);
-        });
+        if is_local_host {
+            let doc_host = self.doc_host.clone();
+            rt.spawn(async move {
+                let reason = doc_host
+                    .owner_driven_reason_for_chat(host_kind, harness)
+                    .await
+                    .map(str::to_owned);
+                if workspace
+                    .chat_config(&chat_id)
+                    .is_some_and(|c| c.harness != harness)
+                {
+                    return;
+                }
+                org_sync.sync_share_owner_driven_reason(&chat_id, reason);
+            });
+        } else {
+            let cloud = self.cloud_for(zeron_proto::CloudScope::Personal);
+            rt.spawn(async move {
+                let Some(reason) =
+                    crate::cloud_accounts::personal_cloud_owner_driven_reason(&cloud, harness)
+                        .await
+                else {
+                    return;
+                };
+                if workspace
+                    .chat_config(&chat_id)
+                    .is_some_and(|c| c.harness != harness)
+                {
+                    return;
+                }
+                org_sync.sync_share_owner_driven_reason(&chat_id, reason.map(str::to_owned));
+            });
+        }
     }
 
     async fn mutate(&self, params: MutateParams) -> Result<(), RpcError> {
@@ -3038,7 +3087,7 @@ impl EngineRpc {
                 self.workspace
                     .set_chat_config(&chat_id, &config)
                     .map_err(failed)?;
-                self.sync_local_share_owner_driven_reason(&chat_id, config.harness);
+                self.sync_share_owner_driven_reason(&chat_id, config.harness);
                 Ok(())
             }
             MutateParams::SetChatNavigator {
@@ -3196,6 +3245,22 @@ fn chat_cloud_scope(device_id: &str) -> zeron_proto::CloudScope {
         zeron_proto::CloudScope::Org
     } else {
         zeron_proto::CloudScope::Personal
+    }
+}
+
+fn effective_share_host_kind(
+    share: &zeron_proto::ShareSummary,
+) -> zeron_proto::SessionHostKind {
+    if share.host_kind == zeron_proto::SessionHostKind::OrgCloud
+        || zeron_proto::is_org_cloud_device(&share.host_device_id)
+    {
+        zeron_proto::SessionHostKind::OrgCloud
+    } else if share.host_kind == zeron_proto::SessionHostKind::PersonalCloud
+        || zeron_proto::is_cloud_device(&share.host_device_id, "")
+    {
+        zeron_proto::SessionHostKind::PersonalCloud
+    } else {
+        zeron_proto::SessionHostKind::Local
     }
 }
 
@@ -9968,6 +10033,8 @@ impl RpcService for EngineRpc {
                     archived: Option<bool>,
                     #[serde(default)]
                     members: Option<Vec<serde_json::Value>>,
+                    #[serde(default)]
+                    harness: Option<HarnessId>,
                 }
                 let explicit_owner_driven_reason = params.get("ownerDrivenReason").cloned();
                 let p: Params = parse_params(params)?;
@@ -10008,7 +10075,14 @@ impl RpcService for EngineRpc {
                 {
                     zeron_proto::SessionHostKind::PersonalCloud
                 } else {
-                    p.host_kind.unwrap_or(zeron_proto::SessionHostKind::Local)
+                    p.host_kind
+                        .or_else(|| {
+                            existing_share
+                                .as_ref()
+                                .filter(|s| s.host_device_id == host_device_id)
+                                .map(|s| s.host_kind)
+                        })
+                        .unwrap_or(zeron_proto::SessionHostKind::Local)
                 };
                 let space_id = p
                     .space_id
@@ -10065,7 +10139,7 @@ impl RpcService for EngineRpc {
                 }
                 if let Some(reason_val) = explicit_owner_driven_reason {
                     payload["ownerDrivenReason"] = reason_val;
-                } else {
+                } else if host_kind != zeron_proto::SessionHostKind::OrgCloud {
                     let is_local_host = !self.doc_host.device_id().is_empty()
                         && host_device_id == self.doc_host.device_id()
                         && (chat.is_some()
@@ -10074,15 +10148,7 @@ impl RpcService for EngineRpc {
                                 .is_none_or(|s| s.host_device_id == self.doc_host.device_id()));
                     if is_local_host {
                         let harness = self
-                            .workspace
-                            .chat_config(&p.chat_id)
-                            .map(|c| c.harness)
-                            .or_else(|| self.sessions.live_harness(&p.chat_id))
-                            .or_else(|| {
-                                self.sessions
-                                    .last_request(&p.chat_id)
-                                    .and_then(|r| r.harness)
-                            })
+                            .known_chat_harness(&p.chat_id, chat.as_ref(), p.harness)
                             .unwrap_or_else(|| self.doc_host.harness_for(&p.chat_id));
                         let reason = self
                             .doc_host
@@ -10092,6 +10158,30 @@ impl RpcService for EngineRpc {
                             Some(reason) => serde_json::Value::String(reason.to_owned()),
                             None => serde_json::Value::Null,
                         };
+                    } else if host_kind == zeron_proto::SessionHostKind::PersonalCloud
+                        && existing_share
+                            .as_ref()
+                            .is_none_or(|s| s.role == zeron_proto::ShareRole::Owner)
+                    {
+                        if let Some(harness) = self
+                            .known_chat_harness(&p.chat_id, chat.as_ref(), p.harness)
+                            .or_else(|| {
+                                chat.is_some().then(|| self.doc_host.harness_for(&p.chat_id))
+                            })
+                        {
+                            let cloud = self.cloud_for(zeron_proto::CloudScope::Personal);
+                            if let Some(reason) =
+                                crate::cloud_accounts::personal_cloud_owner_driven_reason(
+                                    &cloud, harness,
+                                )
+                                .await
+                            {
+                                payload["ownerDrivenReason"] = match reason {
+                                    Some(reason) => serde_json::Value::String(reason.to_owned()),
+                                    None => serde_json::Value::Null,
+                                };
+                            }
+                        }
                     }
                 }
                 let share = self
@@ -17575,6 +17665,627 @@ mod m3_tests {
         assert_eq!(sync_calls[3].1["ownerDrivenReason"], serde_json::Value::Null);
 
         core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn update_chat_share_and_set_chat_config_personal_cloud_and_org_cloud_owner_driven_reason()
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        struct VaultReplyState {
+            status: &'static str,
+            body: serde_json::Value,
+        }
+
+        let vault_state = std::sync::Arc::new(std::sync::Mutex::new(VaultReplyState {
+            status: "200 OK",
+            body: serde_json::json!({
+                "connections": [],
+                "devices": [],
+                "available": true,
+                "scope": "personal"
+            }),
+        }));
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(
+            Vec::<(String, serde_json::Value)>::new(),
+        ));
+        let share_meta = std::sync::Arc::new(std::sync::Mutex::new(
+            std::collections::HashMap::<String, (String, String)>::new(),
+        ));
+
+        let vault_srv = vault_state.clone();
+        let cap_srv = captured.clone();
+        let meta_srv = share_meta.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let vault_srv = vault_srv.clone();
+                let cap = cap_srv.clone();
+                let meta = meta_srv.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let header_end = loop {
+                        let n = socket.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let header_str = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+                    let req_line = header_str.lines().next().unwrap_or("");
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("GET");
+                    let path = parts.next().unwrap_or("/");
+                    let content_len = header_str
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while raw.len() < header_end + content_len {
+                        let n = socket.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                    }
+
+                    if method == "GET" && path == "/vault/org-pc" {
+                        let (status, resp) = {
+                            let state = vault_srv.lock().unwrap();
+                            (state.status, state.body.to_string())
+                        };
+                        let wire = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp.len(),
+                            resp
+                        );
+                        let _ = socket.write_all(wire.as_bytes()).await;
+                        return;
+                    }
+
+                    if method == "PUT" && path.starts_with("/org/org-pc/shares/") {
+                        let chat_id = path.rsplit('/').next().unwrap_or_default().to_owned();
+                        let body: serde_json::Value =
+                            serde_json::from_slice(&raw[header_end..header_end + content_len])
+                                .unwrap_or_default();
+                        cap.lock().unwrap().push((chat_id.clone(), body.clone()));
+                        let (host_device_id, host_kind) = {
+                            let mut map = meta.lock().unwrap();
+                            let prev = map.get(&chat_id).cloned();
+                            let dev = body
+                                .get("hostDeviceId")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_owned)
+                                .or_else(|| prev.as_ref().map(|p| p.0.clone()))
+                                .unwrap_or_else(|| "cloud-vm-1".to_owned());
+                            let kind = body
+                                .get("hostKind")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_owned)
+                                .or_else(|| prev.as_ref().map(|p| p.1.clone()))
+                                .unwrap_or_else(|| "personal_cloud".to_owned());
+                            map.insert(chat_id.clone(), (dev.clone(), kind.clone()));
+                            (dev, kind)
+                        };
+                        let reason = body
+                            .get("ownerDrivenReason")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null);
+                        let resp = serde_json::json!({
+                            "share": {
+                                "chatId": chat_id,
+                                "rootChatId": chat_id,
+                                "orgId": "org-pc",
+                                "ownerUserId": "u-owner",
+                                "hostDeviceId": host_device_id,
+                                "hostKind": host_kind,
+                                "title": "Cloud Share",
+                                "orgRole": "viewer",
+                                "localTerminalOptIn": false,
+                                "localWriteOptIn": false,
+                                "ownerOnlyApprovals": true,
+                                "frozen": false,
+                                "aclVersion": 2,
+                                "updatedAt": 200,
+                                "role": "owner",
+                                "members": [],
+                                "supportsControlGrants": true,
+                                "ownerDrivenReason": reason
+                            }
+                        })
+                        .to_string();
+                        let wire = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp.len(),
+                            resp
+                        );
+                        let _ = socket.write_all(wire.as_bytes()).await;
+                        return;
+                    }
+
+                    let wire = "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                    let _ = socket.write_all(wire.as_bytes()).await;
+                });
+            }
+        });
+
+        let set_vault = |connections: serde_json::Value| {
+            let mut state = vault_state.lock().unwrap();
+            state.status = "200 OK";
+            state.body = serde_json::json!({
+                "connections": connections,
+                "devices": [],
+                "available": true,
+                "scope": "personal"
+            });
+        };
+
+        let make_cfg = |harness: zeron_proto::HarnessId| zeron_proto::ChatConfig {
+            harness,
+            model: None,
+            reasoning: None,
+            unrecognized_reasoning: None,
+            unrecognized_sandbox: None,
+            model_options: Default::default(),
+            sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            access: zeron_proto::AccessMode::FullAccess,
+            plan: false,
+        };
+
+        // --- Part A: Owner's Desktop engine managing Personal Cloud & Org Cloud shares ---
+        let desktop_dir = tempfile::tempdir().unwrap();
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("laptop-owner")
+            .with_org(Some("org-pc".into()));
+        let desktop = crate::EngineCore::assemble_with_identity(
+            desktop_dir.path(),
+            std::sync::Arc::new(crate::HarnessRegistry::new()),
+            zeron_proto::HarnessId::Mock,
+            Some(edge),
+            "org-pc",
+            "u-owner",
+        )
+        .unwrap();
+
+        // Register Cloud devices with PROVIDER_SWITCH_V1 so SetChatConfig harness switches are allowed.
+        for dev_id in ["cloud-vm-1", "org-cloud-vm-1"] {
+            desktop.workspace.upsert_device_row(&zeron_proto::Device {
+                id: dev_id.into(),
+                name: dev_id.into(),
+                platform: "cloud".into(),
+                last_seen_at: Some(chrono::Utc::now()),
+                created_at: None,
+                version: None,
+                cursor_sdk_version: None,
+                capabilities: vec![zeron_proto::capabilities::PROVIDER_SWITCH_V1.into()],
+            });
+        }
+
+        for (cid, dev, harness) in [
+            ("chat-pc-codex", "cloud-vm-1", zeron_proto::HarnessId::Codex),
+            ("chat-pc-claude", "cloud-vm-1", zeron_proto::HarnessId::ClaudeCode),
+            ("chat-pc-agy", "cloud-vm-1", zeron_proto::HarnessId::Antigravity),
+            ("chat-pc-switch", "cloud-vm-1", zeron_proto::HarnessId::Mock),
+            ("chat-org-codex", "org-cloud-vm-1", zeron_proto::HarnessId::Codex),
+            ("chat-org-claude", "org-cloud-vm-1", zeron_proto::HarnessId::ClaudeCode),
+            ("chat-org-agy", "org-cloud-vm-1", zeron_proto::HarnessId::Antigravity),
+        ] {
+            desktop
+                .workspace
+                .create_chat(cid, None, Some(dev), None, None)
+                .unwrap();
+            desktop
+                .workspace
+                .set_chat_config(cid, &make_cfg(harness))
+                .unwrap();
+        }
+
+        let rpc = desktop.rpc_service();
+
+        // 1. Codex on Personal Cloud:
+        //    - Codex OAuth connected -> stamps codex_consumer_oauth
+        //    - Both Codex OAuth + OpenAI key active -> stamps codex_consumer_oauth
+        //    - OpenAI API key only (Codex deactivated) -> stamps null
+        set_vault(serde_json::json!([
+            { "provider": "codex", "status": "connected", "updatedAt": 1, "accounts": 1, "hasActive": true }
+        ]));
+        let RpcReply::Value(res) = rpc
+            .handle(
+                methods::UPDATE_CHAT_SHARE,
+                serde_json::json!({ "chatId": "chat-pc-codex", "orgRole": "viewer" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected value");
+        };
+        assert_eq!(res["share"]["ownerDrivenReason"], "codex_consumer_oauth");
+
+        set_vault(serde_json::json!([
+            { "provider": "codex", "status": "connected", "updatedAt": 1, "accounts": 1, "hasActive": true },
+            { "provider": "openai-key", "status": "connected", "updatedAt": 2, "accounts": 1, "hasActive": true }
+        ]));
+        let RpcReply::Value(res) = rpc
+            .handle(
+                methods::UPDATE_CHAT_SHARE,
+                serde_json::json!({ "chatId": "chat-pc-codex", "orgRole": "viewer" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected value");
+        };
+        assert_eq!(res["share"]["ownerDrivenReason"], "codex_consumer_oauth");
+
+        set_vault(serde_json::json!([
+            { "provider": "codex", "status": "connected", "updatedAt": 1, "accounts": 1, "hasActive": false },
+            { "provider": "openai-key", "status": "connected", "updatedAt": 2, "accounts": 1, "hasActive": true }
+        ]));
+        let RpcReply::Value(res) = rpc
+            .handle(
+                methods::UPDATE_CHAT_SHARE,
+                serde_json::json!({ "chatId": "chat-pc-codex", "orgRole": "viewer" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected value");
+        };
+        assert!(res["share"].get("ownerDrivenReason").is_none());
+
+        // 2. Claude Code on Personal Cloud:
+        //    - Claude OAuth connected -> stamps claude_consumer_oauth
+        //    - Anthropic API key only -> stamps null
+        set_vault(serde_json::json!([
+            { "provider": "claude", "status": "connected", "updatedAt": 1, "accounts": 1, "hasActive": true }
+        ]));
+        let RpcReply::Value(res) = rpc
+            .handle(
+                methods::UPDATE_CHAT_SHARE,
+                serde_json::json!({ "chatId": "chat-pc-claude", "orgRole": "viewer" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected value");
+        };
+        assert_eq!(res["share"]["ownerDrivenReason"], "claude_consumer_oauth");
+
+        set_vault(serde_json::json!([
+            { "provider": "anthropic-key", "status": "connected", "updatedAt": 2, "accounts": 1, "hasActive": true }
+        ]));
+        let RpcReply::Value(res) = rpc
+            .handle(
+                methods::UPDATE_CHAT_SHARE,
+                serde_json::json!({ "chatId": "chat-pc-claude", "orgRole": "viewer" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected value");
+        };
+        assert!(res["share"].get("ownerDrivenReason").is_none());
+
+        // 3. Antigravity on Personal Cloud:
+        //    - Without Gemini API key -> stamps antigravity_consumer_oauth
+        //    - With Gemini API key -> stamps null
+        set_vault(serde_json::json!([]));
+        let RpcReply::Value(res) = rpc
+            .handle(
+                methods::UPDATE_CHAT_SHARE,
+                serde_json::json!({ "chatId": "chat-pc-agy", "orgRole": "viewer" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected value");
+        };
+        assert_eq!(res["share"]["ownerDrivenReason"], "antigravity_consumer_oauth");
+
+        set_vault(serde_json::json!([
+            { "provider": "gemini-key", "status": "connected", "updatedAt": 2, "accounts": 1, "hasActive": true }
+        ]));
+        let RpcReply::Value(res) = rpc
+            .handle(
+                methods::UPDATE_CHAT_SHARE,
+                serde_json::json!({ "chatId": "chat-pc-agy", "orgRole": "viewer" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected value");
+        };
+        assert!(res["share"].get("ownerDrivenReason").is_none());
+
+        // 4. Explicit ownerDrivenReason is respected, and temporarily unavailable Vault does not fail UPDATE_CHAT_SHARE.
+        let RpcReply::Value(res) = rpc
+            .handle(
+                methods::UPDATE_CHAT_SHARE,
+                serde_json::json!({
+                    "chatId": "chat-pc-agy",
+                    "orgRole": "viewer",
+                    "ownerDrivenReason": "antigravity_consumer_oauth"
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected value");
+        };
+        assert_eq!(res["share"]["ownerDrivenReason"], "antigravity_consumer_oauth");
+
+        {
+            let mut state = vault_state.lock().unwrap();
+            state.status = "503 Service Unavailable";
+            state.body = serde_json::json!({ "error": "unavailable" });
+        }
+        rpc.handle(
+            methods::UPDATE_CHAT_SHARE,
+            serde_json::json!({ "chatId": "chat-pc-codex", "orgRole": "viewer" }),
+        )
+        .await
+        .expect("vault outage must not fail UPDATE_CHAT_SHARE");
+
+        // 5. Org Cloud shares NEVER stamp ownerDrivenReason (even when Personal Vault has consumer OAuth).
+        set_vault(serde_json::json!([
+            { "provider": "codex", "status": "connected", "updatedAt": 1, "accounts": 1, "hasActive": true },
+            { "provider": "claude", "status": "connected", "updatedAt": 1, "accounts": 1, "hasActive": true }
+        ]));
+        for cid in ["chat-org-codex", "chat-org-claude", "chat-org-agy"] {
+            let RpcReply::Value(res) = rpc
+                .handle(
+                    methods::UPDATE_CHAT_SHARE,
+                    serde_json::json!({ "chatId": cid, "orgRole": "driver" }),
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("expected value");
+            };
+            assert!(res["share"].get("ownerDrivenReason").is_none(), "{cid}");
+        }
+
+        {
+            let calls = captured.lock().unwrap();
+            assert_eq!(calls.len(), 12);
+            assert_eq!(calls[0].1["ownerDrivenReason"], "codex_consumer_oauth");
+            assert_eq!(calls[1].1["ownerDrivenReason"], "codex_consumer_oauth");
+            assert_eq!(calls[2].1["ownerDrivenReason"], serde_json::Value::Null);
+            assert_eq!(calls[3].1["ownerDrivenReason"], "claude_consumer_oauth");
+            assert_eq!(calls[4].1["ownerDrivenReason"], serde_json::Value::Null);
+            assert_eq!(calls[5].1["ownerDrivenReason"], "antigravity_consumer_oauth");
+            assert_eq!(calls[6].1["ownerDrivenReason"], serde_json::Value::Null);
+            assert_eq!(calls[7].1["ownerDrivenReason"], "antigravity_consumer_oauth");
+            assert!(
+                calls[8].1.get("ownerDrivenReason").is_none(),
+                "vault unavailable should omit ownerDrivenReason: {:?}",
+                calls[8].1
+            );
+            for idx in 9..12 {
+                assert!(
+                    calls[idx].1.get("ownerDrivenReason").is_none(),
+                    "Org Cloud must never stamp ownerDrivenReason: {:?}",
+                    calls[idx]
+                );
+            }
+        }
+        captured.lock().unwrap().clear();
+
+        // 6. Desktop Mutate SetChatConfig on owned Personal Cloud share syncs ownerDrivenReason!
+        //    Start with Mock shared on Personal Cloud, and Vault having Codex OAuth + Anthropic API key only.
+        set_vault(serde_json::json!([
+            { "provider": "codex", "status": "connected", "updatedAt": 1, "accounts": 1, "hasActive": true },
+            { "provider": "anthropic-key", "status": "connected", "updatedAt": 1, "accounts": 1, "hasActive": true }
+        ]));
+        rpc.handle(
+            methods::UPDATE_CHAT_SHARE,
+            serde_json::json!({ "chatId": "chat-pc-switch", "orgRole": "viewer" }),
+        )
+        .await
+        .unwrap();
+        captured.lock().unwrap().clear();
+
+        for (harness_str, expected) in [
+            ("codex", Some("codex_consumer_oauth")),
+            ("claude-code", None),
+            ("antigravity", Some("antigravity_consumer_oauth")),
+            ("mock", None),
+        ] {
+            rpc.handle(
+                methods::MUTATE,
+                serde_json::json!({
+                    "op": "setChatConfig",
+                    "chatId": "chat-pc-switch",
+                    "config": {
+                        "harness": harness_str,
+                        "sandbox": "workspace-write",
+                        "access": "full-access"
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                loop {
+                    if desktop
+                        .org_sync
+                        .direct_share_for("chat-pc-switch")
+                        .and_then(|s| s.owner_driven_reason)
+                        .as_deref()
+                        == expected
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!("Desktop PersonalCloud setChatConfig -> {harness_str} should sync {expected:?}")
+            });
+        }
+
+        // Switching Org Cloud share harness must NOT send any ownerDrivenReason sync.
+        rpc.handle(
+            methods::MUTATE,
+            serde_json::json!({
+                "op": "setChatConfig",
+                "chatId": "chat-org-codex",
+                "config": {
+                    "harness": "antigravity",
+                    "sandbox": "workspace-write",
+                    "access": "full-access"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        {
+            let sync_calls = captured.lock().unwrap().clone();
+            assert_eq!(sync_calls.len(), 4, "unexpected calls: {sync_calls:?}");
+            assert_eq!(sync_calls[0].0, "chat-pc-switch");
+            assert_eq!(sync_calls[0].1["ownerDrivenReason"], "codex_consumer_oauth");
+            assert_eq!(sync_calls[1].1["ownerDrivenReason"], serde_json::Value::Null);
+            assert_eq!(
+                sync_calls[2].1["ownerDrivenReason"],
+                "antigravity_consumer_oauth"
+            );
+            assert_eq!(sync_calls[3].1["ownerDrivenReason"], serde_json::Value::Null);
+        }
+        captured.lock().unwrap().clear();
+        desktop.shutdown().await;
+
+        // --- Part B: Personal Cloud runner itself (host_device_id == doc_host.device_id()) ---
+        struct RunnerVaultEnv {
+            enabled: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<zeron_proto::HarnessId>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl crate::registry::RunEnvironment for RunnerVaultEnv {
+            async fn prepare(
+                &self,
+                _harness: zeron_proto::HarnessId,
+                _chat_id: Option<&str>,
+                _request: &mut zeron_proto::RunRequest,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+
+            async fn has_cloud_vault_credential(&self, harness: zeron_proto::HarnessId) -> bool {
+                self.enabled.lock().unwrap().contains(&harness)
+            }
+        }
+
+        let runner_dir = tempfile::tempdir().unwrap();
+        std::fs::write(runner_dir.path().join("device-id"), "cloud-runner-1").unwrap();
+        let runner_registry = std::sync::Arc::new(crate::HarnessRegistry::new());
+        let runner_enabled = std::sync::Arc::new(std::sync::Mutex::new(
+            std::collections::HashSet::from([zeron_proto::HarnessId::ClaudeCode]),
+        ));
+        runner_registry.set_run_environment(std::sync::Arc::new(RunnerVaultEnv {
+            enabled: runner_enabled.clone(),
+        }));
+        let runner_edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("cloud-runner-1")
+            .with_org(Some("org-pc".into()));
+        let runner = crate::EngineCore::assemble_with_identity(
+            runner_dir.path(),
+            runner_registry,
+            zeron_proto::HarnessId::Mock,
+            Some(runner_edge),
+            "org-pc",
+            "u-owner",
+        )
+        .unwrap();
+        let empty_home = tempfile::tempdir().unwrap();
+        runner.doc_host.set_provider_auth_test_override(
+            Some(empty_home.path().to_path_buf()),
+            Some(empty_home.path().to_path_buf()),
+            std::collections::BTreeMap::new(),
+        );
+        let runner_dev = runner.device_id.clone();
+        assert!(zeron_proto::is_cloud_device(&runner_dev, ""));
+        runner
+            .workspace
+            .create_chat("chat-on-runner", None, Some(&runner_dev), None, None)
+            .unwrap();
+        runner
+            .workspace
+            .set_chat_config("chat-on-runner", &make_cfg(zeron_proto::HarnessId::Mock))
+            .unwrap();
+
+        let runner_rpc = runner.rpc_service();
+        runner_rpc
+            .handle(
+                methods::UPDATE_CHAT_SHARE,
+                serde_json::json!({ "chatId": "chat-on-runner", "orgRole": "viewer" }),
+            )
+            .await
+            .unwrap();
+        captured.lock().unwrap().clear();
+
+        // On runner: Codex (no API key in RunEnvironment) -> codex_consumer_oauth;
+        // ClaudeCode (API key enabled in RunEnvironment) -> null!
+        for (harness_str, expected) in [
+            ("codex", Some("codex_consumer_oauth")),
+            ("claude-code", None),
+        ] {
+            runner_rpc
+                .handle(
+                    methods::MUTATE,
+                    serde_json::json!({
+                        "op": "setChatConfig",
+                        "chatId": "chat-on-runner",
+                        "config": {
+                            "harness": harness_str,
+                            "sandbox": "workspace-write",
+                            "access": "full-access"
+                        }
+                    }),
+                )
+                .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                loop {
+                    if runner
+                        .org_sync
+                        .direct_share_for("chat-on-runner")
+                        .and_then(|s| s.owner_driven_reason)
+                        .as_deref()
+                        == expected
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!("Runner PersonalCloud setChatConfig -> {harness_str} should sync {expected:?}")
+            });
+        }
+
+        let runner_calls = captured.lock().unwrap().clone();
+        assert_eq!(runner_calls.len(), 2);
+        assert_eq!(runner_calls[0].1["ownerDrivenReason"], "codex_consumer_oauth");
+        assert_eq!(runner_calls[1].1["ownerDrivenReason"], serde_json::Value::Null);
+
+        runner.shutdown().await;
         server.abort();
     }
 }
