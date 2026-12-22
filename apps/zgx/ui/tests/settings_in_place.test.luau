@@ -1100,6 +1100,103 @@ test("worktree storage uses an independent opt-in and a read-only preview", func
 	expect(asked(app, "settings.engine:WorktreeStorage:apply")).to_be(true)
 end)
 
+test("worktree storage defaults to 30 GB / 24h, shows total checkouts, and sweeps finished worker worktrees", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 900)
+	app:frames(30)
+	-- Before settings load from the engine, initial defaults match Phase 1 engine defaults.
+	expect(app:state("storage_enabled")).to_be(true)
+	expect(app:state("storage_compiler")).to_be(true)
+	expect(app:state("storage_hibernate")).to_be(true)
+	expect(app:state("storage_budget")).to_be("30")
+	expect(app:state("storage_idle")).to_be("24")
+
+	app:command("settings_stub.sign_in")
+	app:command("shell.settings")
+	app:frames(20)
+	app:click(`{PAGE} >> role:tab "Files & Git"`)
+	app:frames(30)
+	app:scroll(PAGE, 2400)
+	app:frames(10)
+	app:click(`{PAGE} >> role:switch "Manage new worktrees"`)
+	app:frames(10)
+
+	-- 30 GB is offered in the Build storage budget picker.
+	app:click(`{PAGE} >> role:button "Build storage budget"`)
+	app:frames(10)
+	expect(app:has('role:menuitem "30 GB"')).to_be(true)
+	app:click('role:menuitem "30 GB"')
+	app:frames(10)
+	expect(app:state("storage_budget")).to_be("30")
+
+	-- Older engines without totalCheckoutBytes or ephemeralSweepCount fall back cleanly.
+	app:scroll(PAGE, 2400)
+	app:frames(10)
+	app:click(`{PAGE} >> role:button "Preview cleanup"`)
+	app:frames(10)
+	expect(app:has(`{PAGE} >> "2.0 GB of 30 GB used for builds, including 0 B of shared compiler results."`)).to_be(true)
+	expect(app:has(`{PAGE} >> "Clean up finished worker worktrees"`)).to_be(false)
+	expect(app:has("#settings-storage-sweep-ephemeral")).to_be(false)
+
+	-- When totalCheckoutBytes and ephemeralSweepCount > 0 are present, show total checkouts and sweep row.
+	local report_with_sweep = table.clone(app:state("storage_report") :: any)
+	report_with_sweep.totalCheckoutBytes = 750000000
+	report_with_sweep.ephemeralSweepCount = 1
+	report_with_sweep.ephemeralSweepBytes = 420000000
+	app:set_state("storage_report", report_with_sweep)
+	app:frames(10)
+	expect(app:has(`{PAGE} >> "2.0 GB of 30 GB used for builds, including 0 B of shared compiler results, plus 750.0 MB in checkouts."`)).to_be(true)
+	expect(app:has(`{PAGE} >> "Clean up finished worker worktrees"`)).to_be(true)
+	expect(app:has(`{PAGE} >> "1 clean worktree ready to reclaim (420.0 MB). Recovery refs stay intact."`)).to_be(true)
+	expect(app:has("#settings-storage-sweep-ephemeral")).to_be(true)
+
+	local plural_report = table.clone(report_with_sweep)
+	plural_report.ephemeralSweepCount = 3
+	plural_report.ephemeralSweepBytes = 1500000000
+	app:set_state("storage_report", plural_report)
+	app:frames(10)
+	expect(app:has(`{PAGE} >> "3 clean worktrees ready to reclaim (1.5 GB). Recovery refs stay intact."`)).to_be(true)
+
+	-- Simplified Chinese renders the checkout summary and sweep row live.
+	app:set_state("settings_language", "zh-Hans")
+	app:frames(10)
+	expect(app:has(`{PAGE} >> "构建已用 2.0 GB，预算 30 GB，其中共享编译结果占 0 B；工作树检出另占 750.0 MB。"`)).to_be(true)
+	expect(app:has(`{PAGE} >> "清理已完成的工作节点工作树"`)).to_be(true)
+	expect(app:has(`{PAGE} >> "3 个干净的工作树可回收（约 1.5 GB）。恢复引用将保留。"`)).to_be(true)
+	app:set_state("settings_language", "en")
+	app:frames(10)
+
+	-- Zero sweepable worktrees hides the sweep row again.
+	local zero_report = table.clone(plural_report)
+	zero_report.ephemeralSweepCount = 0
+	app:set_state("storage_report", zero_report)
+	app:frames(10)
+	expect(app:has("#settings-storage-sweep-ephemeral")).to_be(false)
+
+	-- Clicking Clean up invokes sweepEphemeral and refreshes the preview.
+	app:set_state("storage_report", plural_report)
+	app:frames(10)
+	local previews_before = 0
+	for _, c in calls(app) do
+		if c == "settings.engine:WorktreeStorage:preview" then
+			previews_before += 1
+		end
+	end
+	app:scroll(PAGE, 2400)
+	app:frames(10)
+	app:click("#settings-storage-sweep-ephemeral")
+	app:frames(15)
+	expect(asked(app, "settings.engine:WorktreeStorage:sweepEphemeral")).to_be(true)
+	expect(app:has('"No worker worktrees were cleaned up"')).to_be(true)
+	local previews_after = 0
+	for _, c in calls(app) do
+		if c == "settings.engine:WorktreeStorage:preview" then
+			previews_after += 1
+		end
+	end
+	expect(previews_after).to_be(previews_before + 1)
+end)
+
 test("notifications sound style defaults to Rangefinder, switches styles, and previews each chime", function()
 	local app = open("Notifications")
 	expect(app:has("#settings-sound-pack")).to_be(true)
