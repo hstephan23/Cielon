@@ -1192,6 +1192,7 @@ async fn ephemeral_hibernation_cleans_allowlisted_ignored_caches_and_restores_cl
         "target/debug/artifact.o",
         "apps/zgx/target/release/zgx",
         "edge/node_modules/pkg/index.js",
+        "edge/node_modules/esbuild/bin/esbuild",
         "pkg/__pycache__/mod.cpython-312.pyc",
         ".wrangler/tmp/bundle.js",
     ] {
@@ -1200,8 +1201,29 @@ async fn ephemeral_hibernation_cleans_allowlisted_ignored_caches_and_restores_cl
         fs::write(p, vec![7u8; 4096]).unwrap();
     }
 
+    // Real JS/TS checkouts have symlinks inside `node_modules/.bin/*`, and symlinks
+    // inside a disposable cache dir must be unlinked without touching their target.
+    fs::create_dir_all(eph.join("edge/node_modules/.bin")).unwrap();
+    std::os::unix::fs::symlink(
+        "../esbuild/bin/esbuild",
+        eph.join("edge/node_modules/.bin/esbuild"),
+    )
+    .unwrap();
+    let external_target = f.root.join("external-preserved-file.txt");
+    fs::write(&external_target, "do not delete me").unwrap();
+    std::os::unix::fs::symlink(
+        &external_target,
+        eph.join("edge/node_modules/external-link"),
+    )
+    .unwrap();
+
     assert!(f.storage.hibernate_ephemeral(&eph, false).await.unwrap());
     assert!(!eph.exists());
+    assert_eq!(
+        fs::read_to_string(&external_target).unwrap(),
+        "do not delete me",
+        "external symlink target must remain completely intact"
+    );
     let entry = f.storage.get(&id).unwrap();
     assert_eq!(entry.phase, Phase::Sleeping);
 
@@ -1213,11 +1235,13 @@ async fn ephemeral_hibernation_cleans_allowlisted_ignored_caches_and_restores_cl
 }
 
 #[tokio::test]
-async fn ephemeral_hibernation_blocks_on_ignored_secrets_symlinks_in_target_and_dirty_files() {
+async fn ephemeral_hibernation_blocks_on_ignored_secrets_symlinked_cache_dirs_and_dirty_files() {
     let f = Fixture::new();
+    // Use `target` without trailing slash so git reports a symlink named `target` as ignored
+    // (`!! target`), directly exercising the candidate symlink rejection guard.
     fs::write(
         f.repo.join(".gitignore"),
-        ".env\ntarget/\n.wrangler/state/\n",
+        ".env\ntarget\nnode_modules/\n.wrangler/state/\n",
     )
     .unwrap();
     git(&f.repo, &["add", ".gitignore"]);
@@ -1274,16 +1298,41 @@ async fn ephemeral_hibernation_blocks_on_ignored_secrets_symlinks_in_target_and_
     assert!(eph.join(".wrangler/state/d1.sqlite").exists());
     fs::remove_dir_all(eph.join(".wrangler")).unwrap();
 
-    // 3. Symlink inside target/ blocks hibernation without deleting target or symlink target.
-    std::os::unix::fs::symlink(f.repo.join("source"), eph.join("target/escape-link")).unwrap();
+    // 3a. Top-level symlinked cache directory (`target -> /outside/dir`) blocks hibernation
+    // and leaves the outside directory intact.
+    let outside_target = f.root.join("outside-target");
+    fs::create_dir_all(&outside_target).unwrap();
+    fs::write(outside_target.join("precious.txt"), "keep outside").unwrap();
+    fs::remove_dir_all(eph.join("target")).unwrap();
+    std::os::unix::fs::symlink(&outside_target, eph.join("target")).unwrap();
     let err = f.storage.hibernate_ephemeral(&eph, true).await.unwrap_err();
     assert!(
         err.to_string().contains("Symlink"),
-        "expected symlink refusal: {err}"
+        "expected symlink refusal for symlinked cache dir: {err}"
     );
-    assert!(eph.join("target/escape-link").symlink_metadata().is_ok());
-    assert!(f.repo.join("source").exists());
-    fs::remove_file(eph.join("target/escape-link")).unwrap();
+    assert!(eph.join("target").symlink_metadata().is_ok());
+    assert_eq!(
+        fs::read_to_string(outside_target.join("precious.txt")).unwrap(),
+        "keep outside"
+    );
+    fs::remove_file(eph.join("target")).unwrap();
+
+    // 3b. Symlinked parent directory (`edge -> /outside/dir` containing `node_modules`)
+    // blocks hibernation and leaves `/outside/dir/node_modules` intact.
+    let outside_edge = f.root.join("outside-edge");
+    fs::create_dir_all(outside_edge.join("node_modules/pkg")).unwrap();
+    fs::write(outside_edge.join("node_modules/pkg/index.js"), "keep").unwrap();
+    std::os::unix::fs::symlink(&outside_edge, eph.join("edge")).unwrap();
+    assert!(f.storage.hibernate_ephemeral(&eph, true).await.is_err());
+    assert_eq!(
+        fs::read_to_string(outside_edge.join("node_modules/pkg/index.js")).unwrap(),
+        "keep"
+    );
+    fs::remove_file(eph.join("edge")).unwrap();
+
+    // Restore normal `target/` directory for remaining checks.
+    fs::create_dir_all(eph.join("target/debug")).unwrap();
+    fs::write(eph.join("target/debug/obj"), "cache").unwrap();
 
     // 4. Open file inside target/ blocks hibernation.
     let open_handle = File::open(eph.join("target/debug/obj")).unwrap();

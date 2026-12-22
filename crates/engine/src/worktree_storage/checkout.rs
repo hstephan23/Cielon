@@ -79,10 +79,6 @@ fn verify_disposable_tree(root: &Path, #[cfg(unix)] root_dev: u64) -> Result<()>
             let item = item?;
             let item_path = item.path();
             let meta = fs::symlink_metadata(&item_path)?;
-            ensure!(
-                !meta.file_type().is_symlink(),
-                "Symlink inside disposable cache directory"
-            );
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
@@ -90,6 +86,11 @@ fn verify_disposable_tree(root: &Path, #[cfg(unix)] root_dev: u64) -> Result<()>
                     meta.dev() == root_dev,
                     "Mount inside disposable cache directory"
                 );
+            }
+            // Symlinks inside disposable build/package caches (e.g. `node_modules/.bin/*`)
+            // are unlinked without following by `fs::remove_dir_all`; never recurse into them.
+            if meta.file_type().is_symlink() {
+                continue;
             }
             if meta.is_dir() {
                 dirs.push(item_path);
