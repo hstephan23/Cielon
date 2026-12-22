@@ -37,4 +37,4 @@ const ADAPTERS = {
 export const adapterFor = (provider: VaultProviderId): ProviderAdapter<unknown> =>
   ADAPTERS[provider] as unknown as ProviderAdapter<unknown>;
 
-export const CANARY_PROVIDERS: readonly VaultProviderId[] = ["codex", "claude", "github", "grok", "xai-oauth", "nous", "antigravity"];
+export const CANARY_PROVIDERS: readonly VaultProviderId[] = ["codex", "claude", "github", "grok", "xai-oauth", "nous"];

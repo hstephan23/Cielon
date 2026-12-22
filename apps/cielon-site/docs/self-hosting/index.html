@@ -110,7 +110,7 @@
       <div class="doc-eyebrow">
         <span>Self-Hosting</span>
         <span class="dot" aria-hidden="true">·</span>
-        <span class="read-time">4 min read</span>
+        <span class="read-time">5 min read</span>
       </div>
       <article class="prose">
         <h1>Self-Hosting Edge &amp; Cloud</h1>
@@ -172,10 +172,7 @@ npx wrangler secret put GITHUB_APP_CLIENT_ID      --config wrangler.prod.jsonc
 npx wrangler secret put GITHUB_APP_CLIENT_SECRET  --config wrangler.prod.jsonc
 npx wrangler secret put GITHUB_APP_PRIVATE_KEY    --config wrangler.prod.jsonc &lt; app.private-key.pem
 npx wrangler secret put GITHUB_APP_SLUG           --config wrangler.prod.jsonc
-# Optional: Google OAuth credentials for Antigravity refreshes
-npx wrangler secret put ANTIGRAVITY_OAUTH_CLIENT_ID     --config wrangler.prod.jsonc
-npx wrangler secret put ANTIGRAVITY_OAUTH_CLIENT_SECRET --config wrangler.prod.jsonc
-npx wrangler deploy --config wrangler.prod.jsonc</code></pre></div><p>See <a href="https://github.com/hstephan23/Cielon/blob/main/edge/vault/README.md" target="_blank" rel="noopener"><code>edge/vault/README.md</code></a> for zero-downtime <code>VAULT_KEK</code> rotation (<code>VAULT_KEK_PREVIOUS</code>).</p></li></ol>
+npx wrangler deploy --config wrangler.prod.jsonc</code></pre></div><p>Cloud and Org Cloud Antigravity authenticate via <code>gemini-key</code> (<code>GEMINI_API_KEY</code>) only, per Google Antigravity Terms of Service — no Google OAuth client secrets are required on Vault. See <a href="https://github.com/hstephan23/Cielon/blob/main/edge/vault/README.md" target="_blank" rel="noopener"><code>edge/vault/README.md</code></a> for zero-downtime <code>VAULT_KEK</code> rotation (<code>VAULT_KEK_PREVIOUS</code>).</p></li></ol>
 <h3 id="2-deploy-the-full-edge-worker-edge">2. Deploy the full Edge Worker (<code>edge/</code>)<a class="heading-anchor" href="#2-deploy-the-full-edge-worker-edge" aria-label="Link to 2. Deploy the full Edge Worker (edge/)">#</a></h3>
 <p>Include all 12 Durable Object bindings (<code>v1</code>–<code>v10</code>), all 6 Workflows (<code>CLOUD_PROVISION</code>, <code>CLOUD_WAKE</code>, <code>CLOUD_SLEEP</code>, <code>CLOUD_DELETE</code>, <code>ACCOUNT_PURGE</code>, <code>ORG_PURGE</code>), R2 buckets (<code>BLOBS</code>, <code>RELEASES</code>, <code>CARD_IMAGES</code>), the <code>VAULT</code> service binding, D1 <code>ERRORS_DB</code> (apply <code>edge/migrations/</code>), and optional <code>BROWSER</code> / <code>ASSETS</code> / rate limits.</p>
 <ul><li><strong>Subdomain isolation:</strong> Route the admin SPA (<code>apps/admin-web</code>, built via <code>npm run admin-assets</code>) to a dedicated <code>admin.&lt;domain&gt;</code> host and public member cards to <code>pages.&lt;domain&gt;</code>.</li><li><strong>Auth secrets:</strong> <code>WORKOS_CLIENT_ID</code>, <code>WORKOS_API_KEY</code>, <code>WORKOS_WEBHOOK_SECRET</code> (plus <code>USER_JWT_PRIVATE_KEY</code> / <code>USER_JWT_PUBLIC_KEY</code> if using <code>AUTH_MODE=hybrid</code>).</li><li><strong>Cloud control plane secrets &amp; vars:</strong><ul><li><code>RUNNER_JWT_PRIVATE_KEY</code> &amp; <code>RUNNER_JWT_PUBLIC_KEY</code> (ES256 JWK pair for session runner tokens)</li><li><code>CLOUD_ACCESS</code> &amp; <code>ORG_CLOUD_ACCESS</code> (<code>&quot;everyone&quot;</code> or allowlisted IDs)</li><li><code>SANDBOX_PROVIDER</code>: <code>&quot;boat&quot;</code>, <code>&quot;gcp&quot;</code>, or <code>&quot;gcp-microvm&quot;</code></li><li>Optional tuning: <code>CLOUD_MACHINE</code> (<code>small|default|large|xlarge</code>), <code>CLOUD_IDLE_MINUTES</code> (default <code>20</code>), <code>CLOUD_MAX_AWAKE</code> (default <code>5</code>), <code>CLOUD_MAX_SESSIONS</code> (default <code>50</code>), <code>CLOUD_REPO_MIRROR_URL</code>.</li></ul></li></ul>

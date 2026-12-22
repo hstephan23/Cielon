@@ -18,6 +18,8 @@ export type VaultProviderId =
   | "grok"
   | "xai-oauth"
   | "nous"
+  // Retired provider ID kept only so legacy stored rows can be inspected,
+  // disconnected, forgotten, or purged; uploads and grants are rejected.
   | "antigravity"
   | "muse"
   | VaultKeyProviderId;
@@ -63,6 +65,12 @@ export const LEGACY_VAULT_PROVIDERS: readonly VaultProviderId[] = [
   "anthropic-key",
   "openai-key"
 ];
+
+export const ANTIGRAVITY_VAULT_UPLOAD_REFUSAL =
+  "Antigravity Google sign-ins cannot be stored in Cielon Vault per Google Antigravity Terms of Service — add a Gemini API key (gemini-key) for Cloud instead.";
+
+export const ANTIGRAVITY_VAULT_GRANT_REFUSAL =
+  "Antigravity Google sign-ins cannot be granted from Cielon Vault per Google Antigravity Terms of Service — add a Gemini API key (gemini-key) for Cloud instead.";
 
 export const isKeyProvider = (provider: VaultProviderId): provider is VaultKeyProviderId =>
   (VAULT_KEY_PROVIDERS as readonly string[]).includes(provider);
@@ -199,7 +207,6 @@ export type VaultMaterial =
   | { readonly grokAuth: Record<string, unknown>; readonly scope: string }
   | { readonly xaiOauth: Record<string, unknown>; readonly clientId?: string }
   | { readonly nousAuth: Record<string, unknown> }
-  | { readonly antigravityToken: Record<string, unknown> }
   | { readonly museAuth: Record<string, unknown> };
 
 export interface PutCredentialRequest {

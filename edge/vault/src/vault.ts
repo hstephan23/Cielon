@@ -1,4 +1,5 @@
 import {
+  ANTIGRAVITY_VAULT_UPLOAD_REFUSAL,
   LEGACY_VAULT_PROVIDERS,
   VAULT_PROVIDERS,
   type AdminGithubAppInfo,
@@ -85,6 +86,7 @@ export class Vault implements VaultRpc {
     return this.run(caller, {}, async (principalId, scope) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       if (provider === "github") return fail("bad_request", "github connects through the device flow");
+      if (provider === "antigravity") return fail("bad_request", ANTIGRAVITY_VAULT_UPLOAD_REFUSAL);
       const material = (request as Partial<PutCredentialRequest> | null)?.material;
       if (typeof material !== "object" || material === null) return fail("bad_request", "material is required");
       const devices = parseDeviceList(request.authorizedDevices);

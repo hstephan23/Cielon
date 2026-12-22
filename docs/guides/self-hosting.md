@@ -117,12 +117,9 @@ Edge connects to `zeron-vault` over a **service binding** (`VAULT`, entrypoint `
    npx wrangler secret put GITHUB_APP_CLIENT_SECRET  --config wrangler.prod.jsonc
    npx wrangler secret put GITHUB_APP_PRIVATE_KEY    --config wrangler.prod.jsonc < app.private-key.pem
    npx wrangler secret put GITHUB_APP_SLUG           --config wrangler.prod.jsonc
-   # Optional: Google OAuth credentials for Antigravity refreshes
-   npx wrangler secret put ANTIGRAVITY_OAUTH_CLIENT_ID     --config wrangler.prod.jsonc
-   npx wrangler secret put ANTIGRAVITY_OAUTH_CLIENT_SECRET --config wrangler.prod.jsonc
    npx wrangler deploy --config wrangler.prod.jsonc
    ```
-   See [`edge/vault/README.md`](../../edge/vault/README.md) for zero-downtime `VAULT_KEK` rotation (`VAULT_KEK_PREVIOUS`).
+   Cloud and Org Cloud Antigravity authenticate via `gemini-key` (`GEMINI_API_KEY`) only, per Google Antigravity Terms of Service — no Google OAuth client secrets are required on Vault. See [`edge/vault/README.md`](../../edge/vault/README.md) for zero-downtime `VAULT_KEK` rotation (`VAULT_KEK_PREVIOUS`).
 
 ### 2. Deploy the full Edge Worker (`edge/`)
 

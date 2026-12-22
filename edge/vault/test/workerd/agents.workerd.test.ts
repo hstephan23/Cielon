@@ -1,16 +1,17 @@
 import { env, exports } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { GrantManyRequest, VaultProviderId } from "../../src/api";
-import { accountStub } from "../../src/names";
 import {
-  ANTIGRAVITY_PROD_USAGE_URL,
-  ANTIGRAVITY_TIER_URL,
-  ANTIGRAVITY_USAGE_URL,
-  ANTIGRAVITY_USER_AGENT
-} from "../../src/providers/usage";
+  ANTIGRAVITY_VAULT_GRANT_REFUSAL,
+  ANTIGRAVITY_VAULT_UPLOAD_REFUSAL,
+  type GrantManyRequest,
+  type VaultCaller,
+  type VaultProviderId,
+  type VaultScope
+} from "../../src/api";
+import { accountStub } from "../../src/names";
 import { json, mockUpstream, nextTs, runnerCaller, setup, signedGrant, value, vault } from "./helpers";
-import { fakeJwt, type TestDevice } from "../support";
+import { fakeJwt, makeDevice, type TestDevice } from "../support";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -242,8 +243,39 @@ describe("other sign-ins", () => {
   });
 });
 
-describe("Hermes, Antigravity and Muse sign-ins", () => {
-  it("grants every login in one batch, refreshing Antigravity's at Google first", async () => {
+const seedLegacyAntigravityRow = async (
+  principalId: string,
+  authorizedDevices: readonly string[],
+  scope: VaultScope = "personal",
+  slot = "aLegacyAg1"
+) => {
+  await runInDurableObject(accountStub(env, principalId, "antigravity", scope), (_instance, state) => {
+    state.storage.sql.exec(
+      "INSERT INTO meta (key, value) VALUES ('owner', ?), ('provider', 'antigravity'), ('active', ?), ('last_generation', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      principalId,
+      slot
+    );
+    if (scope === "org") {
+      state.storage.sql.exec(
+        "INSERT INTO meta (key, value) VALUES ('scope', 'org') ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+      );
+    }
+    const now = Date.now();
+    state.storage.sql.exec(
+      `INSERT INTO accounts (slot, generation, status, kind, identity, account, profile, authorized_devices, envelope,
+         created_at, updated_at, hard_expires_at, last_refresh_at, last_attempt_at, last_error, failures)
+       VALUES (?, 1, 'connected', 'oauth', 'google:legacy@example.com', 'legacy@example.com', '{"email":"legacy@example.com"}', ?, 'legacy-envelope', ?, ?, NULL, NULL, NULL, NULL, 0)`,
+      slot,
+      JSON.stringify(authorizedDevices),
+      now,
+      now
+    );
+  });
+  return slot;
+};
+
+describe("Hermes, Antigravity (retired) and Muse sign-ins", () => {
+  it("grants Hermes and Muse logins in one batch while rejecting antigravity without calling Google OAuth", async () => {
     const ctx = await setup();
     const exp = (ms: number) => Math.floor(ms / 1000);
     await put(ctx, "nous", {
@@ -257,121 +289,172 @@ describe("Hermes, Antigravity and Muse sign-ins", () => {
     await put(ctx, "xai-oauth", {
       xaiOauth: { tokens: { access_token: fakeJwt({ exp: exp(Date.now() + 6 * HOUR), sub: "u1" }), refresh_token: "xai-rt" } }
     });
-    await put(ctx, "antigravity", {
-      antigravityToken: {
-        client_id: "1071006060591-abc.apps.googleusercontent.com",
-        client_secret: "GOCSPX-test",
-        refresh_token: "1//google-rt",
-        scopes: ["https://www.googleapis.com/auth/cloud-platform"],
-        project_id: "proj-1"
-      }
-    });
     await put(ctx, "muse", {
       museAuth: { providers: { meta: { access_token: "meta-at", refresh_token: "meta-rt", expires_at: exp(Date.now() + 30 * 24 * HOUR) } } }
     });
-    const upstream = mockUpstream({
-      "https://oauth2.googleapis.com/token": () => json({ access_token: "ya29.fresh", expires_in: 3599 })
-    });
+    await seedLegacyAntigravityRow(ctx.userId, [ctx.device.deviceId]);
+    const upstream = mockUpstream({});
     const reply = value(
       await vault().grantMany(ctx.caller, await batch(ctx.device, ctx.userId, ["antigravity", "muse", "nous", "xai-oauth"]))
     );
-    expect(reply.missing).toEqual([]);
     const by = Object.fromEntries(reply.grants.map((g) => [g.provider, g]));
-    expect(by.antigravity?.accessToken).toBe("ya29.fresh");
+    expect(by.antigravity).toBeUndefined();
     expect(by.nous?.settings?.portal_base_url).toBe("https://portal.nousresearch.com");
     expect(JSON.parse(by.muse!.settings!.document!).providers.meta.refresh_token).toBe("");
-    expect(upstream.count("https://oauth2.googleapis.com/token")).toBe(1);
+    expect(reply.missing).toEqual([
+      { provider: "antigravity", error: "needs_reconnect", message: ANTIGRAVITY_VAULT_GRANT_REFUSAL }
+    ]);
+    expect(upstream.calls).toEqual([]);
     expect(JSON.stringify(reply)).not.toMatch(/nous-rt|xai-rt|google-rt|meta-rt/);
   });
 
-  it("reads an Antigravity login's limits for its project, with its tiers beside them", async () => {
+  it("rejects antigravity uploads, grants, and usage scraping while keeping legacy inspect/forget/disconnect/purge working (personal and org)", async () => {
     const ctx = await setup();
-    await put(ctx, "antigravity", {
-      antigravityToken: {
-        client_id: "1071006060591-abc.apps.googleusercontent.com",
-        client_secret: "GOCSPX-test",
-        refresh_token: "1//google-rt",
-        scopes: ["https://www.googleapis.com/auth/cloud-platform"],
-        project_id: "proj-1"
-      }
-    });
-    const slot = value(await vault().accounts(ctx.caller, "antigravity"))[0]!.slot;
-    const groups = [{ displayName: "Claude and GPT models", buckets: [{ window: "5h", remainingFraction: 0.4 }] }];
-    let tier = () => json({ cloudaicompanionProject: "proj-assist", paidTier: { id: "g1-ultra-tier", name: "Google AI Ultra" } });
-    const upstream = mockUpstream({
-      "https://oauth2.googleapis.com/token": () => json({ access_token: "ya29.fresh", expires_in: 3599 }),
-      [ANTIGRAVITY_TIER_URL]: () => tier(),
-      [ANTIGRAVITY_USAGE_URL]: () => json({ groups }),
-      [ANTIGRAVITY_PROD_USAGE_URL]: () => json({ groups: [{ displayName: "Prod GCP ToS", buckets: [] }] })
-    });
-    const usage = value(await vault().accountUsage(ctx.caller, "antigravity", slot));
-    expect(usage.body).toEqual({ groups, paidTier: { id: "g1-ultra-tier", name: "Google AI Ultra" } });
-    const asked = upstream.calls.find((c) => c.url === ANTIGRAVITY_USAGE_URL)!;
-    expect(new Headers(asked.init?.headers).get("authorization")).toBe("Bearer ya29.fresh");
-    expect(new Headers(asked.init?.headers).get("user-agent")).toBe(ANTIGRAVITY_USER_AGENT);
-    expect(JSON.parse(String(asked.init?.body))).toEqual({ project: "proj-1" });
+    const upstream = mockUpstream({});
 
-    tier = () =>
-      json({
-        cloudaicompanionProject: "proj-assist",
-        paidTier: { id: "g1-gcp-tier", name: "Google AI Enterprise", usesGcpTos: true }
-      });
-    const prodUsage = value(await vault().accountUsage(ctx.caller, "antigravity", slot));
-    expect(prodUsage.body).toEqual({
-      groups: [{ displayName: "Prod GCP ToS", buckets: [] }],
-      paidTier: { id: "g1-gcp-tier", name: "Google AI Enterprise", usesGcpTos: true }
-    });
-    expect(upstream.calls.some((c) => c.url === ANTIGRAVITY_PROD_USAGE_URL)).toBe(true);
-
-    tier = () => json({ error: { code: 403 } }, 403);
-    const refused = await vault().accountUsage(ctx.caller, "antigravity", slot);
-    expect(!refused.ok && refused.error).toBe("upstream");
-    expect(value(await vault().accounts(ctx.caller, "antigravity"))[0]!.status).toBe("connected");
-  });
-
-  it("refreshes a unified CLI antigravity-oauth-token upload via Worker OAuth client secrets", async () => {
-    const ctx = await setup();
-    await put(ctx, "antigravity", {
+    const uploadMaterial = {
       antigravityToken: {
         token: {
           access_token: "ya29.initial",
           token_type: "Bearer",
           refresh_token: "1//unified-rt",
-          expiry: new Date(Date.now() - 60_000).toISOString()
+          expiry: new Date(Date.now() + HOUR).toISOString()
         },
         auth_method: "consumer"
       }
-    });
-    const upstream = mockUpstream({
-      "https://oauth2.googleapis.com/token": () => json({ access_token: "ya29.refreshed", expires_in: 3599 }),
-      [ANTIGRAVITY_TIER_URL]: () => json({ cloudaicompanionProject: "proj-unified" }),
-      [ANTIGRAVITY_USAGE_URL]: () => json({ groups: [] })
-    });
-    const grant = value(await vault().grant(ctx.caller, await signedGrant(ctx.device, ctx.userId, "antigravity")));
-    expect(grant.accessToken).toBe("ya29.refreshed");
-    expect(JSON.stringify(grant)).not.toMatch(/unified-rt|GOCSPX/);
-    const tokenCall = upstream.calls.find((c) => c.url === "https://oauth2.googleapis.com/token")!;
-    expect(Object.fromEntries(new URLSearchParams(tokenCall.body))).toEqual({
-      grant_type: "refresh_token",
-      client_id: "1071006060591-test.apps.googleusercontent.com",
-      client_secret: "GOCSPX-test-worker",
-      refresh_token: "1//unified-rt"
-    });
-    const slot = value(await vault().accounts(ctx.caller, "antigravity"))[0]!.slot;
-    const usage = value(await vault().accountUsage(ctx.caller, "antigravity", slot));
-    expect(usage.body).toEqual({ groups: [] });
+    };
 
-    const missingClientSecret = await vault().putCredential(ctx.caller, "antigravity", {
-      material: {
-        antigravityToken: {
-          client_id: "1071006060591-other.apps.googleusercontent.com",
-          client_secret: "",
-          refresh_token: "1//other-rt"
-        }
-      },
+    // Personal upload is rejected with bad_request and ToS guidance.
+    const personalUpload = await vault().putCredential(ctx.caller, "antigravity", {
+      material: uploadMaterial as never,
       authorizedDevices: [ctx.device.deviceId]
     });
-    expect(missingClientSecret).toMatchObject({ ok: false, error: "unavailable", status: 503 });
+    expect(personalUpload).toMatchObject({
+      ok: false,
+      error: "bad_request",
+      status: 400,
+      message: ANTIGRAVITY_VAULT_UPLOAD_REFUSAL
+    });
+
+    // Seed a legacy stored row and verify inspection, grant refusal, usage refusal, canary safety, and cleanup.
+    const slot = await seedLegacyAntigravityRow(ctx.userId, [ctx.device.deviceId]);
+    expect(value(await vault().accounts(ctx.caller, "antigravity"))).toMatchObject([
+      { slot, account: "legacy@example.com", active: true }
+    ]);
+    expect(value(await vault().status(ctx.caller)).connections.find((c) => c.provider === "antigravity")).toMatchObject({
+      provider: "antigravity",
+      account: "legacy@example.com"
+    });
+
+    const singleGrant = await vault().grant(ctx.caller, await signedGrant(ctx.device, ctx.userId, "antigravity"));
+    expect(singleGrant).toMatchObject({
+      ok: false,
+      error: "needs_reconnect",
+      status: 409,
+      message: ANTIGRAVITY_VAULT_GRANT_REFUSAL
+    });
+
+    const tsForce = nextTs();
+    const forcedGrant = await vault().grant(ctx.caller, {
+      provider: "antigravity",
+      deviceId: ctx.device.deviceId,
+      ts: tsForce,
+      sig: await ctx.device.grantSig(ctx.userId, "antigravity:refresh", tsForce),
+      forceRefresh: true
+    });
+    expect(forcedGrant).toMatchObject({
+      ok: false,
+      error: "needs_reconnect",
+      status: 409,
+      message: ANTIGRAVITY_VAULT_GRANT_REFUSAL
+    });
+
+    // accountUsage returns not_found without calling v1internal:* endpoints.
+    expect(await vault().accountUsage(ctx.caller, "antigravity", slot)).toMatchObject({
+      ok: false,
+      error: "not_found",
+      status: 404
+    });
+
+    // Even a direct canary invocation on a legacy row never calls Google OAuth.
+    const canary = await accountStub(env, ctx.userId, "antigravity").canary(ctx.userId, "antigravity");
+    expect(canary).toMatchObject({ provider: "antigravity", ok: false, status: "not_refreshable" });
+
+    // forgetAccount cleanly deletes the legacy slot.
+    expect(value(await vault().forgetAccount(ctx.caller, "antigravity", slot))).toEqual([]);
+    expect(value(await vault().accounts(ctx.caller, "antigravity"))).toEqual([]);
+
+    // disconnect cleanly wipes a legacy row.
+    await seedLegacyAntigravityRow(ctx.userId, [ctx.device.deviceId], "personal", "aLegacyAg2");
+    const afterDisconnect = value(await vault().disconnect(ctx.caller, "antigravity"));
+    expect(afterDisconnect.connections.find((c) => c.provider === "antigravity")).toBeUndefined();
+    expect(value(await vault().accounts(ctx.caller, "antigravity"))).toEqual([]);
+
+    // purgeUser wipes a legacy row completely.
+    await seedLegacyAntigravityRow(ctx.userId, [ctx.device.deviceId], "personal", "aLegacyAg3");
+    expect(value(await vault().purgeUser(ctx.userId))).toEqual({ pendingRevocations: 0 });
+    const purgedTables = await runInDurableObject(accountStub(env, ctx.userId, "antigravity"), (_inst, state) =>
+      state.storage.sql
+        .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite_%'")
+        .toArray()
+        .map((r) => r.name)
+    );
+    expect(purgedTables).toEqual(["purge_marker"]);
+
+    // Org scope: upload rejected, grant rejected, usage returns not_found, legacy cleanup + purgeOrg work.
+    const orgId = `org_${crypto.randomUUID()}`;
+    const orgCaller: VaultCaller = { userId: "admin", orgId, kind: "user", scope: "org", isAdmin: true };
+    const orgDevice = await makeDevice(`mac-org-${crypto.randomUUID()}`);
+    value(
+      await vault().enrollDevice(orgCaller, {
+        deviceId: orgDevice.deviceId,
+        kind: "laptop",
+        publicKey: orgDevice.publicKey,
+        ownerUserId: "admin"
+      })
+    );
+    expect(
+      await vault().putCredential(orgCaller, "antigravity", {
+        material: uploadMaterial as never,
+        authorizedDevices: [orgDevice.deviceId]
+      })
+    ).toMatchObject({
+      ok: false,
+      error: "bad_request",
+      status: 400,
+      message: ANTIGRAVITY_VAULT_UPLOAD_REFUSAL
+    });
+
+    const orgSlot = await seedLegacyAntigravityRow(orgId, [orgDevice.deviceId], "org", "aLegacyOrg1");
+    expect(value(await vault().accounts(orgCaller, "antigravity"))).toMatchObject([{ slot: orgSlot }]);
+    expect(await vault().grant(orgCaller, await signedGrant(orgDevice, orgId, "antigravity"))).toMatchObject({
+      ok: false,
+      error: "needs_reconnect",
+      status: 409,
+      message: ANTIGRAVITY_VAULT_GRANT_REFUSAL
+    });
+    expect(await vault().accountUsage(orgCaller, "antigravity", orgSlot)).toMatchObject({
+      ok: false,
+      error: "not_found",
+      status: 404
+    });
+    expect(value(await vault().forgetAccount(orgCaller, "antigravity", orgSlot))).toEqual([]);
+
+    await seedLegacyAntigravityRow(orgId, [orgDevice.deviceId], "org", "aLegacyOrg2");
+    expect(value(await vault().disconnect(orgCaller, "antigravity")).connections.find((c) => c.provider === "antigravity")).toBeUndefined();
+
+    await seedLegacyAntigravityRow(orgId, [orgDevice.deviceId], "org", "aLegacyOrg3");
+    expect(value(await vault().purgeOrg(orgId))).toEqual({ pendingRevocations: 0 });
+    const orgPurgedTables = await runInDurableObject(accountStub(env, orgId, "antigravity", "org"), (_inst, state) =>
+      state.storage.sql
+        .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite_%'")
+        .toArray()
+        .map((r) => r.name)
+    );
+    expect(orgPurgedTables).toEqual(["purge_marker"]);
+
+    // Zero outbound HTTP calls to Google OAuth or v1internal:* endpoints across the entire test.
+    expect(upstream.calls).toEqual([]);
   });
 
   it("binds forceRefresh to the device signature and rate-limits rapid retries", async () => {

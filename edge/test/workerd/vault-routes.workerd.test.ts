@@ -1,5 +1,7 @@
-import { env } from "cloudflare:test";
+import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { ANTIGRAVITY_VAULT_UPLOAD_REFUSAL } from "../../vault/src/api";
+import { signWorkOsPayload } from "../../src/user-directory";
 import { call, newUser, userBearer } from "./cloud-helpers";
 
 const lastCall = async (method: string) => (await env.VAULT.calls()).filter((c) => c.method === method).at(-1)!;
@@ -32,7 +34,7 @@ describe("/vault routes → VAULT service binding", () => {
     const grant = { provider: "github", deviceId: "laptop-2", ts: 1_800_000_000_000, sig: "c2ln", repo: "octocat/app" };
     expect(await (await call("POST", "/vault/org1/grant", bearer, grant)).json()).toMatchObject({ provider: "github", accessToken: "tok" });
     expect((await lastCall("grant")).args).toEqual([caller, grant]);
-    const forcedGrant = { provider: "antigravity", deviceId: "laptop-2", ts: 1_800_000_000_000, sig: "c2ln", forceRefresh: true };
+    const forcedGrant = { provider: "grok", deviceId: "laptop-2", ts: 1_800_000_000_000, sig: "c2ln", forceRefresh: true };
     expect((await call("POST", "/vault/org1/grant", bearer, forcedGrant)).status).toBe(200);
     expect((await lastCall("grant")).args).toEqual([caller, forcedGrant]);
 
@@ -138,8 +140,8 @@ describe("/vault routes → VAULT service binding", () => {
     await bad("POST", "/vault/org1/grant", { provider: "nope", deviceId: "d", ts: 1, sig: "s" });
     await bad("POST", "/vault/org1/grant", { provider: "codex", deviceId: "d", ts: "1", sig: "s" });
     await bad("POST", "/vault/org1/grant", { provider: "github", deviceId: "d", ts: 1, sig: "c2ln", repo: 7 });
-    await bad("POST", "/vault/org1/grant", { provider: "antigravity", deviceId: "d", ts: 1, sig: "c2ln", forceRefresh: "yes" });
-    await bad("POST", "/vault/org1/grant", { provider: "antigravity", deviceId: "d", ts: 1, sig: "c2ln", slot: "bad slot!" });
+    await bad("POST", "/vault/org1/grant", { provider: "grok", deviceId: "d", ts: 1, sig: "c2ln", forceRefresh: "yes" });
+    await bad("POST", "/vault/org1/grant", { provider: "grok", deviceId: "d", ts: 1, sig: "c2ln", slot: "bad slot!" });
     await bad("GET", "/vault/org1/github/branches");
     await bad("GET", "/vault/org1/accounts/bogus");
     await bad("POST", "/vault/org1/accounts/codex/active", { slot: "bad id!" });
@@ -223,5 +225,95 @@ describe("/vault routes → VAULT service binding", () => {
     expect((await call("PUT", "/vault/org1/connections/bogus:id", bearer, putBody)).status).toBe(400);
     expect((await call("POST", "/vault/org1/connections/grant", bearer, { ...grantBody, id: "nope" })).status).toBe(400);
     expect((await call("POST", "/vault/org1/connections/grants", bearer, { ...batchBody, ids: [] })).status).toBe(400);
+  });
+
+  it("rejects antigravity credential uploads in personal and org scope while keeping legacy cleanup routes working", async () => {
+    const u = newUser();
+    const bearer = userBearer(u);
+    const caller = { userId: u.userId, orgId: "org1", kind: "user" };
+    const uploadBody = {
+      material: { antigravityToken: { token: { refresh_token: "1//rt" } } },
+      authorizedDevices: ["cloud-1"]
+    };
+
+    const putCallsBefore = (await env.VAULT.calls()).filter((c) => c.method === "putCredential").length;
+    const personalRes = await call("PUT", "/vault/org1/credentials/antigravity", bearer, uploadBody);
+    expect(personalRes.status).toBe(400);
+    expect(await personalRes.json()).toEqual({ error: "bad_request", message: ANTIGRAVITY_VAULT_UPLOAD_REFUSAL });
+    expect((await env.VAULT.calls()).filter((c) => c.method === "putCredential")).toHaveLength(putCallsBefore);
+
+    // Personal legacy cleanup routes stay operational.
+    expect((await call("GET", "/vault/org1/accounts/antigravity", bearer)).status).toBe(200);
+    expect((await lastCall("accounts")).args).toEqual([caller, "antigravity"]);
+    expect((await call("DELETE", "/vault/org1/accounts/antigravity/a1", bearer)).status).toBe(200);
+    expect((await lastCall("forgetAccount")).args).toEqual([caller, "antigravity", "a1"]);
+    expect((await call("DELETE", "/vault/org1/credentials/antigravity", bearer)).status).toBe(200);
+    expect((await lastCall("disconnect")).args).toEqual([caller, "antigravity"]);
+
+    // Seed an org + admin to verify /vault/org/:orgId/* routes as well.
+    const orgId = `org_ag_${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
+    const adminId = `user_ag_${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
+    const stamp = "2026-10-01T10:00:00.000Z";
+    const sendWebhook = async (event: string, data: Record<string, unknown>) => {
+      const payload = JSON.stringify({
+        id: `evt_${crypto.randomUUID()}`,
+        event,
+        data,
+        created_at: new Date().toISOString()
+      });
+      const t = Date.now();
+      const v1 = await signWorkOsPayload("workos_whsec_test", t, payload);
+      const res = await SELF.fetch("https://edge.test/workos/webhook", {
+        method: "POST",
+        headers: { "content-type": "application/json", "workos-signature": `t=${t}, v1=${v1}` },
+        body: payload
+      });
+      expect(res.status).toBe(200);
+      await res.body?.cancel();
+    };
+    await sendWebhook("organization.created", {
+      object: "organization",
+      id: orgId,
+      name: `Org ${orgId}`,
+      external_id: null,
+      domains: [],
+      created_at: stamp,
+      updated_at: stamp
+    });
+    await sendWebhook("user.created", {
+      object: "user",
+      id: adminId,
+      email: `${adminId}@example.net`,
+      first_name: "Admin",
+      last_name: "User",
+      profile_picture_url: null,
+      created_at: stamp,
+      updated_at: stamp
+    });
+    await sendWebhook("organization_membership.created", {
+      object: "organization_membership",
+      id: `om_${adminId}_${orgId}`,
+      user_id: adminId,
+      organization_id: orgId,
+      status: "active",
+      role: { slug: "admin" },
+      created_at: stamp,
+      updated_at: stamp
+    });
+
+    const adminBearer = `Bearer ${adminId}@${orgId}`;
+    const orgCaller = { userId: adminId, orgId, kind: "user", scope: "org", isAdmin: true };
+    const orgPutRes = await call("PUT", `/vault/org/${orgId}/credentials/antigravity`, adminBearer, uploadBody);
+    expect(orgPutRes.status).toBe(400);
+    expect(await orgPutRes.json()).toEqual({ error: "bad_request", message: ANTIGRAVITY_VAULT_UPLOAD_REFUSAL });
+    expect((await env.VAULT.calls()).filter((c) => c.method === "putCredential")).toHaveLength(putCallsBefore);
+
+    // Org legacy cleanup routes stay operational.
+    expect((await call("GET", `/vault/org/${orgId}/accounts/antigravity`, adminBearer)).status).toBe(200);
+    expect((await lastCall("accounts")).args).toEqual([orgCaller, "antigravity"]);
+    expect((await call("DELETE", `/vault/org/${orgId}/accounts/antigravity/a1`, adminBearer)).status).toBe(200);
+    expect((await lastCall("forgetAccount")).args).toEqual([orgCaller, "antigravity", "a1"]);
+    expect((await call("DELETE", `/vault/org/${orgId}/credentials/antigravity`, adminBearer)).status).toBe(200);
+    expect((await lastCall("disconnect")).args).toEqual([orgCaller, "antigravity"]);
   });
 });
