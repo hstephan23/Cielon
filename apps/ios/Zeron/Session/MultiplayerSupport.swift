@@ -179,30 +179,164 @@ enum MultiplayerFormat {
         return parts.joined(separator: " ")
     }
 
-    static func controlGrantExpireReasonLabel(_ reason: String?) -> String {
+    static func normalizedOwnerDrivenReason(_ reason: String?) -> String? {
+        guard let trimmed = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    static func ownerDrivenTitle(_ reason: String?) -> String {
+        switch normalizedOwnerDrivenReason(reason) {
+        case "antigravity_consumer_oauth":
+            "Owner-driven · Google Antigravity OAuth"
+        case "codex_consumer_oauth":
+            "Owner-driven · OpenAI Codex OAuth"
+        case "claude_consumer_oauth":
+            "Owner-driven · Claude OAuth"
+        default:
+            "Owner-driven session"
+        }
+    }
+
+    static func ownerDrivenNotice(_ reason: String?) -> String {
+        switch normalizedOwnerDrivenReason(reason) {
+        case "antigravity_consumer_oauth":
+            "Google Antigravity's Terms of Service keep individual OAuth accounts owner-driven. Use Team Notes or Fork & Propose — shared Driver access requires GEMINI_API_KEY, Google Cloud enterprise auth (agent-platform), or an Org Cloud sandbox."
+        case "codex_consumer_oauth":
+            "OpenAI's Terms of Use keep individual ChatGPT/Codex OAuth accounts owner-driven. Use Team Notes or Fork & Propose — shared Driver access requires OPENAI_API_KEY or an Org Cloud sandbox."
+        case "claude_consumer_oauth":
+            "Anthropic's Consumer Terms keep individual Claude OAuth accounts owner-driven. Use Team Notes or Fork & Propose — shared Driver access requires ANTHROPIC_API_KEY, enterprise auth (Bedrock, Vertex, or Foundry), or an Org Cloud sandbox."
+        default:
+            "This provider's Terms keep individual OAuth accounts owner-driven. Use Team Notes or Fork & Propose — shared Driver access requires an API key, enterprise auth, or an Org Cloud sandbox."
+        }
+    }
+
+    static func providerTosErrorMessage(_ reason: String?) -> String {
+        switch normalizedOwnerDrivenReason(reason) {
+        case "antigravity_consumer_oauth":
+            "Antigravity individual OAuth accounts are owner-driven under Google Antigravity's Terms of Service. Use Team Notes or Fork & Propose, or switch to GEMINI_API_KEY, Google Cloud enterprise auth (agent-platform), or an Org Cloud sandbox."
+        case "codex_consumer_oauth":
+            "Codex individual OAuth accounts are owner-driven under OpenAI's Terms of Use. Use Team Notes or Fork & Propose, or switch to OPENAI_API_KEY or an Org Cloud sandbox."
+        case "claude_consumer_oauth":
+            "Claude individual OAuth accounts are owner-driven under Anthropic's Consumer Terms. Use Team Notes or Fork & Propose, or switch to ANTHROPIC_API_KEY, enterprise auth (Bedrock, Vertex, or Foundry), or an Org Cloud sandbox."
+        default:
+            "Individual OAuth accounts on this provider are owner-driven under its Terms. Use Team Notes or Fork & Propose, or switch to an API key, enterprise auth, or an Org Cloud sandbox."
+        }
+    }
+
+    static func detectProviderTosReason(in rawMessage: String, fallbackReason: String? = nil) -> String? {
+        let lower = rawMessage.lowercased()
+        if lower.contains("antigravity_consumer_oauth")
+            || (lower.contains("antigravity")
+                && (lower.contains("terms of service") || lower.contains("individual antigravity account")))
+        {
+            return "antigravity_consumer_oauth"
+        }
+        if lower.contains("codex_consumer_oauth")
+            || (lower.contains("openai") && lower.contains("terms of use"))
+            || lower.contains("individual chatgpt/codex account")
+            || lower.contains("individual codex account")
+            || lower.contains("individual chatgpt account")
+        {
+            return "codex_consumer_oauth"
+        }
+        if lower.contains("claude_consumer_oauth")
+            || (lower.contains("anthropic") && lower.contains("consumer terms"))
+            || lower.contains("individual claude account")
+        {
+            return "claude_consumer_oauth"
+        }
+        if lower.contains("provider_tos_owner_only") {
+            return normalizedOwnerDrivenReason(fallbackReason) ?? "provider_tos_owner_only"
+        }
+        return nil
+    }
+
+    static func providerTosError(fromMessage rawMessage: String, fallbackReason: String? = nil) -> String? {
+        guard let reason = detectProviderTosReason(in: rawMessage, fallbackReason: fallbackReason) else {
+            return nil
+        }
+        return providerTosErrorMessage(reason)
+    }
+
+    static func providerTosError(from error: Error, fallbackReason: String? = nil) -> String? {
+        let primary = CloudStore.message(error)
+        if let mapped = providerTosError(fromMessage: primary, fallbackReason: fallbackReason) {
+            return mapped
+        }
+        let described = String(describing: error)
+        if described != primary {
+            return providerTosError(fromMessage: described, fallbackReason: fallbackReason)
+        }
+        return nil
+    }
+
+    static func sendErrorMessage(_ error: Error, fallbackReason: String? = nil) -> String {
+        if let tos = providerTosError(from: error, fallbackReason: fallbackReason) {
+            return tos
+        }
+        return "Couldn't send: \(CloudStore.message(error))"
+    }
+
+    static func errorMessage(_ error: Error, fallbackReason: String? = nil) -> String {
+        providerTosError(from: error, fallbackReason: fallbackReason) ?? CloudStore.message(error)
+    }
+
+    static func canRequestControl(
+        shareRole: ShareRole,
+        isFrozen: Bool,
+        isArchived: Bool,
+        shareRemovalReason: String?,
+        supportsControlGrants: Bool,
+        ownerDrivenReason: String?,
+        drivingEnabled: Bool = true
+    ) -> Bool {
+        guard drivingEnabled, shareRole == .viewer, !isFrozen, !isArchived, supportsControlGrants else {
+            return false
+        }
+        if let removal = shareRemovalReason?.trimmingCharacters(in: .whitespacesAndNewlines), !removal.isEmpty {
+            return false
+        }
+        return normalizedOwnerDrivenReason(ownerDrivenReason) == nil
+    }
+
+    static func controlGrantExpireReasonLabel(_ reason: String?, ownerDrivenReason: String? = nil) -> String {
+        if let raw = reason, let tosReason = detectProviderTosReason(in: raw, fallbackReason: ownerDrivenReason) {
+            switch tosReason {
+            case "antigravity_consumer_oauth":
+                return "Control ended — Google Antigravity individual OAuth accounts are owner-driven"
+            case "codex_consumer_oauth":
+                return "Control ended — OpenAI Codex individual OAuth accounts are owner-driven"
+            case "claude_consumer_oauth":
+                return "Control ended — Claude individual OAuth accounts are owner-driven"
+            default:
+                return "Control ended — individual OAuth accounts are owner-driven under provider Terms"
+            }
+        }
         switch reason {
         case "turn_consumed":
-            "Control ended — granted turn completed"
+            return "Control ended — granted turn completed"
         case "time_elapsed":
-            "Control ended — grant timed out"
+            return "Control ended — grant timed out"
         case "share_frozen":
-            "Control ended — this shared chat is frozen"
+            return "Control ended — this shared chat is frozen"
         case "share_archived":
-            "Control ended — this shared chat was archived"
+            return "Control ended — this shared chat was archived"
         case "share_deleted":
-            "Control ended — this shared chat was deleted"
+            return "Control ended — this shared chat was deleted"
         case "role_changed":
-            "Control ended — share role changed"
+            return "Control ended — share role changed"
         case "membership_revoked":
-            "Control ended — access was removed"
+            return "Control ended — access was removed"
         case "policy_denied":
-            "Control ended — blocked by organization policy"
+            return "Control ended — blocked by organization policy"
         case "host_incompatible":
-            "Control ended — host needs an update"
+            return "Control ended — host needs an update"
         case "superseded":
-            "Control ended — replaced by a newer grant"
+            return "Control ended — replaced by a newer grant"
         default:
-            "Control grant expired"
+            return "Control grant expired"
         }
     }
 }
@@ -213,6 +347,7 @@ enum MultiplayerBannerState: Equatable {
     case accessRevoked
     case archivedReadOnly
     case frozen(canFork: Bool)
+    case ownerDriven(reason: String)
     case viewerReadOnly
 
     static func resolve(
@@ -221,7 +356,8 @@ enum MultiplayerBannerState: Equatable {
         isFrozen: Bool,
         isArchived: Bool,
         shareRemovalReason: String?,
-        canFork: Bool
+        canFork: Bool,
+        ownerDrivenReason: String? = nil
     ) -> MultiplayerBannerState {
         if let reason = shareRemovalReason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
             return reason == "chat_deleted" ? .deleted : .accessRevoked
@@ -232,6 +368,11 @@ enum MultiplayerBannerState: Equatable {
         if isFrozen {
             return .frozen(canFork: canFork)
         }
+        if shareRole != .owner,
+           let reason = MultiplayerFormat.normalizedOwnerDrivenReason(ownerDrivenReason)
+        {
+            return .ownerDriven(reason: reason)
+        }
         if isReadOnly {
             return .viewerReadOnly
         }
@@ -240,6 +381,10 @@ enum MultiplayerBannerState: Equatable {
 
     var isLocked: Bool { self != .none }
     var isRemoved: Bool { self == .deleted || self == .accessRevoked }
+    var isOwnerDriven: Bool {
+        if case .ownerDriven = self { return true }
+        return false
+    }
 
     var bannerText: String? {
         switch self {
@@ -251,7 +396,18 @@ enum MultiplayerBannerState: Equatable {
             canFork
                 ? "Frozen shared session — read-only. Fork to continue working."
                 : "Frozen shared session — read-only."
+        case let .ownerDriven(reason):
+            MultiplayerFormat.ownerDrivenTitle(reason)
         case .viewerReadOnly: "Viewer — read-only"
+        }
+    }
+
+    var bannerDetail: String? {
+        switch self {
+        case let .ownerDriven(reason):
+            MultiplayerFormat.ownerDrivenNotice(reason)
+        case .none, .deleted, .accessRevoked, .archivedReadOnly, .frozen, .viewerReadOnly:
+            nil
         }
     }
 
@@ -262,6 +418,7 @@ enum MultiplayerBannerState: Equatable {
         case .accessRevoked: "Access removed"
         case .archivedReadOnly: "This shared chat is archived"
         case .frozen: "Frozen shared session — read-only"
+        case .ownerDriven: "Owner-driven — use Team Notes or Fork"
         case .viewerReadOnly: "Viewer — read-only"
         }
     }
@@ -271,7 +428,7 @@ enum MultiplayerBannerState: Equatable {
         case .deleted: "This shared chat was deleted. Team Notes are read-only."
         case .accessRevoked: "Access removed. Team Notes are read-only."
         case .archivedReadOnly: "This shared chat is archived. Team Notes are read-only."
-        case .none, .frozen, .viewerReadOnly: nil
+        case .none, .frozen, .ownerDriven, .viewerReadOnly: nil
         }
     }
 }
@@ -430,8 +587,10 @@ final class ReadOnlyBannerView: UIView {
     private let glass = Glass.surface(radius: 16)
     private let icon = UIImageView()
     private let label = UILabel()
+    private let detailLabel = UILabel()
     private let notesButton = UIButton(type: .system)
     private let forkButton = UIButton(type: .system)
+    private let actionsRow = UIStackView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -442,14 +601,20 @@ final class ReadOnlyBannerView: UIView {
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.setContentHuggingPriority(.required, for: .horizontal)
 
-        label.font = Fonts.ui(.sansMedium, 13)
+        label.font = Fonts.ui(.sansSemibold, 13)
         label.textColor = Palette.text
-        label.numberOfLines = 2
+        label.numberOfLines = 0
         label.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        detailLabel.font = Fonts.ui(.sans, 12.5)
+        detailLabel.textColor = Palette.secondary
+        detailLabel.numberOfLines = 0
+        detailLabel.isHidden = true
+        detailLabel.accessibilityIdentifier = "readonly-banner-detail"
+
         var notesCfg = UIButton.Configuration.filled()
-        notesCfg.title = "Notes"
+        notesCfg.title = "Team Notes"
         notesCfg.baseBackgroundColor = Palette.controlFill
         notesCfg.baseForegroundColor = Palette.text
         notesCfg.cornerStyle = .capsule
@@ -482,12 +647,31 @@ final class ReadOnlyBannerView: UIView {
         forkButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         forkButton.addAction(UIAction { [weak self] _ in self?.onFork?() }, for: .touchUpInside)
 
-        let row = UIStackView(arrangedSubviews: [icon, label, notesButton, forkButton])
-        row.axis = .horizontal
-        row.alignment = .center
-        row.spacing = 8
-        row.translatesAutoresizingMaskIntoConstraints = false
-        glass.contentView.addSubview(row)
+        let textStack = UIStackView(arrangedSubviews: [label, detailLabel])
+        textStack.axis = .vertical
+        textStack.alignment = .fill
+        textStack.spacing = 3
+
+        let headerRow = UIStackView(arrangedSubviews: [icon, textStack])
+        headerRow.axis = .horizontal
+        headerRow.alignment = .top
+        headerRow.spacing = 8
+
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+        actionsRow.axis = .horizontal
+        actionsRow.alignment = .center
+        actionsRow.spacing = 8
+        actionsRow.addArrangedSubview(notesButton)
+        actionsRow.addArrangedSubview(forkButton)
+        actionsRow.addArrangedSubview(spacer)
+
+        let outer = UIStackView(arrangedSubviews: [headerRow, actionsRow])
+        outer.axis = .vertical
+        outer.alignment = .fill
+        outer.spacing = 8
+        outer.translatesAutoresizingMaskIntoConstraints = false
+        glass.contentView.addSubview(outer)
 
         NSLayoutConstraint.activate([
             glass.topAnchor.constraint(equalTo: topAnchor),
@@ -496,10 +680,10 @@ final class ReadOnlyBannerView: UIView {
             glass.trailingAnchor.constraint(equalTo: trailingAnchor),
             icon.widthAnchor.constraint(equalToConstant: 15),
             icon.heightAnchor.constraint(equalToConstant: 15),
-            row.topAnchor.constraint(equalTo: glass.contentView.topAnchor, constant: 8),
-            row.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor, constant: -8),
-            row.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: 12),
-            row.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor, constant: -8),
+            outer.topAnchor.constraint(equalTo: glass.contentView.topAnchor, constant: 9),
+            outer.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor, constant: -9),
+            outer.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: 12),
+            outer.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor, constant: -12),
         ])
         accessibilityIdentifier = "readonly-banner"
     }
@@ -515,33 +699,52 @@ final class ReadOnlyBannerView: UIView {
             icon.image = UIImage(systemName: "trash.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
             icon.tintColor = Palette.danger
             label.text = state.bannerText
+            detailLabel.text = nil
+            detailLabel.isHidden = true
             notesButton.isHidden = true
             forkButton.isHidden = true
         case .accessRevoked:
             icon.image = UIImage(systemName: "hand.raised.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
             icon.tintColor = Palette.warning
             label.text = state.bannerText
+            detailLabel.text = nil
+            detailLabel.isHidden = true
             notesButton.isHidden = true
             forkButton.isHidden = true
         case .archivedReadOnly:
             icon.image = UIImage(systemName: "archivebox.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
             icon.tintColor = Palette.secondary
             label.text = state.bannerText
+            detailLabel.text = nil
+            detailLabel.isHidden = true
             notesButton.isHidden = true
             forkButton.isHidden = !canFork
         case let .frozen(allowFork):
             icon.image = UIImage(systemName: "snowflake", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
             icon.tintColor = Palette.warning
             label.text = state.bannerText
+            detailLabel.text = nil
+            detailLabel.isHidden = true
             notesButton.isHidden = false
             forkButton.isHidden = !(allowFork && canFork)
+        case .ownerDriven:
+            icon.image = UIImage(systemName: "info.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+            icon.tintColor = Palette.warning
+            label.text = state.bannerText
+            detailLabel.text = state.bannerDetail
+            detailLabel.isHidden = state.bannerDetail == nil
+            notesButton.isHidden = false
+            forkButton.isHidden = !canFork
         case .viewerReadOnly:
             icon.image = UIImage(systemName: "lock.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
             icon.tintColor = Palette.secondary
             label.text = state.bannerText
+            detailLabel.text = nil
+            detailLabel.isHidden = true
             notesButton.isHidden = false
             forkButton.isHidden = !canFork
         }
+        actionsRow.isHidden = notesButton.isHidden && forkButton.isHidden
         isHidden = false
     }
 }

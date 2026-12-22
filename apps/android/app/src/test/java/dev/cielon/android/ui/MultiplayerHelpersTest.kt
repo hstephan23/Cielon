@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.zeron_core.ConnectivityState
+import uniffi.zeron_core.CoreException
 import uniffi.zeron_core.OrgShareRole
 import uniffi.zeron_core.PresenceMember
 import uniffi.zeron_core.PresenceState
@@ -24,6 +25,7 @@ class MultiplayerHelpersTest {
         readOnly: Boolean = true,
         supportsControlGrants: Boolean = false,
         archived: Boolean = false,
+        ownerDrivenReason: String? = null,
     ) = SharedChatItem(
         chatId = chatId,
         rootChatId = chatId,
@@ -52,6 +54,7 @@ class MultiplayerHelpersTest {
         memberCount = 2u,
         supportsControlGrants = supportsControlGrants,
         archived = archived,
+        ownerDrivenReason = ownerDrivenReason,
     )
 
     @Test
@@ -254,6 +257,246 @@ class MultiplayerHelpersTest {
         assertEquals("Control ended", controlGrantExpireMessage("unknown_reason"))
         assertNull(controlGrantExpireMessage(null))
         assertNull(controlGrantExpireMessage("  "))
+        assertEquals(
+            "Control ended — Google Antigravity individual OAuth accounts are owner-driven",
+            controlGrantExpireMessage("provider_tos_owner_only", ownerDrivenReason = "antigravity_consumer_oauth"),
+        )
+        assertEquals(
+            "Control ended — OpenAI Codex individual OAuth accounts are owner-driven",
+            controlGrantExpireMessage("provider_tos_owner_only", ownerDrivenReason = "codex_consumer_oauth"),
+        )
+        assertEquals(
+            "Control ended — Claude individual OAuth accounts are owner-driven",
+            controlGrantExpireMessage("provider_tos_owner_only", ownerDrivenReason = "claude_consumer_oauth"),
+        )
+        assertEquals(
+            "Control ended — individual OAuth accounts are owner-driven under provider Terms",
+            controlGrantExpireMessage("provider_tos_owner_only"),
+        )
+    }
+
+    @Test
+    fun owner_driven_copy_covers_antigravity_codex_claude_and_generic_fallback() {
+        assertEquals("Owner-driven · Google Antigravity OAuth", ownerDrivenTitle("antigravity_consumer_oauth"))
+        assertTrue(ownerDrivenNotice("antigravity_consumer_oauth").contains("Google Antigravity's Terms of Service"))
+        assertTrue(ownerDrivenNotice("antigravity_consumer_oauth").contains("Team Notes"))
+        assertTrue(ownerDrivenNotice("antigravity_consumer_oauth").contains("Fork & Propose"))
+
+        assertEquals("Owner-driven · OpenAI Codex OAuth", ownerDrivenTitle("codex_consumer_oauth"))
+        assertTrue(ownerDrivenNotice("codex_consumer_oauth").contains("OpenAI's Terms of Use"))
+        assertTrue(ownerDrivenNotice("codex_consumer_oauth").contains("OPENAI_API_KEY"))
+
+        assertEquals("Owner-driven · Claude OAuth", ownerDrivenTitle("claude_consumer_oauth"))
+        assertTrue(ownerDrivenNotice("claude_consumer_oauth").contains("Anthropic's Consumer Terms"))
+        assertTrue(ownerDrivenNotice("claude_consumer_oauth").contains("ANTHROPIC_API_KEY"))
+
+        assertEquals("Owner-driven session", ownerDrivenTitle("provider_tos_owner_only"))
+        assertTrue(ownerDrivenNotice("future_provider_oauth").contains("This provider's Terms keep individual OAuth accounts owner-driven"))
+        assertNull(normalizedOwnerDrivenReason("   "))
+    }
+
+    @Test
+    fun owner_driven_banner_and_readonly_apply_to_viewers_and_preserved_drivers_not_owners() {
+        // Viewer on owner-driven session sees provider-specific notice + Team Notes remain writable.
+        assertTrue(
+            isSessionReadOnly(
+                isReadOnly = true,
+                isFrozen = false,
+                shareRole = ShareRole.VIEWER,
+                ownerDrivenReason = "antigravity_consumer_oauth",
+            ),
+        )
+        assertEquals(
+            "Owner-driven · Google Antigravity OAuth",
+            readOnlyBannerText(
+                isFrozen = false,
+                isReadOnly = true,
+                shareRole = ShareRole.VIEWER,
+                ownerDrivenReason = "antigravity_consumer_oauth",
+            ),
+        )
+        assertTrue(
+            readOnlyBannerDetail(
+                shareRemovalReason = null,
+                shareRole = ShareRole.VIEWER,
+                ownerDrivenReason = "antigravity_consumer_oauth",
+            )?.contains("Team Notes or Fork & Propose") == true,
+        )
+        assertEquals(
+            "Owner-driven — use Team Notes or Fork",
+            readOnlyComposerPlaceholder(
+                isArchived = false,
+                shareRole = ShareRole.VIEWER,
+                shareRemovalReason = null,
+                ownerDrivenReason = "antigravity_consumer_oauth",
+            ),
+        )
+        assertNull(teamNotesLockReason(shareRemovalReason = null, isArchived = false, shareRole = ShareRole.VIEWER))
+
+        // Preserved permanent Driver sees owner-driven notice instead of misleading Driver mode.
+        assertTrue(
+            isSessionReadOnly(
+                isReadOnly = false,
+                isFrozen = false,
+                shareRole = ShareRole.DRIVER,
+                ownerDrivenReason = "codex_consumer_oauth",
+            ),
+        )
+        assertEquals(
+            "Owner-driven · OpenAI Codex OAuth",
+            readOnlyBannerText(
+                isFrozen = false,
+                isReadOnly = false,
+                shareRole = ShareRole.DRIVER,
+                ownerDrivenReason = "codex_consumer_oauth",
+            ),
+        )
+        assertTrue(
+            readOnlyBannerDetail(
+                shareRemovalReason = null,
+                shareRole = ShareRole.DRIVER,
+                ownerDrivenReason = "codex_consumer_oauth",
+            )?.contains("OpenAI's Terms of Use") == true,
+        )
+        assertNull(teamNotesLockReason(shareRemovalReason = null, isArchived = false, shareRole = ShareRole.DRIVER))
+
+        // Owner can still drive their own consumer OAuth session normally.
+        assertFalse(
+            isSessionReadOnly(
+                isReadOnly = false,
+                isFrozen = false,
+                shareRole = ShareRole.OWNER,
+                ownerDrivenReason = "claude_consumer_oauth",
+            ),
+        )
+        assertNull(
+            readOnlyBannerText(
+                isFrozen = false,
+                isReadOnly = false,
+                shareRole = ShareRole.OWNER,
+                ownerDrivenReason = "claude_consumer_oauth",
+            ),
+        )
+        assertNull(
+            readOnlyBannerDetail(
+                shareRemovalReason = null,
+                shareRole = ShareRole.OWNER,
+                ownerDrivenReason = "claude_consumer_oauth",
+            ),
+        )
+
+        // Higher-severity lifecycle states take precedence over owner-driven.
+        assertEquals(
+            "This shared chat was deleted",
+            readOnlyBannerText(
+                isFrozen = false,
+                isReadOnly = true,
+                shareRole = ShareRole.DRIVER,
+                shareRemovalReason = "chat_deleted",
+                ownerDrivenReason = "antigravity_consumer_oauth",
+            ),
+        )
+        assertEquals(
+            "Frozen shared session — read-only. Fork to continue.",
+            readOnlyBannerText(
+                isFrozen = true,
+                isReadOnly = true,
+                shareRole = ShareRole.VIEWER,
+                ownerDrivenReason = "antigravity_consumer_oauth",
+            ),
+        )
+    }
+
+    @Test
+    fun request_control_disabled_when_owner_driven_reason_is_present() {
+        assertTrue(
+            canRequestControl(
+                shareRole = ShareRole.VIEWER,
+                isFrozen = false,
+                isArchived = false,
+                shareRemovalReason = null,
+                supportsControlGrants = true,
+                ownerDrivenReason = null,
+                drivingEnabled = true,
+            ),
+        )
+        assertFalse(
+            canRequestControl(
+                shareRole = ShareRole.VIEWER,
+                isFrozen = false,
+                isArchived = false,
+                shareRemovalReason = null,
+                supportsControlGrants = true,
+                ownerDrivenReason = "antigravity_consumer_oauth",
+                drivingEnabled = true,
+            ),
+        )
+        assertFalse(
+            canRequestControl(
+                shareRole = ShareRole.VIEWER,
+                isFrozen = false,
+                isArchived = false,
+                shareRemovalReason = null,
+                supportsControlGrants = false,
+                ownerDrivenReason = null,
+                drivingEnabled = true,
+            ),
+        )
+        assertFalse(
+            canRequestControl(
+                shareRole = ShareRole.DRIVER,
+                isFrozen = false,
+                isArchived = false,
+                shareRemovalReason = null,
+                supportsControlGrants = true,
+                ownerDrivenReason = null,
+                drivingEnabled = true,
+            ),
+        )
+    }
+
+    @Test
+    fun provider_tos_error_mapping_handles_tagged_json_raw_and_generic_fallback() {
+        val agyTagged = providerTosErrorFromMessage("provider_tos_owner_only:antigravity_consumer_oauth")
+        assertTrue(agyTagged?.contains("Google Antigravity's Terms of Service") == true)
+
+        val codexJson = providerTosErrorFromMessage(
+            """HTTP 403 Forbidden: {"error":"provider_tos_owner_only","reason":"codex_consumer_oauth"}""",
+        )
+        assertTrue(codexJson?.contains("OpenAI's Terms of Use") == true)
+
+        val claudeRaw = providerTosErrorFromMessage(
+            "Anthropic Consumer Terms do not allow sharing an individual Claude account across users.",
+        )
+        assertTrue(claudeRaw?.contains("Anthropic's Consumer Terms") == true)
+
+        val bareWithFallback = providerTosErrorFromMessage(
+            "provider_tos_owner_only",
+            fallbackReason = "claude_consumer_oauth",
+        )
+        assertTrue(bareWithFallback?.contains("Anthropic's Consumer Terms") == true)
+
+        val bareGeneric = providerTosErrorFromMessage("provider_tos_owner_only")
+        assertTrue(bareGeneric?.contains("Individual OAuth accounts on this provider are owner-driven") == true)
+
+        assertNull(providerTosErrorFromMessage("network timeout"))
+
+        val hostErr = CoreException.HostException("provider_tos_owner_only:codex_consumer_oauth")
+        val mappedSend = formatSendError(hostErr)
+        assertTrue(mappedSend.contains("OpenAI's Terms of Use"))
+        assertFalse(mappedSend.contains("Couldn't send"))
+
+        val regularErr = CoreException.Network("offline")
+        assertEquals("Couldn't send: offline", formatSendError(regularErr))
+
+        val ownerDrivenShare = sharedItem(
+            chatId = "chat-agy",
+            role = ShareRole.DRIVER,
+            readOnly = false,
+            supportsControlGrants = false,
+            ownerDrivenReason = "antigravity_consumer_oauth",
+        )
+        assertEquals("antigravity_consumer_oauth", ownerDrivenShare.ownerDrivenReason)
     }
 
     @Test

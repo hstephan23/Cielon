@@ -105,6 +105,8 @@ fun Composer(
     openModelPicker: Boolean = false,
     readOnly: Boolean = false,
     readOnlyPlaceholder: String? = null,
+    ownerDrivenReason: String? = null,
+    onProviderTosError: ((String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var picker by remember { mutableStateOf(false) }
@@ -215,7 +217,13 @@ fun Composer(
             delivery = Delivery.Queue
             if (queued) transcript.expectQueuedTurn() else transcript.beginOwnTurn()
         } catch (e: Exception) {
-            error = "Couldn't send: ${e.message}"
+            val tosError = providerTosError(e, ownerDrivenReason)
+            if (tosError != null) {
+                error = tosError
+                onProviderTosError?.invoke(tosError)
+            } else {
+                error = formatSendError(e, ownerDrivenReason)
+            }
         }
     }
 

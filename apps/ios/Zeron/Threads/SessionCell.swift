@@ -25,6 +25,7 @@ struct SessionRowVM: Hashable {
         var readOnly: Bool
         var archived: Bool = false
         var memberCount: UInt32
+        var ownerDrivenReason: String? = nil
     }
 
     let id: String
@@ -187,21 +188,29 @@ final class SessionCell: UICollectionViewListCell {
         if let shared = vm.shared {
             badgeStrip.isHidden = false
             let pillSize = TypeScale.size(10.5)
+            let isOwnerDrivenGuest = shared.role != .owner
+                && MultiplayerFormat.normalizedOwnerDrivenReason(shared.ownerDrivenReason) != nil
             if shared.role == .owner {
                 let text = shared.memberCount > 1 ? "Shared · \(shared.memberCount)" : "Shared"
                 roleBadge.configure(text: text, symbol: "person.2.fill", tint: Palette.accent, fontSize: pillSize)
             } else {
-                roleBadge.configure(text: MultiplayerFormat.roleLabel(shared.role), tint: MultiplayerFormat.roleTint(shared.role), fontSize: pillSize)
+                let roleTint = isOwnerDrivenGuest ? Palette.secondary : MultiplayerFormat.roleTint(shared.role)
+                roleBadge.configure(text: MultiplayerFormat.roleLabel(shared.role), tint: roleTint, fontSize: pillSize)
             }
             hostBadge.configure(text: MultiplayerFormat.hostKindLabel(shared.hostKind), symbol: MultiplayerFormat.hostKindSymbol(shared.hostKind), tint: MultiplayerFormat.hostKindTint(shared.hostKind), fontSize: pillSize)
             frozenBadge.isHidden = !shared.frozen
             if shared.frozen {
                 frozenBadge.configure(text: "Frozen", symbol: "snowflake", tint: Palette.warning, fontSize: pillSize)
             }
-            let showReadOnly = shared.readOnly && shared.role != .owner
-            readOnlyBadge.isHidden = !showReadOnly
-            if showReadOnly {
-                readOnlyBadge.configure(text: "Read-only", symbol: "lock.fill", tint: Palette.secondary, fontSize: pillSize)
+            if isOwnerDrivenGuest {
+                readOnlyBadge.isHidden = false
+                readOnlyBadge.configure(text: "Owner-driven", symbol: "lock.fill", tint: Palette.warning, fontSize: pillSize)
+            } else {
+                let showReadOnly = shared.readOnly && shared.role != .owner
+                readOnlyBadge.isHidden = !showReadOnly
+                if showReadOnly {
+                    readOnlyBadge.configure(text: "Read-only", symbol: "lock.fill", tint: Palette.secondary, fontSize: pillSize)
+                }
             }
         } else {
             badgeStrip.isHidden = true
@@ -236,7 +245,8 @@ final class SessionCell: UICollectionViewListCell {
                 a11yParts += ["Shared", MultiplayerFormat.hostKindLabel(shared.hostKind), shared.frozen ? "Frozen" : nil]
             } else {
                 let owner = MultiplayerFormat.userLabel(shared.ownerUserId, currentUserId: currentUserId, ownerUserId: shared.ownerUserId, ownerName: shared.ownerName)
-                a11yParts += [owner, MultiplayerFormat.roleLabel(shared.role), MultiplayerFormat.hostKindLabel(shared.hostKind), shared.frozen ? "Frozen" : nil, shared.readOnly ? "Read-only" : nil]
+                let ownerDriven = MultiplayerFormat.normalizedOwnerDrivenReason(shared.ownerDrivenReason) != nil
+                a11yParts += [owner, MultiplayerFormat.roleLabel(shared.role), MultiplayerFormat.hostKindLabel(shared.hostKind), shared.frozen ? "Frozen" : nil, ownerDriven ? "Owner-driven" : (shared.readOnly ? "Read-only" : nil)]
             }
         }
         accessibilityLabel = a11yParts.compactMap { $0 }.joined(separator: ", ")

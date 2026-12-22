@@ -3,6 +3,7 @@ import UIKit
 final class CoreSessionSource: SessionSource {
     private(set) var chrome = SessionChrome()
     var onChange: (() -> Void)?
+    var onProviderTosAlert: ((String) -> Void)?
     private weak var app: AppModel?
     private let client: CoreClient
     private let handle: SessionHandle
@@ -45,6 +46,14 @@ final class CoreSessionSource: SessionSource {
     var isFrozen: Bool { handle.isFrozen() }
     var isArchived: Bool { handle.isArchived() }
     var shareRemovalReason: String? { handle.shareRemovalReason() }
+    var ownerDrivenReason: String? {
+        MultiplayerFormat.normalizedOwnerDrivenReason(
+            handle.ownerDrivenReason() ?? app?.sharedChat(chatId)?.ownerDrivenReason
+        )
+    }
+    var supportsControlGrants: Bool {
+        ownerDrivenReason == nil && handle.supportsControlGrants()
+    }
     var hostKind: SessionHostKind { handle.hostKind() }
     var presence: [PresenceMember] { handle.presence() }
     var comments: [SessionComment] { handle.comments() }
@@ -55,14 +64,19 @@ final class CoreSessionSource: SessionSource {
         let frozen = handle.isFrozen()
         let archived = handle.isArchived()
         let removalReason = handle.shareRemovalReason()
-        let readOnly = handle.isReadOnly() || removalReason != nil || (archived && role != .owner)
+        let odr = ownerDrivenReason
+        let readOnly = handle.isReadOnly()
+            || removalReason != nil
+            || (archived && role != .owner)
+            || (odr != nil && role != .owner)
         return MultiplayerBannerState.resolve(
             shareRole: role,
             isReadOnly: readOnly,
             isFrozen: frozen,
             isArchived: archived,
             shareRemovalReason: removalReason,
-            canFork: app?.orgFeatures.driving ?? false
+            canFork: app?.orgFeatures.driving ?? false,
+            ownerDrivenReason: odr
         )
     }
 
@@ -119,20 +133,28 @@ final class CoreSessionSource: SessionSource {
         let frozen = handle.isFrozen()
         let archived = handle.isArchived()
         let removalReason = handle.shareRemovalReason()
-        let readOnly = handle.isReadOnly() || removalReason != nil || (archived && role != .owner)
+        let odr = MultiplayerFormat.normalizedOwnerDrivenReason(
+            handle.ownerDrivenReason() ?? shared?.ownerDrivenReason
+        )
+        let supportsGrants = odr == nil && handle.supportsControlGrants()
+        let readOnly = handle.isReadOnly()
+            || removalReason != nil
+            || (archived && role != .owner)
+            || (odr != nil && role != .owner)
         let bannerState = MultiplayerBannerState.resolve(
             shareRole: role,
             isReadOnly: readOnly,
             isFrozen: frozen,
             isArchived: archived,
             shareRemovalReason: removalReason,
-            canFork: app?.orgFeatures.driving ?? false
+            canFork: app?.orgFeatures.driving ?? false,
+            ownerDrivenReason: odr
         )
         let locked = bannerState.isLocked
         let kind = handle.hostKind()
         let members = handle.presence()
         let notes = handle.comments()
-        let isShared = shared != nil || role != .owner || frozen || removalReason != nil || !members.isEmpty || !notes.isEmpty
+        let isShared = shared != nil || role != .owner || frozen || removalReason != nil || odr != nil || !members.isEmpty || !notes.isEmpty
         sharedSession = isShared
         hostDevice = c.host.deviceId
         hostSwitchesProviders = c.host.capabilities.providerSwitch
@@ -168,6 +190,8 @@ final class CoreSessionSource: SessionSource {
         next.isFrozen = frozen
         next.isArchived = archived
         next.shareRemovalReason = removalReason
+        next.ownerDrivenReason = odr
+        next.supportsControlGrants = supportsGrants
         next.hostKind = kind
         next.presence = members
         next.commentsCount = notes.filter { $0.deletedAt == nil }.count
@@ -229,7 +253,9 @@ final class CoreSessionSource: SessionSource {
             }
             return SessionChrome.QueuedItem(id: q.id, text: q.visibleText, thumbnail: nil, gate: gate)
         }
-        next.error = c.queueError
+        next.error = c.queueError.map { raw in
+            MultiplayerFormat.providerTosError(fromMessage: raw, fallbackReason: odr) ?? raw
+        }
         if bannerState.isRemoved {
             let hasEntries = c.transcriptLoad == .ready && handle.transcriptStatus().entryCount > 0
             next.emptyNotice = hasEntries ? nil : (bannerState == .deleted ? .shareDeleted : .accessRevoked)
@@ -252,7 +278,12 @@ final class CoreSessionSource: SessionSource {
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool {
         let state = currentBannerState
         guard !state.isLocked else {
-            sendFailure = state.bannerText ?? "Read-only."
+            if case let .ownerDriven(reason) = state {
+                sendFailure = MultiplayerFormat.ownerDrivenTitle(reason)
+                onProviderTosAlert?(MultiplayerFormat.providerTosErrorMessage(reason))
+            } else {
+                sendFailure = state.bannerText ?? "Read-only."
+            }
             refresh()
             return false
         }
@@ -264,7 +295,17 @@ final class CoreSessionSource: SessionSource {
             sendFailure = nil
             return true
         } catch {
-            sendFailure = "Couldn't send: \(error)"
+            let fallback = ownerDrivenReason
+            if let tosMessage = MultiplayerFormat.providerTosError(from: error, fallbackReason: fallback) {
+                let detected = MultiplayerFormat.detectProviderTosReason(
+                    in: CloudStore.message(error),
+                    fallbackReason: fallback
+                ) ?? fallback
+                sendFailure = MultiplayerFormat.ownerDrivenTitle(detected)
+                onProviderTosAlert?(tosMessage)
+            } else {
+                sendFailure = MultiplayerFormat.sendErrorMessage(error, fallbackReason: fallback)
+            }
             refresh()
             return false
         }

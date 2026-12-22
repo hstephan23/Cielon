@@ -703,7 +703,8 @@ final class AppModel {
             frozen: item.frozen,
             readOnly: item.readOnly,
             archived: item.archived,
-            memberCount: item.memberCount
+            memberCount: item.memberCount,
+            ownerDrivenReason: MultiplayerFormat.normalizedOwnerDrivenReason(item.ownerDrivenReason)
         )
     }
 

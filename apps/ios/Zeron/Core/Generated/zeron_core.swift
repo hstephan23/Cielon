@@ -3553,6 +3553,8 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     
     func isReadOnly()  -> Bool
     
+    func ownerDrivenReason()  -> String?
+    
     func postComment(body: String, replyToMessageId: String?) async throws  -> SessionComment
     
     func presence()  -> [PresenceMember]
@@ -3768,6 +3770,15 @@ open func isReadOnly() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_sessionhandle_is_read_only(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func ownerDrivenReason() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_owner_driven_reason(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -12074,10 +12085,11 @@ public struct SharedChatItem: Equatable, Hashable {
     public var memberCount: UInt32
     public var supportsControlGrants: Bool
     public var archived: Bool
+    public var ownerDrivenReason: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(chatId: String, rootChatId: String, orgId: String, title: String, ownerUserId: String, ownerName: String?, ownerAvatar: String?, hostDeviceId: String, hostDeviceName: String?, hostKind: SessionHostKind, role: ShareRole, orgRole: OrgShareRole, spaceId: String?, repoId: String?, githubRepo: String?, branch: String?, status: String?, frozen: Bool, readOnly: Bool, localTerminalOptIn: Bool, localWriteOptIn: Bool, ownerOnlyApprovals: Bool, aclVersion: UInt64, lastActivityAt: Int64, memberCount: UInt32, supportsControlGrants: Bool = false, archived: Bool = false) {
+    public init(chatId: String, rootChatId: String, orgId: String, title: String, ownerUserId: String, ownerName: String?, ownerAvatar: String?, hostDeviceId: String, hostDeviceName: String?, hostKind: SessionHostKind, role: ShareRole, orgRole: OrgShareRole, spaceId: String?, repoId: String?, githubRepo: String?, branch: String?, status: String?, frozen: Bool, readOnly: Bool, localTerminalOptIn: Bool, localWriteOptIn: Bool, ownerOnlyApprovals: Bool, aclVersion: UInt64, lastActivityAt: Int64, memberCount: UInt32, supportsControlGrants: Bool = false, archived: Bool = false, ownerDrivenReason: String? = nil) {
         self.chatId = chatId
         self.rootChatId = rootChatId
         self.orgId = orgId
@@ -12105,6 +12117,7 @@ public struct SharedChatItem: Equatable, Hashable {
         self.memberCount = memberCount
         self.supportsControlGrants = supportsControlGrants
         self.archived = archived
+        self.ownerDrivenReason = ownerDrivenReason
     }
 
     
@@ -12149,7 +12162,8 @@ public struct FfiConverterTypeSharedChatItem: FfiConverterRustBuffer {
                 lastActivityAt: FfiConverterInt64.read(from: &buf), 
                 memberCount: FfiConverterUInt32.read(from: &buf), 
                 supportsControlGrants: FfiConverterBool.read(from: &buf), 
-                archived: FfiConverterBool.read(from: &buf)
+                archived: FfiConverterBool.read(from: &buf), 
+                ownerDrivenReason: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -12181,6 +12195,7 @@ public struct FfiConverterTypeSharedChatItem: FfiConverterRustBuffer {
         FfiConverterUInt32.write(value.memberCount, into: &buf)
         FfiConverterBool.write(value.supportsControlGrants, into: &buf)
         FfiConverterBool.write(value.archived, into: &buf)
+        FfiConverterOptionString.write(value.ownerDrivenReason, into: &buf)
     }
 }
 
@@ -22295,6 +22310,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_is_read_only() != 42540) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_owner_driven_reason() != 43500) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_post_comment() != 36614) {
