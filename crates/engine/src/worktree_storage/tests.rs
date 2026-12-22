@@ -982,3 +982,112 @@ async fn cargo_config_rustc_wrapper_takes_precedence_for_ephemeral_worktrees() {
     assert!(!launch_enabled.env.contains_key("RUSTC_WRAPPER"));
     assert!(!launch_enabled.env.contains_key("SCCACHE_DIR"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ephemeral_worktree_prestarts_sccache_server_with_persistent_tmpdir_and_skips_when_live() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
+    let _lock = COMPILER_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let log_file = root.join("sccache-start.log");
+    let bin_dir = root.join("stub-bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let stub = bin_dir.join("sccache");
+    fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s\\n' \"$*\" \"$TMPDIR\" \"$TMP\" \"$TEMP\" \"$SCCACHE_SERVER_UDS\" \"$SCCACHE_IDLE_TIMEOUT\" >> '{}'\nexit 0\n",
+            log_file.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let cargo_home = root.join("cargo-home");
+    fs::create_dir_all(&cargo_home).unwrap();
+    let ephemeral_session_tmp = root.join("ephemeral-acp-scratch");
+    fs::create_dir_all(&ephemeral_session_tmp).unwrap();
+
+    let mut env_guard = EnvGuard::new();
+    env_guard.clear_compiler_overrides();
+    env_guard.set("CARGO_HOME", &cargo_home);
+    env_guard.set("TMPDIR", &ephemeral_session_tmp);
+    env_guard.set("TMP", &ephemeral_session_tmp);
+    env_guard.set("TEMP", &ephemeral_session_tmp);
+    let mut new_path = std::ffi::OsString::from(&bin_dir);
+    if let Some(existing) = std::env::var_os("PATH") {
+        new_path.push(":");
+        new_path.push(existing);
+    }
+    env_guard.set("PATH", &new_path);
+
+    let repo = root.join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join("source"), "first").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "base"]);
+
+    let storage = Storage::new(&root, "test");
+    Fixture::attach(
+        &storage,
+        &root,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+
+    let tree = root.join("trees/repo/eph");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "cielon/eph",
+            tree.to_str().unwrap(),
+            "main",
+        ],
+    );
+    storage
+        .register_ephemeral(&repo, &tree, "cielon/eph", "main")
+        .await
+        .unwrap();
+
+    // 1. First launch (no live server on socket): engine pre-starts sccache with persistent compiler/tmp.
+    let launch1 = storage.for_path(&tree, true).await.unwrap();
+    let socket_path = PathBuf::from(&launch1.env["SCCACHE_SERVER_UDS"]);
+    let compiler_dir = PathBuf::from(&launch1.env["SCCACHE_DIR"])
+        .parent()
+        .unwrap()
+        .to_owned();
+    let expected_tmp = compiler_dir.join("tmp");
+    assert!(expected_tmp.is_dir(), "persistent compiler tmp dir must exist");
+    assert_eq!(launch1.env.get("SCCACHE_IDLE_TIMEOUT").map(String::as_str), Some("1800"));
+
+    let log_after_first = fs::read_to_string(&log_file).unwrap();
+    let lines: Vec<&str> = log_after_first.lines().collect();
+    assert_eq!(lines.len(), 1, "expected 1 --start-server invocation: {lines:?}");
+    let fields: Vec<&str> = lines[0].split('|').collect();
+    assert_eq!(fields[0], "--start-server");
+    assert_eq!(Path::new(fields[1]), expected_tmp.as_path());
+    assert_eq!(Path::new(fields[2]), expected_tmp.as_path());
+    assert_eq!(Path::new(fields[3]), expected_tmp.as_path());
+    assert_ne!(Path::new(fields[1]), ephemeral_session_tmp.as_path());
+    assert_eq!(Path::new(fields[4]), socket_path.as_path());
+    assert_eq!(fields[5], "1800");
+    drop(launch1);
+
+    // 2. Second launch while a live Unix socket listener is already bound: skips --start-server.
+    let _listener = UnixListener::bind(&socket_path).unwrap();
+    let launch2 = storage.for_path(&tree, true).await.unwrap();
+    assert_eq!(launch2.env["SCCACHE_SERVER_UDS"], socket_path.to_str().unwrap());
+    let log_after_second = fs::read_to_string(&log_file).unwrap();
+    assert_eq!(
+        log_after_second.lines().count(),
+        1,
+        "live sccache socket must skip spawning --start-server"
+    );
+}

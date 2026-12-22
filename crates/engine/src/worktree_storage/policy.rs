@@ -191,9 +191,25 @@ impl Storage {
             config.symlink_metadata()?.is_file() && config.metadata()?.len() == 0,
             "Compiler settings changed"
         );
+        let cache = dir.join("cache");
+        let tmp = dir.join("tmp");
+        private_dir(&tmp)?;
+        let mb = (self.settings()?.budget_gb * 200).min(4096);
+        let cache_size = format!("{mb}M");
+        let idle_timeout = "1800";
+        ensure_compiler_server(
+            &dir,
+            &exe,
+            &socket,
+            &tmp,
+            &cache,
+            &config,
+            &cache_size,
+            idle_timeout,
+        );
         for (name, value) in [
             ("RUSTC_WRAPPER", exe),
-            ("SCCACHE_DIR", dir.join("cache")),
+            ("SCCACHE_DIR", cache),
             ("SCCACHE_CONF", config),
             ("SCCACHE_SERVER_UDS", socket),
         ] {
@@ -202,8 +218,8 @@ impl Storage {
                 value.to_str().context("Invalid compiler path")?.into(),
             );
         }
-        let mb = (self.settings()?.budget_gb * 200).min(4096);
-        env.insert("SCCACHE_CACHE_SIZE".into(), format!("{mb}M"));
+        env.insert("SCCACHE_CACHE_SIZE".into(), cache_size);
+        env.insert("SCCACHE_IDLE_TIMEOUT".into(), idle_timeout.into());
         Ok(())
     }
 
@@ -691,6 +707,112 @@ impl Storage {
                 delay = Duration::from_secs(30 * 60);
             }
         });
+    }
+}
+
+/// Pre-starts the shared per-repo `sccache` daemon from the engine process using a
+/// persistent private `TMPDIR` inside `compiler_dir`. Without this, an ACP worker
+/// (whose `ScratchDir` sets an ephemeral per-session `TMPDIR` that is removed on exit)
+/// would spawn the long-lived daemon with a disappearing `TMPDIR`, breaking later
+/// builds with `Failed to create temp dir (os error 2)`.
+#[allow(clippy::too_many_arguments)]
+fn ensure_compiler_server(
+    compiler_dir: &Path,
+    exe: &Path,
+    socket: &Path,
+    tmp_dir: &Path,
+    cache_dir: &Path,
+    config: &Path,
+    cache_size: &str,
+    idle_timeout: &str,
+) {
+    #[cfg(not(unix))]
+    {
+        let _ = (
+            compiler_dir,
+            exe,
+            socket,
+            tmp_dir,
+            cache_dir,
+            config,
+            cache_size,
+            idle_timeout,
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::net::UnixStream;
+        use std::process::{Command, Stdio};
+        use std::time::Instant;
+
+        if UnixStream::connect(socket).is_ok() {
+            return;
+        }
+        let _lock = match lock_file(&compiler_dir.join("server.lock")) {
+            Ok(f) => {
+                if f.lock().is_err() {
+                    return;
+                }
+                f
+            }
+            Err(err) => {
+                tracing::debug!(%err, "Skipping sccache server lock");
+                return;
+            }
+        };
+        if UnixStream::connect(socket).is_ok() {
+            return;
+        }
+        let mut cmd = Command::new(exe);
+        cmd.arg("--start-server")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .env_remove("SCCACHE_SERVER_PORT")
+            .env("TMPDIR", tmp_dir)
+            .env("TMP", tmp_dir)
+            .env("TEMP", tmp_dir)
+            .env("SCCACHE_DIR", cache_dir)
+            .env("SCCACHE_CONF", config)
+            .env("SCCACHE_SERVER_UDS", socket)
+            .env("SCCACHE_CACHE_SIZE", cache_size)
+            .env("SCCACHE_IDLE_TIMEOUT", idle_timeout);
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                tracing::debug!(%err, exe = %exe.display(), "Could not pre-start sccache server");
+                return;
+            }
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() && UnixStream::connect(socket).is_err() {
+                        tracing::debug!(
+                            code = ?status.code(),
+                            socket = %socket.display(),
+                            "sccache --start-server exited non-zero"
+                        );
+                    }
+                    return;
+                }
+                Ok(None) if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    tracing::debug!(
+                        socket = %socket.display(),
+                        "Timed out pre-starting sccache server"
+                    );
+                    return;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(err) => {
+                    tracing::debug!(%err, "Failed waiting on sccache --start-server");
+                    return;
+                }
+            }
+        }
     }
 }
 
