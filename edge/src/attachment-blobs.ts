@@ -1,9 +1,10 @@
 import type { Verified } from "./auth";
 import { AUTH_USER_HEADER, type Env } from "./env";
 import { json } from "./http";
+import { orgFeatures, type OrgFeaturesEnv, type OrgFeatureTarget } from "./org-features";
 import { callOrgRoom } from "./org-room";
 import { gatedChat, runnerChatGate } from "./runner-access";
-import type { ResolvedChatAccess } from "./share-types";
+import type { ControlGrant, ResolvedChatAccess } from "./share-types";
 
 export const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
 
@@ -26,9 +27,36 @@ export const DEFAULT_QUOTA_BYTES = 1024 * 1024 * 1024;
 export const DEFAULT_QUOTA_OBJECTS = 500;
 
 type QuotaEnv = Pick<Env, "ATTACHMENT_QUOTA_BYTES" | "ATTACHMENT_QUOTA_OBJECTS">;
-type BlobGateEnv = Pick<Env, "BLOBS" | "REGISTRY_ROOMS"> &
+export type BlobGateEnv = Pick<Env, "BLOBS" | "REGISTRY_ROOMS"> &
   Partial<Pick<Env, "ORG_ROOMS" | "CHAT_ROOMS">> &
+  OrgFeaturesEnv &
   QuotaEnv;
+
+export const isControlGrantLive = (
+  grant: ControlGrant | null | undefined,
+  now = Date.now()
+): boolean => {
+  if (!grant || grant.status !== "approved") return false;
+  if (grant.expiresAt !== null && grant.expiresAt <= now) return false;
+  if (grant.maxTurns !== null && grant.usedTurns >= grant.maxTurns) return false;
+  return true;
+};
+
+export const canWriteSharedBlob = (
+  shared: ResolvedChatAccess,
+  env: OrgFeaturesEnv,
+  auth: OrgFeatureTarget,
+  now = Date.now()
+): boolean => {
+  if (shared.frozen || (shared.archived && shared.role !== "owner")) return false;
+  if (shared.role !== "viewer") return true;
+  return (
+    shared.supportsControlGrants === true &&
+    !shared.ownerDrivenReason &&
+    orgFeatures(env, auth).driving &&
+    isControlGrantLive(shared.activeControlGrant, now)
+  );
+};
 
 const positive = (value: string | undefined, fallback: number): number => {
   const n = Number(value);
@@ -188,7 +216,7 @@ export const handleAttachmentBlob = async (
 
   switch (request.method) {
     case "PUT": {
-      if (shared && (shared.role === "viewer" || shared.frozen || (shared.archived && shared.role !== "owner"))) {
+      if (shared && !canWriteSharedBlob(shared, env, auth)) {
         return json({ error: "forbidden", message: "Read-only access to shared session." }, 403);
       }
       const declared = request.headers.get("content-length");
@@ -321,7 +349,7 @@ export const handleToolSidecarBlob = async (
   const legacyKey = shared ? sidecarKey(shared.ownerUserId, chatId, partId) : undefined;
 
   if (request.method === "PUT") {
-    if (shared && (shared.role === "viewer" || shared.frozen || (shared.archived && shared.role !== "owner"))) {
+    if (shared && !canWriteSharedBlob(shared, env, auth)) {
       return json({ error: "forbidden", message: "Read-only access to shared session." }, 403);
     }
     const revHeader = request.headers.get("x-zeron-blob-rev");

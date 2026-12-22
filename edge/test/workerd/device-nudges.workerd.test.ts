@@ -1762,3 +1762,59 @@ it("does not expire fresh in-flight sends on an older wake's earlier alarm", asy
     ws.close();
   }
 });
+
+it("accepts 96-char --sub-- and 128-char chatIds on POST /device/:id/nudge while rejecting >128 chars with 400 bad_chat_id", async () => {
+  const deviceId = `sub-nudge-${crypto.randomUUID().slice(0, 8)}`;
+  const authHeader = { authorization: "Bearer owner" };
+
+  const wsRes = await SELF.fetch(`https://edge.test/device/${deviceId}/ws?role=host&nudgeAck=1`, {
+    headers: { ...authHeader, upgrade: "websocket" }
+  });
+  expect(wsRes.status).toBe(101);
+  const ws = wsRes.webSocket!;
+  ws.accept();
+  ws.binaryType = "arraybuffer";
+  const receipts: Array<{ chatId: string; token: string }> = [];
+  ws.addEventListener("message", (e) => {
+    const frame = decodeDeviceFrame(new Uint8Array(e.data as ArrayBuffer));
+    receipts.push(JSON.parse(new TextDecoder().decode(frame.payload)));
+  });
+
+  try {
+    const parent = `chat_${crypto.randomUUID().replaceAll("-", "")}`;
+    const sub96 = `${parent}--sub--${"c".repeat(96 - parent.length - "--sub--".length)}`;
+    expect(sub96.length).toBe(96);
+    const max128 = `root--sub--${"d".repeat(128 - "root--sub--".length)}`;
+    expect(max128.length).toBe(128);
+    const over129 = `root--sub--${"e".repeat(129 - "root--sub--".length)}`;
+    expect(over129.length).toBe(129);
+
+    const res96 = await SELF.fetch(`https://edge.test/device/${deviceId}/nudge`, {
+      method: "POST",
+      headers: { ...authHeader, "content-type": "application/json" },
+      body: JSON.stringify({ chatId: sub96 })
+    });
+    expect(res96.status, await res96.clone().text()).toBe(200);
+    expect(await res96.json()).toEqual({ delivered: true, queued: true });
+    await expect.poll(() => receipts.map((r) => r.chatId)).toContain(sub96);
+
+    const res128 = await SELF.fetch(`https://edge.test/device/${deviceId}/nudge`, {
+      method: "POST",
+      headers: { ...authHeader, "content-type": "application/json" },
+      body: JSON.stringify({ chatId: max128 })
+    });
+    expect(res128.status, await res128.clone().text()).toBe(200);
+    expect(await res128.json()).toEqual({ delivered: true, queued: true });
+    await expect.poll(() => receipts.map((r) => r.chatId)).toContain(max128);
+
+    const res129 = await SELF.fetch(`https://edge.test/device/${deviceId}/nudge`, {
+      method: "POST",
+      headers: { ...authHeader, "content-type": "application/json" },
+      body: JSON.stringify({ chatId: over129 })
+    });
+    expect(res129.status).toBe(400);
+    expect(await res129.json()).toEqual({ error: "bad_chat_id" });
+  } finally {
+    ws.close();
+  }
+});

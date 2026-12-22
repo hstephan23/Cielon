@@ -1,11 +1,14 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { SHA256_HEADER, sharedAttachmentKey, sharedSidecarKey } from "../../src/attachment-blobs";
 import { decodeFrame, encodeFrame, FRAME, type Frame } from "../../src/chat-frames";
 import { decodeDeviceFrame, encodeDeviceFrame, type DeviceFrameHeader } from "../../src/device-room";
+import type { Env } from "../../src/env";
 import { orgRoomName } from "../../src/org-policies";
 import type { ControlGrant } from "../../src/share-types";
 import { signWorkOsPayload } from "../../src/user-directory";
 import { seedDriverHost } from "./cloud-helpers";
+import worker from "./fixture";
 
 const SECRET = "workos_whsec_test";
 const enc = new TextEncoder();
@@ -1166,5 +1169,159 @@ describe("Multiplayer M6: consented request control", () => {
         host.ws?.close();
       }
     }
+  });
+
+  it("allows active temporary control grant holders to PUT and GET shared R2 attachments and tool sidecars while keeping DELETE owner-only and enforcing grant/share guards", async () => {
+    const orgId = newId("org");
+    const ownerId = newUserId("owner");
+    const viewerId = newUserId("viewer");
+    const chatId = newId("chat_blob_cg");
+    await seedOrg(orgId, [
+      { userId: ownerId, role: "admin" },
+      { userId: viewerId, role: "member" }
+    ]);
+    const { ownerTok, viewerTok } = await setupLocalShare(orgId, ownerId, viewerId, chatId, {
+      supportsControlGrants: true,
+      allowLocalHostDrivers: true
+    });
+
+    const sha256Hex = async (bytes: Uint8Array) =>
+      [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+
+    const putBlob = (
+      path: string,
+      token: string,
+      bytes: Uint8Array,
+      extraHeaders: Record<string, string> = {},
+      customEnv?: Partial<Env>
+    ) => {
+      const req = new Request(`https://edge.test${path}`, {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-length": String(bytes.byteLength),
+          ...extraHeaders
+        },
+        body: bytes
+      });
+      if (!customEnv) return SELF.fetch(req);
+      const ctx: ExecutionContext = { waitUntil: () => {}, passThroughOnException: () => {}, props: {} };
+      return worker.fetch(req, { ...(env as unknown as Env), ...customEnv }, ctx);
+    };
+
+    const approveGrant = async (scope: "one_turn" | "fifteen_minutes") => {
+      const reqRes = await api("POST", `/chat2/${chatId}/control-grants`, viewerTok, { scope });
+      expect(reqRes.status).toBe(201);
+      const grant = (await reqRes.json<{ grant: ControlGrant }>()).grant;
+      const appRes = await api("PATCH", `/chat2/${chatId}/control-grants/${grant.id}`, ownerTok, {
+        action: "approve",
+        confirmLocalDriver: true
+      });
+      expect(appRes.status).toBe(200);
+      return grant;
+    };
+
+    const png = enc.encode("viewer-control-grant-screenshot");
+    const pngSha = await sha256Hex(png);
+    const sidecar = enc.encode("viewer-control-grant-tool-output");
+
+    // 1. Without a grant, viewer cannot PUT attachments or tool sidecars.
+    expect((await putBlob(`/blob/${chatId}/attachments/no-grant`, viewerTok, png)).status).toBe(403);
+    expect((await putBlob(`/blob/${chatId}/no-grant-part`, viewerTok, sidecar)).status).toBe(403);
+
+    // 2. With an active one_turn grant, viewer can PUT & GET both attachment and sidecar,
+    //    while DELETE remains owner-only (403 for viewer; owner gets 200 on attachment and 405 on sidecar).
+    await approveGrant("one_turn");
+    const otAttPut = await putBlob(`/blob/${chatId}/attachments/ot-att`, viewerTok, png, {
+      [SHA256_HEADER]: pngSha
+    });
+    expect(otAttPut.status).toBe(200);
+    expect(await env.BLOBS.head(sharedAttachmentKey(chatId, "ot-att"))).not.toBeNull();
+    const otAttGet = await api("GET", `/blob/${chatId}/attachments/ot-att`, viewerTok);
+    expect(otAttGet.status).toBe(200);
+    expect(new Uint8Array(await otAttGet.arrayBuffer())).toEqual(png);
+
+    const otSidePut = await putBlob(`/blob/${chatId}/ot-part`, viewerTok, sidecar);
+    expect(otSidePut.status).toBe(200);
+    expect(await env.BLOBS.head(sharedSidecarKey(chatId, "ot-part"))).not.toBeNull();
+    const otSideGet = await api("GET", `/blob/${chatId}/ot-part`, viewerTok);
+    expect(otSideGet.status).toBe(200);
+    expect(new Uint8Array(await otSideGet.arrayBuffer())).toEqual(sidecar);
+
+    expect((await api("DELETE", `/blob/${chatId}/attachments/ot-att`, viewerTok)).status).toBe(403);
+    expect((await api("DELETE", `/blob/${chatId}/ot-part`, viewerTok)).status).toBe(403);
+    expect((await api("DELETE", `/blob/${chatId}/ot-part`, ownerTok)).status).toBe(405);
+    expect((await api("DELETE", `/blob/${chatId}/attachments/ot-att`, ownerTok)).status).toBe(200);
+
+    // Consuming the one_turn grant revokes blob PUT permission.
+    expect(
+      (await api("POST", `/chat2/${chatId}/command-authors`, viewerTok, { commandId: "cmd_blob_ot_1" })).status
+    ).toBe(200);
+    expect(
+      (
+        await api("POST", `/chat2/${chatId}/control-grants/authorize-command`, ownerTok, {
+          commandId: "cmd_blob_ot_1",
+          userId: viewerId,
+          phase: "dispatch"
+        })
+      ).status
+    ).toBe(200);
+    expect((await putBlob(`/blob/${chatId}/attachments/after-ot-consumed`, viewerTok, png)).status).toBe(403);
+    expect((await putBlob(`/blob/${chatId}/after-ot-part`, viewerTok, sidecar)).status).toBe(403);
+
+    // 3. With an active fifteen_minutes grant, viewer can PUT & GET, blocked when driving is disabled,
+    //    and blocked once expired.
+    const grant15m = await approveGrant("fifteen_minutes");
+    expect((await putBlob(`/blob/${chatId}/attachments/m15-att`, viewerTok, png)).status).toBe(200);
+    expect((await putBlob(`/blob/${chatId}/m15-part`, viewerTok, sidecar)).status).toBe(200);
+    expect((await api("DELETE", `/blob/${chatId}/attachments/m15-att`, viewerTok)).status).toBe(403);
+
+    // Driving rollout gate disabled -> 403 on PUT.
+    const noDriveEnv: Partial<Env> = { ORG_MULTIPLAYER_ACCESS: "everyone", ORG_DRIVING_ACCESS: "none" };
+    expect((await putBlob(`/blob/${chatId}/attachments/no-drive`, viewerTok, png, {}, noDriveEnv)).status).toBe(403);
+    expect((await putBlob(`/blob/${chatId}/no-drive-part`, viewerTok, sidecar, {}, noDriveEnv)).status).toBe(403);
+
+    // Grant expiry -> 403 on PUT.
+    const stub = env.ORG_ROOMS.get(env.ORG_ROOMS.idFromName(orgRoomName(orgId)));
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("UPDATE control_grants SET expires_at = ? WHERE id = ?", Date.now() - 1000, grant15m.id);
+    });
+    expect((await putBlob(`/blob/${chatId}/attachments/expired-att`, viewerTok, png)).status).toBe(403);
+    expect((await putBlob(`/blob/${chatId}/expired-part`, viewerTok, sidecar)).status).toBe(403);
+
+    // 4. Grant revocation -> 403 on PUT.
+    const revokedGrant = await approveGrant("fifteen_minutes");
+    expect((await putBlob(`/blob/${chatId}/attachments/pre-revoke`, viewerTok, png)).status).toBe(200);
+    expect(
+      (await api("PATCH", `/chat2/${chatId}/control-grants/${revokedGrant.id}`, ownerTok, { action: "revoke" })).status
+    ).toBe(200);
+    expect((await putBlob(`/blob/${chatId}/attachments/post-revoke`, viewerTok, png)).status).toBe(403);
+    expect((await putBlob(`/blob/${chatId}/post-revoke-part`, viewerTok, sidecar)).status).toBe(403);
+
+    // 5. ownerDrivenReason -> 403 on PUT.
+    await approveGrant("fifteen_minutes");
+    expect((await putBlob(`/blob/${chatId}/attachments/pre-od`, viewerTok, png)).status).toBe(200);
+    expect(
+      (
+        await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+          ownerDrivenReason: "antigravity_consumer_oauth"
+        })
+      ).status
+    ).toBe(200);
+    expect((await putBlob(`/blob/${chatId}/attachments/post-od`, viewerTok, png)).status).toBe(403);
+    expect((await putBlob(`/blob/${chatId}/post-od-part`, viewerTok, sidecar)).status).toBe(403);
+    expect((await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { ownerDrivenReason: null })).status).toBe(200);
+
+    // 6. Frozen share -> 403 on PUT (while GET remains readable).
+    await approveGrant("fifteen_minutes");
+    expect((await putBlob(`/blob/${chatId}/attachments/pre-freeze`, viewerTok, png)).status).toBe(200);
+    expect((await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, { frozen: true })).status).toBe(200);
+    expect((await putBlob(`/blob/${chatId}/attachments/post-freeze`, viewerTok, png)).status).toBe(403);
+    expect((await putBlob(`/blob/${chatId}/post-freeze-part`, viewerTok, sidecar)).status).toBe(403);
+    const readFrozen = await api("GET", `/blob/${chatId}/attachments/pre-freeze`, viewerTok);
+    expect(readFrozen.status).toBe(200);
+    await readFrozen.body?.cancel();
   });
 });

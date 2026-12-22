@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { decodeFrame, encodeFrame, FRAME } from "../../src/chat-frames";
 import { decodeDeviceFrame } from "../../src/device-room";
 import { enqueueNudge, NUDGE_CAP, pendingNudges } from "../../src/device-nudges";
-import { finishChatWake, pendingChatWake, queueChatWake, retryChatWake } from "../../src/chat-wakes";
+import { finishChatWake, pendingChatWake, queueChatWake, retryChatWake, validWakeRoute } from "../../src/chat-wakes";
 import { appendRow, getMeta, logStats, rowsAfter, setMeta } from "../../src/chat-log";
 
 const owner = "sender-owner";
@@ -204,4 +204,28 @@ it("moves the backup deadline a day on when rows land during the upload", async 
     expect(due).toBeGreaterThan(Date.now() + 23 * 60 * 60 * 1000);
     expect(await state.storage.getAlarm()).toBe(due);
   });
+});
+
+it("accepts 96-char --sub-- and 128-char chatIds in validWakeRoute and delivers their wakes", async () => {
+  const parent = `parent_${crypto.randomUUID().replaceAll("-", "")}`;
+  const sub = `${parent}--sub--${"s".repeat(96 - parent.length - "--sub--".length)}`;
+  expect(sub.length).toBe(96);
+  const host = crypto.randomUUID();
+
+  expect(validWakeRoute(sub, host)).toBe(true);
+  expect(validWakeRoute("a".repeat(128), host)).toBe(true);
+  expect(validWakeRoute("a".repeat(129), host)).toBe(false);
+  expect(validWakeRoute("", host)).toBe(false);
+
+  const desktop = await hostSocket(host);
+  try {
+    const response = await post(sub, host, "sub-prompt");
+    expect(response.status, await response.text()).toBe(200);
+    await expect.poll(() => desktop.wakes.map((w) => w.chatId)).toContain(sub);
+    await runInDurableObject(chatRoom(sub), (_i, state) => {
+      expect(pendingChatWake(state.storage.sql)).toBeUndefined();
+    });
+  } finally {
+    desktop.socket.close();
+  }
 });

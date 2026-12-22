@@ -3956,7 +3956,7 @@ export class OrgRoom extends DurableObject<Env> {
   setOrgCloudEnabled(enabled: boolean, updatedBy: string): OrgPolicies {
     if (this.checkPurged()) return { ...DEFAULT_ORG_POLICIES };
     const next = this.updatePolicies({ orgCloudEnabled: enabled }, updatedBy);
-    this.broadcast({ type: "policy_updated", policies: next });
+    this.broadcast({ type: "policy_update", policies: next });
     return next;
   }
 

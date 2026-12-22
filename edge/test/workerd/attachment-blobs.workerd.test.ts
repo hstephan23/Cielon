@@ -6,11 +6,14 @@ import {
   MAX_ATTACHMENT_BYTES,
   SHA256_HEADER,
   attachmentKey,
+  canWriteSharedBlob,
   handleAttachmentBlob,
   handleToolSidecarBlob,
+  isControlGrantLive,
   quotaOf
 } from "../../src/attachment-blobs";
 import type { Env } from "../../src/env";
+import type { ControlGrant, ResolvedChatAccess } from "../../src/share-types";
 import { encodeHlc, type Op } from "../../src/registry-core";
 import { call, newUser, userBearer, type TestUser } from "./cloud-helpers";
 
@@ -350,5 +353,143 @@ describe("the per-user quota", () => {
     expect((await call("PUT", first, chat, "a", PNG)).status).toBe(200);
     expect((await call("PUT", second, chat, "a", PNG)).status).toBe(200);
     expect((await call("PUT", first, chat, "b", PNG)).status).toBe(507);
+  });
+});
+
+describe("canWriteSharedBlob and isControlGrantLive", () => {
+  const NOW = 1_800_000_000_000;
+  const auth = { userId: "user_viewer", orgId: "org_test" };
+  const drivingOn = { AUTH_MODE: "dev" };
+  const drivingOff = { AUTH_MODE: "dev", ORG_DRIVING_ACCESS: "none" };
+  const multiplayerOff = { AUTH_MODE: "dev", ORG_MULTIPLAYER_ACCESS: "none", ORG_DRIVING_ACCESS: "everyone" };
+
+  const makeGrant = (overrides: Partial<ControlGrant> = {}): ControlGrant => ({
+    seq: 1,
+    revSeq: 2,
+    id: "cg_1",
+    chatId: "chat_1",
+    requesterUserId: "user_viewer",
+    scope: "fifteen_minutes",
+    status: "approved",
+    reason: "Attach screenshot",
+    createdAt: NOW - 10_000,
+    updatedAt: NOW - 5_000,
+    decidedAt: NOW - 5_000,
+    decidedByUserId: "user_owner",
+    decisionNote: null,
+    expiresAt: NOW + 60_000,
+    maxTurns: null,
+    usedTurns: 0,
+    consumedCommandId: null,
+    revokedAt: null,
+    revokedByUserId: null,
+    expireReason: null,
+    ...overrides
+  });
+
+  const makeAccess = (overrides: Partial<ResolvedChatAccess> = {}): ResolvedChatAccess => ({
+    chatId: "chat_1",
+    rootChatId: "chat_1",
+    orgId: "org_test",
+    ownerUserId: "user_owner",
+    hostDeviceId: "host-1",
+    hostKind: "local",
+    spaceId: null,
+    orgRole: "none",
+    role: "viewer",
+    frozen: false,
+    archived: false,
+    localTerminalOptIn: false,
+    localWriteOptIn: false,
+    ownerOnlyApprovals: true,
+    aclVersion: 1,
+    members: [{ userId: "user_viewer", role: "viewer", invitedBy: "user_owner", createdAt: NOW - 20_000 }],
+    supportsControlGrants: true,
+    ownerDrivenReason: null,
+    activeControlGrant: makeGrant(),
+    ...overrides
+  });
+
+  it("checks grant status, expiry, and turn budget in isControlGrantLive", () => {
+    expect(isControlGrantLive(null, NOW)).toBe(false);
+    expect(isControlGrantLive(undefined, NOW)).toBe(false);
+    expect(isControlGrantLive(makeGrant(), NOW)).toBe(true);
+    expect(isControlGrantLive(makeGrant({ scope: "one_turn", expiresAt: null, maxTurns: 1, usedTurns: 0 }), NOW)).toBe(
+      true
+    );
+    expect(isControlGrantLive(makeGrant({ scope: "session", expiresAt: null, maxTurns: null }), NOW)).toBe(true);
+
+    for (const status of ["pending", "declined", "revoked", "expired"] as const) {
+      expect(isControlGrantLive(makeGrant({ status }), NOW), status).toBe(false);
+    }
+    expect(isControlGrantLive(makeGrant({ expiresAt: NOW }), NOW)).toBe(false);
+    expect(isControlGrantLive(makeGrant({ expiresAt: NOW - 1 }), NOW)).toBe(false);
+    expect(isControlGrantLive(makeGrant({ scope: "one_turn", expiresAt: null, maxTurns: 1, usedTurns: 1 }), NOW)).toBe(
+      false
+    );
+  });
+
+  it("permits owner/driver writes subject to frozen and archived, and gates viewers on live control grants", () => {
+    expect(canWriteSharedBlob(makeAccess({ role: "owner", activeControlGrant: null }), drivingOff, auth, NOW)).toBe(
+      true
+    );
+    expect(
+      canWriteSharedBlob(makeAccess({ role: "owner", archived: true, activeControlGrant: null }), drivingOff, auth, NOW)
+    ).toBe(true);
+    expect(
+      canWriteSharedBlob(makeAccess({ role: "owner", frozen: true, activeControlGrant: null }), drivingOn, auth, NOW)
+    ).toBe(false);
+
+    expect(canWriteSharedBlob(makeAccess({ role: "driver", activeControlGrant: null }), drivingOn, auth, NOW)).toBe(
+      true
+    );
+    expect(
+      canWriteSharedBlob(makeAccess({ role: "driver", archived: true, activeControlGrant: null }), drivingOn, auth, NOW)
+    ).toBe(false);
+    expect(
+      canWriteSharedBlob(makeAccess({ role: "driver", frozen: true, activeControlGrant: null }), drivingOn, auth, NOW)
+    ).toBe(false);
+
+    // Viewer with live grant succeeds across scopes.
+    expect(canWriteSharedBlob(makeAccess(), drivingOn, auth, NOW)).toBe(true);
+    expect(
+      canWriteSharedBlob(
+        makeAccess({ activeControlGrant: makeGrant({ scope: "one_turn", expiresAt: null, maxTurns: 1, usedTurns: 0 }) }),
+        drivingOn,
+        auth,
+        NOW
+      )
+    ).toBe(true);
+    expect(
+      canWriteSharedBlob(
+        makeAccess({ activeControlGrant: makeGrant({ scope: "session", expiresAt: null, maxTurns: null }) }),
+        drivingOn,
+        auth,
+        NOW
+      )
+    ).toBe(true);
+
+    // Viewer denied when any guard fails.
+    expect(canWriteSharedBlob(makeAccess({ activeControlGrant: null }), drivingOn, auth, NOW)).toBe(false);
+    expect(canWriteSharedBlob(makeAccess({ supportsControlGrants: false }), drivingOn, auth, NOW)).toBe(false);
+    expect(canWriteSharedBlob(makeAccess({ supportsControlGrants: undefined }), drivingOn, auth, NOW)).toBe(false);
+    expect(
+      canWriteSharedBlob(makeAccess({ ownerDrivenReason: "antigravity_consumer_oauth" }), drivingOn, auth, NOW)
+    ).toBe(false);
+    expect(canWriteSharedBlob(makeAccess({ frozen: true }), drivingOn, auth, NOW)).toBe(false);
+    expect(canWriteSharedBlob(makeAccess({ archived: true }), drivingOn, auth, NOW)).toBe(false);
+    expect(canWriteSharedBlob(makeAccess(), drivingOff, auth, NOW)).toBe(false);
+    expect(canWriteSharedBlob(makeAccess(), multiplayerOff, auth, NOW)).toBe(false);
+    expect(
+      canWriteSharedBlob(makeAccess({ activeControlGrant: makeGrant({ expiresAt: NOW - 1 }) }), drivingOn, auth, NOW)
+    ).toBe(false);
+    expect(
+      canWriteSharedBlob(
+        makeAccess({ activeControlGrant: makeGrant({ scope: "one_turn", expiresAt: null, maxTurns: 1, usedTurns: 1 }) }),
+        drivingOn,
+        auth,
+        NOW
+      )
+    ).toBe(false);
   });
 });

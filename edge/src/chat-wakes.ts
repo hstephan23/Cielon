@@ -9,7 +9,7 @@ export interface ChatWake extends Record<string, SqlStorageValue> {
 }
 
 export const validWakeRoute = (chat: string, host: string): boolean =>
-  /^[A-Za-z0-9_-]{1,64}$/.test(chat) && /^[A-Za-z0-9_-]{1,128}$/.test(host);
+  /^[A-Za-z0-9_-]{1,128}$/.test(chat) && /^[A-Za-z0-9_-]{1,128}$/.test(host);
 
 export const PERMANENT_WAKE_REJECTIONS = new Set([400, 403]);
 
