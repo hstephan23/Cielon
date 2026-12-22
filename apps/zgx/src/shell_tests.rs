@@ -1642,6 +1642,20 @@ fn choose_crew_option(app: &mut TestApp, selector: &str, value: &str) {
     app.frames(12);
 }
 
+fn save_crew(app: &mut TestApp) {
+    let save = "#navigator-crew-editor >> \"Save Crew\"";
+    scroll_into_view(app, "#navigator-crew-editor", save);
+    app.click(save);
+    app.frames(20);
+}
+
+fn navigator_settings_writes(app: &TestApp) -> usize {
+    stub_calls_json(app)
+        .iter()
+        .filter(|call| *call == "settings.engine:SetNavigatorSettings")
+        .count()
+}
+
 #[test]
 fn navigator_crew_isolation_guides_primary_and_fallback_destinations() {
     const ROLE: &str = "#crew-role-implementer";
@@ -1665,6 +1679,10 @@ fn navigator_crew_isolation_guides_primary_and_fallback_destinations() {
     let cloud_warning = "#crew-role-implementer >> \"Set #2 to Cloud for Cloud sandbox isolation.\"";
     choose_crew_option(&mut app, FALLBACK, "Local host");
     assert!(app.find(cloud_warning).is_some());
+    save_crew(&mut app);
+    assert_eq!(navigator_settings_writes(&app), 0);
+    let error = "#navigator-crew-editor >> \"Check the implementer role. Set #2 to Cloud for Cloud sandbox isolation.\"";
+    assert!(app.find(error).is_some());
     choose_crew_option(&mut app, FALLBACK, "Cloud");
     assert!(app.find(cloud_warning).is_none());
 
@@ -1675,10 +1693,8 @@ fn navigator_crew_isolation_guides_primary_and_fallback_destinations() {
     assert!(app.find(remote_warning).is_some());
     choose_crew_option(&mut app, PRIMARY, "devbox");
     assert!(app.find(remote_warning).is_none());
-    let save = "#navigator-crew-editor >> \"Save Crew\"";
-    scroll_into_view(&mut app, ROLE, save);
-    app.click(save);
-    app.frames(20);
+    save_crew(&mut app);
+    assert_eq!(navigator_settings_writes(&app), 1);
     let profile = state_json(&app, "settings_stub_navigator");
     let role = &profile["presets"][0]["roles"][0];
     assert_eq!(role["defaultIsolation"], "remote");
@@ -1690,7 +1706,7 @@ fn navigator_crew_isolation_guides_primary_and_fallback_destinations() {
 }
 
 #[test]
-fn navigator_crew_remote_isolation_warns_for_this_device_and_pins_an_online_remote() {
+fn navigator_crew_save_rejects_this_device_until_remote_isolation_targets_another_computer() {
     const ROLE: &str = "#crew-role-implementer";
     const PRIMARY: &str = "#crew-role-implementer >> role:button \"Destination\"[1]";
     let mut app = mount();
@@ -1703,6 +1719,9 @@ fn navigator_crew_remote_isolation_warns_for_this_device_and_pins_an_online_remo
     choose_crew_option(&mut app, "#crew-role-implementer >> role:button \"Isolation\"", "Remote");
     let inherited = "#crew-role-implementer >> \"Remote isolation requires another computer. Change the crew default or pin a target.\"";
     assert!(app.find(inherited).is_some(), "the crew default is this computer");
+    save_crew(&mut app);
+    assert_eq!(navigator_settings_writes(&app), 0);
+    assert!(app.find("#navigator-crew-editor >> \"Crew not saved\"").is_some());
 
     let pin = "#crew-role-implementer >> \"+ Pin harness & model\"";
     scroll_into_view(&mut app, ROLE, pin);
@@ -1713,8 +1732,60 @@ fn navigator_crew_remote_isolation_warns_for_this_device_and_pins_an_online_remo
     let warning = "#crew-role-implementer >> \"Set #1 to another computer for Remote isolation.\"";
     choose_crew_option(&mut app, PRIMARY, "MacBook Pro");
     assert!(app.find(warning).is_some(), "a local device ID cannot satisfy Remote isolation");
+    let collapse = "#crew-role-implementer >> role:button \"Collapse implementer\"";
+    scroll_into_view(&mut app, ROLE, collapse);
+    app.click(collapse);
+    app.frames(12);
+    assert!(app.find(PRIMARY).is_none());
+    save_crew(&mut app);
+    assert_eq!(navigator_settings_writes(&app), 0);
+    assert!(app.find("#navigator-crew-editor").is_some());
+    let error = "#navigator-crew-editor >> \"Check the implementer role. Set #1 to another computer for Remote isolation.\"";
+    assert!(app.find(error).is_some());
+    assert_eq!(app.text(PRIMARY), "MacBook Pro", "Save should reopen the invalid role");
+    let bounds = app.bounds(warning);
+    assert!(bounds.y >= 0. && bounds.y + bounds.height <= H, "warning should be visible: {bounds:?}");
+
     choose_crew_option(&mut app, PRIMARY, "Mac Studio");
     assert!(app.find(warning).is_none());
+    assert!(app.find(error).is_none());
+    save_crew(&mut app);
+    assert_eq!(navigator_settings_writes(&app), 1);
+    assert!(app.find("#navigator-crew-editor").is_none());
+    let profile = state_json(&app, "settings_stub_navigator");
+    let role = &profile["presets"][0]["roles"][0];
+    assert_eq!(role["defaultIsolation"], "remote");
+    assert_eq!(role["preferred"][0]["target"], json!({"kind": "device", "deviceId": "studio"}));
+    assert_navigator_clean(&app);
+}
+
+#[test]
+fn navigator_crew_save_skips_disabled_roles_with_invalid_isolation() {
+    let mut app = mount();
+    // Even an unchanged preset can have a collapsed role inheriting the local host.
+    let mut profile = state_json(&app, "settings_stub_navigator");
+    profile["presets"] = json!([{
+        "id": "auto-crew", "name": "Auto Crew", "defaultTarget": {"kind": "sameHost"},
+        "roles": [{"role": "implementer"}, {"role": "scout", "defaultIsolation": "remote"}]
+    }]);
+    set_json_state(&app, "settings_stub_navigator", profile);
+    open_navigator_settings(&mut app);
+    app.click("#settings >> role:button \"Configure\"[1]");
+    app.frames(20);
+    let isolation = "#crew-role-scout >> role:button \"Isolation\"";
+    assert!(app.find(isolation).is_none());
+    save_crew(&mut app);
+    assert_eq!(navigator_settings_writes(&app), 0, "Local host cannot satisfy Remote isolation");
+    assert_eq!(app.text(isolation), "Remote");
+    let toggle = "#crew-role-scout >> role:switch \"Enable scout\"";
+    scroll_into_view(&mut app, "#navigator-crew-editor", toggle);
+    app.click(toggle);
+    app.frames(12);
+    assert!(app.find("#navigator-crew-editor >> \"Crew not saved\"").is_none());
+    save_crew(&mut app);
+    assert_eq!(navigator_settings_writes(&app), 1);
+    assert!(app.find("#navigator-crew-editor").is_none());
+    assert_eq!(state_json(&app, "settings_stub_navigator")["presets"][0]["roles"][1]["enabled"], false);
     assert_navigator_clean(&app);
 }
 
