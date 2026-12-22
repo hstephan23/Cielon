@@ -3,7 +3,10 @@
 local M = {}
 
 function M.new_offset(page: number, rest: number, presented: number, foot: number, hero_offset: number): number
-	local centered = hero_offset - rest / 2
+	-- Balance the whole stack, including the sky above it. Keep the same
+	-- anchor across modes, drafting and the first frame of the dock slide.
+	local sky = math.clamp((page - 420) * 0.24, 0, 76)
+	local centered = hero_offset - rest / 2 + sky
 	-- On short Home panes leave room for the mode switch, one heading and
 	-- a 60pt Captain. Both modes use the same anchor, even while drafting.
 	if page >= 380 then

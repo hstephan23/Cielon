@@ -3867,6 +3867,8 @@
       "action": "添加项目",
       "headline": "随时随地开始新会话",
       "navigator_headline": "与舰队一起规划任务",
+      "navigator_placeholder": "描述你的舰队目标…",
+      "project_placeholder": "询问与此项目相关的问题…",
       "horizon_active": "{agent} — 选择模型",
       "horizon_active_model": "{agent} · {model} — 选择模型",
       "horizon_switch": "切换到 {agent}",

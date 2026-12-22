@@ -1098,7 +1098,10 @@ fn assert_captain_stage(app: &mut TestApp) -> Rect {
     } else {
         76.
     };
-    let available = headline.y - pane.y - 10.;
+    assert!(app.shown("#home-compass"));
+    let gap = if pane.height >= 560. { 18. } else { 6. };
+    let clearance = gap + if pane.height >= 520. { 20. } else { 4. };
+    let available = headline.y - pane.y - clearance;
     assert!(
         logo.width == logo.height && logo.width >= 60. && (logo.width - preferred.min(available)).abs() <= 1.,
         "expected a responsive square Captain above {headline:?} in {pane:?}, got {logo:?}"
@@ -1106,8 +1109,8 @@ fn assert_captain_stage(app: &mut TestApp) -> Rect {
     assert!(
         (logo.x + logo.width / 2. - (pane.x + pane.width / 2.)).abs() <= 1.
             && logo.y >= pane.y + 4.
-            && (logo.y + logo.height - (headline.y - 6.)).abs() <= 1.,
-        "Captain {logo:?} must be centered and anchored 6px above {headline:?} in {pane:?}"
+            && (logo.y + logo.height - (headline.y - gap)).abs() <= 1.,
+        "Captain {logo:?} must be centered and anchored {gap}px above {headline:?} in {pane:?}"
     );
     logo
 }
@@ -1158,8 +1161,8 @@ fn navigator_home_and_settings_render_cleanly() {
     app.click("#home-kind-switch >> \"Navigator\"");
     app.frames(15);
     let home_logo = assert_captain_stage(&mut app);
-    assert_eq!(home_logo.width, 170., "At 1200x800, 204px preferred Captain clamps cleanly to headline_top - 10 (170px)");
-    // On a tall window with headroom >= 204px, the Captain renders at the full 204px preferred size
+    assert_eq!(home_logo.width, 202., "At 1200x800 the Captain leaves room for Polaris above the cap");
+    // A tall window can fit Polaris and the full-size Captain.
     app.ui.scene.borrow_mut().resize(W, 900.);
     app.frames(15);
     assert_eq!(assert_captain_stage(&mut app).width, 204., "Tall window should render full 204px Captain");
@@ -3124,6 +3127,93 @@ fn navigator_mission_board_activity_shelves_and_guardrails() {
 }
 
 #[test]
+fn home_compass_follows_a_draft_across_modes_and_replays_the_greeting_after_clearing() {
+    let mut app = mount();
+    assert!(app.host.run_command("catalog_multi_agent"));
+    app.frames(24);
+    app.click("#home-kind-switch >> \"Navigator\"");
+    set_json_state(&app, "navigator_new_avatar", json!("navigator_agent_01_glacier_blue"));
+    app.frames(100);
+    let hand = app.target("#home-navigator-logo >> .navigator-waving-hand").unwrap();
+    let degrees = |app: &TestApp| app.ui.scene.borrow().local_transform(hand).rotate.to_degrees();
+    for _ in 0..12 {
+        app.frame();
+        assert!((degrees(&app) - 4.).abs() < 0.01, "the initial wave should come to rest");
+    }
+    set_json_state(&app, "chat.composer.cargo", json!([{"id":"one", "kind":"file", "name":"notes.md", "path":"/notes.md"}]));
+    app.frames(25);
+    assert!(!app.shown("#home-navigator-hero"));
+    assert!(app.shown("#home-compass"));
+    assert!(app.shown("#home-captain-badge"));
+    assert!(app.find("#home-captain-badge >> #home-badge-navigator_agent_01_glacier_blue").is_some());
+    set_json_state(&app, "chat.composer.cargo", json!([]));
+    app.frames(24);
+    assert!(app.shown("#home-navigator-hero"));
+    assert!(!app.shown("#home-captain-badge"));
+    assert!((degrees(&app) - 4.).abs() > 2., "clearing the last attachment should replay the greeting");
+
+    set_json_state(&app, "motion_reduce", json!(true));
+    app.type_text("role:textbox \"Message\"", "Keep the same draft");
+    app.frames(2);
+    assert!(app.shown("#home-captain-badge"));
+    assert!(!app.shown("#home-navigator-hero"));
+    app.click("#home-kind-switch >> \"Chat\"");
+    set_json_state(&app, "chat_model", json!("codex/gpt-5.4"));
+    app.frames(3);
+    assert!(app.shown("#home-agent-badge"));
+    assert!(app.find("#home-agent-badge >> #home-badge-codex").is_some());
+    assert!(!app.shown("#home-captain-badge"));
+    assert!(app.shown("#home-compass"));
+    assert!(!app.shown("#home-chat-hero"));
+    assert_eq!(state_json(&app, "chat.composer.text"), "Keep the same draft");
+    assert_navigator_clean(&app);
+}
+
+#[test]
+fn home_compass_hands_off_only_the_first_send_and_respects_reduced_motion() {
+    for (nav, reduced) in [(true, false), (false, false), (false, true)] {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/shell_fixture.luau");
+        let mut app = TestApp::new(|runtime| {
+            let host = ScriptHost::new(runtime, path);
+            host.async_action("sessions.create", |_| async {
+                Ok(zgx_script::Value::Str("a2".into()))
+            });
+            host
+        });
+        app.ui.scene.borrow_mut().resize(W, H);
+        app.frames(30);
+        set_json_state(&app, "motion_reduce", json!(reduced));
+        let id = if nav {
+            app.click("#home-kind-switch >> \"Navigator\"");
+            set_json_state(&app, "navigator_new_avatar", json!("navigator_agent_01_glacier_blue"));
+            "#home-badge-navigator_agent_01_glacier_blue"
+        } else {
+            "#home-badge-claude-code"
+        };
+        app.type_text("role:textbox \"Message\"", "Start here");
+        app.frames(25);
+        let origin = app.bounds(id);
+        app.keys("Enter");
+        app.frames(5);
+        assert_eq!(state_json(&app, "fixture_sent")[0]["text"], "Start here", "send should not wait for the animation");
+        assert_eq!(app.find("#home-departure").is_some(), !reduced);
+        if !reduced {
+            let dest = app.bounds(&format!("#home-departure >> {id}"));
+            assert!((origin.x - dest.x).abs() <= 1. && (origin.y - dest.y).abs() <= 1.,
+                "departure should stay at the selected icon: {origin:?} vs {dest:?}");
+        }
+        app.frames(55);
+        assert!(app.find("#home-departure").is_none());
+        app.type_text("role:textbox \"Message\"", "Reply");
+        app.keys("Enter");
+        app.frames(4);
+        assert_eq!(state_json(&app, "fixture_sent")[1]["text"], "Reply");
+        assert!(app.find("#home-departure").is_none());
+        assert_navigator_clean(&app);
+    }
+}
+
+#[test]
 fn navigator_captain_greets_on_hover_and_click_and_settles_while_drafting() {
     let mut app = mount();
     app.click("#home-kind-switch >> \"Navigator\"");
@@ -3234,8 +3324,8 @@ fn navigator_home_captain_waves_without_overlapping_or_flickering_across_sizes()
         );
         assert_eq!(
             logo.y + logo.height,
-            headline.y - 6.,
-            "{label}: Navigator Captain must anchor 6px above headline"
+            headline.y - if app.bounds("#chat-home").height >= 560. { 18. } else { 6. },
+            "{label}: leave room for the horizon above the heading"
         );
         if label == "wide" {
             assert_eq!(logo.width, 204., "{label}: wide window should render full 204px Navigator Captain");
@@ -3343,8 +3433,16 @@ fn navigator_home_captain_waves_without_overlapping_or_flickering_across_sizes()
             app.frame();
             assert_eq!(app.bounds("#home-kind-segmented").y, switcher.y, "{label}: switcher moved");
             assert_eq!(app.bounds("#chat-composer").y, composer.y, "{label}: composer moved");
-            assert_eq!(app.opacity("#home-navigator-hero"), app.opacity("#home-headline-row"));
+            assert!(app.shown("#home-compass"), "{label}: the horizon disappeared while folding");
+            assert!(app.opacity("#home-navigator-hero") >= app.opacity("#home-headline-row"),
+                "{label}: the heading should clear the Captain's path first");
         }
+        assert!(!app.shown("#home-navigator-hero"));
+        assert!(app.shown("#home-captain-badge"));
+        assert!(!app.shown("#home-agent-badge"));
+        let badge = app.bounds("#home-captain-badge");
+        assert_eq!((badge.width, badge.height), (20., 20.), "{label}: the portrait must stay square");
+        assert_eq!(badge.intersection(switcher), Some(badge));
         assert_navigator_clean(&app);
     }
 }
@@ -3455,17 +3553,22 @@ fn chat_horizon_arc_switches_agents_opens_picker_and_respects_reduced_motion() {
     }
     set_json_state(&app, "motion_reduce", json!(false));
 
-    // Drafting hides both the Horizon Arc and the headline in lockstep
+    // The interactive wheel gives way to the compact horizon and selected agent.
     app.type_text("role:textbox \"Message\"", "Ship the Horizon Arc");
     app.frames(25);
     assert!(!app.shown("#home-chat-hero"));
     assert!(!app.shown("#home-headline-row"));
     assert_eq!(app.opacity("#home-chat-hero"), app.opacity("#home-headline-row"));
+    assert!(app.shown("#home-compass"));
+    assert!(app.shown("#home-agent-badge"));
+    assert!(app.find("#home-agent-badge >> #home-badge-codex").is_some());
 
     // Clear draft, then click "+" station to open Providers settings
     set_json_state(&app, "chat.composer.text", json!(""));
     app.frames(25);
     assert!(app.shown("#home-chat-hero"));
+    assert!(!app.shown("#home-compass"));
+    assert!(!app.shown("#home-agent-badge"));
     app.click("#home-horizon-add");
     app.frames(20);
     assert!(app.find("#settings").is_some(), "clicking + station should open Settings");

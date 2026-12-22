@@ -3867,6 +3867,8 @@
       "action": "Add a project",
       "headline": "Start a session anywhere",
       "navigator_headline": "Chart a mission with your fleet",
+      "navigator_placeholder": "Describe a goal for your fleet…",
+      "project_placeholder": "Ask about this project…",
       "horizon_active": "{agent} — Choose model",
       "horizon_active_model": "{agent} · {model} — Choose model",
       "horizon_switch": "Switch to {agent}",

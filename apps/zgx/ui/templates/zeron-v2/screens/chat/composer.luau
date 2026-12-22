@@ -13,6 +13,7 @@ local Draft = require("@ds/draft_text")
 local Dictation = require("@app/screens/chat/dictation")
 local motion = require("@ds/motion")
 local Placement = require("@app/screens/chat/composer_place")
+local Compass = require("@app/screens/chat/home_compass")
 local T = require("@ds/transcript")
 local prefs = require("@app/screens/settings/prefs")
 local store = require("@app/screens/chat/store")
@@ -123,6 +124,8 @@ local function Composer(): Node
 		return session_id:get() == nil
 	end
 	local slide_to: string? = nil
+	local launch = ui.state("chat_home_launch", nil :: Compass.Launch?)
+	launch:set(nil)
 	local form_new = ui.state("chat_composer_form_new", session_id:peek() == nil)
 	form_new:set(session_id:peek() == nil)
 	local snap = ui.state("chat_composer_snap", 0)
@@ -476,7 +479,7 @@ local function Composer(): Node
 		local s = open()
 		return s ~= nil and s.running == true
 	end)
-	local own_notice = ui.state("chat_own_notice", nil :: any)
+	local own_notice = shared.own_notice
 	local asks = Asks.bind {
 		id = function(): string?
 			return session_id:peek()
@@ -955,6 +958,7 @@ local function Composer(): Node
 			end
 		end
 		local intent = access_plan:peek()
+		local shot = if not sid then Compass.capture(navigator.new_kind:peek() == "navigator") else nil
 		local typed, carried, raw_draft, raw_atoms = shared.take()
 		local invitation = MentionAccess.confirm(intent, raw_atoms)
 		local pack = Carried.pack(carried, typed, text)
@@ -1193,6 +1197,15 @@ local function Composer(): Node
 			end
 			shared.restore_cargo_of(chat_id, carried)
 		end
+		local function open_first(chat_id: string)
+			store.open(chat_id)
+			slide_to = chat_id
+			route.open_session(chat_id)
+			if shot and not req.human_only then
+				shot.session = chat_id
+				launch:set(shot)
+			end
+		end
 		local is_nav = navigator.new_kind:peek() == "navigator"
 		local dispatch_roles_after_create = not is_nav and fleet_mode == "dispatch_role"
 		local function deliver_first_after_create(chat_id: string)
@@ -1236,9 +1249,7 @@ local function Composer(): Node
 			end
 			own_notice:set(nil)
 			streamer.mark_created(chat_id, plan.project)
-			store.open(chat_id)
-			slide_to = chat_id
-			route.open_session(chat_id)
+			open_first(chat_id)
 			sessions
 				.create({
 					id = chat_id,
@@ -1315,9 +1326,7 @@ local function Composer(): Node
 				req.worktree = plan.worktree
 				own_notice:set(nil)
 				streamer.mark_created(id, plan.project)
-				store.open(id)
-				slide_to = id
-				route.open_session(id)
+				open_first(id)
 				deliver_first_after_create(id)
 			end, function(e: any)
 				if warmed then
@@ -1573,7 +1582,16 @@ local function Composer(): Node
 			end,
 			value = shared.text,
 			atoms = shared.atoms,
-			placeholder = ui.t("chat.composer.placeholder"),
+			placeholder = ui.computed(function(): string
+				if new_chat() then
+					if navigator.new_kind:get() == "navigator" then
+						return locale.s("chat.home.navigator_placeholder")
+					elseif project:get() then
+						return locale.s("chat.home.project_placeholder")
+					end
+				end
+				return locale.s("chat.composer.placeholder")
+			end),
 			expanded = shown_new,
 			snap = snap,
 			menus_below = shown_new,
@@ -2091,6 +2109,7 @@ local function Composer(): Node
 				},
 			},
 		},
+		Compass.departure(launch, session_id),
 		DropOverlay { shown = shared.carrying, id = "chat-drop" },
 		DropOverlay { shown = shared.carrying_session, id = "chat-drop-mention", label = ui.t("chat.composer.drop_to_mention") :: any },
 	}

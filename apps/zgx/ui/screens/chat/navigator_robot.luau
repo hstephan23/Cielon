@@ -22,6 +22,15 @@ export type Props = {
 	wave_trigger: State<number>,
 }
 
+-- Crop the hoodie along the same curve as the horizon below the Captain.
+local HORIZON = ui.layer_shader([[
+fn layer(input: LayerInput) -> vec4<f32> {
+	let x = input.p.x - input.size.x * 0.5;
+	let edge = 0.90 * input.size.y + clamp(input.size.y / 200., 0.33, 1.) * 0.00072 * x * x;
+	return vec4(input.color.rgb, input.color.a * (1.0 - smoothstep(edge - 0.5, edge + 0.5, input.p.y)));
+}
+]])
+
 local REST = 4
 local INWARD, OUTWARD = -14, 16
 
@@ -29,60 +38,27 @@ M.WavingRobot = ui.component(function(props: Props): Node
 	local rig = props.rig
 	local visible = ui.use_state(false)
 	local angle = ui.use_state(REST)
-	local breath = ui.use_state(0)
-	local can_move = ui.computed(function(): boolean
-		return visible:get() and not motion.reduced()
-	end)
-
-	-- Keep breathing independent of greetings so a click mid-wave never
-	-- restarts the body's movement. Both cutouts ride the same transform.
-	ui.effect(function()
-		anime.utils.remove(breath)
-		if not can_move:get() then
-			breath:set(0)
-		elseif props.drafting:get() then
-			anime.animate(breath, { value = 0, duration = 230, ease = "outQuad", frameRate = 60 })
-		else
-			anime.animate(breath, {
-				value = 1, duration = 1800, ease = "inOutSine", frameRate = 60,
-				loop = true, alternate = true,
-			})
-		end
-	end)
-
+	-- Greet on entry and when the last word or attachment disappears. A
+	-- second greeting starts at the current turn, without snapping the hand.
 	local last_wave = props.wave_trigger:peek()
 	ui.effect(function()
 		local trigger = props.wave_trigger:get()
-		local greet = trigger ~= last_wave
+		local replay = trigger ~= last_wave
 		last_wave = trigger
 		anime.utils.remove(angle)
-		if not can_move:get() then
+		if not visible:get() or motion.reduced() or props.drafting:get() then
 			angle:set(REST)
-		elseif props.drafting:get() then
-			anime.animate(angle, { value = REST, duration = 230, ease = "outQuad", frameRate = 60 })
-		else
-			-- Approach the first turn from the actual pose, also on a second
-			-- click during a greeting. The idle loop starts at that same turn.
-			local start = angle:peek()
-			anime.animate(angle, {
-				value = if greet then { start, INWARD, OUTWARD, INWARD, OUTWARD, INWARD } else { start, INWARD },
-				duration = if greet then 900 else 380,
-				ease = "inOutSine",
-				frameRate = 60,
-				onComplete = function()
-					if visible:peek() and not motion.reduced_now() and not props.drafting:peek() then
-						anime.animate(angle, {
-							value = { INWARD, OUTWARD }, duration = 720, ease = "inOutSine", frameRate = 60,
-							loop = true, alternate = true,
-						})
-					end
-				end,
-			})
+			return
 		end
+		anime.animate(angle, {
+			value = { angle:peek(), INWARD, OUTWARD, INWARD, OUTWARD, INWARD, REST },
+			duration = if replay then 960 else 1284,
+			ease = "inOutSine",
+			frameRate = 60,
+		})
 	end)
 	ui.on_cleanup(function()
 		anime.utils.remove(angle)
-		anime.utils.remove(breath)
 	end)
 
 	local function side(): number
@@ -104,12 +80,10 @@ M.WavingRobot = ui.component(function(props: Props): Node
 		shader_params = { { rig.glow[1], rig.glow[2], rig.glow[3], 1 }, "$text.primary" },
 		ui.overlay {
 			relative = true,
+			-- Center the face, allowing for the raised hand on its right.
+			x = function(): number return props.size:get() * 0.045 end,
 			w_full = true,
 			h_full = true,
-			y = function(): number
-				-- The art has more transparent padding above the cap than below the hoodie.
-				return ui.raw(-math.min(4, props.size:get() * 0.025) * breath:get(), "breathing within the cap padding")
-			end,
 			ui.image {
 				class = "navigator-waving-hand",
 				src = rig.hand_src,
@@ -129,7 +103,7 @@ M.WavingRobot = ui.component(function(props: Props): Node
 			},
 			-- The 384px body exceeds the default synchronous decode limit.
 			-- Show both layers in the first frame, including on an icon change.
-			ui.image { src = rig.body_src, decode = "sync", w = side, h = side },
+			ui.image { src = rig.body_src, decode = "sync", w = side, h = side, layer_shader = HORIZON },
 		},
 	}
 end)

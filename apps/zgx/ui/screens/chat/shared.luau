@@ -198,6 +198,7 @@ end)
 M.dock_h = ui.state("chat_dock_h", 52)
 M.dock_target = ui.state("chat_dock_target", 52)
 M.dock_rest = ui.state("chat_dock_rest", 0)
+M.own_notice = ui.state("chat_own_notice", nil :: any)
 local made = ui.shared("chat.composer.chips_made", 0)
 local function chip_id(kind: string): string
 	local n = made:peek() + 1

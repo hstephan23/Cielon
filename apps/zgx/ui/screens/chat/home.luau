@@ -13,6 +13,7 @@ local navigator = require("@account/navigator")
 local AvatarPicker = require("@app/screens/chat/navigator_avatar_picker")
 local NavigatorRobot = require("@app/screens/chat/navigator_robot")
 local HorizonArc = require("@app/screens/chat/horizon_arc")
+local Compass = require("@app/screens/chat/home_compass")
 local motion = require("@ds/motion")
 local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
@@ -51,15 +52,14 @@ type KindOption = {
 	value: "standard" | "navigator",
 	label: string,
 	icon: Icon.Name,
-	accent_when_active: boolean?,
 }
 
 local KIND_OPTIONS: { KindOption } = {
 	{ value = "standard", label = "Chat", icon = "chat-round-line" },
-	{ value = "navigator", label = "Navigator", icon = "star", accent_when_active = true },
+	{ value = "navigator", label = "Navigator", icon = "star" },
 }
 
-local HomeKindSwitcher = ui.component(function(props: { value: State<any> }): Node
+local HomeKindSwitcher = ui.component(function(props: { value: State<any>, progress: Readable<number> }): Node
 	local value = props.value
 	local index = ui.computed(function(): number
 		return if value:get() == "navigator" then 1 else 0
@@ -137,19 +137,11 @@ local HomeKindSwitcher = ui.component(function(props: { value: State<any> }): No
 					end
 					return false
 				end,
-				ds.Icon {
+				Compass.slot(opt.value == "navigator", chosen, props.progress, ds.Icon {
 					name = opt.icon,
 					size = 13,
 					glyph_stroke = true,
-					color = if opt.accent_when_active
-						then function(): string
-							if chosen() then
-								return "$accent"
-							end
-							return pick_label_color()
-						end
-						else nil,
-				},
+				}),
 				ui.text {
 					opt.label,
 					literal = true,
@@ -404,9 +396,16 @@ local Home = ui.component(function(): Node
 		if not on_home:get() then
 			return false
 		end
+		-- A local session may still be opening after the draft was consumed.
+		local notice = shared.own_notice:get()
+		if notice and notice.key == "chat.composer.starting" then return true end
 		local txt = shared.text:get() or ""
 		local cargo = shared.cargo:get()
 		return #txt > 0 or (cargo ~= nil and #cargo > 0)
+	end)
+
+	ui.effect(function()
+		if drafting:get() then picking_avatar:set(false) end
 	end)
 
 	local show_headline = ui.computed(function(): boolean
@@ -445,7 +444,7 @@ local Home = ui.component(function(): Node
 	end
 
 	local headline_top = ui.computed(function(): number
-		return math.max(36, math.floor(composer_top() - 90))
+		return math.max(36, math.floor(composer_top() - (if pane_h:get() >= 560 then 106 else 90)))
 	end)
 
 	local switcher_top = ui.computed(function(): number
@@ -464,15 +463,20 @@ local Home = ui.component(function(): Node
 		return headline_top:get() - 8 - hero_size:get()
 	end
 
-	-- Captain art has ~9% transparent padding above the cap, so 4pt above and 6pt before the headline keeps visual air.
+	-- Reserve the star above the cap when there is room. On a very
+	-- short pane the star returns with the folded arc instead.
+	local function captain_gap(): number
+		return if pane_h:get() >= 560 then 18 else 6
+	end
+
 	local navigator_hero_size = ui.computed(function(): number
 		local h = pane_h:get()
 		local preferred = if h >= 640 then 204 elseif h >= 520 then 164 elseif h >= 440 then 120 else 76
-		return math.min(preferred, headline_top:get() - 10)
+		return math.max(1, math.min(preferred, headline_top:get() - captain_gap() - (if h >= 520 then 20 else 4)))
 	end)
 
 	local function navigator_hero_top(): number
-		return headline_top:get() - 6 - navigator_hero_size:get()
+		return headline_top:get() - captain_gap() - navigator_hero_size:get()
 	end
 
 	local function navigator_hero_side(): number
@@ -488,18 +492,31 @@ local Home = ui.component(function(): Node
 		return math.floor(composer_bottom() + 14)
 	end)
 
-	local headline_opacity = motion.tween(drafting, { from = 1, to = 0, duration = 260, ease = "outQuad" })
-	local headline_y = motion.spring(ui.computed(function(): number
-		if not drafting:get() then
-			return 0
+	local function switch_center(): number
+		return switcher_top:get() + SWITCH_H / 2
+	end
+
+	local progress = ui.use_state(if drafting:peek() then 1 else 0)
+	ui.effect(function()
+		local target = if drafting:get() then 1 else 0
+		anime.utils.remove(progress)
+		if motion.reduced() then
+			progress:set(target)
+		elseif target ~= progress:peek() then
+			anime.animate(progress, { value = target, duration = 325, ease = "outCubic" })
 		end
-		local active_hero_top = if show_navigator:get() then navigator_hero_top() else hero_top()
-		local min_clearance = if show_navigator:get() then 4 else 9
-		return -math.min(16, math.max(0, active_hero_top - min_clearance))
-	end), { stiffness = 240, damping = 28 })
+	end)
+	ui.on_cleanup(function() anime.utils.remove(progress) end)
+	local function headline_opacity(): number
+		return math.max(0, 1 - progress:get() * 2.4)
+	end
+	local function headline_y(): number
+		return -math.min(13, math.max(0, hero_top() - 9)) * progress:get()
+	end
 
 	return ui.overlay {
 		id = "chat-home",
+		ref = Compass.pane,
 		hook = "chat.home",
 		relative = true,
 		w_full = true,
@@ -523,6 +540,15 @@ local Home = ui.component(function(): Node
 		on_drag_leave = zone.on_drag_leave,
 		on_hover = zone.on_hover,
 		on_drop = zone.on_drop,
+		ui.show(show_headline, function(): Node
+			return Compass.Sky {
+				center = switch_center,
+				captain_top = navigator_hero_top,
+				captain_size = navigator_hero_size,
+				navigator = show_navigator,
+				progress = progress,
+			}
+		end),
 		-- Celestial Horizon Arc of connected agents above the Chat headline
 		ui.show(show_chat_hero, function(): Node
 			return ui.row {
@@ -538,6 +564,7 @@ local Home = ui.component(function(): Node
 				opacity = headline_opacity,
 				pointer_events = "none",
 				HorizonArc.HorizonArc {
+					origin = Compass.origin,
 					height = hero_size,
 					pane_w = pane_w,
 					drafting = drafting,
@@ -547,6 +574,7 @@ local Home = ui.component(function(): Node
 		ui.show(show_navigator, function(): Node
 			return ui.row {
 				id = "home-navigator-hero",
+				ref = Compass.origin,
 				absolute = true,
 				left = ui.raw(0, "span the home pane to center the Captain"),
 				right = ui.raw(0, "span the home pane to center the Captain"),
@@ -554,16 +582,25 @@ local Home = ui.component(function(): Node
 					return ui.raw(navigator_hero_top(), "anchor the Captain above the headline")
 				end,
 				justify = "center",
-				y = headline_y,
-				opacity = headline_opacity,
+				opacity = function(): number
+					return 1 - Compass.portrait_opacity(progress:get())
+				end,
 				pointer_events = "none",
 				avatar_picker(ui.div {
 					id = "home-navigator-logo",
 					w = navigator_hero_side,
 					h = navigator_hero_side,
+					x = function(): number return progress:get() * 20 end,
+					y = function(): number
+						local travel = switch_center() - navigator_hero_top() - navigator_hero_size:get() / 2
+						return progress:get() * travel
+					end,
+					scale = function(): number
+						return 1 - progress:get() * (1 - 32 / navigator_hero_size:get())
+					end,
 					shrink = 0,
 					cursor = "pointer",
-					pointer_events = "auto",
+					pointer_events = function(): string return if drafting:get() then "none" else "auto" end,
 					tooltip = "Change Navigator icon",
 					role = "button",
 					label = "Change Navigator icon",
@@ -657,7 +694,7 @@ local Home = ui.component(function(): Node
 				pointer_events = "none",
 				ui.div {
 					pointer_events = "auto",
-					HomeKindSwitcher { value = navigator.new_kind :: any },
+					HomeKindSwitcher { value = navigator.new_kind :: any, progress = progress },
 				},
 			}
 		end),

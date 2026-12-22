@@ -142,7 +142,7 @@ local resolved = ui.computed(function()
 	local palette: { [string]: any } = {
 		-- Let the native desktop blur through without changing $background on controls.
 		["glass.tint"] = glass_tint.thicker(tint, clarity) or tint,
-		["zeron.liquid.desktop"] = if light then "#f4f6fb29" else "#06080d38",
+		["zeron.liquid.desktop"] = if light then "#f4f6fb29" else "#213656b8",
 		["zeron.liquid.veil"] = if light then "#abbbce" else "#030614",
 		["zeron.liquid.bevel"] = "#00000000",
 		["zeron.inset.radius"] = 19,
@@ -183,8 +183,8 @@ local resolved = ui.computed(function()
 		["selection.item"] = if light then "#ffffffa3" else "#c9e2ff29",
 	}
 	if not M.with_sky() then
-		-- Use neutral glass on arbitrary desktops. Keep ink contrast local to
-		-- each pane and leave the empty canvas and gaps entirely clear.
+		-- A cool base keeps the separate panes legible over warm desktops.
+		-- Their alpha still comes from the individual glass controls.
 		palette["zeron.island.blur"] = 0
 		palette["zeron.liquid.bevel"] = "#00000000"
 		palette["zeron.inset.bg"] = if light then "#f8f9faba" else "#0a0c119e"
@@ -202,6 +202,23 @@ local resolved = ui.computed(function()
 		palette["hover"] = if light then "#ffffff70" else "#ffffff0d"
 		palette["pressed"] = if light then "#ffffffa6" else "#ffffff1a"
 		palette["selection.item"] = if light then "#ffffffa8" else "#ffffff1d"
+		if light and M.clear() then
+			-- A slightly denser label keeps even Crystal legible without
+			-- forcing its adaptive sidebar opacity up to Frosted.
+			palette["text.tertiary"] = "#2b3552e8"
+		elseif M.clear() then
+			palette["zeron.inset.bg"] = "#080f1e"
+			palette["zeron.inset.active"] = palette["zeron.inset.bg"]
+			palette["zeron.inset.inactive"] = "#101828"
+			palette["zeron.inset.edge"] = "#bcd7ff42"
+			palette["zeron.sidebar.tint"] = "#121b2c"
+			palette["zeron.island.tint"] = "#0c1629ca"
+			palette["zeron.composer.tint"] = "#13223a"
+			palette["zeron.composer.edge"] = "#b4d5ff66"
+			palette["zeron.menu.tint"] = "#101a2eeb"
+			palette["zeron.selected.flat.bg"] = "#bad7ff22"
+			palette["text.primary"] = "#eff5ff"
+		end
 	end
 	local behind = if light then "#000000" else "#ffffff"
 	if M.with_sky() then

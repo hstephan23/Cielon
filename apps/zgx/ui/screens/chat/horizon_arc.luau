@@ -2,7 +2,7 @@
 -- quiet compass arc, the active one at its top, with a subtle "+" station at its
 -- end to add more. A drag turns the wheel and a flick spins it; it comes to rest
 -- on an agent, which the new chat then starts with. Mirrors Navigator's hero
--- slot, breathing halo, and draft fade.
+-- slot. Home keeps the compass visible after the wheel folds away.
 
 local ds = require("@ds")
 local AgentMark = require("@ds/agent_mark")
@@ -16,7 +16,8 @@ local route = require("@app/screens/shell/route")
 
 local M = {}
 
-local HORIZON_ARC_SHADER = ui.shader([[
+-- Both the wheel and the drafting compass use the same eight-point star.
+M.POLARIS = [[
 fn sd_star4(p: vec2<f32>, r: f32) -> f32 {
 	let ap = abs(p);
 	let w = max(r * 0.24, 0.8);
@@ -26,6 +27,28 @@ fn sd_star4(p: vec2<f32>, r: f32) -> f32 {
 	return min(d_h, d_v);
 }
 
+fn polaris(sp: vec2<f32>, star_r: f32, is_light: f32, breath: f32) -> vec4<f32> {
+	let rot = vec2<f32>(sp.x + sp.y, sp.y - sp.x) * 0.70710678;
+	let d_major = sd_star4(sp, star_r);
+	let d_minor = sd_star4(rot, star_r * 0.58);
+	let s_major = 1.0 - smoothstep(-0.55, 0.75, d_major);
+	let s_minor = (1.0 - smoothstep(-0.5, 0.7, d_minor)) * 0.62;
+	let star_shape = clamp(max(s_major, s_minor), 0.0, 1.0);
+	let star_glow = exp(-length(sp) / max(star_r * 1.35, 1.0)) * (0.24 + breath * 0.07);
+	let gold = mix(vec3<f32>(0.97, 0.80, 0.36), vec3<f32>(0.76, 0.52, 0.10), is_light);
+	let core = mix(vec3<f32>(1.0, 0.96, 0.84), vec3<f32>(0.96, 0.82, 0.46), is_light);
+	let core_mix = 1.0 - smoothstep(0.0, star_r * 0.32, length(sp));
+
+	let ga = clamp(star_glow, 0.0, 1.0);
+	let halo = vec4<f32>(gold * ga, ga);
+
+	let sa = star_shape * 0.94;
+	let star_rgb = mix(gold, core, core_mix * 0.7);
+	return vec4<f32>(star_rgb * sa, sa) + halo * (1.0 - sa);
+}
+]]
+
+local HORIZON_ARC_SHADER = ui.shader(M.POLARIS .. [[
 fn fill(input: FillInput) -> vec4<f32> {
 	let p = input.p;
 	let sz = input.size;
@@ -109,25 +132,9 @@ fn fill(input: FillInput) -> vec4<f32> {
 	if polaris_y > 2.0 {
 		let sp = p - vec2<f32>(cx, polaris_y);
 		let star_r = clamp(zenith_r * 0.34, 5.0, 9.0) * (1.0 + breath * 0.05);
-		let rot = vec2<f32>(sp.x + sp.y, sp.y - sp.x) * 0.70710678;
-		let d_major = sd_star4(sp, star_r);
-		let d_minor = sd_star4(rot, star_r * 0.58);
-		let s_major = 1.0 - smoothstep(-0.55, 0.75, d_major);
-		let s_minor = (1.0 - smoothstep(-0.5, 0.7, d_minor)) * 0.62;
-		let star_shape = clamp(max(s_major, s_minor), 0.0, 1.0);
-		let star_glow = exp(-length(sp) / max(star_r * 1.35, 1.0)) * (0.24 + breath * 0.07);
-		let gold = mix(vec3<f32>(0.97, 0.80, 0.36), vec3<f32>(0.76, 0.52, 0.10), is_light);
-		let core = mix(vec3<f32>(1.0, 0.96, 0.84), vec3<f32>(0.96, 0.82, 0.46), is_light);
-		let core_mix = 1.0 - smoothstep(0.0, star_r * 0.32, length(sp));
-
-		let ga = clamp(star_glow, 0.0, 1.0);
-		pm = gold * ga + pm * (1.0 - ga);
-		alpha = ga + alpha * (1.0 - ga);
-
-		let sa = star_shape * 0.94;
-		let star_rgb = mix(gold, core, core_mix * 0.7);
-		pm = star_rgb * sa + pm * (1.0 - sa);
-		alpha = sa + alpha * (1.0 - sa);
+		let star = polaris(sp, star_r, is_light, breath);
+		pm = star.rgb + pm * (1.0 - star.a);
+		alpha = star.a + alpha * (1.0 - star.a);
 	}
 
 	let out_a = clamp(alpha, 0.0, 1.0);
@@ -389,12 +396,23 @@ local function carry(rate: number): number
 end
 
 export type Props = {
+	origin: Ref,
 	height: Readable<number>,
 	pane_w: Readable<number>,
 	drafting: Readable<boolean>,
 }
 
 local model_state = shared.model
+
+local agents = ui.computed(function(): { ds.Harness }
+	return store.catalog:get().harnesses or {}
+end)
+
+M.active = ui.computed(function(): Active
+	local list = agents:get()
+	local at, model = resolve_active(list, store.catalog:get().models or {}, model_state:get())
+	return { at = at, harness = list[at + 1], model_label = if model then model.label else nil }
+end)
 
 M.HorizonArc = ui.component(function(props: Props): Node
 	local visible = ui.use_state(false)
@@ -414,16 +432,7 @@ M.HorizonArc = ui.component(function(props: Props): Node
 		end
 	end)
 
-	local agents = ui.computed(function(): { ds.Harness }
-		return store.catalog:get().harnesses or {}
-	end)
-
-	local active = ui.computed(function(): Active
-		local list = agents:get()
-		local at, model = resolve_active(list, store.catalog:get().models or {}, model_state:get())
-		return { at = at, harness = list[at + 1], model_label = if model then model.label else nil }
-	end)
-
+	local active = M.active
 	local layout = ui.computed(function(): Layout
 		return compute_layout(props.height:get(), props.pane_w:get(), #agents:get())
 	end)
@@ -947,6 +956,7 @@ M.HorizonArc = ui.component(function(props: Props): Node
 		end
 		return ui.div {
 			id = if zenith then "home-horizon-zenith" else nil,
+			ref = if zenith then props.origin else nil,
 			class = if zenith then "home-horizon-station home-horizon-zenith" else "home-horizon-station home-horizon-agent",
 			role = "button",
 			label = label_text,
