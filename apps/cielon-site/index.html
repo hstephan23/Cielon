@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Cielon · Build together. Command a crew.</title>
-  <meta name="description" content="Open-source workspace for Multiplayer coding threads and autonomous Navigators orchestrating AI agents across isolated worktrees.">
-  <meta name="theme-color" content="#0e0e15">
+  <meta name="description" content="Open-source desktop workspace for multiplayer coding threads and autonomous Robot Navigators orchestrating AI coding crews across isolated Git worktrees.">
+  <meta name="theme-color" content="#06080E">
   <link rel="canonical" href="https://cielon.dev/">
   <meta property="og:title" content="Cielon · Build together. Command a crew.">
-  <meta property="og:description" content="Multiplayer coding threads and autonomous Navigators in one open-source workspace.">
+  <meta property="og:description" content="Calm multiplayer coding threads and autonomous Robot Navigators orchestrating AI agents across isolated Git worktrees.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://cielon.dev/">
   <meta property="og:image" content="https://cielon.dev/assets/social.jpg">
@@ -16,578 +16,423 @@
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Cielon. Build together. Command a crew.">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="icon" href="assets/cielon.svg" type="image/svg+xml">
-  <link rel="preload" as="image" href="assets/sky.webp">
-  <script src="appearance.js" data-intro></script>
-  <link rel="stylesheet" href="site.css">
-  <link rel="stylesheet" href="experience.css">
-  <link rel="stylesheet" href="showcase.css">
-  <link rel="stylesheet" href="marks.css">
-  <script src="site.js" defer></script>
-  <script src="showcase.js" defer></script>
+  <link rel="icon" href="assets/cielon-favicon.png" type="image/png">
+  <link rel="stylesheet" href="home.css">
+  <script src="home.js" defer></script>
 </head>
 <body id="top">
-  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
-    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
-    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
-    <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4.6c0-1.3 1.4-2 2.5-1.3l12 7.4c1 .6 1 2 0 2.6l-12 7.4c-1.1.7-2.5 0-2.5-1.3Z" stroke="none"/></symbol>
-    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></symbol>
-    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
-    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v15m-6-6 6 6 6-6"/></symbol>
-    <symbol id="up" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
-    <symbol id="up-send" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
-    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.6"/><path d="m15 15 6 6"/></symbol>
-    <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
-    <symbol id="switch" viewBox="0 0 24 24"><path d="m7 10 5-5 5 5M7 14l5 5 5-5"/></symbol>
-    <symbol id="book" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M5 17h14M9 7h6M9 11h4"/></symbol>
-    <symbol id="orbit-mark" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9" transform="rotate(35 12 12)"/></symbol>
-    <symbol id="sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
-    <symbol id="folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
-    <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
-    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
-    <symbol id="clip" viewBox="0 0 24 24"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 1 1-2.8-2.8l8.5-8.5"/></symbol>
-    <symbol id="branch" viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 3v12.5c0-6 12-1 12-7"/></symbol>
-    <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
-    <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 0 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z"/></symbol>
-    <symbol id="split" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></symbol>
-    <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
-  </svg>
-  <div class="prelude" aria-hidden="true"><img src="assets/cielon.svg" alt="" width="86" height="86"></div>
-  <a class="skip" href="#main">Skip to content</a>
+  <a class="skip-link" href="#main">Skip to content</a>
 
-  <header class="mast">
-    <div class="wrap bar">
-      <a href="#top" class="brand" aria-label="Cielon home"><img src="assets/cielon.svg" width="40" height="40" alt="">Cielon</a>
-      <button type="button" id="menu" aria-controls="navigation" aria-expanded="false" aria-label="Menu"><span></span><span></span></button>
-      <nav id="navigation" aria-label="Main">
-        <a href="#showcase">Capabilities</a>
-        <a href="#agents">Agents</a>
-        <a href="/changelog">Changelog</a>
-        <a href="/docs">Docs</a>
-      </nav>
-      <div class="tools">
-        <button type="button" class="command-trigger" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K"><svg class="icon" aria-hidden="true"><use href="#search"/></svg><span class="sr">Open command palette </span><kbd>⌘ K</kbd></button>
-        <div class="appearance" aria-label="Website appearance" role="region">
-          <div id="themes" aria-label="Choose a theme" role="group" hidden>
-            <button type="button" data-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon" aria-hidden="true"><use href="#check"/></svg></button>
-            <button type="button" data-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon" aria-hidden="true"><use href="#check"/></svg></button>
-            <button type="button" data-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon" aria-hidden="true"><use href="#check"/></svg></button>
-            <button type="button" data-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon" aria-hidden="true"><use href="#check"/></svg></button>
-          </div>
-          <div class="dock">
-            <button type="button" id="theme-toggle" aria-label="Choose theme" aria-expanded="false" aria-controls="themes">
-              <span class="swatch sunset"></span><span id="theme-name">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
-            </button>
-            <button type="button" id="animation-toggle" aria-label="Pause animations"><svg class="icon" aria-hidden="true"><use href="#pause"/></svg></button>
-          </div>
-        </div>
-        <a class="git" href="https://github.com/hstephan23/Cielon" aria-label="Cielon source on GitHub"><img src="assets/marks/github.svg" width="21" height="21" alt=""></a>
-        <a class="button glass small" href="#get">Get Cielon <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-      </div>
+  <!-- Cielon Bridge Navigation -->
+  <header class="nav" id="site-nav">
+    <a class="nav__brand" href="#top" aria-label="Cielon home">
+      <img src="assets/cielon-logo-256.png" width="30" height="30" alt="">
+      <span class="nav__word">CIELON</span>
+    </a>
+
+    <nav class="nav__center" aria-label="Primary">
+      <a class="nav__link" href="#routing">Routing</a>
+      <a class="nav__link" href="#navigators">Navigators</a>
+      <a class="nav__link" href="#principles">Multiplayer</a>
+      <a class="nav__link" href="/changelog">Changelog</a>
+      <a class="nav__link" href="/docs">Docs</a>
+    </nav>
+
+    <div class="nav__right">
+      <a class="nav__link" href="https://github.com/hstephan23/Cielon">GitHub</a>
+      <a class="c-btn c-btn--primary c-btn--sm" href="#get">
+        <span>Get Cielon</span>
+        <svg class="c-btn__arw" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 8h9m-3.5-3.5L12.5 8 9 11.5"/></svg>
+      </a>
     </div>
   </header>
 
   <main id="main">
-    <!-- BEAT 1: FORA-STYLE PARALLAX HERO + NATIVE CIELON DESKTOP APP WINDOW -->
-    <section class="hero" aria-labelledby="hero-title">
-      <div class="horizon" aria-hidden="true">
-        <img fetchpriority="high" src="assets/sky.webp" width="1900" height="828" alt="">
-        <div class="sunbeam"></div>
-        <div class="cloud-layer cloud-far" data-parallax-speed="69"></div>
-        <div class="cloud-layer cloud-mid" data-parallax-speed="83"></div>
+    <!-- BEAT 1: ORIGINAL CIELON CELESTIAL COMPASS BRIDGE HERO -->
+    <section class="hero" id="hero" data-observe-pause aria-labelledby="hero-title">
+      <div class="hero__stage" aria-hidden="true">
+        <canvas id="astrolabe-canvas" class="hero__astrolabe"></canvas>
+        <div class="hero__atmosphere"></div>
       </div>
 
-      <div class="wrap hero-inner">
-        <div class="hero-copy">
-          <h1 id="hero-title"><span>Build together.</span><em>Command a crew.</em></h1>
-          <p>Work with teammates in calm Multiplayer threads, or hand a goal to an autonomous Navigator running your agents in isolated worktrees.</p>
-          <div class="actions">
-            <a class="button primary" href="#get">Get Cielon <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-            <a class="button glass" href="/docs">Read the docs <svg class="icon" aria-hidden="true"><use href="#book"/></svg></a>
-          </div>
-        </div>
+      <!-- 6 Orbital Navigator Stations anchored along the outer celestial worktree arcs (desktop) -->
+      <div class="hero__orbit" id="hero-orbit" aria-label="Featured Robot Navigators on station">
+        <button type="button" class="orbit-node" data-cap-idx="0" data-slot="nw" aria-label="Inspect Glacier Blue — Scout">
+          <span class="orbit-node__ring">
+            <img src="assets/navigators/01-glacier-blue.webp" width="44" height="44" alt="">
+            <i class="orbit-node__dot is-blue" aria-hidden="true"></i>
+          </span>
+          <span class="orbit-node__tag"><strong>Glacier Blue</strong><em>SCOUT · 01</em></span>
+        </button>
 
-        <div class="hero-stage" data-parallax-speed="94">
-          <div class="cielon-app" role="region" aria-label="Interactive Cielon desktop workspace preview">
-            <!-- Offline-safe DOM image banks (base64-inlined by motion/build.mjs) -->
-            <div data-mark-bank hidden aria-hidden="true">
-              <img data-mark-key="claude" src="assets/marks/claude.svg" alt="">
-              <img data-mark-key="openai" src="assets/marks/openai.svg" alt="">
-              <img data-mark-key="antigravity" src="assets/marks/antigravity.svg" alt="">
-            </div>
-            <div data-captain-bank hidden aria-hidden="true">
-              <img src="assets/navigators/14-cosmic-navy.webp" alt="Cosmic Navy">
-              <img src="assets/navigators/04-cyberpunk-violet.webp" alt="Cyberpunk Violet">
-              <img src="assets/navigators/01-glacier-blue.webp" alt="Glacier Blue">
-              <img src="assets/navigators/03-lime-mint.webp" alt="Lime Mint">
-              <img src="assets/navigators/06-coral-sunset.webp" alt="Coral Sunset">
-              <img src="assets/navigators/08-ocean-teal.webp" alt="Ocean Teal">
-            </div>
+        <button type="button" class="orbit-node is-active" data-cap-idx="13" data-slot="w" aria-label="Inspect Cosmic Navy — Commander">
+          <span class="orbit-node__ring">
+            <img src="assets/navigators/14-cosmic-navy.webp" width="48" height="48" alt="">
+            <i class="orbit-node__dot is-gold" aria-hidden="true"></i>
+          </span>
+          <span class="orbit-node__tag"><strong>Cosmic Navy</strong><em>COMMAND · 14</em></span>
+        </button>
 
-            <!-- Left macOS Sidebar -->
-            <aside class="app-sidebar" aria-label="Workspace sessions">
-              <div class="app-side-bar" aria-hidden="true">
-                <div class="app-side-icons">
-                  <svg class="icon"><use href="#sidebar"/></svg>
-                </div>
-                <div class="app-side-icons">
-                  <svg class="icon"><use href="#plus"/></svg>
-                </div>
-              </div>
-              <div class="app-side-nav">
-                <div class="app-projects-row">
-                  <svg class="icon" aria-hidden="true"><use href="#folder"/></svg>
-                  <span>All projects</span>
-                </div>
-                <div class="app-side-section">
-                  <span>Sessions</span>
-                  <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg>
-                </div>
-                <div class="app-sessions" role="tablist" aria-label="Cielon sessions" aria-orientation="vertical">
-                  <button type="button" class="app-session-btn" role="tab" data-session-btn="checkout" aria-selected="true" aria-controls="session-checkout">
-                    <span class="app-session-dot" data-state="active" aria-hidden="true"></span>
-                    <img class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
-                    <span class="app-session-name">Checkout retries</span>
-                    <span class="app-session-time">2m</span>
-                  </button>
-                  <button type="button" class="app-session-btn" role="tab" data-session-btn="oauth" aria-selected="false" aria-controls="session-oauth">
-                    <span class="app-session-dot" data-state="active" aria-hidden="true"></span>
-                    <img class="app-captain-18" data-oauth-captain-icon src="assets/navigators/14-cosmic-navy.webp" width="18" height="18" alt="">
-                    <span class="app-session-name">OAuth PKCE migration</span>
-                    <span class="app-session-time">now</span>
-                  </button>
-                  <button type="button" class="app-session-btn" role="tab" data-session-btn="release" aria-selected="false" aria-controls="session-release">
-                    <span class="app-session-dot" data-state="done" aria-hidden="true"></span>
-                    <img class="app-captain-18" src="assets/navigators/04-cyberpunk-violet.webp" width="18" height="18" alt="">
-                    <span class="app-session-name">Cross-review release</span>
-                    <span class="app-session-time">14m</span>
-                  </button>
-                </div>
-              </div>
-              <div class="app-side-footer">
-                <span class="app-local-pill"><span class="app-local-badge" aria-hidden="true">L</span>Local</span>
-                <div class="app-side-icons" aria-hidden="true">
-                  <svg class="icon"><use href="#mic"/></svg>
-                  <svg class="icon"><use href="#branch"/></svg>
-                  <svg class="icon"><use href="#gear"/></svg>
-                </div>
-              </div>
-            </aside>
+        <button type="button" class="orbit-node" data-cap-idx="7" data-slot="sw" aria-label="Inspect Ocean Teal — Worktree Sync">
+          <span class="orbit-node__ring">
+            <img src="assets/navigators/08-ocean-teal.webp" width="44" height="44" alt="">
+            <i class="orbit-node__dot is-cyan" aria-hidden="true"></i>
+          </span>
+          <span class="orbit-node__tag"><strong>Ocean Teal</strong><em>WORKTREE · 08</em></span>
+        </button>
 
-            <!-- Compact session bar for mobile / narrow viewports -->
-            <div class="app-mobile-tabs" role="tablist" aria-label="Cielon sessions">
-              <button type="button" class="app-mobile-tab" role="tab" data-session-btn="checkout" aria-selected="true" aria-controls="session-checkout" aria-label="Checkout retries">
-                <img class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
-                <span>Checkout<span class="tab-detail"> retries</span></span>
-              </button>
-              <button type="button" class="app-mobile-tab" role="tab" data-session-btn="oauth" aria-selected="false" aria-controls="session-oauth" aria-label="OAuth PKCE migration">
-                <img class="app-captain-18" data-oauth-mobile-icon src="assets/navigators/14-cosmic-navy.webp" width="18" height="18" alt="">
-                <span>OAuth<span class="tab-detail"> PKCE</span></span>
-              </button>
-              <button type="button" class="app-mobile-tab" role="tab" data-session-btn="release" aria-selected="false" aria-controls="session-release" aria-label="Cross-review release">
-                <img class="app-captain-18" src="assets/navigators/04-cyberpunk-violet.webp" width="18" height="18" alt="">
-                <span>Release<span class="tab-detail"> review</span></span>
-              </button>
-            </div>
+        <button type="button" class="orbit-node" data-cap-idx="1" data-slot="ne" aria-label="Inspect Golden Amber — Implementer">
+          <span class="orbit-node__ring">
+            <img src="assets/navigators/02-golden-amber.webp" width="44" height="44" alt="">
+            <i class="orbit-node__dot is-orange" aria-hidden="true"></i>
+          </span>
+          <span class="orbit-node__tag"><strong>Golden Amber</strong><em>IMPLEMENT · 02</em></span>
+        </button>
 
-            <!-- Main Workspace Pane -->
-            <div class="app-workspace">
-              <div class="app-topbar">
-                <div class="app-topbar-title">
-                  <img id="app-topbar-icon" class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
-                  <span id="app-topbar-title">Checkout retries</span>
-                </div>
-                <div class="app-topbar-right">
-                  <span class="app-presence"><span class="app-presence-dot" aria-hidden="true"></span><span id="app-topbar-presence">Viewer · 2 online</span></span>
-                  <div class="app-topbar-icons" aria-hidden="true">
-                    <svg class="icon"><use href="#split"/></svg>
-                    <svg class="icon"><use href="#sidebar"/></svg>
-                  </div>
-                </div>
-              </div>
+        <button type="button" class="orbit-node" data-cap-idx="15" data-slot="e" aria-label="Inspect Matrix Green — Reviewer">
+          <span class="orbit-node__ring">
+            <img src="assets/navigators/16-matrix-green.webp" width="48" height="48" alt="">
+            <i class="orbit-node__dot is-green" aria-hidden="true"></i>
+          </span>
+          <span class="orbit-node__tag"><strong>Matrix Green</strong><em>REVIEW · 16</em></span>
+        </button>
 
-              <!-- Session (a): Checkout retries (Multiplayer thread) -->
-              <div class="app-session-view" id="session-checkout" role="tabpanel" data-session-panel="checkout">
-                <div class="app-thread-col">
-                  <div class="app-messages">
-                    <div class="app-user-bubble">Retry checkout if the connection drops between client and gateway.</div>
-                    <div class="app-reply">
-                      <p>I wrapped the payment call with exponential backoff in <code>checkout.ts</code> and added a timeout guard.</p>
-                      <div class="app-inline-diff">
-                        <div class="app-inline-diff-head"><span>src/checkout.ts</span><span class="app-diff-stat"><span class="add">+14</span><span class="del">-3</span></span></div>
-                        <code class="app-diff-del">- await pay(order)</code>
-                        <code class="app-diff-add">+ await retry(() =&gt; pay(order))</code>
-                      </div>
-                    </div>
-                    <div class="app-whisper">
-                      <div class="app-whisper-head">
-                        <span class="app-whisper-author">Maya <span class="app-whisper-tag">· Team only</span></span>
-                      </div>
-                      <p>What if the first payment already went through? Reuse the same idempotency key so a retry never double-charges.</p>
-                      <button type="button" class="app-draft-btn" data-use-draft>Use as draft</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Session (b): OAuth PKCE migration (Navigator + Mission Board) -->
-              <div class="app-session-view" id="session-oauth" role="tabpanel" data-session-panel="oauth" hidden>
-                <div class="app-thread-col">
-                  <div class="app-messages">
-                    <div class="app-user-bubble">Migrate OAuth login to PKCE across web and desktop, keeping refresh tokens backwards-compatible.</div>
-                    <div class="app-reply">
-                      <p>Scout finished mapping the callback routes. Two workers are implementing the verifier store and fallback refresh suite in isolated worktrees with a cross-harness Reviewer gate.</p>
-                      <div class="app-handoff-note">
-                        <img class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
-                        <span id="mb-status">2 worktrees active · 1 command waiting for your approval</span>
-                      </div>
-                    </div>
-                    <div class="app-reply">
-                      <p id="mb-next-step">Once you approve the test run in the Mission Board, Codex will finish verification and hand the commit to the Reviewer before landing.</p>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Companion Panel -> Mission Board (modeled on mission.luau) -->
-                <aside class="app-mission-panel" aria-label="Mission Board">
-                  <div class="mb-header">
-                    <button type="button" class="mb-captain-btn" id="mb-captain-cycle" title="Captain · Cosmic Navy (click to switch)" aria-label="Switch Navigator captain">
-                      <img id="mb-captain-img" class="app-captain-20" src="assets/navigators/14-cosmic-navy.webp" width="20" height="20" alt="Cosmic Navy">
-                    </button>
-                    <div class="mb-head-text">
-                      <span class="mb-head-title">Mission · Wave 2</span>
-                      <span class="mb-head-sub">Auto Crew · Reviewer gate</span>
-                    </div>
-                  </div>
-
-                  <div class="mb-body">
-                    <!-- Shelf 1: Needs you -->
-                    <div class="mb-shelf">
-                      <button type="button" class="mb-shelf-head" data-shelf-toggle aria-expanded="true" aria-controls="mb-shelf-needs">
-                        <svg class="icon mb-chevron" aria-hidden="true"><use href="#chevron"/></svg>
-                        <span class="mb-shelf-title">Needs you</span>
-                        <span class="mb-count" data-tone="warn"><i aria-hidden="true"></i><span id="mb-needs-count">1</span></span>
-                      </button>
-                      <div id="mb-shelf-needs">
-                        <div class="mb-approval" id="mb-approval-card">
-                          <div class="mb-approval-top">
-                            <span>Needs approval</span>
-                            <span class="mb-approval-worker">Codex</span>
-                          </div>
-                          <code class="mb-approval-cmd">npm test -- --pkce</code>
-                          <div class="mb-approval-actions">
-                            <button type="button" class="mb-btn-allow" id="mb-allow-once">Allow once</button>
-                            <button type="button" class="mb-btn-deny" id="mb-deny">Deny</button>
-                          </div>
-                        </div>
-                        <div class="mb-resolved" id="mb-approval-resolved" hidden>
-                          <span id="mb-approval-resolved-text">Allowed once · resuming worker</span>
-                          <button type="button" class="mb-reset-link" id="mb-reset-approval">Reset</button>
-                        </div>
-                      </div>
-                    </div>
-
-                    <!-- Shelf 2: Working -->
-                    <div class="mb-shelf">
-                      <button type="button" class="mb-shelf-head" data-shelf-toggle aria-expanded="true" aria-controls="mb-shelf-working">
-                        <svg class="icon mb-chevron" aria-hidden="true"><use href="#chevron"/></svg>
-                        <span class="mb-shelf-title" id="mb-working-label">Working</span>
-                        <span class="mb-count" data-tone="work"><i aria-hidden="true"></i>2</span>
-                      </button>
-                      <div id="mb-shelf-working">
-                        <div class="mb-task-row">
-                          <img class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
-                          <span class="mb-task-title">PKCE verifier &amp; state store</span>
-                          <span class="app-diff-stat"><span class="add">+142</span><span class="del">-18</span></span>
-                        </div>
-                        <div class="mb-task-row">
-                          <img class="app-mark app-mark-mono" src="assets/marks/openai.svg" width="14" height="14" alt="">
-                          <span class="mb-task-title" id="mb-test-task">Refresh token fallback tests</span>
-                          <span class="app-diff-stat"><span class="add">+86</span><span class="del">-12</span></span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <!-- Shelf 3: Completed -->
-                    <div class="mb-shelf">
-                      <button type="button" class="mb-shelf-head" data-shelf-toggle aria-expanded="true" aria-controls="mb-shelf-completed">
-                        <svg class="icon mb-chevron" aria-hidden="true"><use href="#chevron"/></svg>
-                        <span class="mb-shelf-title">Completed</span>
-                        <span class="mb-count" data-tone="done"><i aria-hidden="true"></i>1</span>
-                      </button>
-                      <div id="mb-shelf-completed">
-                        <div class="mb-task-row" data-done="true">
-                          <img class="app-mark" src="assets/marks/antigravity.svg" width="14" height="14" alt="">
-                          <span class="mb-task-title">Audit OAuth callback routes</span>
-                          <span class="app-diff-stat"><span class="add">+19</span><span class="del">-4</span></span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="mb-footer">3 tasks · isolated worktrees</div>
-                </aside>
-              </div>
-
-              <!-- Session (c): Cross-review release (Verified Navigator run) -->
-              <div class="app-session-view" id="session-release" role="tabpanel" data-session-panel="release" hidden>
-                <div class="app-thread-col">
-                  <div class="app-messages">
-                    <div class="app-user-bubble">Prepare the v0.4.2 release branch, verify migrations with a second model, and land cleanly on main.</div>
-                    <div class="app-reply">
-                      <div class="app-reply-meta">
-                        <img class="app-mark app-mark-mono" src="assets/marks/openai.svg" width="14" height="14" alt="">
-                        <span>Codex Reviewer approved commit <code>8f4a21c</code></span>
-                      </div>
-                      <p>All three isolated worktrees passed integration checks and landed sequentially onto <code>main</code>. Temporary worktrees were hibernated with recovery refs preserved.</p>
-                      <div class="app-landed-summary">
-                        <span class="app-landed-badge"><svg class="icon" aria-hidden="true"><use href="#check"/></svg>Landed on main</span>
-                        <span class="app-diff-stat"><span class="add">+318</span><span class="del">-64</span></span>
-                        <span class="app-whisper-tag">Direct write unlocked</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Shared native rounded "Do anything..." composer pill -->
-              <div class="app-composer-wrap">
-                <p class="app-handoff-note" id="app-draft-sent" hidden></p>
-                <form class="app-composer" id="app-composer-form">
-                  <svg class="icon app-composer-clip" aria-hidden="true"><use href="#clip"/></svg>
-                  <label class="sr" for="app-composer-input">Message composer</label>
-                  <textarea id="app-composer-input" rows="1" placeholder="Do anything…" autocomplete="off"></textarea>
-                  <span class="app-composer-model">
-                    <img id="app-composer-model-mark" class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
-                    <span id="app-composer-model-label">claude-sonnet-4</span>
-                  </span>
-                  <button type="submit" class="app-composer-send" aria-label="Send draft in preview">
-                    <svg class="icon" aria-hidden="true"><use href="#up-send"/></svg>
-                  </button>
-                </form>
-              </div>
-            </div>
-            <span class="sr" id="app-live-status" role="status" aria-live="polite"></span>
-          </div>
-        </div>
+        <button type="button" class="orbit-node" data-cap-idx="4" data-slot="se" aria-label="Inspect Sakura Pink — UI Craft">
+          <span class="orbit-node__ring">
+            <img src="assets/navigators/05-sakura-pink.webp" width="44" height="44" alt="">
+            <i class="orbit-node__dot is-violet" aria-hidden="true"></i>
+          </span>
+          <span class="orbit-node__tag"><strong>Sakura Pink</strong><em>UI CRAFT · 05</em></span>
+        </button>
       </div>
 
-      <!-- Keep the front cloud above the sky and below the interactive workspace. -->
-      <div class="cloud-layer cloud-fore" data-parallax-speed="100" aria-hidden="true"></div>
-      <div class="hero-floor" aria-hidden="true"></div>
-    </section>
+      <div class="hero__inner">
+        <a class="hero__crest reveal" href="#navigators" style="--d:0s">
+          <span class="hero__crest-star" aria-hidden="true">✦</span>
+          <img id="hero-cap-img" src="assets/navigators/14-cosmic-navy.webp" width="22" height="22" alt="">
+          <span id="hero-cap-label">Cosmic Navy on deck · 16 Navigators · 12 coding agents</span>
+        </a>
 
-    <!-- BEAT 2: CALM FORA DIM-TO-BRIGHT INTRO -->
-    <section class="intro-beat" id="intro" aria-label="Overview">
-      <div class="wrap intro-copy">
-        <p data-lit="false">Pull up a chair beside a teammate working with an agent—without interrupting the thread.</p>
-        <p data-lit="false">Or hand a multi-step goal to a Navigator that delegates across isolated worktrees and verifies every commit.</p>
-        <p data-lit="false">Local by default, open source, and built to keep human approvals firmly in your hands.</p>
-      </div>
-    </section>
+        <h1 id="hero-title" class="hero__title reveal" style="--d:90ms">Build together.<br>Command a crew.</h1>
 
-    <!-- BEAT 3: 3x2 MICROSOFT AI 3D SCROLL-FLIGHT CAPABILITIES -->
-    <section class="showcase" id="showcase" aria-labelledby="showcase-title">
-      <div class="showcase-models" data-models-root>
-        <div class="showcase-track" data-models-track>
-          <div class="showcase-intro" data-models-intro>
-            <div class="showcase-heading" data-models-heading>
-              <h2 id="showcase-title">Built for Multiplayer.<br>Built for Navigators.</h2>
-            </div>
-          </div>
-          <div class="showcase-stage" data-models-stage>
-            <div class="showcase-plane">
-              <div class="showcase-comp" data-models-comp>
-                <div class="showcase-grid" data-models-grid>
-                  <!-- Row 1: Multiplayer -->
-                  <article class="showcase-card" data-models-card>
-                    <span class="showcase-cat">Multiplayer</span>
-                    <h3>Viewer by default</h3>
-                    <div class="sc-vignette" aria-hidden="true">
-                      <div class="sc-v-row">
-                        <span class="sc-v-left">
-                          <img class="sc-v-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
-                          <strong>Checkout retries</strong>
-                        </span>
-                        <span class="sc-v-pill"><i class="sc-v-dot"></i>2 online</span>
-                      </div>
-                      <div class="sc-v-row">
-                        <span class="sc-v-muted">Invitees inspect threads safely</span>
-                        <span class="sc-v-pill">Viewer</span>
-                      </div>
-                    </div>
-                    <p>Share a live session link so teammates can read the full thread and diffs without handing over control.</p>
-                    <a class="showcase-more" aria-label="Learn more about Viewer by default" href="/docs/multiplayer#roles-the-viewer-first-model">Read the guide <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                  </article>
+        <p class="hero__sub reveal" style="--d:170ms">
+          Calm multiplayer coding threads and autonomous Robot Navigators orchestrating AI agents across isolated Git worktrees.
+        </p>
 
-                  <article class="showcase-card" data-models-card>
-                    <span class="showcase-cat">Multiplayer</span>
-                    <h3>Private team whispers</h3>
-                    <div class="sc-vignette" aria-hidden="true">
-                      <div class="sc-v-row">
-                        <span class="sc-v-left"><strong>Maya</strong><span class="sc-v-muted">· Team only</span></span>
-                        <span class="sc-v-pill sc-v-pill-action">Use as draft</span>
-                      </div>
-                      <span class="sc-v-muted">“Reuse the payment key on every retry.”</span>
-                    </div>
-                    <p>Talk through edge cases with teammates privately. Notes only reach an agent when you promote them into a draft.</p>
-                    <a class="showcase-more" aria-label="Learn more about Private team whispers" href="/docs/multiplayer#team-notes-review-in-composer">Read the guide <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                  </article>
-
-                  <article class="showcase-card" data-models-card>
-                    <span class="showcase-cat">Multiplayer</span>
-                    <h3>Accountless invite links</h3>
-                    <div class="sc-vignette" aria-hidden="true">
-                      <div class="sc-v-link">
-                        <span>edge.cielon.dev/t/8f4a21c</span>
-                        <span class="sc-v-pill">Ed25519</span>
-                      </div>
-                      <div class="sc-v-row">
-                        <span class="sc-v-muted">No email sign-up · Self-hostable</span>
-                      </div>
-                    </div>
-                    <p>Join teams with local Ed25519 keys on edge.cielon.dev or deploy your own self-hosted Cielon Edge worker.</p>
-                    <a class="showcase-more" aria-label="Learn more about Accountless invite links" href="/docs/multiplayer#viewer-first-invitation-rule">Read the guide <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                  </article>
-
-                  <!-- Row 2: Navigators -->
-                  <article class="showcase-card" data-models-card>
-                    <span class="showcase-cat">Navigators</span>
-                    <h3>Ribbon Horizon &amp; Crews</h3>
-                    <div class="sc-vignette" aria-hidden="true">
-                      <div class="sc-v-row">
-                        <div class="sc-v-capsule">
-                          <span>Chat</span>
-                          <span class="is-on">Navigator</span>
-                        </div>
-                        <span class="sc-v-left">
-                          <img class="sc-v-cap" src="assets/navigators/14-cosmic-navy.webp" width="20" height="20" alt="">
-                          <span class="sc-v-muted">Auto Crew</span>
-                        </span>
-                      </div>
-                      <span class="sc-v-muted">Switch modes in one pill · Route by role</span>
-                    </div>
-                    <p>Flip any new session into a Navigator, pick a Crew preset, and pair different harnesses for coding and review.</p>
-                    <a class="showcase-more" aria-label="Learn more about Ribbon Horizon and Crews" href="/docs/navigators#built-in-custom-crew-presets">Read the guide <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                  </article>
-
-                  <article class="showcase-card" data-models-card>
-                    <span class="showcase-cat">Navigators</span>
-                    <h3>Parallel git worktrees</h3>
-                    <div class="sc-vignette" aria-hidden="true">
-                      <div class="sc-v-row">
-                        <span class="sc-v-left">
-                          <img class="sc-v-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
-                          <span class="sc-v-title">PKCE verifier store</span>
-                        </span>
-                        <span class="sc-v-mono sc-v-stat"><span class="add">+142</span><span class="del">-18</span></span>
-                      </div>
-                      <div class="sc-v-row">
-                        <span class="sc-v-left">
-                          <img class="sc-v-mark sc-v-mark-mono" src="assets/marks/openai.svg" width="14" height="14" alt="">
-                          <span class="sc-v-title">Refresh fallback tests</span>
-                        </span>
-                        <span class="sc-v-mono sc-v-stat"><span class="add">+86</span><span class="del">-12</span></span>
-                      </div>
-                    </div>
-                    <p>Parallel writers automatically receive clean Git worktrees, land verified commits in order, and hibernate cleanly.</p>
-                    <a class="showcase-more" aria-label="Learn more about Parallel git worktrees" href="/docs/navigators#adaptive-worktree-isolation-landing-cleanup">Read the guide <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                  </article>
-
-                  <article class="showcase-card" data-models-card>
-                    <span class="showcase-cat">Navigators</span>
-                    <h3>Human-only approvals</h3>
-                    <div class="sc-vignette" aria-hidden="true">
-                      <div class="sc-v-approval">
-                        <div class="sc-v-approval-head">
-                          <span class="sc-v-warn">Needs you</span>
-                          <span class="sc-v-mono">npm test -- --pkce</span>
-                        </div>
-                        <div class="sc-v-btns">
-                          <span class="sc-v-allow">Allow once</span>
-                          <span class="sc-v-deny">Deny</span>
-                        </div>
-                      </div>
-                    </div>
-                    <p>Navigators answer technical questions, never tool permissions. Sensitive command requests always route to you.</p>
-                    <a class="showcase-more" aria-label="Learn more about Human-only approvals" href="/docs/navigators#split-triage-permissions-human-only-approvals">Read the guide <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                  </article>
-                </div>
-              </div>
-            </div>
-          </div>
+        <div class="hero__actions reveal" style="--d:240ms">
+          <a class="c-btn c-btn--primary" href="#get">
+            <span>Install for macOS</span>
+            <svg class="c-btn__arw" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 8h9m-3.5-3.5L12.5 8 9 11.5"/></svg>
+          </a>
+          <a class="c-btn c-btn--ghost" href="#routing">
+            <span>Watch live routing</span>
+          </a>
         </div>
-        <div class="showcase-cta" data-models-cta>
-          <a class="button glass" href="/docs">Explore all guides <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+
+        <p class="hero__fine reveal" style="--d:300ms">Free &amp; open source · Apple silicon · macOS 13+ · Local-first</p>
+      </div>
+
+      <!-- Cielon Bridge Telemetry Horizon Bar -->
+      <div class="hero__horizon">
+        <div class="wrap hero__horizon-inner">
+          <span class="horizon__metric">
+            <span class="horizon__dot" aria-hidden="true"></span>
+            <span id="hero-hdg">HDG 042°</span>
+            <span class="horizon__sub"><span class="horizon__sep">/</span> <span>MAIN · ISOLATED WORKTREES</span></span>
+          </span>
+          <a class="horizon__scroll" href="#routing">
+            <span>Live routing</span>
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 3v10m-3.5-3.5L8 13l3.5-3.5"/></svg>
+          </a>
+          <span class="horizon__metric horizon__metric--right">HUMAN-ONLY APPROVALS · ED25519 MULTIPLAYER</span>
         </div>
       </div>
     </section>
 
-    <!-- BEAT 4: 12 AGENTS (VERBATIM) -->
-    <section class="wrap chapter agents" id="agents" aria-labelledby="agents-title">
-      <h2 id="agents-title">Bring the agents you already use.</h2>
-      <p>Switch agents mid-thread with teammates, or let a Navigator route them in parallel as a Crew.</p>
-      <ul class="agent-list" aria-label="Explore agent capabilities">
-        <li><button type="button" aria-pressed="true" data-effect="turn" data-detail="Plan a change before editing, then steer the agent between steps."><span class="metal" data-mark="claude" aria-hidden="true"></span>Claude Code</button></li>
-        <li><button type="button" aria-pressed="false" data-effect="float" data-detail="Review an implementation in the same thread and adjust reasoning effort."><span class="metal" data-mark="openai" aria-hidden="true"></span>Codex</button></li>
-        <li><button type="button" aria-pressed="false" data-effect="tilt" data-detail="Send a follow-up between steps while Cursor works through a change."><span class="metal" data-mark="cursor" aria-hidden="true"></span>Cursor</button></li>
-        <li><button type="button" aria-pressed="false" data-effect="rise" data-detail="Start in plan mode and choose a reasoning level for the task."><span class="metal" data-mark="opencode" aria-hidden="true"></span>OpenCode</button></li>
-        <li><button type="button" aria-pressed="false" data-effect="sway" data-detail="Choose a coding model or let Adaptive pick one for each request."><span class="metal" data-mark="devin" aria-hidden="true"></span>Devin</button></li>
-        <li><button type="button" aria-pressed="false" data-effect="flip" data-detail="Adjust reasoning effort and redirect the task between steps."><span class="metal" data-mark="grok" aria-hidden="true"></span>Grok</button></li>
-        <li><button type="button" aria-pressed="false" data-effect="drift" data-detail="Choose a Hermes model and queue instructions for the next turn."><span class="metal" data-mark="hermes" aria-hidden="true"></span>Hermes</button></li>
-        <li><button type="button" aria-pressed="false" data-effect="bounce" data-detail="Continue the same thread in Pi and steer the next step as it runs."><span class="metal" data-mark="pi" aria-hidden="true"></span>Pi</button></li>
-        <li><button type="button" aria-pressed="false" data-effect="lift" data-detail="Pick a Gemini model and its reasoning effort for the session."><span class="metal" data-mark="antigravity" aria-hidden="true"></span>Antigravity</button></li>
-        <li><button type="button" aria-pressed="false" data-effect="wave" data-detail="Choose supervised access to review operations that need approval."><span class="metal" data-mark="muse" aria-hidden="true"></span>Muse Code</button></li>
-        <li><button type="button" aria-pressed="false" data-effect="pulse" data-detail="Resume an existing Oh My Pi session and send follow-ups between steps."><span class="metal" data-mark="omp" aria-hidden="true"></span>Oh My Pi</button></li>
-        <li><button type="button" aria-pressed="false" data-effect="lean" data-detail="Use supervised access and queue your next request while fx works."><span class="metal" data-mark="fx" aria-hidden="true"></span>fx</button></li>
-      </ul>
-      <div class="agent-info" aria-live="polite" aria-atomic="true"><strong>Claude Code</strong><p>Plan a change before editing, then steer the agent between steps.</p></div>
+    <!-- BEAT 2: LIVE CREW ROUTING PANEL + GLOWING FIBRES + 12-AGENT INTEGRATION STRIP -->
+    <section class="router-band" id="routing" data-observe-pause aria-labelledby="routing-title">
+      <div class="router-stage">
+        <canvas id="fibres-canvas" class="fibres-canvas" aria-hidden="true"></canvas>
+
+        <!-- Upper-right dark minimal native Cielon routing window -->
+        <div class="router-panel" id="router-panel" data-hue="blue">
+          <div class="rp-head">
+            <div class="rp-captain">
+              <img class="sync-cap-img" src="assets/navigators/14-cosmic-navy.webp" width="22" height="22" alt="Active Navigator">
+              <span class="rp-mission">OAuth PKCE migration</span>
+              <span class="rp-wave" id="rp-wave">Wave 1 · Scout</span>
+            </div>
+            <div class="rp-roles" id="rp-roles" role="tablist" aria-label="Navigator routing roles">
+              <span class="rp-role-bar" id="rp-role-bar" aria-hidden="true"></span>
+              <button type="button" class="rp-role-tab is-active" role="tab" aria-selected="true" data-route-idx="0">Scout</button>
+              <button type="button" class="rp-role-tab" role="tab" aria-selected="false" data-route-idx="1">Implementer</button>
+              <button type="button" class="rp-role-tab" role="tab" aria-selected="false" data-route-idx="2">Reviewer</button>
+              <button type="button" class="rp-role-tab" role="tab" aria-selected="false" data-route-idx="3">Multiplayer</button>
+            </div>
+          </div>
+
+          <div class="rp-body">
+            <p class="rp-prompt" id="rp-prompt">
+              Audit desktop and web OAuth callback handlers and map refresh token migration boundaries.
+            </p>
+
+            <div class="rp-meta-line">
+              <span class="rp-model-inline">
+                <img id="rp-mark" src="assets/marks/antigravity.svg" width="14" height="14" alt="">
+                <span id="rp-model">Antigravity · Gemini Neon XHigh</span>
+              </span>
+              <code class="rp-branch" id="rp-branch">shared checkout · read-only</code>
+            </div>
+
+            <div class="rp-rows" id="rp-rows">
+              <div class="rp-row" data-row-idx="0">
+                <img class="rp-row__mark" id="rp-r1-mark" src="assets/marks/antigravity.svg" width="14" height="14" alt="">
+                <span class="rp-row__title" id="rp-v1">Map 6 OAuth callback handlers across apps/zgx and edge/src</span>
+                <span class="rp-row__stat" id="rp-s1">read-only</span>
+                <span class="rp-status is-done" id="rp-st1" aria-hidden="true"></span>
+              </div>
+              <div class="rp-row" data-row-idx="1">
+                <img class="rp-row__mark" id="rp-r2-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
+                <span class="rp-row__title" id="rp-v2">Implement PKCE S256 verifier &amp; fallback refresh store</span>
+                <span class="rp-row__stat" id="rp-s2"><em class="add">+142</em> <em class="del">-18</em></span>
+                <span class="rp-status is-working" id="rp-st2" aria-hidden="true"></span>
+              </div>
+              <div class="rp-row" data-row-idx="2">
+                <img class="rp-row__mark mark-invert" id="rp-r3-mark" src="assets/marks/openai.svg" width="14" height="14" alt="">
+                <span class="rp-row__title" id="rp-v3">Cross-harness review on commit 8f4a21c before merge</span>
+                <span class="rp-row__stat" id="rp-s3">queued</span>
+                <span class="rp-status is-queued" id="rp-st3" aria-hidden="true"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="rp-composer">
+            <div class="rp-skel" aria-hidden="true">
+              <span class="rp-skel__bar is-long"></span>
+              <span class="rp-skel__bar is-short"></span>
+            </div>
+            <div class="rp-composer__right">
+              <span class="rp-crew-select" id="rp-foot-note">Auto Crew ▾</span>
+              <span class="rp-route-pill" id="rp-corner-chip" title="Drag to tug routing fibres">
+                <span class="rp-route-pill__glow" aria-hidden="true"></span>
+                <span class="rp-route-pill__dot" aria-hidden="true"></span>
+                <span id="rp-corner-state">Routing…</span>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Lower-left editorial copy block -->
+        <div class="router-intro" data-reveal>
+          <div class="compat-pill">
+            <span>Works with</span>
+            <span class="compat-item"><img src="assets/marks/claude.svg" width="16" height="16" alt="">Claude Code</span>
+            <span class="compat-and">and</span>
+            <span class="compat-item"><img src="assets/marks/openai.svg" class="mark-invert" width="16" height="16" alt="">Codex</span>
+            <span class="compat-and">+</span>
+            <span class="compat-item"><img src="assets/marks/antigravity.svg" width="16" height="16" alt="">Antigravity</span>
+          </div>
+
+          <h2 id="routing-title" class="router-title">Route every role.<br>Land verified diffs.</h2>
+          <p class="router-lede">
+            Assign specialized coding harnesses to Scout, Implement, and Review in parallel Git worktrees—while tool approvals stay strictly human.
+          </p>
+
+          <div class="router-actions">
+            <a class="c-btn c-btn--primary" href="#get">
+              <span>Download for macOS</span>
+              <svg class="c-btn__arw" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 8h9m-3.5-3.5L12.5 8 9 11.5"/></svg>
+            </a>
+            <a class="c-btn c-btn--ghost" href="https://github.com/hstephan23/Cielon">View source</a>
+          </div>
+          <p class="router-fine">Free &amp; open source · Apple silicon · macOS 13 or later</p>
+        </div>
+      </div>
+
+      <!-- Bordered provider integration band -->
+      <div class="integration-band" id="agents">
+        <div class="wrap integration-grid">
+          <div class="int-group int-group--primary">
+            <span class="int-label">Flagship Crew Harnesses</span>
+            <div class="int-cards">
+              <span class="int-tile"><img src="assets/marks/claude.svg" width="20" height="20" alt="">Claude Code</span>
+              <span class="int-tile"><img src="assets/marks/openai.svg" class="mark-invert" width="20" height="20" alt="">Codex</span>
+              <span class="int-tile"><img src="assets/marks/antigravity.svg" width="20" height="20" alt="">Antigravity</span>
+            </div>
+          </div>
+
+          <div class="int-group int-group--all">
+            <span class="int-label">Routes across 12 native coding agents</span>
+            <div class="int-strip">
+              <span><img src="assets/marks/cursor.svg" class="mark-invert" width="15" height="15" alt="">Cursor</span>
+              <span><img src="assets/marks/opencode.svg" class="mark-invert" width="15" height="15" alt="">OpenCode</span>
+              <span><img src="assets/marks/devin.svg" class="mark-invert" width="15" height="15" alt="">Devin</span>
+              <span><img src="assets/marks/grok.svg" class="mark-invert" width="15" height="15" alt="">Grok</span>
+              <span><img src="assets/marks/hermes.svg" class="mark-invert" width="15" height="15" alt="">Hermes</span>
+              <span><img src="assets/marks/pi.svg" class="mark-invert" width="15" height="15" alt="">Pi</span>
+              <span><img src="assets/marks/muse.svg" width="15" height="15" alt="">Muse Code</span>
+              <span><img src="assets/marks/omp.svg" class="mark-invert" width="15" height="15" alt="">Oh My Pi</span>
+              <span><img src="assets/marks/fx.svg" class="mark-invert" width="15" height="15" alt="">fx</span>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
 
-    <!-- BEAT 5: GET CIELON (VERBATIM) -->
-    <section class="closing" id="get" aria-labelledby="get-title">
+    <!-- BEAT 3: THE 16 ROBOT NAVIGATORS FLIGHT DECK -->
+    <section class="deck-section" id="navigators" aria-labelledby="deck-title">
       <div class="wrap">
-        <img class="app-icon" width="84" height="84" src="assets/app.webp" alt="">
-        <h2 id="get-title">Get Cielon.</h2>
-        <!-- community-download -->
-        <p>Cielon Community starts locally on Apple silicon Macs (macOS 13+) with no account required — plus accountless teams via password-gated edge.cielon.dev or your own self-hosted Edge.</p>
-        <div class="actions">
-          <a class="button primary" href="/community">Install Community for Mac <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-          <a class="button glass" href="https://github.com/hstephan23/Cielon/tree/main/edge">Self-host Edge <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+        <div class="split-head" data-reveal>
+          <h2 id="deck-title" class="sec-title">Sixteen captains.<br>One flight deck.</h2>
+          <p class="sec-lead">
+            Each Navigator mission carries its own illustrated emblem on the Mission Board and sidebar—distinct at a glance without cluttering your workspace.
+          </p>
         </div>
+
+        <div class="flight-deck" id="flight-deck">
+          <div class="deck-grid" id="deck-grid" role="listbox" aria-label="Select a Robot Navigator captain">
+            <div class="deck-reticle" id="deck-reticle" aria-hidden="true"></div>
+          </div>
+
+          <aside class="deck-spotlight" aria-live="polite" data-reveal style="--rd:120ms">
+            <div class="spot-media">
+              <svg class="spot-compass" viewBox="0 0 240 240" aria-hidden="true">
+                <circle cx="120" cy="120" r="112" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+                <circle cx="120" cy="120" r="106" fill="none" stroke="rgba(212,155,75,0.34)" stroke-width="1" stroke-dasharray="2 11.88"/>
+                <path d="M120 4v10M120 226v10M4 120h10M226 120h10" stroke="rgba(212,155,75,0.65)" stroke-width="1"/>
+              </svg>
+              <svg class="spot-compass-inner" viewBox="0 0 240 240" aria-hidden="true">
+                <circle cx="120" cy="120" r="97" fill="none" stroke="rgba(109,230,248,0.22)" stroke-width="1" stroke-dasharray="18 28 4 28"/>
+              </svg>
+              <img id="spot-img" src="assets/navigators/14-cosmic-navy.webp" width="184" height="184" alt="Cosmic Navy Navigator">
+            </div>
+
+            <div class="spot-copy">
+              <span class="spot-code" id="spot-code">NAVIGATOR 14 / 16</span>
+              <h3 id="spot-name">Cosmic Navy</h3>
+              <p id="spot-desc">Deep-space mission commander orchestrating multi-wave refactors and cross-harness reviews end to end.</p>
+            </div>
+
+            <dl class="spot-specs">
+              <div><dt>Default Crew</dt><dd id="spot-crew">Cross-Review Crew</dd></div>
+              <div><dt>Isolation</dt><dd>Adaptive Git worktrees</dd></div>
+              <div><dt>Approvals</dt><dd>Human-only boundary</dd></div>
+            </dl>
+
+            <button type="button" class="c-btn c-btn--dark spot-action" id="spot-assign">
+              <span id="spot-btn-label">Assign captain to router</span>
+              <svg class="c-btn__arw" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 8h9m-3.5-3.5L12.5 8 9 11.5"/></svg>
+            </button>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- BEAT 4: ARCHITECTURAL PRINCIPLES -->
+    <section class="principles-section" id="principles" aria-labelledby="principles-title">
+      <div class="wrap">
+        <div class="split-head" data-reveal>
+          <h2 id="principles-title" class="sec-title">Calm Multiplayer.<br>Strict boundaries.</h2>
+          <p class="sec-lead">
+            Built for teams shipping production code together—local-first on your Mac, open source, and self-hostable on Cloudflare Workers.
+          </p>
+        </div>
+
+        <div class="principles-grid">
+          <article class="principle-cell" data-reveal style="--rd:0ms">
+            <span class="principle-num">01</span>
+            <h3>Viewer-first multiplayer</h3>
+            <p>Invite teammates with an accountless Ed25519 link. Visitors follow live threads and private team whispers without touching running commands.</p>
+          </article>
+          <article class="principle-cell" data-reveal style="--rd:110ms">
+            <span class="principle-num">02</span>
+            <h3>Verified worktree landing</h3>
+            <p>Concurrent workers automatically receive isolated Git worktrees, pass independent cross-harness review on their exact commit, and hibernate cleanly after merge.</p>
+          </article>
+          <article class="principle-cell" data-reveal style="--rd:220ms">
+            <span class="principle-num">03</span>
+            <h3>Human-only tool approvals</h3>
+            <p>Navigators answer technical worker questions autonomously, but command and permission prompts always surface directly to you.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- BEAT 5: CELESTIAL COMPASS HORIZON CLOSING BAND WITH AB-3 EMBLEM -->
+    <section class="closing-section" id="get" data-observe-pause aria-labelledby="closing-title">
+      <div class="closing-media" aria-hidden="true">
+        <canvas id="closing-astrolabe" class="closing-astrolabe"></canvas>
+        <div class="closing-veil"></div>
+      </div>
+
+      <div class="wrap closing-inner" data-reveal>
+        <div class="closing-emblem">
+          <img class="closing-logo" src="assets/cielon-logo.png" width="108" height="108" alt="Cielon Compass Navigator Logo">
+        </div>
+        <h2 id="closing-title" class="closing-title">Set sail with Cielon.</h2>
+        <p class="closing-sub">
+          Cielon Community starts locally on Apple silicon Macs with no account required—plus accountless teams on edge.cielon.dev or your own self-hosted Edge.
+        </p>
+
+        <div class="closing-actions">
+          <a class="c-btn c-btn--primary" href="/community">
+            <span>Install Community for Mac</span>
+            <svg class="c-btn__arw" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 8h9m-3.5-3.5L12.5 8 9 11.5"/></svg>
+          </a>
+          <a class="c-btn c-btn--ghost" href="https://github.com/hstephan23/Cielon/tree/main/edge">
+            <span>Self-host Edge</span>
+          </a>
+        </div>
+
         <div class="closing-links">
-          <a class="text-link" href="https://cielon-install.harrison-b86.workers.dev/">Private team installer <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
-          <a class="text-link" href="https://github.com/hstephan23/Cielon/tree/main/community">Build from source <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+          <a href="https://cielon-install.harrison-b86.workers.dev/">Private team installer ↗</a>
+          <a href="https://github.com/hstephan23/Cielon/tree/main/community">Build from source ↗</a>
         </div>
-        <!-- /community-download -->
-        <p class="team-update">Community<span data-community-version></span> · Team<span data-team-version></span><span class="platform">Apple silicon · macOS 13+</span><br>
-          Verified updates download automatically and install when you quit Cielon.</p>
+
+        <p class="closing-meta">Community<span data-community-version></span> · Team<span data-team-version></span> · Apple silicon · macOS 13+ · MIT</p>
       </div>
     </section>
   </main>
 
-  <footer>
+  <!-- SPACIOUS ARCHITECTURAL FOOTER -->
+  <footer class="footer">
     <div class="wrap">
-      <a href="#top" class="brand" aria-label="Cielon, back to top"><img src="assets/cielon.svg" width="40" height="40" alt="">Cielon</a>
-      <a href="/docs">Docs</a>
-      <a href="/docs/navigators">Navigators</a>
-      <a href="/changelog">Changelog</a>
-      <a href="/community">Community</a>
-      <a href="https://github.com/hstephan23/Cielon">GitHub</a>
-      <a href="#top">Back to top <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
+      <div class="footer__top">
+        <div class="footer__brand">
+          <div class="footer__lockup">
+            <img src="assets/cielon-logo-256.png" width="44" height="44" alt="">
+            <span>CIELON</span>
+          </div>
+          <p>Open-source desktop workspace for multiplayer coding threads and autonomous Robot Navigators.</p>
+        </div>
+
+        <div class="footer__cols">
+          <div class="footer__col">
+            <h4>Workspace</h4>
+            <a href="#routing">Live Routing</a>
+            <a href="#navigators">16 Navigators</a>
+            <a href="#principles">Multiplayer</a>
+            <a href="#get">Download</a>
+          </div>
+          <div class="footer__col">
+            <h4>Documentation</h4>
+            <a href="/docs">Guides</a>
+            <a href="/docs/navigators">Navigator Crews</a>
+            <a href="/docs/multiplayer">Accountless Teams</a>
+            <a href="/changelog">Changelog</a>
+          </div>
+          <div class="footer__col">
+            <h4>Distribution</h4>
+            <a href="/community">Community Edition</a>
+            <a href="https://cielon-install.harrison-b86.workers.dev/">Team Installer</a>
+            <a href="https://github.com/hstephan23/Cielon/tree/main/edge">Self-host Edge</a>
+            <a href="https://github.com/hstephan23/Cielon">GitHub Source</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="footer__wordmark" data-reveal aria-hidden="true">CIELON</div>
     </div>
   </footer>
-
-  <dialog id="commands" aria-label="Command palette">
-    <div class="search-row">
-      <svg class="icon" aria-hidden="true"><use href="#search"/></svg><input type="search" autocomplete="off" placeholder="Search commands…" aria-label="Search commands" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="results">
-      <button aria-label="Close command palette" type="button"><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button>
-    </div>
-    <ul id="results" role="listbox" aria-label="Available commands"></ul>
-    <p class="empty" hidden>No matches. Try “theme”, “changelog”, or “agents”.</p>
-    <div class="keys"><span>↑ ↓ Navigate</span><span>↵ Choose</span><span>Esc Close</span></div>
-  </dialog>
-  <div id="signal" role="status"></div>
-  <div id="shower" aria-hidden="true"></div>
 </body>
 </html>

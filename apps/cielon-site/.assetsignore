@@ -1,6 +1,8 @@
 # Publish only the website and its assets.
 /*
 !/index.html
+!/home.css
+!/home.js
 !/site.css
 !/404.html
 !/sharing.css

@@ -146,7 +146,7 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
   <meta name="description" content="Install Cielon Community locally on Apple Silicon Macs without a Cielon account.">
   <meta name="theme-color" content="#0e0e15">
   <link rel="canonical" href="${SITE_ORIGIN}/community">
-  <link rel="icon" href="/assets/cielon.svg" type="image/svg+xml">
+  <link rel="icon" href="/assets/cielon-favicon.png" type="image/png">
   <link rel="preload" as="image" href="/assets/sky.webp">
   <script nonce="${nonce}">
     ;(() => {
@@ -884,7 +884,7 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
   <header class="mast">
     <div class="wrap bar">
       <a href="/" class="brand" aria-label="Cielon home">
-        <img src="/assets/cielon.svg" width="38" height="38" alt="">Cielon
+        <img src="/assets/cielon-logo-256.png" width="36" height="36" alt="">Cielon
       </a>
       <div class="nav-tools">
         <a class="nav-link" href="/docs">Docs</a>
@@ -908,7 +908,7 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
       <div class="wrap hero-inner">
         <div class="intro">
           <div class="identity">
-            <img class="app-icon" src="/assets/app.webp" width="64" height="64" alt="">
+            <img class="app-icon" src="/assets/cielon-app-360.png" width="64" height="64" alt="">
             <span class="meta-pill"><i aria-hidden="true"></i>${versionLabel}</span>
           </div>
           <h1 id="install-title"><span>Cielon Community</span> <span>for Mac.</span></h1>
@@ -997,7 +997,7 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
   <footer>
     <div class="wrap">
       <a href="/" class="brand" aria-label="Cielon">
-        <img src="/assets/cielon.svg" width="38" height="38" alt="">Cielon
+        <img src="/assets/cielon-logo-256.png" width="36" height="36" alt="">Cielon
       </a>
       <a href="/">cielon.dev</a>
       <a href="/docs">Docs</a>

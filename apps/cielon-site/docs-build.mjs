@@ -604,7 +604,7 @@ function renderHeader(showDrawerToggle) {
     <div class="mast-inner">
       <div class="mast-left">
         ${showDrawerToggle ? `<button type="button" id="drawer-toggle" class="drawer-toggle" aria-controls="docs-sidebar" aria-expanded="false" aria-label="Toggle documentation navigation"><svg class="icon" aria-hidden="true"><use href="#menu-icon"/></svg></button>` : ''}
-        <a href="/" class="brand" aria-label="Cielon home"><img src="/assets/cielon.svg" width="34" height="34" alt="">Cielon</a>
+        <a href="/" class="brand" aria-label="Cielon home"><img src="/assets/cielon-logo-256.png" width="32" height="32" alt="">Cielon</a>
         <span class="brand-sep" aria-hidden="true"></span>
         <a href="/docs" class="brand-sub">Docs</a>
         <nav class="mast-nav" aria-label="Primary">
@@ -665,7 +665,7 @@ function renderSidebar(activeSlug) {
 function renderFooter() {
   return `<footer class="site-foot">
     <div class="site-foot-inner">
-      <a href="/" class="brand"><img src="/assets/cielon.svg" width="30" height="30" alt="">Cielon</a>
+      <a href="/" class="brand"><img src="/assets/cielon-logo-256.png" width="30" height="30" alt="">Cielon</a>
       <a href="/docs">Documentation</a>
       <a href="/community">Community for Mac</a>
       <a href="${REPO_URL}" target="_blank" rel="noopener">GitHub</a>
@@ -719,7 +719,7 @@ function renderDocPage(entry, rendered, index) {
   <meta property="og:type" content="article">
   <meta property="og:url" content="${escapeHtml(canonical)}">
   <meta property="og:image" content="${SITE_ORIGIN}/assets/social.jpg">
-  <link rel="icon" href="/assets/cielon.svg" type="image/svg+xml">
+  <link rel="icon" href="/assets/cielon-favicon.png" type="image/png">
   <script src="/appearance.js"></script>
   <link rel="stylesheet" href="/docs/docs.css">
   <script src="/docs/docs.js" defer></script>
@@ -792,7 +792,7 @@ function renderHubPage() {
   <meta property="og:type" content="website">
   <meta property="og:url" content="${SITE_ORIGIN}/docs">
   <meta property="og:image" content="${SITE_ORIGIN}/assets/social.jpg">
-  <link rel="icon" href="/assets/cielon.svg" type="image/svg+xml">
+  <link rel="icon" href="/assets/cielon-favicon.png" type="image/png">
   <link rel="preload" as="image" href="/assets/sky.webp">
   <script src="/appearance.js"></script>
   <link rel="stylesheet" href="/docs/docs.css">
