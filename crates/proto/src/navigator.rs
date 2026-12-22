@@ -188,8 +188,8 @@ impl NavigatorWritePolicy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct NavigatorConfig {
-    /// Selected Crew Preset ID (`None` uses the profile default / Auto Crew).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Selected Fleet Preset ID (`None` uses the profile default / Auto Fleet).
+    #[serde(default, alias = "fleetPresetId", skip_serializing_if = "Option::is_none")]
     pub crew_preset_id: Option<String>,
     /// Selected avatar slug from `NAVIGATOR_AVATARS` (randomly assigned on creation when omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -717,7 +717,7 @@ pub enum AnomalyKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct NavigatorSettings {
-    #[serde(default = "default_crew_preset_id")]
+    #[serde(default = "default_crew_preset_id", alias = "defaultFleetPresetId")]
     pub default_crew_preset_id: String,
     /// Optional default avatar slug (`None` = random selection for each new Navigator).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -949,7 +949,7 @@ pub fn builtin_crew_presets() -> Vec<CrewPreset> {
             max_depth: None,
             worker_access: None,
             id: "auto-crew".to_string(),
-            name: "Auto Crew".to_string(),
+            name: "Auto Fleet".to_string(),
             scope: CrewPresetScope::Builtin,
             description: "Dynamically picks from connected harnesses with healthy rate-limit headroom; adaptive worktree isolation.".to_string(),
             default_navigator: None,
@@ -1002,7 +1002,7 @@ pub fn builtin_crew_presets() -> Vec<CrewPreset> {
             max_depth: None,
             worker_access: None,
             id: "cross-review".to_string(),
-            name: "Cross-Review Crew".to_string(),
+            name: "Cross-Review Fleet".to_string(),
             scope: CrewPresetScope::Builtin,
             description: "Requires an independent read-only Reviewer on a different harness than the Implementer before landing.".to_string(),
             default_navigator: None,
@@ -1091,7 +1091,7 @@ pub fn builtin_crew_presets() -> Vec<CrewPreset> {
             max_depth: None,
             worker_access: None,
             id: "cloud-parallel".to_string(),
-            name: "Cloud Parallel Crew".to_string(),
+            name: "Cloud Parallel Fleet".to_string(),
             scope: CrewPresetScope::Builtin,
             description: "Dispatches heavy parallel implementation and testing onto Cloud sandboxes with verified patch-bundle landing.".to_string(),
             default_navigator: None,
@@ -1538,5 +1538,40 @@ mod tests {
             !preset
                 .should_enforce_cross_harness_review(Some(HarnessId::Codex), &two_real_providers)
         );
+    }
+
+    #[test]
+    fn builtin_fleet_presets_preserve_ids_and_serde_wire_keys() {
+        let presets = builtin_crew_presets();
+        let pairs: Vec<(&str, &str)> = presets
+            .iter()
+            .map(|p| (p.id.as_str(), p.name.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("auto-crew", "Auto Fleet"),
+                ("cross-review", "Cross-Review Fleet"),
+                ("cloud-parallel", "Cloud Parallel Fleet"),
+            ]
+        );
+
+        let from_legacy: NavigatorConfig =
+            serde_json::from_str(r#"{"crewPresetId":"cross-review"}"#).unwrap();
+        let from_alias: NavigatorConfig =
+            serde_json::from_str(r#"{"fleetPresetId":"cross-review"}"#).unwrap();
+        assert_eq!(from_legacy, from_alias);
+        let cfg_wire = serde_json::to_value(&from_alias).unwrap();
+        assert_eq!(cfg_wire["crewPresetId"], "cross-review");
+        assert!(cfg_wire.get("fleetPresetId").is_none());
+
+        let settings_legacy: NavigatorSettings =
+            serde_json::from_str(r#"{"defaultCrewPresetId":"cloud-parallel"}"#).unwrap();
+        let settings_alias: NavigatorSettings =
+            serde_json::from_str(r#"{"defaultFleetPresetId":"cloud-parallel"}"#).unwrap();
+        assert_eq!(settings_legacy, settings_alias);
+        let settings_wire = serde_json::to_value(&settings_alias).unwrap();
+        assert_eq!(settings_wire["defaultCrewPresetId"], "cloud-parallel");
+        assert!(settings_wire.get("defaultFleetPresetId").is_none());
     }
 }

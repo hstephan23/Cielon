@@ -1,4 +1,4 @@
-//! Cielon Navigator: profile-scoped Crew Presets, guardrail enforcement,
+//! Cielon Navigator: profile-scoped Fleet Presets, guardrail enforcement,
 //! system-instruction formatting, anomaly detection, and Mission Board events.
 
 use std::collections::{HashMap, HashSet};
@@ -29,7 +29,7 @@ struct PendingRetryReservation {
     created_at: chrono::DateTime<Utc>,
 }
 
-/// Evaluates whether a harness is genuinely connected for Crew routing,
+/// Evaluates whether a harness is genuinely connected for Fleet routing,
 /// prompt advertisement, and cross-harness review enforcement. Account-backed
 /// harnesses MUST have an active discovered account, and if account discovery
 /// fails or is unavailable (`accounts = None`), account-backed harnesses are
@@ -63,7 +63,7 @@ pub fn evaluate_crew_harness_connected(
     }
 }
 
-/// Builds Crew harness statuses for `<navigator-role>` prompt injection using
+/// Builds Fleet harness statuses for `<navigator-role>` prompt injection using
 /// the same account-backed connectivity evaluation as `ListCrew`.
 pub fn build_prompt_crew_harnesses(
     descriptors: &[crate::registry::HarnessDescriptor],
@@ -656,20 +656,20 @@ pub fn check_crew_harness_and_role_limits(
 ) -> Result<(), String> {
     if !preset.allows_harness(harness) {
         return Err(format!(
-            "Crew {} disallows {}. Choose an allowed harness.",
+            "Fleet {} disallows {}. Choose an allowed harness.",
             preset.name,
             harness.as_str()
         ));
     }
     if !preset.is_known_role(role) {
         return Err(format!(
-            "Unknown role '{role}' in crew {}. Use a built-in role or declare the custom role in the active crew preset.",
+            "Unknown role '{role}' in fleet {}. Use a built-in role or declare the custom role in the active fleet preset.",
             preset.name
         ));
     }
     if let Some(spec) = preset.role_spec(role) {
         if !spec.enabled {
-            return Err(format!("Role {role} is disabled in crew {}.", preset.name));
+            return Err(format!("Role {role} is disabled in fleet {}.", preset.name));
         }
         if let Some(cap) = spec.max_threads
             && active >= cap as usize
@@ -753,7 +753,7 @@ pub fn check_dispatch_guardrails_with_pending(
 }
 
 /// Classifies whether a worker error/failure text indicates a rate-limit or auth/quota anomaly
-/// that warrants automatic Crew failover.
+/// that warrants automatic Fleet failover.
 pub fn classify_failure_anomaly(error_text: &str) -> Option<(AnomalyKind, String)> {
     let lower = error_text.to_ascii_lowercase();
     if lower.contains("rate limit")
@@ -767,7 +767,7 @@ pub fn classify_failure_anomaly(error_text: &str) -> Option<(AnomalyKind, String
     {
         return Some((
             AnomalyKind::RateLimit,
-            "Provider rate limit or quota hit; consider failing over this task (reusing its worktree) to the next healthy harness in your Crew.".to_string(),
+            "Provider rate limit or quota hit; consider failing over this task (reusing its worktree) to the next healthy harness in your Fleet.".to_string(),
         ));
     }
     if lower.contains("context window")
@@ -812,7 +812,7 @@ pub fn format_navigator_instructions(
     match (cfg.write_policy, phase) {
         (_, NavigatorWritePhase::WritableQuiescent) => {
             out.push_str(
-                "EXECUTION BOUNDARY (QUIESCENT — DIRECT WRITE UNLOCKED): All mission tasks are landed on the target branch with zero active workers. Direct file edits, final verification builds/tests, and git commit/push are unlocked on this checkout (bounded by this chat's Access pill). For substantial new multi-file or parallel work, start a new wave on the Mission Board (`mission_plan`) and delegate to Crew workers via `create_chat` / `create_chats` (read-only protection automatically re-engages while workers run).\n",
+                "EXECUTION BOUNDARY (QUIESCENT — DIRECT WRITE UNLOCKED): All mission tasks are landed on the target branch with zero active workers. Direct file edits, final verification builds/tests, and git commit/push are unlocked on this checkout (bounded by this chat's Access pill). For substantial new multi-file or parallel work, start a new wave on the Mission Board (`mission_plan`) and delegate to Fleet workers via `create_chat` / `create_chats` (read-only protection automatically re-engages while workers run).\n",
             );
         }
         (NavigatorWritePolicy::WhenQuiescent, NavigatorWritePhase::ReadOnlyDelegated) => {
@@ -858,7 +858,7 @@ pub fn format_navigator_instructions(
         "6. ESCALATIONS: Answer technical/spec worker questions via `respond_to_input`. Escalate genuine product ambiguity to the user. NEVER try to approve tool/command permissions — those always surface directly to the user.\n",
     );
     out.push_str(&format!(
-        "GUARDRAILS: Crew={} | WorkerAccess={} | ReviewerRequired={} | CrossHarnessReview={} | MaxConcurrent={} | MaxRetries={} | MaxDepth={} | LandMode={:?}",
+        "GUARDRAILS: Fleet={} | WorkerAccess={} | ReviewerRequired={} | CrossHarnessReview={} | MaxConcurrent={} | MaxRetries={} | MaxDepth={} | LandMode={:?}",
         cfg.crew_preset.name,
         cfg.worker_access.label(),
         cfg.require_reviewer,
@@ -891,7 +891,7 @@ pub fn format_navigator_instructions(
         out.push_str(&format!("DEFAULT NAVIGATOR: {}\n", describe_target(target)));
     }
     if !harnesses.is_empty() {
-        out.push_str("CONNECTED CREW HARNESSES:\n");
+        out.push_str("CONNECTED FLEET HARNESSES:\n");
         for h in harnesses {
             if !preset.is_eligible_crew_harness(CrewHarnessEligibility {
                 harness: h.harness,
@@ -919,7 +919,7 @@ pub fn format_navigator_instructions(
     }
 
     if !cfg.crew_preset.roles.is_empty() {
-        out.push_str("CREW ROLES:\n");
+        out.push_str("FLEET ROLES:\n");
         for role in &cfg.crew_preset.roles {
             if !role.enabled {
                 out.push_str(&format!("- {}: disabled (do not dispatch)\n", role.role));
@@ -1184,8 +1184,9 @@ mod tests {
             (3, 1, WorkerAccessPolicy::FullAccess)
         );
         let check = |h, r, n| check_crew_harness_and_role_limits(&cfg.crew_preset, h, r, n);
-        assert!(check(HarnessId::Mock, "tester", 0).is_err());
-        assert!(check(HarnessId::Codex, "scout", 0).is_err());
+        assert!(check(HarnessId::Mock, "tester", 0).unwrap_err().contains("Fleet Test disallows mock"));
+        assert!(check(HarnessId::Codex, "scout", 0).unwrap_err().contains("disabled in fleet Test"));
+        assert!(check(HarnessId::Codex, "unknown-role", 0).unwrap_err().contains("fleet preset"));
         assert!(check(HarnessId::Codex, "tester", 1).is_ok());
         assert!(check(HarnessId::Codex, "tester", 2).is_err());
         let statuses = [HarnessId::Codex, HarnessId::Mock].map(|harness| CrewHarnessStatus {
@@ -1205,7 +1206,10 @@ mod tests {
             NavigatorWritePhase::ReadOnlyDelegated,
         );
         for expected in [
+            "GUARDRAILS: Fleet=Test",
             "HARNESS POLICY",
+            "CONNECTED FLEET HARNESSES:",
+            "FLEET ROLES:",
             "codex@device:dev",
             "- codex (connected",
             "codex:test (reasoning=high)@cloud",
@@ -1850,7 +1854,7 @@ mod tests {
         );
 
         // With only Codex having an active account, ClaudeCode stays disconnected and is omitted
-        // from `<navigator-role>`'s CONNECTED CREW HARNESSES list.
+        // from `<navigator-role>`'s CONNECTED FLEET HARNESSES list.
         let snap = zeron_proto::AgentAccountsSnapshot {
             accounts: vec![zeron_proto::AgentAccount {
                 id: "acc-codex".into(),

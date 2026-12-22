@@ -322,7 +322,7 @@ pub fn catalog() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: LIST_CREW,
-            description: "Inspect the active Navigator Crew Preset, role failover preferences, connected harnesses with live rate-limit headroom, Cloud availability, and active guardrail limits.",
+            description: "Inspect the active Navigator Fleet Preset, role failover preferences, connected harnesses with live rate-limit headroom, Cloud availability, and active guardrail limits.",
             input_schema: json!({
                 "type": "object",
                 "properties": {}
@@ -343,7 +343,7 @@ pub fn catalog() -> Vec<ToolDef> {
                             "properties": {
                                 "id": { "type": "string", "description": "Stable short task slug (e.g. 'auth-refresh')." },
                                 "title": { "type": "string" },
-                                "role": { "type": "string", "description": "Built-in role ('implementer', 'reviewer', 'scout', 'tester', 'integrator') or any custom role slug defined in the active Crew Preset (e.g. 'ui-and-visual-specialist')." },
+                                "role": { "type": "string", "description": "Built-in role ('implementer', 'reviewer', 'scout', 'tester', 'integrator') or any custom role slug defined in the active Fleet Preset (e.g. 'ui-and-visual-specialist')." },
                                 "dependsOn": { "type": "array", "items": { "type": "string" } },
                                 "isolation": { "type": "string", "enum": ["auto", "shared", "worktree", "cloud", "remote"] },
                                 "maxAttempts": { "type": "integer", "minimum": 1, "maximum": 10 }
@@ -596,7 +596,7 @@ impl Tools {
 
     async fn mission_plan(&self, args: MissionPlanArgs) -> anyhow::Result<Value> {
         let chat_id = self.require_origin_chat()?;
-        // Validate any custom role slugs against the active crew preset so typos
+        // Validate any custom role slugs against the active fleet preset so typos
         // (e.g. `reveiwer`) fail fast instead of becoming writable custom roles.
         let non_builtin_roles: Vec<&str> = args
             .tasks
@@ -609,7 +609,7 @@ impl Tools {
             for role in non_builtin_roles {
                 anyhow::ensure!(
                     crew.preset.is_known_role(role),
-                    "Unknown role '{role}'. Use a built-in role (implementer, reviewer, scout, tester, integrator, custom) or a custom role declared in crew '{}' (see list_crew).",
+                    "Unknown role '{role}'. Use a built-in role (implementer, reviewer, scout, tester, integrator, custom) or a custom role declared in fleet '{}' (see list_crew).",
                     crew.preset.name
                 );
             }
@@ -1064,7 +1064,7 @@ impl DispatchCrew {
             })
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "No connected harness allowed by {} on {target_label}. Connect a provider on {target_label} or edit the crew in Navigator settings.",
+                    "No connected harness allowed by {} on {target_label}. Connect a provider on {target_label} or edit the fleet in Navigator settings.",
                     self.preset.name
                 )
             })?
@@ -1111,7 +1111,7 @@ impl DispatchCrew {
         let effective_role = role_name.as_deref().unwrap_or(role.as_str());
         anyhow::ensure!(
             self.preset.is_known_role(effective_role),
-            "Unknown role '{effective_role}'. Use a built-in role (implementer, reviewer, scout, tester, integrator, custom) or a custom role declared in crew '{}' (see list_crew).",
+            "Unknown role '{effective_role}'. Use a built-in role (implementer, reviewer, scout, tester, integrator, custom) or a custom role declared in fleet '{}' (see list_crew).",
             self.preset.name
         );
         let spec = self.preset.role_spec(effective_role);
@@ -1189,7 +1189,7 @@ impl DispatchCrew {
             );
             anyhow::ensure!(
                 id != HarnessId::Mock,
-                "Harness {raw} is not eligible for crew {}. Choose a connected harness from list_crew.",
+                "Harness {raw} is not eligible for fleet {}. Choose a connected harness from list_crew.",
                 self.preset.name
             );
             let target = preferred.iter().find(|t| t.harness == id);
@@ -1238,7 +1238,7 @@ impl DispatchCrew {
                 );
                 anyhow::ensure!(
                     self.preset.is_eligible_crew_harness(status.eligibility()),
-                    "Harness {raw} is not eligible for crew {}. Choose a connected harness from list_crew.",
+                    "Harness {raw} is not eligible for fleet {}. Choose a connected harness from list_crew.",
                     self.preset.name
                 );
             }
@@ -1336,7 +1336,7 @@ impl DispatchCrew {
                     (None, false)
                 } else {
                     anyhow::bail!(
-                        "No connected harness allowed by {}. Connect a provider or edit the crew in Navigator settings.",
+                        "No connected harness allowed by {}. Connect a provider or edit the fleet in Navigator settings.",
                         self.preset.name
                     );
                 }
@@ -1386,7 +1386,7 @@ impl DispatchCrew {
             });
             anyhow::ensure!(
                 final_device.is_some(),
-                "isolation 'remote' requires a target remote device (pass `device` or configure an ExecutionTarget::Device in the active crew preset)."
+                "isolation 'remote' requires a target remote device (pass `device` or configure an ExecutionTarget::Device in the active fleet preset)."
             );
         }
         Ok(())
@@ -2205,5 +2205,28 @@ mod routing_tests {
                 .to_string()
                 .contains("No connected harness")
         );
+    }
+
+    #[test]
+    fn navigator_catalog_keeps_list_crew_contract_with_fleet_descriptions() {
+        let defs = catalog();
+        let list_crew = defs
+            .iter()
+            .find(|d| d.name == LIST_CREW)
+            .expect("list_crew tool present");
+        assert_eq!(list_crew.name, "list_crew");
+        assert!(list_crew.description.contains("Fleet Preset"));
+        assert!(!list_crew.description.contains("Crew Preset"));
+
+        let plan = defs
+            .iter()
+            .find(|d| d.name == MISSION_PLAN)
+            .expect("mission_plan tool present");
+        let role_desc = plan.input_schema["properties"]["tasks"]["items"]["properties"]["role"]
+            ["description"]
+            .as_str()
+            .unwrap();
+        assert!(role_desc.contains("Fleet Preset"));
+        assert!(!role_desc.contains("Crew Preset"));
     }
 }

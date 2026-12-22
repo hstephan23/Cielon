@@ -32,9 +32,9 @@ export const DOCS_MANIFEST = [
   {
     slug: 'navigators',
     file: 'navigators.md',
-    title: 'Navigators & Crews',
+    title: 'Navigators & Fleets',
     category: 'Core Workspace',
-    summary: 'Autonomous multi-agent orchestration with Crew Presets, Mission Board oversight, adaptive Git worktrees, cross-harness review gates, guardrails, and CLI/MCP tools.',
+    summary: 'Autonomous multi-agent orchestration with Fleet Presets, Mission Board oversight, adaptive Git worktrees, cross-harness review gates, guardrails, and CLI/MCP tools.',
   },
   {
     slug: 'workspace',
