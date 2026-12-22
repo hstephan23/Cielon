@@ -11,9 +11,9 @@ use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zeron_proto::{
-    AccessMode, Chat, ChatConfig, ChatKind, CrewPreset, MissionBoard, MissionPauseReason,
-    MissionRole, MissionStatus, MissionTask, MissionTaskStatus, NavigatorConfig, NavigatorSettings,
-    ReviewVerdict, SandboxLevel,
+    AccessMode, Chat, ChatConfig, ChatKind, CrewHarnessEligibility, CrewPreset, HarnessId,
+    MissionBoard, MissionPauseReason, MissionRole, MissionStatus, MissionTask, MissionTaskStatus,
+    NavigatorConfig, NavigatorSettings, ReviewVerdict, SandboxLevel,
 };
 use zeron_rpc::{RpcError, RpcReply, methods, parse_params};
 
@@ -21,7 +21,8 @@ use super::EngineRpc;
 use crate::navigator::{
     CrewHarnessDetails, CrewHarnessStatus, CrewModelInfo, CrewSnapshot, EffectiveNavigatorConfig,
     HeadroomTier, NavigatorStore, NavigatorWritePhase, apply_guardrail_pause, chat_depth,
-    check_dispatch_guardrails, navigator_write_phase, root_navigator_chat, tree_spent_usd,
+    check_dispatch_guardrails, navigator_tree_chat_ids, navigator_write_phase, root_navigator_chat,
+    tree_spent_usd,
 };
 use crate::repos::LandOutcome;
 
@@ -29,6 +30,69 @@ use crate::repos::LandOutcome;
 struct RegisteredBinding {
     task_id: String,
     role: MissionRole,
+}
+
+/// Checks whether a newly provisioned worktree is definitely unreferenced across all
+/// inspected Mission Boards. Any board read failure is conservatively treated as referenced
+/// (`false`) so failed reads never trigger worktree deletion.
+fn boards_confirm_worktree_unreferenced<E>(
+    boards: impl IntoIterator<Item = Result<Option<MissionBoard>, E>>,
+    worktree_id: &str,
+    worktree_path: &str,
+) -> bool {
+    for result in boards {
+        match result {
+            Ok(Some(board)) => {
+                if board.tasks.iter().any(|t| {
+                    t.worktree_id.as_deref() == Some(worktree_id)
+                        || t.worktree_path.as_deref() == Some(worktree_path)
+                }) {
+                    return false;
+                }
+            }
+            Ok(None) => {}
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContinueWakeOutcome {
+    Woken,
+    QueueWhileRunning,
+}
+
+fn interpret_continue_wake_result(
+    result: Result<bool, crate::EngineError>,
+    turn_in_flight: bool,
+) -> Result<ContinueWakeOutcome, RpcError> {
+    match result {
+        Ok(true) => Ok(ContinueWakeOutcome::Woken),
+        Ok(false) if turn_in_flight => Ok(ContinueWakeOutcome::QueueWhileRunning),
+        Ok(false) => Err(RpcError::Failed(
+            "Navigator guardrails updated, but failed to wake Navigator (wake dispatch unavailable)"
+                .into(),
+        )),
+        Err(e) => Err(RpcError::Failed(format!(
+            "Navigator guardrails updated, but failed to wake Navigator: {e}"
+        ))),
+    }
+}
+
+/// Steering an already-running worker with an open in-flight delegation must NOT
+/// re-trigger `RetryLimit` or pause the in-flight attempt.
+fn should_check_retry_limit<'a>(
+    matching: Option<&'a RegisteredBinding>,
+    is_steer: bool,
+    already_in_flight: bool,
+) -> Option<&'a str> {
+    if is_steer && already_in_flight {
+        return None;
+    }
+    matching
+        .filter(|b| b.role != MissionRole::Reviewer)
+        .map(|b| b.task_id.as_str())
 }
 
 fn check_worker_registration(
@@ -110,14 +174,40 @@ fn resolve_crew_context<'a>(
     (nav_cfg, access)
 }
 
-fn apply_continue_adjustments(
+fn clear_board_pause(
+    board: &mut MissionBoard,
+    pause_reason: Option<&MissionPauseReason>,
+    extra_retries: Option<u32>,
+) {
+    board.status = MissionStatus::Active;
+    board.pause_reason = None;
+    if let Some(extra) = extra_retries.filter(|&n| n > 0) {
+        let paused_retry_task = match pause_reason {
+            Some(MissionPauseReason::RetryLimit { task_id, .. }) => Some(task_id.as_str()),
+            _ => None,
+        };
+        for t in &mut board.tasks {
+            if t.max_attempts > 0
+                && (!t.status.is_terminal() || paused_retry_task == Some(t.id.as_str()))
+            {
+                t.max_attempts = t.attempts.max(t.max_attempts).saturating_add(extra).min(10);
+            }
+        }
+    }
+    board.updated_at = Utc::now();
+}
+
+fn apply_continue_adjustments_to_tree(
     nav_cfg: &mut NavigatorConfig,
     eff: &EffectiveNavigatorConfig,
-    board: Option<&mut MissionBoard>,
+    target_board: Option<&mut MissionBoard>,
+    root_board: Option<&mut MissionBoard>,
     spent_usd: f64,
     p: &ContinueNavigatorParams,
-) {
-    let pause_reason = board.as_deref().and_then(|b| b.pause_reason.clone());
+) -> (bool, bool) {
+    let target_pause = target_board.as_deref().and_then(|b| b.pause_reason.clone());
+    let root_pause = root_board.as_deref().and_then(|b| b.pause_reason.clone());
+    let pause_reason = target_pause.clone().or_else(|| root_pause.clone());
     if let Some(extra) = p.extra_retries.filter(|&n| n > 0) {
         nav_cfg.max_retries_per_task =
             Some(eff.max_retries_per_task.saturating_add(extra).clamp(1, 10));
@@ -134,32 +224,51 @@ fn apply_continue_adjustments(
         && extra > 0.0
         && let Some(cur) = eff.soft_budget_usd
     {
-        let pause_spent = match pause_reason.as_ref() {
-            Some(MissionPauseReason::SoftBudget { spent_usd, .. }) => *spent_usd,
-            _ => 0.0,
-        };
+        let pause_spent = [target_pause.as_ref(), root_pause.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(|reason| match reason {
+                MissionPauseReason::SoftBudget { spent_usd, .. } => Some(*spent_usd),
+                _ => None,
+            })
+            .fold(0.0f64, f64::max);
         let base = cur.max(spent_usd).max(pause_spent);
         nav_cfg.soft_budget_usd = Some(((base + extra) * 1000.0).round() / 1000.0);
     }
 
-    if let Some(board) = board {
-        board.status = MissionStatus::Active;
-        board.pause_reason = None;
-        if let Some(extra) = p.extra_retries.filter(|&n| n > 0) {
-            let paused_retry_task = match pause_reason.as_ref() {
-                Some(MissionPauseReason::RetryLimit { task_id, .. }) => Some(task_id.as_str()),
-                _ => None,
-            };
-            for t in &mut board.tasks {
-                if t.max_attempts > 0
-                    && (!t.status.is_terminal() || paused_retry_task == Some(t.id.as_str()))
-                {
-                    t.max_attempts = t.attempts.max(t.max_attempts).saturating_add(extra).min(10);
-                }
-            }
-        }
-        board.updated_at = Utc::now();
+    let mut target_changed = false;
+    if let Some(board) = target_board {
+        clear_board_pause(
+            board,
+            target_pause.as_ref().or(pause_reason.as_ref()),
+            p.extra_retries,
+        );
+        target_changed = true;
     }
+
+    let mut root_changed = false;
+    if let Some(board) = root_board
+        && (board.status == MissionStatus::PausedGuardrail || board.pause_reason.is_some())
+    {
+        clear_board_pause(
+            board,
+            root_pause.as_ref().or(pause_reason.as_ref()),
+            p.extra_retries,
+        );
+        root_changed = true;
+    }
+    (target_changed, root_changed)
+}
+
+#[cfg(test)]
+fn apply_continue_adjustments(
+    nav_cfg: &mut NavigatorConfig,
+    eff: &EffectiveNavigatorConfig,
+    board: Option<&mut MissionBoard>,
+    spent_usd: f64,
+    p: &ContinueNavigatorParams,
+) {
+    apply_continue_adjustments_to_tree(nav_cfg, eff, board, None, spent_usd, p);
 }
 
 #[derive(Deserialize, Default)]
@@ -235,11 +344,129 @@ struct ExportGitBundleParams {
     commit_message: Option<String>,
 }
 
+struct ProbedCrewHarness {
+    descriptor: crate::registry::HarnessDescriptor,
+    enabled: bool,
+    connected: bool,
+    headroom: HeadroomTier,
+    headroom_note: Option<String>,
+}
+
+impl ProbedCrewHarness {
+    fn eligibility(&self) -> CrewHarnessEligibility {
+        CrewHarnessEligibility {
+            harness: self.descriptor.id,
+            installed: self.descriptor.installed,
+            enabled: self.enabled,
+            connected: self.connected,
+        }
+    }
+}
+
 impl EngineRpc {
     pub(super) fn navigator_store(&self) -> NavigatorStore {
         self.sessions
             .navigator()
             .unwrap_or_else(|| NavigatorStore::open(self.repos.data_dir()))
+    }
+
+    pub(super) fn record_provisioned_worktree(&self, chat_id: &str, worktree_id: &str) {
+        let mut map = self
+            .provisioned_worktrees
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.len() >= 512 {
+            map.clear();
+        }
+        map.insert(chat_id.to_owned(), worktree_id.to_owned());
+    }
+
+    pub(super) fn take_provisioned_worktree(&self, chat_id: &str, worktree_id: &str) -> bool {
+        let mut map = self
+            .provisioned_worktrees
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.get(chat_id).map(String::as_str) == Some(worktree_id) {
+            map.remove(chat_id);
+            true
+        } else {
+            false
+        }
+    }
+
+    async fn probe_crew_harnesses(&self) -> Vec<ProbedCrewHarness> {
+        let accounts = self.agent_accounts.list(false).await.unwrap_or_default();
+        let mut out = Vec::new();
+        for info in self.registry.descriptors() {
+            let enabled =
+                info.enabled.unwrap_or(info.installed) && info.id != HarnessId::Mock;
+            let matching: Vec<_> = accounts
+                .accounts
+                .iter()
+                .filter(|a| a.harness == info.id && a.active)
+                .collect();
+            let has_any_account = accounts.accounts.iter().any(|a| a.harness == info.id);
+            let connected = info.id != HarnessId::Mock
+                && info.installed
+                && enabled
+                && (!matching.is_empty() || !has_any_account);
+            let mut max_used: Option<(f32, String)> = None;
+            for acc in &matching {
+                for w in &acc.usage_windows {
+                    if max_used.as_ref().is_none_or(|(u, _)| w.used_fraction > *u) {
+                        max_used = Some((w.used_fraction, w.label.clone()));
+                    }
+                }
+            }
+            let (headroom, headroom_note) = match max_used {
+                Some((u, label)) if u >= 0.95 => (
+                    HeadroomTier::Exhausted,
+                    Some(format!("{label}: {:.0}% used", u * 100.0)),
+                ),
+                Some((u, label)) if u >= 0.80 => (
+                    HeadroomTier::Low,
+                    Some(format!("{label}: {:.0}% used", u * 100.0)),
+                ),
+                Some((u, label)) => (
+                    HeadroomTier::Healthy,
+                    Some(format!("{label}: {:.0}% used", u * 100.0)),
+                ),
+                None => (HeadroomTier::Unknown, None),
+            };
+            out.push(ProbedCrewHarness {
+                descriptor: info,
+                enabled,
+                connected,
+                headroom,
+                headroom_note,
+            });
+        }
+        out
+    }
+
+    fn update_mission_board_atomic<T>(
+        &self,
+        chat_id: &str,
+        f: impl FnOnce(&mut MissionBoard) -> Result<T, RpcError>,
+    ) -> Result<(MissionBoard, T), RpcError> {
+        let store = self.navigator_store();
+        let lock = store.board_lock(chat_id);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut board = self
+            .doc_host
+            .mission_board(chat_id)
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .ok_or_else(|| RpcError::Failed("No Mission Board recorded for this chat".into()))?;
+        let out = f(&mut board)?;
+        board.updated_at = Utc::now();
+        self.doc_host
+            .set_mission_board(chat_id, &board)
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        drop(_guard);
+        store.notify_mission_changed(chat_id);
+        Ok((board, out))
     }
 
     fn navigator_write_unlocked(
@@ -318,10 +545,16 @@ impl EngineRpc {
                 if board.mission_id.trim().is_empty() {
                     board.mission_id = format!("m-{}", &uuid::Uuid::new_v4().to_string()[..8]);
                 }
+                let store = self.navigator_store();
+                let lock = store.board_lock(&p.chat_id);
+                let _guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 self.doc_host
                     .set_mission_board(&p.chat_id, &board)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                self.navigator_store().notify_mission_changed(&p.chat_id);
+                drop(_guard);
+                store.notify_mission_changed(&p.chat_id);
                 Ok(Some(RpcReply::value(&json!({
                     "ok": true,
                     "board": board,
@@ -367,6 +600,7 @@ impl EngineRpc {
         &self,
         parent_chat_id: &str,
         child_chat_id: &str,
+        is_steer: bool,
     ) -> Result<(), RpcError> {
         let chats = self
             .workspace
@@ -379,6 +613,11 @@ impl EngineRpc {
         let eff = store.effective(root_nav.navigator.as_deref());
         let caller_depth = chat_depth(&chats, parent_chat_id);
         let held = self.sessions.delegations().held();
+        let already_in_flight = held.iter().any(|t| {
+            t.is_open()
+                && t.parent_chat_id == parent_chat_id
+                && t.child_chat_id == child_chat_id
+        });
         // Re-registering the same child replaces its existing delegation in register().
         let open_children: Vec<(&str, Option<&ChatConfig>)> = held
             .iter()
@@ -398,7 +637,7 @@ impl EngineRpc {
             .collect();
         let active_workers = open_children.len() as u32;
         let spent_usd = tree_spent_usd(&chats, &root_nav.id);
-        let (board_owner_id, mut board) = if parent_chat_id != root_nav.id {
+        let (board_owner_id, board) = if parent_chat_id != root_nav.id {
             match self
                 .doc_host
                 .mission_board(parent_chat_id)
@@ -420,26 +659,39 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?,
             )
         };
-        let tasks = board
+        // Collect tasks across ALL Navigator boards in the tree so sibling sub-Navigators'
+        // open workers are resolved to their real roles (including custom roles & reviewers)
+        // when enforcing per-role `maxThreads`.
+        let mut tree_tasks: Vec<MissionTask> = board
             .as_ref()
-            .map(|b| b.tasks.as_slice())
+            .map(|b| b.tasks.clone())
             .unwrap_or_default();
+        for nav_id in navigator_tree_chat_ids(&chats, &root_nav.id) {
+            if nav_id == board_owner_id {
+                continue;
+            }
+            if let Some(other_board) = self
+                .doc_host
+                .mission_board(nav_id)
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+            {
+                tree_tasks.extend(other_board.tasks);
+            }
+        }
         let config = chats
             .iter()
             .find(|chat| chat.id == child_chat_id)
             .and_then(|chat| chat.config.as_ref());
         let matching = check_worker_registration(
             &eff.crew_preset,
-            tasks,
+            &tree_tasks,
             &open_children,
             child_chat_id,
             config,
         )
         .map_err(RpcError::Failed)?;
-        let retry_task_id = matching
-            .as_ref()
-            .filter(|b| b.role != MissionRole::Reviewer)
-            .map(|b| b.task_id.as_str());
+        let retry_task_id =
+            should_check_retry_limit(matching.as_ref(), is_steer, already_in_flight);
         if let Err(reason) = check_dispatch_guardrails(
             &eff,
             board.as_ref(),
@@ -448,10 +700,17 @@ impl EngineRpc {
             spent_usd,
             retry_task_id,
         ) {
-            if let Some(mut b) = board.take() {
-                apply_guardrail_pause(&mut b, reason.clone());
-                let _ = self.doc_host.set_mission_board(&board_owner_id, &b);
-                store.notify_mission_changed(&board_owner_id);
+            if board.is_some() {
+                let lock = store.board_lock(&board_owner_id);
+                let _guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Ok(Some(mut latest)) = self.doc_host.mission_board(&board_owner_id) {
+                    apply_guardrail_pause(&mut latest, reason.clone());
+                    let _ = self.doc_host.set_mission_board(&board_owner_id, &latest);
+                    drop(_guard);
+                    store.notify_mission_changed(&board_owner_id);
+                }
             }
             return Err(RpcError::Failed(format!(
                 "Navigator paused by guardrail ({reason:?}). Ask the user to Continue or adjust guardrails before dispatching more work."
@@ -460,44 +719,60 @@ impl EngineRpc {
         Ok(())
     }
 
-    pub(super) async fn sweep_navigator_worktrees_on_archive(&self, chat_id: &str) {
+    pub(super) async fn sweep_navigator_worktrees_on_archive(
+        &self,
+        chat_id: &str,
+        reclaim_worktree_id: Option<&str>,
+    ) {
         let Ok(Some(chat)) = self.workspace.chat(chat_id) else {
             return;
         };
         if !chat.is_navigator() {
-            // Reclaim clean ephemeral worktrees for aborted/guardrail-rejected worker chats
-            // that never received a message and are not bound to any task on the Mission Board.
-            if chat.parent_chat_id.is_some()
-                && chat.last_message_at.is_none()
-                && let Some(wt_path) = chat.cwd.as_deref()
-                && let Ok(chats) = self.workspace.read_chats()
-                && let Some(root_nav) = root_navigator_chat(&chats, chat_id)
-                && root_nav.cwd.as_deref() != Some(wt_path)
-            {
-                let referenced = [chat.parent_chat_id.as_deref(), Some(root_nav.id.as_str())]
+            // ONLY reclaim a worktree explicitly marked as freshly provisioned for THIS
+            // dispatch (e.g. guardrail/delivery rejection). Never infer ownership from an
+            // empty child chat or its `cwd`, and never treat failed board reads as unreferenced.
+            let Some(req_id) = reclaim_worktree_id else {
+                return;
+            };
+            if !self.take_provisioned_worktree(chat_id, req_id) {
+                return;
+            }
+            let Some(wt_path) = chat.cwd.as_deref() else {
+                return;
+            };
+            let Ok(chats) = self.workspace.read_chats() else {
+                return;
+            };
+            if let Some(root_nav) = root_navigator_chat(&chats, chat_id) {
+                if root_nav.cwd.as_deref() == Some(wt_path) {
+                    return;
+                }
+                let mut board_ids = navigator_tree_chat_ids(&chats, &root_nav.id);
+                if let Some(parent_id) = chat.parent_chat_id.as_deref()
+                    && !board_ids.contains(&parent_id)
+                {
+                    board_ids.push(parent_id);
+                }
+                let board_results: Vec<_> = board_ids
                     .into_iter()
-                    .flatten()
-                    .filter_map(|id| self.doc_host.mission_board(id).ok().flatten())
-                    .any(|b| {
-                        b.tasks
-                            .iter()
-                            .any(|t| t.worktree_path.as_deref() == Some(wt_path))
-                    });
-                if !referenced {
-                    let _ = self
-                        .repos
-                        .storage()
-                        .hibernate_ephemeral(Path::new(wt_path), false)
-                        .await;
+                    .map(|id| self.doc_host.mission_board(id))
+                    .collect();
+                if !boards_confirm_worktree_unreferenced(board_results, req_id, wt_path) {
+                    return;
                 }
             }
+            let _ = self
+                .repos
+                .storage()
+                .reclaim_ephemeral_by_id(req_id, Some(Path::new(wt_path)))
+                .await;
             return;
         }
-        let Ok(Some(mut board)) = self.doc_host.mission_board(chat_id) else {
+        let Ok(Some(board)) = self.doc_host.mission_board(chat_id) else {
             return;
         };
-        let mut changed = false;
-        for task in &mut board.tasks {
+        let mut hibernated_ids = Vec::new();
+        for task in &board.tasks {
             if task.worktree_hibernated {
                 continue;
             }
@@ -518,14 +793,18 @@ impl EngineRpc {
                 .await
                 .unwrap_or(false)
             {
-                task.worktree_hibernated = true;
-                changed = true;
+                hibernated_ids.push(task.id.clone());
             }
         }
-        if changed {
-            board.updated_at = Utc::now();
-            let _ = self.doc_host.set_mission_board(chat_id, &board);
-            self.navigator_store().notify_mission_changed(chat_id);
+        if !hibernated_ids.is_empty() {
+            let _ = self.update_mission_board_atomic(chat_id, |latest| {
+                for id in &hibernated_ids {
+                    if let Some(task) = latest.task_mut(id) {
+                        task.worktree_hibernated = true;
+                    }
+                }
+                Ok(())
+            });
         }
     }
 
@@ -540,40 +819,10 @@ impl EngineRpc {
         let (nav_cfg, navigator_access) = resolve_crew_context(&chats, chat_id);
         let eff = store.effective(nav_cfg);
         let resolved_worker_access = Some(eff.resolve_worker_access(None, navigator_access));
-        let accounts = self.agent_accounts.list(false).await.unwrap_or_default();
-        let mut harnesses = Vec::new();
-        for info in self.registry.descriptors() {
-            let matching: Vec<_> = accounts
-                .accounts
-                .iter()
-                .filter(|a| a.harness == info.id && a.active)
-                .collect();
-            let connected = info.installed
-                && (!matching.is_empty()
-                    || !accounts.accounts.iter().any(|a| a.harness == info.id));
-            let mut max_used: Option<(f32, String)> = None;
-            for acc in &matching {
-                for w in &acc.usage_windows {
-                    if max_used.as_ref().is_none_or(|(u, _)| w.used_fraction > *u) {
-                        max_used = Some((w.used_fraction, w.label.clone()));
-                    }
-                }
-            }
-            let (headroom, headroom_note) = match max_used {
-                Some((u, label)) if u >= 0.95 => (
-                    HeadroomTier::Exhausted,
-                    Some(format!("{label}: {:.0}% used", u * 100.0)),
-                ),
-                Some((u, label)) if u >= 0.80 => (
-                    HeadroomTier::Low,
-                    Some(format!("{label}: {:.0}% used", u * 100.0)),
-                ),
-                Some((u, label)) => (
-                    HeadroomTier::Healthy,
-                    Some(format!("{label}: {:.0}% used", u * 100.0)),
-                ),
-                None => (HeadroomTier::Unknown, None),
-            };
+        let probed = self.probe_crew_harnesses().await;
+        let mut harnesses = Vec::with_capacity(probed.len());
+        for entry in probed {
+            let info = entry.descriptor;
             let model_details: Vec<_> =
                 crate::model_catalogs::peek_cached(self.repos.data_dir(), info.id)
                     .await
@@ -595,9 +844,10 @@ impl EngineRpc {
                     harness: info.id,
                     display_name: info.name,
                     installed: info.installed,
-                    connected,
-                    headroom,
-                    headroom_note,
+                    enabled: entry.enabled,
+                    connected: entry.connected,
+                    headroom: entry.headroom,
+                    headroom_note: entry.headroom_note,
                     models: model_details.iter().map(|model| model.id.clone()).collect(),
                 },
                 model_details,
@@ -686,25 +936,24 @@ impl EngineRpc {
         let store = self.navigator_store();
         let (nav_cfg, _) = resolve_crew_context(&chats, Some(&p.chat_id));
         let eff = store.effective(nav_cfg);
-        let mut board = self
+        let board = self
             .doc_host
             .mission_board(&p.chat_id)
             .map_err(|e| RpcError::Failed(e.to_string()))?
             .ok_or_else(|| RpcError::Failed("No Mission Board recorded for this chat".into()))?;
-        let task_idx = board
-            .tasks
-            .iter()
-            .position(|t| t.id == p.task_id)
+        let task_snapshot: MissionTask = board
+            .task(&p.task_id)
+            .cloned()
             .ok_or_else(|| RpcError::Failed(format!("No mission task '{}'", p.task_id)))?;
-        let task_snapshot: MissionTask = board.tasks[task_idx].clone();
-        let other_allowed_installed = self
-            .registry
-            .descriptors()
+        let eligibility: Vec<CrewHarnessEligibility> = self
+            .probe_crew_harnesses()
+            .await
             .into_iter()
-            .filter(|info| info.installed && eff.crew_preset.allows_harness(info.id))
-            .any(|info| Some(info.id) != task_snapshot.harness);
-        let enforce_cross_harness =
-            eff.crew_preset.cross_harness_review && other_allowed_installed;
+            .map(|h| h.eligibility())
+            .collect();
+        let enforce_cross_harness = eff
+            .crew_preset
+            .should_enforce_cross_harness_review(task_snapshot.harness, &eligibility);
 
         let commit_msg = p
             .commit_message
@@ -789,19 +1038,21 @@ impl EngineRpc {
                 {
                     ensure_fresh_review(&task_snapshot, &head, enforce_cross_harness)?;
                 }
-                board.tasks[task_idx].status = MissionTaskStatus::Landed;
-                board.tasks[task_idx].landed_commit = if head.is_empty() {
-                    None
-                } else {
-                    Some(head.clone())
-                };
-                board.tasks[task_idx].updated_at = Utc::now();
-                board.updated_at = Utc::now();
-                self.doc_host
-                    .set_mission_board(&p.chat_id, &board)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                store.notify_mission_changed(&p.chat_id);
-                let write_unlocked = self.navigator_write_unlocked(&p.chat_id, eff.write_policy, &board);
+                let (board, _) = self.update_mission_board_atomic(&p.chat_id, |latest| {
+                    let task = latest.task_mut(&p.task_id).ok_or_else(|| {
+                        RpcError::Failed(format!("No mission task '{}'", p.task_id))
+                    })?;
+                    task.status = MissionTaskStatus::Landed;
+                    task.landed_commit = if head.is_empty() {
+                        None
+                    } else {
+                        Some(head.clone())
+                    };
+                    task.updated_at = Utc::now();
+                    Ok(())
+                })?;
+                let write_unlocked =
+                    self.navigator_write_unlocked(&p.chat_id, eff.write_policy, &board);
                 let mut reply = json!({
                     "status": "landed",
                     "mode": "inPlace",
@@ -831,11 +1082,14 @@ impl EngineRpc {
             ensure_fresh_review(&task_snapshot, &head_sha, enforce_cross_harness)?;
         }
 
-        board.tasks[task_idx].status = MissionTaskStatus::Landing;
-        board.tasks[task_idx].head_commit = Some(head_sha.clone());
-        board.tasks[task_idx].updated_at = Utc::now();
-        let _ = self.doc_host.set_mission_board(&p.chat_id, &board);
-        store.notify_mission_changed(&p.chat_id);
+        let _ = self.update_mission_board_atomic(&p.chat_id, |latest| {
+            if let Some(task) = latest.task_mut(&p.task_id) {
+                task.status = MissionTaskStatus::Landing;
+                task.head_commit = Some(head_sha.clone());
+                task.updated_at = Utc::now();
+            }
+            Ok(())
+        });
 
         match self
             .repos
@@ -862,20 +1116,22 @@ impl EngineRpc {
                         .unwrap_or(false),
                     None => false,
                 };
-                let task = &mut board.tasks[task_idx];
-                task.status = MissionTaskStatus::Landed;
-                task.landed_commit = Some(commit_sha.clone());
-                task.diff_added = diff_added;
-                task.diff_removed = diff_removed;
-                task.worktree_hibernated = hibernated;
-                task.last_error = None;
-                task.updated_at = Utc::now();
-                board.updated_at = Utc::now();
-                self.doc_host
-                    .set_mission_board(&p.chat_id, &board)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                store.notify_mission_changed(&p.chat_id);
-                let write_unlocked = self.navigator_write_unlocked(&p.chat_id, eff.write_policy, &board);
+                let (board, _) = self.update_mission_board_atomic(&p.chat_id, |latest| {
+                    let task = latest.task_mut(&p.task_id).ok_or_else(|| {
+                        RpcError::Failed(format!("No mission task '{}'", p.task_id))
+                    })?;
+                    task.status = MissionTaskStatus::Landed;
+                    task.head_commit = Some(head_sha.clone());
+                    task.landed_commit = Some(commit_sha.clone());
+                    task.diff_added = diff_added;
+                    task.diff_removed = diff_removed;
+                    task.worktree_hibernated = hibernated;
+                    task.last_error = None;
+                    task.updated_at = Utc::now();
+                    Ok(())
+                })?;
+                let write_unlocked =
+                    self.navigator_write_unlocked(&p.chat_id, eff.write_policy, &board);
                 let mut reply = json!({
                     "status": "landed",
                     "commit": commit_sha,
@@ -892,16 +1148,16 @@ impl EngineRpc {
                 Ok(reply)
             }
             LandOutcome::Conflict { files, details } => {
-                let task = &mut board.tasks[task_idx];
-                task.status = MissionTaskStatus::FixRequested;
-                task.last_error =
-                    Some(format!("Merge conflict in {}: {details}", files.join(", ")));
-                task.updated_at = Utc::now();
-                board.updated_at = Utc::now();
-                self.doc_host
-                    .set_mission_board(&p.chat_id, &board)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                store.notify_mission_changed(&p.chat_id);
+                let err_msg = format!("Merge conflict in {}: {details}", files.join(", "));
+                let _ = self.update_mission_board_atomic(&p.chat_id, |latest| {
+                    let task = latest.task_mut(&p.task_id).ok_or_else(|| {
+                        RpcError::Failed(format!("No mission task '{}'", p.task_id))
+                    })?;
+                    task.status = MissionTaskStatus::FixRequested;
+                    task.last_error = Some(err_msg.clone());
+                    task.updated_at = Utc::now();
+                    Ok(())
+                })?;
                 Ok(json!({
                     "status": "conflict",
                     "files": files,
@@ -915,21 +1171,19 @@ impl EngineRpc {
     }
 
     async fn discard_mission_task(&self, p: DiscardMissionTaskParams) -> Result<Value, RpcError> {
-        let store = self.navigator_store();
-        let mut board = self
+        let board = self
             .doc_host
             .mission_board(&p.chat_id)
             .map_err(|e| RpcError::Failed(e.to_string()))?
             .ok_or_else(|| RpcError::Failed("No Mission Board recorded for this chat".into()))?;
-        let task_idx = board
-            .tasks
-            .iter()
-            .position(|t| t.id == p.task_id)
+        let task_snapshot = board
+            .task(&p.task_id)
+            .cloned()
             .ok_or_else(|| RpcError::Failed(format!("No mission task '{}'", p.task_id)))?;
-        if let Some(worker_chat_id) = board.tasks[task_idx].worker_chat_id.as_deref() {
+        if let Some(worker_chat_id) = task_snapshot.worker_chat_id.as_deref() {
             crate::delegation::interrupt(&self.doc_host, worker_chat_id);
         }
-        let hibernated = match board.tasks[task_idx].worktree_path.as_deref() {
+        let hibernated = match task_snapshot.worktree_path.as_deref() {
             Some(wt) => self
                 .repos
                 .storage()
@@ -938,18 +1192,19 @@ impl EngineRpc {
                 .unwrap_or(false),
             None => false,
         };
-        let task = &mut board.tasks[task_idx];
-        task.status = MissionTaskStatus::Cancelled;
-        task.worktree_hibernated = hibernated;
-        if let Some(reason) = p.reason {
-            task.last_error = Some(reason);
-        }
-        task.updated_at = Utc::now();
-        board.updated_at = Utc::now();
-        self.doc_host
-            .set_mission_board(&p.chat_id, &board)
-            .map_err(|e| RpcError::Failed(e.to_string()))?;
-        store.notify_mission_changed(&p.chat_id);
+        let reason = p.reason;
+        self.update_mission_board_atomic(&p.chat_id, |latest| {
+            let task = latest
+                .task_mut(&p.task_id)
+                .ok_or_else(|| RpcError::Failed(format!("No mission task '{}'", p.task_id)))?;
+            task.status = MissionTaskStatus::Cancelled;
+            task.worktree_hibernated = hibernated;
+            if let Some(reason) = reason {
+                task.last_error = Some(reason);
+            }
+            task.updated_at = Utc::now();
+            Ok(())
+        })?;
         Ok(json!({
             "ok": true,
             "hibernated": hibernated,
@@ -962,56 +1217,131 @@ impl EngineRpc {
             .workspace
             .read_chats()
             .map_err(|e| RpcError::Failed(e.to_string()))?;
-        let chat = chats
+        let target_chat = chats
             .iter()
             .find(|c| c.id == p.chat_id)
             .cloned()
             .ok_or_else(|| RpcError::Failed(format!("no such chat: {}", p.chat_id)))?;
-        let mut nav_cfg = chat
+        let root_nav = root_navigator_chat(&chats, &p.chat_id).unwrap_or(&target_chat);
+        let root_id = root_nav.id.clone();
+        let mut nav_cfg = root_nav
             .navigator
             .as_deref()
             .cloned()
             .unwrap_or_else(NavigatorConfig::default);
         let eff = store.effective(Some(&nav_cfg));
-        let spent_usd = tree_spent_usd(&chats, &p.chat_id);
-        let mut board = self.doc_host.mission_board(&p.chat_id).ok().flatten();
-        apply_continue_adjustments(&mut nav_cfg, &eff, board.as_mut(), spent_usd, &p);
+        let spent_usd = tree_spent_usd(&chats, &root_id);
 
-        self.workspace
-            .set_chat_navigator(&p.chat_id, ChatKind::Navigator, Some(&nav_cfg))
-            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        let target_lock = store.board_lock(&p.chat_id);
+        let root_lock = (root_id != p.chat_id).then(|| store.board_lock(&root_id));
+        let (target_updated, root_updated) = {
+            // Acquire locks in deterministic ID order to prevent lock-order inversion.
+            let (first_lock, second_lock) = match &root_lock {
+                Some(rl) if root_id < p.chat_id => (rl, Some(&target_lock)),
+                Some(rl) => (&target_lock, Some(rl)),
+                None => (&target_lock, None),
+            };
+            let _g1 = first_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _g2 = second_lock.map(|l| {
+                l.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
 
-        if let Some(board) = board {
-            self.doc_host
-                .set_mission_board(&p.chat_id, &board)
+            let mut target_board = self
+                .doc_host
+                .mission_board(&p.chat_id)
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
+            let mut root_board = if root_id != p.chat_id {
+                self.doc_host
+                    .mission_board(&root_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+            } else {
+                None
+            };
+
+            let (target_changed, root_changed) = apply_continue_adjustments_to_tree(
+                &mut nav_cfg,
+                &eff,
+                target_board.as_mut(),
+                root_board.as_mut(),
+                spent_usd,
+                &p,
+            );
+
+            self.workspace
+                .set_chat_navigator(&root_id, ChatKind::Navigator, Some(&nav_cfg))
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+
+            if target_changed
+                && let Some(board) = target_board.as_ref()
+            {
+                self.doc_host
+                    .set_mission_board(&p.chat_id, board)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+            }
+            if root_changed
+                && let Some(board) = root_board.as_ref()
+            {
+                self.doc_host
+                    .set_mission_board(&root_id, board)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+            }
+            (target_changed, root_changed)
+        };
+        if target_updated {
             store.notify_mission_changed(&p.chat_id);
+        }
+        if root_updated {
+            store.notify_mission_changed(&root_id);
         }
 
         let note = p
             .note
             .unwrap_or_else(|| "User approved continuing the Navigator mission past the guardrail pause. Resume remaining work.".into());
         let msg_id = format!("nav-continue-{}", uuid::Uuid::new_v4());
-        let _ = self.doc_host.deliver_wake(&p.chat_id, &msg_id, &note).await;
-        Ok(json!({ "ok": true, "navigator": nav_cfg }))
+        let wake_res = self.doc_host.deliver_wake(&p.chat_id, &msg_id, &note).await;
+        match interpret_continue_wake_result(wake_res, self.sessions.turn_in_flight(&p.chat_id))? {
+            ContinueWakeOutcome::Woken => Ok(json!({
+                "ok": true,
+                "woken": true,
+                "rootChatId": root_id,
+                "navigator": nav_cfg,
+            })),
+            ContinueWakeOutcome::QueueWhileRunning => {
+                self.doc_host
+                    .queue_message_with_behavior(&p.chat_id, &note, Vec::new(), true)
+                    .map_err(|e| {
+                        RpcError::Failed(format!(
+                            "Navigator guardrails updated, but failed to queue wake while turn is in flight: {e}"
+                        ))
+                    })?;
+                Ok(json!({
+                    "ok": true,
+                    "woken": false,
+                    "queued": true,
+                    "rootChatId": root_id,
+                    "navigator": nav_cfg,
+                }))
+            }
+        }
     }
 
     async fn restore_mission_worktree(
         &self,
         p: RestoreMissionWorktreeParams,
     ) -> Result<Value, RpcError> {
-        let store = self.navigator_store();
-        let mut board = self
+        let board = self
             .doc_host
             .mission_board(&p.chat_id)
             .map_err(|e| RpcError::Failed(e.to_string()))?
             .ok_or_else(|| RpcError::Failed("No Mission Board recorded for this chat".into()))?;
-        let task_idx = board
-            .tasks
-            .iter()
-            .position(|t| t.id == p.task_id)
+        let task_snapshot = board
+            .task(&p.task_id)
+            .cloned()
             .ok_or_else(|| RpcError::Failed(format!("No mission task '{}'", p.task_id)))?;
-        let wt_path = board.tasks[task_idx]
+        let wt_path = task_snapshot
             .worktree_path
             .as_deref()
             .ok_or_else(|| RpcError::Failed("Task has no recorded worktree path".into()))?;
@@ -1022,14 +1352,15 @@ impl EngineRpc {
             .await
             .map_err(|e| RpcError::Failed(e.to_string()))?;
         let restored_str = restored.to_string_lossy().to_string();
-        board.tasks[task_idx].worktree_path = Some(restored_str.clone());
-        board.tasks[task_idx].worktree_hibernated = false;
-        board.tasks[task_idx].updated_at = Utc::now();
-        board.updated_at = Utc::now();
-        self.doc_host
-            .set_mission_board(&p.chat_id, &board)
-            .map_err(|e| RpcError::Failed(e.to_string()))?;
-        store.notify_mission_changed(&p.chat_id);
+        self.update_mission_board_atomic(&p.chat_id, |latest| {
+            let task = latest
+                .task_mut(&p.task_id)
+                .ok_or_else(|| RpcError::Failed(format!("No mission task '{}'", p.task_id)))?;
+            task.worktree_path = Some(restored_str.clone());
+            task.worktree_hibernated = false;
+            task.updated_at = Utc::now();
+            Ok(())
+        })?;
         Ok(json!({
             "ok": true,
             "path": restored_str,
@@ -1420,5 +1751,322 @@ mod registration_tests {
         assert_eq!(nav_cfg.crew_preset_id.as_deref(), Some("cross-review"));
         assert_eq!(nav_cfg.max_depth, Some(3));
         assert_eq!(nav_cfg.soft_budget_usd, Some(25.0));
+    }
+
+    #[test]
+    fn failed_board_read_is_never_treated_as_unreferenced_for_worktree_reclaim() {
+        let unrelated_board = MissionBoard {
+            mission_id: "m1".into(),
+            tasks: vec![MissionTask {
+                id: "t1".into(),
+                worktree_id: Some("wt-other".into()),
+                worktree_path: Some("/tmp/other".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(boards_confirm_worktree_unreferenced(
+            [Ok::<_, &str>(Some(unrelated_board.clone())), Ok(None)],
+            "wt-new",
+            "/tmp/new"
+        ));
+        // Any Err(_) MUST return false so failed reads never trigger deletion.
+        assert!(!boards_confirm_worktree_unreferenced(
+            [Ok(Some(unrelated_board.clone())), Err("doc read error")],
+            "wt-new",
+            "/tmp/new"
+        ));
+        // Referenced by worktree_id or worktree_path MUST return false.
+        assert!(!boards_confirm_worktree_unreferenced(
+            [Ok::<_, &str>(Some(unrelated_board.clone()))],
+            "wt-other",
+            "/tmp/new"
+        ));
+        assert!(!boards_confirm_worktree_unreferenced(
+            [Ok::<_, &str>(Some(unrelated_board))],
+            "wt-new",
+            "/tmp/other"
+        ));
+    }
+
+    #[test]
+    fn steering_in_flight_worker_skips_retry_limit_while_queued_and_idle_enforce_it() {
+        let impl_binding = RegisteredBinding {
+            task_id: "t1".into(),
+            role: MissionRole::Implementer,
+        };
+        let reviewer_binding = RegisteredBinding {
+            task_id: "t1".into(),
+            role: MissionRole::Reviewer,
+        };
+        // Steering an already-running in-flight worker does NOT re-trigger RetryLimit.
+        assert_eq!(should_check_retry_limit(Some(&impl_binding), true, true), None);
+        // Queueing a new turn while in-flight DOES enforce RetryLimit.
+        assert_eq!(
+            should_check_retry_limit(Some(&impl_binding), false, true),
+            Some("t1")
+        );
+        // Passing steer=true to an idle worker (not in-flight) STILL enforces RetryLimit.
+        assert_eq!(
+            should_check_retry_limit(Some(&impl_binding), true, false),
+            Some("t1")
+        );
+        // Normal new attempt on idle worker enforces RetryLimit.
+        assert_eq!(
+            should_check_retry_limit(Some(&impl_binding), false, false),
+            Some("t1")
+        );
+        // Reviewer dispatches never trigger implementer RetryLimit.
+        assert_eq!(
+            should_check_retry_limit(Some(&reviewer_binding), false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn nested_continue_navigator_lifts_root_limits_uses_tree_spend_and_checks_wake() {
+        let store = NavigatorStore::open(
+            &std::env::temp_dir().join(format!("cielon-nested-cont-{}", uuid::Uuid::new_v4())),
+        );
+        let now = Utc::now();
+        let make_chat = |id: &str, parent: Option<&str>, kind: ChatKind, usd: f64, nav: Option<NavigatorConfig>| Chat {
+            id: id.into(),
+            device_id: "d1".into(),
+            title: None,
+            archived: false,
+            cwd: None,
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config: None,
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: now,
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: None,
+            last_seen_at: None,
+            room_gen: None,
+            parent_chat_id: parent.map(str::to_owned),
+            child_kind: None,
+            sleep: None,
+            api_usage: Some(Box::new({
+                let mut u = zeron_proto::ChatUsage::default();
+                u.models.insert(
+                    "codex".into(),
+                    zeron_proto::ApiUsage {
+                        cost_nanos: (usd * 1_000_000_000.0) as u64,
+                        ..Default::default()
+                    },
+                );
+                u
+            })),
+            kind,
+            navigator: nav.map(Box::new),
+        };
+        let root_cfg = NavigatorConfig {
+            soft_budget_usd: Some(10.0),
+            max_retries_per_task: Some(2),
+            max_concurrent_workers: Some(2),
+            max_depth: Some(2),
+            ..Default::default()
+        };
+        let chats = vec![
+            make_chat("root-nav", None, ChatKind::Navigator, 4.0, Some(root_cfg)),
+            make_chat("sub-nav-a", Some("root-nav"), ChatKind::Navigator, 3.0, None),
+            make_chat("sub-nav-b", Some("root-nav"), ChatKind::Navigator, 5.0, None),
+        ];
+        let root = root_navigator_chat(&chats, "sub-nav-a").expect("resolves root");
+        assert_eq!(root.id, "root-nav");
+        let spent_usd = tree_spent_usd(&chats, &root.id);
+        assert!((spent_usd - 12.0).abs() < 1e-6);
+
+        let mut nav_cfg = root.navigator.as_deref().cloned().unwrap();
+        let eff = store.effective(Some(&nav_cfg));
+        let mut sub_board = MissionBoard {
+            mission_id: "m-sub".into(),
+            status: MissionStatus::PausedGuardrail,
+            pause_reason: Some(MissionPauseReason::SoftBudget {
+                spent_usd: 12.0,
+                cap_usd: 10.0,
+            }),
+            ..Default::default()
+        };
+        let mut root_board = MissionBoard {
+            mission_id: "m-root".into(),
+            status: MissionStatus::PausedGuardrail,
+            pause_reason: Some(MissionPauseReason::SoftBudget {
+                spent_usd: 12.0,
+                cap_usd: 10.0,
+            }),
+            ..Default::default()
+        };
+        let params = ContinueNavigatorParams {
+            chat_id: "sub-nav-a".into(),
+            extra_retries: Some(1),
+            extra_budget_usd: Some(5.0),
+            extra_concurrency: Some(2),
+            extra_depth: Some(1),
+            note: None,
+        };
+        let (sub_changed, root_changed) = apply_continue_adjustments_to_tree(
+            &mut nav_cfg,
+            &eff,
+            Some(&mut sub_board),
+            Some(&mut root_board),
+            spent_usd,
+            &params,
+        );
+        assert!(sub_changed && root_changed);
+        // Root config is updated using tree-wide spend ($12 + $5 = $17, NOT subtree $3 + $5).
+        assert_eq!(nav_cfg.soft_budget_usd, Some(17.0));
+        assert_eq!(nav_cfg.max_retries_per_task, Some(3));
+        assert_eq!(nav_cfg.max_concurrent_workers, Some(4));
+        assert_eq!(nav_cfg.max_depth, Some(3));
+        // Both target and root paused boards are cleared.
+        assert_eq!(sub_board.status, MissionStatus::Active);
+        assert_eq!(sub_board.pause_reason, None);
+        assert_eq!(root_board.status, MissionStatus::Active);
+        assert_eq!(root_board.pause_reason, None);
+
+        // Wake delivery result is strictly checked — never pretends success on failure.
+        assert_eq!(
+            interpret_continue_wake_result(Ok(true), false).unwrap(),
+            ContinueWakeOutcome::Woken
+        );
+        assert_eq!(
+            interpret_continue_wake_result(Ok(false), true).unwrap(),
+            ContinueWakeOutcome::QueueWhileRunning
+        );
+        assert!(interpret_continue_wake_result(Ok(false), false).is_err());
+        assert!(
+            interpret_continue_wake_result(
+                Err(crate::EngineError::Other("host disconnected".into())),
+                false
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn unknown_role_rejected_and_tree_wide_role_max_threads_counted_across_sibling_boards() {
+        let mut preset = NavigatorSettings::default().resolve_preset(None);
+        preset.roles.push(CrewRoleSpec {
+            enabled: true,
+            max_threads: Some(1),
+            worker_access: None,
+            role: "ui-specialist".into(),
+            description: "UI specialist".into(),
+            preferred: Vec::new(),
+            default_isolation: zeron_proto::TaskIsolation::Worktree,
+        });
+        preset
+            .roles
+            .iter_mut()
+            .find(|r| r.role == "reviewer")
+            .unwrap()
+            .max_threads = Some(1);
+
+        let write_cfg = config(SandboxLevel::WorkspaceWrite);
+        let ro_cfg = config(SandboxLevel::ReadOnly);
+
+        // Unknown misspelled role slug on a task MUST be rejected by engine registration.
+        let typo_tasks = [MissionTask {
+            id: "typo".into(),
+            role: MissionRole::Custom,
+            role_name: Some("reveiwer".into()),
+            worker_chat_id: Some("w-typo".into()),
+            ..Default::default()
+        }];
+        let err = check_worker_registration(
+            &preset,
+            &typo_tasks,
+            &[],
+            "w-typo",
+            Some(&write_cfg),
+        )
+        .unwrap_err();
+        assert!(err.contains("Unknown role") && err.contains("reveiwer"));
+
+        // Sibling sub-Navigator boards combined across the tree prevent undercounting
+        // custom role and reviewer maxThreads.
+        let now = Utc::now();
+        let nav_chat = |id: &str, parent: Option<&str>| Chat {
+            id: id.into(),
+            device_id: "d1".into(),
+            title: None,
+            archived: false,
+            cwd: None,
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config: None,
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: now,
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: None,
+            last_seen_at: None,
+            room_gen: None,
+            parent_chat_id: parent.map(str::to_owned),
+            child_kind: None,
+            sleep: None,
+            api_usage: None,
+            kind: ChatKind::Navigator,
+            navigator: None,
+        };
+        let chats = vec![
+            nav_chat("root", None),
+            nav_chat("sub-a", Some("root")),
+            nav_chat("sub-b", Some("root")),
+        ];
+        assert_eq!(
+            navigator_tree_chat_ids(&chats, "root"),
+            vec!["root", "sub-a", "sub-b"]
+        );
+
+        let sub_a_tasks = vec![MissionTask {
+            id: "ui-a".into(),
+            role: MissionRole::Custom,
+            role_name: Some("ui-specialist".into()),
+            worker_chat_id: Some("w-ui-a".into()),
+            reviewer_chat_id: Some("rev-a".into()),
+            ..Default::default()
+        }];
+        let sub_b_tasks = vec![MissionTask {
+            id: "ui-b".into(),
+            role: MissionRole::Custom,
+            role_name: Some("ui-specialist".into()),
+            worker_chat_id: Some("w-ui-b".into()),
+            reviewer_chat_id: Some("rev-b".into()),
+            ..Default::default()
+        }];
+        let mut tree_tasks = sub_b_tasks;
+        tree_tasks.extend(sub_a_tasks);
+
+        // Open ui-specialist on sub-a blocks second ui-specialist on sub-b.
+        let err = check_worker_registration(
+            &preset,
+            &tree_tasks,
+            &[("w-ui-a", Some(&write_cfg))],
+            "w-ui-b",
+            Some(&write_cfg),
+        )
+        .unwrap_err();
+        assert!(err.contains("ui-specialist") && err.contains("maxThreads=1"));
+
+        // Open reviewer on sub-a blocks second reviewer on sub-b.
+        let err = check_worker_registration(
+            &preset,
+            &tree_tasks,
+            &[("rev-a", Some(&ro_cfg))],
+            "rev-b",
+            Some(&ro_cfg),
+        )
+        .unwrap_err();
+        assert!(err.contains("reviewer") && err.contains("maxThreads=1"));
     }
 }

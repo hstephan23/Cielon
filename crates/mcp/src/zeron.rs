@@ -550,13 +550,17 @@ impl Zeron {
             .to_owned())
     }
 
-    pub async fn queue_message(&self, chat_id: &str, text: &str) -> anyhow::Result<String> {
-        let reply = self
-            .call(
-                methods::QUEUE_MESSAGE,
-                json!({ "chatId": chat_id, "text": text, "holdForTurnEnd": true }),
-            )
-            .await?;
+    pub async fn queue_message(
+        &self,
+        chat_id: &str,
+        text: &str,
+        message_id: Option<&str>,
+    ) -> anyhow::Result<String> {
+        let mut params = json!({ "chatId": chat_id, "text": text, "holdForTurnEnd": true });
+        if let Some(id) = message_id.filter(|s| !s.trim().is_empty()) {
+            params["messageId"] = json!(id);
+        }
+        let reply = self.call(methods::QUEUE_MESSAGE, params).await?;
         Ok(reply
             .get("id")
             .and_then(Value::as_str)

@@ -106,6 +106,7 @@ pub struct Tools {
     wait_observer: Option<BlockingWaitObserver>,
     dispatch_observer: Option<ToolDispatchObserver>,
     pending_turns: tokio::sync::Mutex<HashMap<String, Arc<PendingTurn>>>,
+    board_locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     plugins: plugins::PluginState,
     command_state: commands::CommandState,
 }
@@ -1058,6 +1059,28 @@ fn summarize_chat(chat: &Chat, spaces: &[Space], sessions: &[Session]) -> Value 
     })
 }
 
+fn resolve_delivery_mode(
+    mode: &str,
+    session: Option<&Session>,
+    chat_id: &str,
+) -> anyhow::Result<&'static str> {
+    let live = session.map(|s| s.status).unwrap_or(SessionStatus::Idle);
+    match mode {
+        "auto" => match live {
+            SessionStatus::Idle | SessionStatus::Errored => Ok("run"),
+            SessionStatus::Working => Ok("steer"),
+            SessionStatus::AwaitingInput => anyhow::bail!(
+                "chat {} is waiting for an answer; use respond_to_input (or mode 'queue' to hold this message for after the turn)",
+                short(chat_id)
+            ),
+        },
+        "run" => Ok("run"),
+        "steer" => Ok("steer"),
+        "queue" => Ok("queue"),
+        other => anyhow::bail!("unknown mode {other:?}; expected auto, run, steer, or queue"),
+    }
+}
+
 impl Tools {
     pub fn new(zeron: Arc<Zeron>) -> Self {
         Self::with_pool(zeron, None)
@@ -1077,9 +1100,29 @@ impl Tools {
             wait_observer: None,
             dispatch_observer: None,
             pending_turns: Default::default(),
+            board_locks: Default::default(),
             plugins: Default::default(),
             command_state: Default::default(),
         }
+    }
+
+    pub(super) fn board_lock(&self, chat_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self
+            .board_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks
+            .entry(chat_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    async fn archive_rejected_chat(&self, chat_id: &str, reclaim_worktree_id: Option<&str>) {
+        let mut op = json!({ "op": "setChatArchived", "chatId": chat_id, "archived": true });
+        if let Some(wt_id) = reclaim_worktree_id {
+            op["reclaimWorktreeId"] = json!(wt_id);
+        }
+        let _ = self.zeron.mutate(op).await;
     }
 
     pub(crate) fn attach_revocation(&self, revocation: Arc<crate::pool::GrantRevocation>) {
@@ -1807,15 +1850,23 @@ impl Tools {
                     let board = self.fetch_mission_board(board_id).await?;
                     if let Some(task) = board.as_ref().and_then(|b| b.task(task_id)) {
                         implementer_harness = task.harness;
-                        if args
-                            .role
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .is_none()
-                            && args.task_id.as_deref() == Some(task_id)
-                        {
-                            args.role = Some(task.effective_role_name().to_string());
+                        if args.task_id.as_deref() == Some(task_id) {
+                            if args
+                                .role
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .is_none()
+                            {
+                                args.role = Some(task.effective_role_name().to_string());
+                            }
+                            if args.isolation.is_none()
+                                && task.isolation != zeron_proto::TaskIsolation::Auto
+                                && !(task.isolation == zeron_proto::TaskIsolation::Cloud
+                                    && args.cloud == Some(false))
+                            {
+                                args.isolation = Some(task.isolation);
+                            }
                         }
                     }
                 }
@@ -1877,11 +1928,37 @@ impl Tools {
                 );
             }
         }
+        if args.isolation == Some(zeron_proto::TaskIsolation::Cloud) {
+            anyhow::ensure!(
+                args.cloud != Some(false),
+                "isolation 'cloud' cannot be used with cloud=false"
+            );
+            anyhow::ensure!(
+                args.device
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_none(),
+                "isolation 'cloud' cannot be combined with an explicit device target"
+            );
+            args.cloud = Some(true);
+        }
         let cloud = args.cloud.unwrap_or(false);
         let (space, device_id) = self
             .zeron
             .resolve_target(args.project.as_deref(), args.device.as_deref())
             .await?;
+        if args.isolation == Some(zeron_proto::TaskIsolation::Remote) {
+            anyhow::ensure!(
+                !cloud,
+                "isolation 'remote' cannot be combined with cloud=true"
+            );
+            let local_device = self.zeron.local_device_id().await?;
+            anyhow::ensure!(
+                device_id != local_device,
+                "isolation 'remote' requires a remote target device (resolved to local device {local_device})"
+            );
+        }
         let own_model = own
             .as_ref()
             .and_then(|own| own.config.as_ref())
@@ -2120,8 +2197,11 @@ impl Tools {
             .map(str::to_owned)
             .or(effective_branch);
         let created_worktree_id = created["worktreeId"].as_str().map(str::to_owned);
+        let newly_provisioned_worktree_id = (created["newlyProvisionedWorktree"] == true)
+            .then(|| created_worktree_id.clone())
+            .flatten();
         let created_base_commit = created["baseCommit"].as_str().map(str::to_owned);
-        let mut prior_mission_task: Option<(String, zeron_proto::MissionTask)> = None;
+        let mut prior_mission_task: Option<(String, navigator::BoundWorkerRollback)> = None;
         if let (Some(parent_id), Some(task_id)) =
             (parent_chat_id.as_deref(), args.task_id.as_deref())
         {
@@ -2132,7 +2212,7 @@ impl Tools {
             } else {
                 requested_isolation.unwrap_or(zeron_proto::TaskIsolation::Shared)
             };
-            if let Some(prev) = self
+            match self
                 .bind_worker_to_mission(
                     parent_id,
                     task_id,
@@ -2149,7 +2229,15 @@ impl Tools {
                 )
                 .await
             {
-                prior_mission_task = Some((parent_id.to_string(), prev));
+                Ok(Some(rollback)) => {
+                    prior_mission_task = Some((parent_id.to_string(), rollback));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    self.archive_rejected_chat(&chat_id, newly_provisioned_worktree_id.as_deref())
+                        .await;
+                    return Err(err.context("failed to persist Mission Board worker binding"));
+                }
             }
         }
         if let Some(title) = args
@@ -2230,19 +2318,24 @@ impl Tools {
                 wait,
                 args.wake,
                 args.title.as_deref(),
+                false,
             ))
             .await
             {
                 Ok(task) => task,
                 Err(err) => {
-                    if let Some((parent_id, prev)) = prior_mission_task.take() {
-                        self.rollback_worker_binding(&parent_id, &prev).await;
+                    let mut final_err = err;
+                    if let Some((parent_id, rollback)) = prior_mission_task.take()
+                        && let Err(rb_err) = self.rollback_worker_binding(&parent_id, &rollback).await
+                    {
+                        tracing::warn!(error = %rb_err, "failed to roll back Mission Board worker binding");
+                        final_err = final_err.context(format!(
+                            "delegation rejected and Mission Board rollback failed: {rb_err:#}"
+                        ));
                     }
-                    let _ = self
-                        .zeron
-                        .mutate(json!({ "op": "setChatArchived", "chatId": chat_id, "archived": true }))
+                    self.archive_rejected_chat(&chat_id, newly_provisioned_worktree_id.as_deref())
                         .await;
-                    return Err(err);
+                    return Err(final_err);
                 }
             };
             let delivered =
@@ -2250,14 +2343,18 @@ impl Tools {
             let delivered = match self.sent_or_discard(task.as_ref(), delivered).await {
                 Ok(delivered) => delivered,
                 Err(err) => {
-                    if let Some((parent_id, prev)) = prior_mission_task.take() {
-                        self.rollback_worker_binding(&parent_id, &prev).await;
+                    let mut final_err = err;
+                    if let Some((parent_id, rollback)) = prior_mission_task.take()
+                        && let Err(rb_err) = self.rollback_worker_binding(&parent_id, &rollback).await
+                    {
+                        tracing::warn!(error = %rb_err, "failed to roll back Mission Board worker binding");
+                        final_err = final_err.context(format!(
+                            "delivery failed and Mission Board rollback failed: {rb_err:#}"
+                        ));
                     }
-                    let _ = self
-                        .zeron
-                        .mutate(json!({ "op": "setChatArchived", "chatId": chat_id, "archived": true }))
+                    self.archive_rejected_chat(&chat_id, newly_provisioned_worktree_id.as_deref())
                         .await;
-                    return Err(err);
+                    return Err(final_err);
                 }
             };
             if let (Some(parent_id), Some(task_id)) =
@@ -2266,8 +2363,9 @@ impl Tools {
                 let is_reviewer = parsed_role
                     .as_ref()
                     .is_some_and(|(r, _)| *r == zeron_proto::MissionRole::Reviewer);
-                self.commit_worker_dispatch(parent_id, task_id, is_reviewer)
-                    .await;
+                self.commit_worker_dispatch(parent_id, task_id, &chat_id, is_reviewer)
+                    .await
+                    .context("worker started, but failed to persist Mission Board dispatch state")?;
             }
             result["sent"] = delivered.receipt;
             if let Some(task) = &task {
@@ -2360,6 +2458,7 @@ impl Tools {
             "wait" => ("auto", true),
             mode => (mode, args.wait),
         };
+        let chosen = resolve_delivery_mode(mode, baseline.as_ref(), &chat.id)?;
         let body = self.attribute(&chat, text).await;
         let mut result = json!({
             "chatId": chat.id,
@@ -2367,31 +2466,42 @@ impl Tools {
         });
         let message_id = uuid::Uuid::new_v4().to_string();
         let child = self.is_delegate(&chat);
-        let mut task = if child && mode != "queue" {
-            self.delegate(&chat, &message_id, wait, args.wake, chat.title.as_deref())
-                .await?
+        // Run guardrail registration checks BEFORE delivering or queueing executable work so
+        // rejected queued turns never leave work queued; pass `steer = true` when steering so
+        // an in-flight worker isn't paused by RetryLimit.
+        let task = if child {
+            self.delegate(
+                &chat,
+                &message_id,
+                wait,
+                args.wake,
+                chat.title.as_deref(),
+                chosen == "steer",
+            )
+            .await?
         } else {
             None
         };
         let delivered = self
-            .deliver(&chat, space, &harnesses, baseline.as_ref(), body, mode, message_id)
+            .deliver(
+                &chat,
+                space,
+                &harnesses,
+                baseline.as_ref(),
+                body,
+                chosen,
+                message_id,
+            )
             .await;
         let delivered = self.sent_or_discard(task.as_ref(), delivered).await?;
-        if child && task.is_none() {
-            task = self
-                .delegate(&chat, &delivered.message_id, wait, args.wake, chat.title.as_deref())
-                .await?;
-        }
-        let was_working = baseline
-            .as_ref()
-            .is_some_and(|s| s.status == SessionStatus::Working);
+        // Count every new turn or queued attempt (run/queue), but NOT mid-turn steering.
         if child
-            && !was_working
-            && mode != "steer"
-            && mode != "queue"
+            && chosen != "steer"
             && let Some(origin) = self.zeron.origin().chat_id.as_deref()
         {
-            self.note_worker_message_dispatched(origin, &chat.id).await;
+            self.note_worker_message_dispatched(origin, &chat.id)
+                .await
+                .context("message delivered, but failed to update Mission Board attempt state")?;
         }
         Box::pin(self.note_handed(index, &chat.id, None, true)).await;
         result["sent"] = delivered.receipt;
@@ -2647,19 +2757,7 @@ impl Tools {
             .map(|c| c.harness)
             .map_or_else(|| default_harness(harnesses), Ok)?;
         let (status, _) = status_of(session);
-        let live = session.map(|s| s.status).unwrap_or(SessionStatus::Idle);
-        let chosen = match mode {
-            "auto" => match live {
-                SessionStatus::Idle | SessionStatus::Errored => "run",
-                SessionStatus::Working => "steer",
-                SessionStatus::AwaitingInput => anyhow::bail!(
-                    "chat {} is waiting for an answer; use respond_to_input (or mode 'queue' to hold this message for after the turn)",
-                    short(&chat.id)
-                ),
-            },
-            "run" | "steer" | "queue" => mode,
-            other => anyhow::bail!("unknown mode {other:?}; expected auto, run, steer, or queue"),
-        };
+        let chosen = resolve_delivery_mode(mode, session, &chat.id)?;
         let (id, message_id) = match chosen {
             "run" => {
                 let config = chat.config.clone();
@@ -2722,7 +2820,10 @@ impl Tools {
                 (id, new_message_id)
             }
             _ => {
-                let id = self.zeron.queue_message(&chat.id, &text).await?;
+                let id = self
+                    .zeron
+                    .queue_message(&chat.id, &text, Some(&new_message_id))
+                    .await?;
                 (id.clone(), id)
             }
         };

@@ -1,7 +1,7 @@
 //! Cielon Navigator: profile-scoped Crew Presets, guardrail enforcement,
 //! system-instruction formatting, anomaly detection, and Mission Board events.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -9,9 +9,9 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 use zeron_proto::{
-    AccessMode, AnomalyKind, Chat, CrewPreset, HarnessId, LandMode, MissionBoard,
-    MissionPauseReason, MissionStatus, MissionTaskStatus, NavigatorConfig, NavigatorSettings,
-    NavigatorWritePolicy, WorkerAccessPolicy,
+    AccessMode, AnomalyKind, Chat, CrewHarnessEligibility, CrewPreset, HarnessId, LandMode,
+    MissionBoard, MissionPauseReason, MissionStatus, MissionTaskStatus, NavigatorConfig,
+    NavigatorSettings, NavigatorWritePolicy, WorkerAccessPolicy,
 };
 
 use crate::EngineError;
@@ -109,6 +109,8 @@ pub struct CrewHarnessStatus {
     pub harness: HarnessId,
     pub display_name: String,
     pub installed: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     pub connected: bool,
     pub headroom: HeadroomTier,
     pub headroom_note: Option<String>,
@@ -192,6 +194,7 @@ struct Inner {
     settings: Mutex<NavigatorSettings>,
     settings_changed: watch::Sender<u64>,
     mission_changed: broadcast::Sender<String>,
+    board_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -233,6 +236,7 @@ impl NavigatorStore {
                 settings: Mutex::new(settings),
                 settings_changed,
                 mission_changed,
+                board_locks: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -265,6 +269,15 @@ impl NavigatorStore {
 
     pub fn subscribe_mission(&self) -> broadcast::Receiver<String> {
         self.inner.mission_changed.subscribe()
+    }
+
+    /// Returns a per-chat mutex for serializing Mission Board read-modify-write mutations.
+    pub fn board_lock(&self, chat_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = lock(&self.inner.board_locks);
+        locks
+            .entry(chat_id.to_owned())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     pub fn effective(&self, chat_nav: Option<&NavigatorConfig>) -> EffectiveNavigatorConfig {
@@ -405,6 +418,36 @@ pub fn tree_spent_usd(chats: &[Chat], root_chat_id: &str) -> f64 {
         .sum()
 }
 
+/// Returns all Navigator chat IDs in the tree rooted at `root_nav_id` (including `root_nav_id`
+/// itself and any nested sub-Navigator descendants).
+pub fn navigator_tree_chat_ids<'a>(chats: &'a [Chat], root_nav_id: &'a str) -> Vec<&'a str> {
+    let mut included: HashSet<&str> = HashSet::new();
+    included.insert(root_nav_id);
+    loop {
+        let before = included.len();
+        for chat in chats {
+            if let Some(parent) = chat.parent_chat_id.as_deref()
+                && included.contains(parent)
+            {
+                included.insert(chat.id.as_str());
+            }
+        }
+        if included.len() == before {
+            break;
+        }
+    }
+    let mut out = vec![root_nav_id];
+    for chat in chats {
+        if chat.id != root_nav_id
+            && included.contains(chat.id.as_str())
+            && chat.is_navigator()
+        {
+            out.push(chat.id.as_str());
+        }
+    }
+    out
+}
+
 pub fn check_crew_harness_and_role_limits(
     preset: &CrewPreset,
     harness: HarnessId,
@@ -416,6 +459,12 @@ pub fn check_crew_harness_and_role_limits(
             "Crew {} disallows {}. Choose an allowed harness.",
             preset.name,
             harness.as_str()
+        ));
+    }
+    if !preset.is_known_role(role) {
+        return Err(format!(
+            "Unknown role '{role}' in crew {}. Use a built-in role or declare the custom role in the active crew preset.",
+            preset.name
         ));
     }
     if let Some(spec) = preset.role_spec(role) {
@@ -619,7 +668,12 @@ pub fn format_navigator_instructions(
     if !harnesses.is_empty() {
         out.push_str("CONNECTED CREW HARNESSES:\n");
         for h in harnesses {
-            if !h.connected || !h.installed || !preset.allows_harness(h.harness) {
+            if !preset.is_eligible_crew_harness(CrewHarnessEligibility {
+                harness: h.harness,
+                installed: h.installed,
+                enabled: h.enabled,
+                connected: h.connected,
+            }) {
                 continue;
             }
             let status = if h.connected {
@@ -845,6 +899,7 @@ mod tests {
             harness,
             display_name: String::new(),
             installed: true,
+            enabled: harness != HarnessId::Mock,
             connected: true,
             headroom: HeadroomTier::Healthy,
             headroom_note: None,

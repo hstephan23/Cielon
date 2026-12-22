@@ -1,13 +1,83 @@
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zeron_proto::{
-    HarnessId, MissionBoard, MissionRole, MissionStatus, MissionTask, MissionTaskStatus,
-    ReviewRecord, ReviewVerdict, TaskIsolation,
+    CrewHarnessEligibility, HarnessId, MissionBoard, MissionRole, MissionStatus, MissionTask,
+    MissionTaskStatus, ReviewRecord, ReviewVerdict, TaskIsolation,
 };
 use zeron_rpc::methods;
 
 use super::{ToolDef, Tools, parse};
+
+pub(super) struct BoundWorkerRollback {
+    pub(super) task_id: String,
+    pub(super) child_chat_id: String,
+    pub(super) is_reviewer: bool,
+    pub(super) previous: MissionTask,
+}
+
+fn apply_commit_worker_dispatch(
+    board: &mut MissionBoard,
+    task_id: &str,
+    child_chat_id: &str,
+    is_reviewer: bool,
+    now: DateTime<Utc>,
+) -> bool {
+    let Some(task) = board.task_mut(task_id) else {
+        return false;
+    };
+    if is_reviewer {
+        if task.reviewer_chat_id.as_deref() != Some(child_chat_id) {
+            return false;
+        }
+        task.status = MissionTaskStatus::Reviewing;
+    } else {
+        if task.worker_chat_id.as_deref() != Some(child_chat_id) {
+            return false;
+        }
+        task.attempts = task.attempts.saturating_add(1);
+        task.status = MissionTaskStatus::Running;
+        task.worktree_hibernated = false;
+    }
+    task.updated_at = now;
+    board.updated_at = now;
+    true
+}
+
+fn apply_rollback_worker_binding(
+    board: &mut MissionBoard,
+    rollback: &BoundWorkerRollback,
+    now: DateTime<Utc>,
+) -> bool {
+    let Some(task) = board.task_mut(&rollback.task_id) else {
+        return false;
+    };
+    if rollback.is_reviewer {
+        if task.reviewer_chat_id.as_deref() != Some(rollback.child_chat_id.as_str()) {
+            return false;
+        }
+        task.reviewer_chat_id = rollback.previous.reviewer_chat_id.clone();
+    } else {
+        if task.worker_chat_id.as_deref() != Some(rollback.child_chat_id.as_str()) {
+            return false;
+        }
+        task.role = rollback.previous.role;
+        task.role_name = rollback.previous.role_name.clone();
+        task.worker_chat_id = rollback.previous.worker_chat_id.clone();
+        task.target_device_id = rollback.previous.target_device_id.clone();
+        task.harness = rollback.previous.harness;
+        task.model = rollback.previous.model.clone();
+        task.isolation = rollback.previous.isolation;
+        task.worktree_id = rollback.previous.worktree_id.clone();
+        task.worktree_path = rollback.previous.worktree_path.clone();
+        task.branch = rollback.previous.branch.clone();
+        task.base_commit = rollback.previous.base_commit.clone();
+        task.worktree_hibernated = rollback.previous.worktree_hibernated;
+    }
+    task.updated_at = now;
+    board.updated_at = now;
+    true
+}
 
 pub const LIST_CREW: &str = "list_crew";
 pub const MISSION_PLAN: &str = "mission_plan";
@@ -268,6 +338,26 @@ impl Tools {
 
     async fn mission_plan(&self, args: MissionPlanArgs) -> anyhow::Result<Value> {
         let chat_id = self.require_origin_chat()?;
+        // Validate any custom role slugs against the active crew preset so typos
+        // (e.g. `reveiwer`) fail fast instead of becoming writable custom roles.
+        let non_builtin_roles: Vec<&str> = args
+            .tasks
+            .iter()
+            .filter_map(|item| item.role.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .filter(|role| !MissionRole::is_builtin_slug(role))
+            .collect();
+        if !non_builtin_roles.is_empty() {
+            let crew: DispatchCrew = serde_json::from_value(self.list_crew().await?)?;
+            for role in non_builtin_roles {
+                anyhow::ensure!(
+                    crew.preset.is_known_role(role),
+                    "Unknown role '{role}'. Use a built-in role (implementer, reviewer, scout, tester, integrator, custom) or a custom role declared in crew '{}' (see list_crew).",
+                    crew.preset.name
+                );
+            }
+        }
+        let board_lock = self.board_lock(&chat_id);
+        let _guard = board_lock.lock().await;
         let now = Utc::now();
         let existing = self
             .fetch_mission_board(&chat_id)
@@ -335,6 +425,8 @@ impl Tools {
 
     async fn mission_update(&self, args: MissionUpdateArgs) -> anyhow::Result<Value> {
         let chat_id = self.require_origin_chat()?;
+        let board_lock = self.board_lock(&chat_id);
+        let _guard = board_lock.lock().await;
         let mut board = self
             .fetch_mission_board(&chat_id)
             .await?
@@ -423,6 +515,8 @@ impl Tools {
 
     async fn mission_complete(&self, args: MissionCompleteArgs) -> anyhow::Result<Value> {
         let chat_id = self.require_origin_chat()?;
+        let board_lock = self.board_lock(&chat_id);
+        let _guard = board_lock.lock().await;
         let now = Utc::now();
         let mut board = self
             .fetch_mission_board(&chat_id)
@@ -440,9 +534,9 @@ impl Tools {
         self.save_mission_board(&chat_id, &board).await
     }
 
-    /// Auto-binds a newly spawned worker chat onto its Mission Board task (best-effort)
-    /// without incrementing `attempts` yet so engine guardrails check the pre-increment count.
-    /// Returns the prior `MissionTask` snapshot so callers can roll back on guardrail rejection.
+    /// Auto-binds a newly spawned worker chat onto its Mission Board task under a per-board
+    /// lock without incrementing `attempts` yet so engine guardrails check the pre-increment count.
+    /// Returns a conditional rollback record so callers can safely revert only their own binding.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn bind_worker_to_mission(
         &self,
@@ -458,14 +552,19 @@ impl Tools {
         worktree_path: Option<String>,
         branch: Option<String>,
         base_commit: Option<String>,
-    ) -> Option<MissionTask> {
-        let Ok(Some(mut board)) = self.fetch_mission_board(parent_chat_id).await else {
-            return None;
+    ) -> anyhow::Result<Option<BoundWorkerRollback>> {
+        let board_lock = self.board_lock(parent_chat_id);
+        let _guard = board_lock.lock().await;
+        let Some(mut board) = self.fetch_mission_board(parent_chat_id).await? else {
+            return Ok(None);
         };
-        let task = board.task_mut(task_id)?;
+        let Some(task) = board.task_mut(task_id) else {
+            return Ok(None);
+        };
         let previous = task.clone();
         let now = Utc::now();
-        if role.as_ref().is_some_and(|(r, _)| *r == MissionRole::Reviewer) {
+        let is_reviewer = role.as_ref().is_some_and(|(r, _)| *r == MissionRole::Reviewer);
+        if is_reviewer {
             task.reviewer_chat_id = Some(worker_chat_id.to_string());
         } else {
             if let Some((role, role_name)) = role {
@@ -493,62 +592,66 @@ impl Tools {
         }
         task.updated_at = now;
         board.updated_at = now;
-        let _ = self.save_mission_board(parent_chat_id, &board).await;
-        Some(previous)
+        self.save_mission_board(parent_chat_id, &board).await?;
+        Ok(Some(BoundWorkerRollback {
+            task_id: task_id.to_string(),
+            child_chat_id: worker_chat_id.to_string(),
+            is_reviewer,
+            previous,
+        }))
     }
 
-    /// Commits attempt count and running/reviewing status once delegation & delivery succeed.
+    /// Commits attempt count and running/reviewing status once delegation & delivery succeed,
+    /// conditioned on `child_chat_id` still owning the task's binding.
     pub(super) async fn commit_worker_dispatch(
         &self,
         parent_chat_id: &str,
         task_id: &str,
+        child_chat_id: &str,
         is_reviewer: bool,
-    ) {
-        let Ok(Some(mut board)) = self.fetch_mission_board(parent_chat_id).await else {
-            return;
+    ) -> anyhow::Result<()> {
+        let board_lock = self.board_lock(parent_chat_id);
+        let _guard = board_lock.lock().await;
+        let Some(mut board) = self.fetch_mission_board(parent_chat_id).await? else {
+            return Ok(());
         };
-        let Some(task) = board.task_mut(task_id) else {
-            return;
-        };
-        let now = Utc::now();
-        if is_reviewer {
-            task.status = MissionTaskStatus::Reviewing;
-        } else {
-            task.attempts = task.attempts.saturating_add(1);
-            task.status = MissionTaskStatus::Running;
-            task.worktree_hibernated = false;
+        if apply_commit_worker_dispatch(&mut board, task_id, child_chat_id, is_reviewer, Utc::now())
+        {
+            self.save_mission_board(parent_chat_id, &board).await?;
         }
-        task.updated_at = now;
-        board.updated_at = now;
-        let _ = self.save_mission_board(parent_chat_id, &board).await;
+        Ok(())
     }
 
-    /// Restores a task to its pre-bind snapshot while preserving any guardrail pause status
-    /// recorded on the board during a rejected delegation.
+    /// Conditionally restores a task's binding fields ONLY if `rollback.child_chat_id` still
+    /// owns that binding, preserving concurrent edits to other tasks, reviews, attempts, and
+    /// any guardrail pause status recorded on the board.
     pub(super) async fn rollback_worker_binding(
         &self,
         parent_chat_id: &str,
-        previous: &MissionTask,
-    ) {
-        let Ok(Some(mut board)) = self.fetch_mission_board(parent_chat_id).await else {
-            return;
+        rollback: &BoundWorkerRollback,
+    ) -> anyhow::Result<bool> {
+        let board_lock = self.board_lock(parent_chat_id);
+        let _guard = board_lock.lock().await;
+        let Some(mut board) = self.fetch_mission_board(parent_chat_id).await? else {
+            return Ok(false);
         };
-        let Some(task) = board.task_mut(&previous.id) else {
-            return;
-        };
-        *task = previous.clone();
-        board.updated_at = Utc::now();
-        let _ = self.save_mission_board(parent_chat_id, &board).await;
+        if !apply_rollback_worker_binding(&mut board, rollback, Utc::now()) {
+            return Ok(false);
+        }
+        self.save_mission_board(parent_chat_id, &board).await?;
+        Ok(true)
     }
 
-    /// Tracks a new turn dispatched via `send_message` to an existing bound mission worker.
+    /// Tracks a new turn/queued attempt dispatched via `send_message` to an existing bound mission worker.
     pub(super) async fn note_worker_message_dispatched(
         &self,
         parent_chat_id: &str,
         child_chat_id: &str,
-    ) {
-        let Ok(Some(mut board)) = self.fetch_mission_board(parent_chat_id).await else {
-            return;
+    ) -> anyhow::Result<()> {
+        let board_lock = self.board_lock(parent_chat_id);
+        let _guard = board_lock.lock().await;
+        let Some(mut board) = self.fetch_mission_board(parent_chat_id).await? else {
+            return Ok(());
         };
         let now = Utc::now();
         let mut changed = false;
@@ -570,9 +673,14 @@ impl Tools {
         }
         if changed {
             board.updated_at = now;
-            let _ = self.save_mission_board(parent_chat_id, &board).await;
+            self.save_mission_board(parent_chat_id, &board).await?;
         }
+        Ok(())
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -589,8 +697,23 @@ pub(super) struct DispatchCrew {
 #[derive(Deserialize)]
 struct DispatchHarness {
     harness: HarnessId,
+    #[serde(default = "default_true")]
+    installed: bool,
+    #[serde(default = "default_true")]
+    enabled: bool,
     connected: bool,
     headroom: String,
+}
+
+impl DispatchHarness {
+    fn eligibility(&self) -> CrewHarnessEligibility {
+        CrewHarnessEligibility {
+            harness: self.harness,
+            installed: self.installed,
+            enabled: self.enabled,
+            connected: self.connected,
+        }
+    }
 }
 
 impl DispatchCrew {
@@ -620,13 +743,49 @@ impl DispatchCrew {
             .map(MissionRole::parse_with_name)
             .unwrap_or((MissionRole::Implementer, None));
         let effective_role = role_name.as_deref().unwrap_or(role.as_str());
+        anyhow::ensure!(
+            self.preset.is_known_role(effective_role),
+            "Unknown role '{effective_role}'. Use a built-in role (implementer, reviewer, scout, tester, integrator, custom) or a custom role declared in crew '{}' (see list_crew).",
+            self.preset.name
+        );
         let spec = self.preset.role_spec(effective_role);
         anyhow::ensure!(
             spec.is_none_or(|r| r.enabled),
             "Role {effective_role} is disabled in {}. Choose an enabled role from list_crew.",
             self.preset.name
         );
+        if !role.is_read_only()
+            && args.isolation.is_none()
+            && let Some(spec) = spec
+            && spec.default_isolation != TaskIsolation::Auto
+            && !(spec.default_isolation == TaskIsolation::Cloud && args.cloud == Some(false))
+        {
+            args.isolation = Some(spec.default_isolation);
+        }
+        // Reconcile TaskIsolation::Cloud BEFORE harness selection so cloud harnesses are chosen
+        // and cloud-labeled tasks never silently execute on the shared local checkout.
+        if args.isolation == Some(TaskIsolation::Cloud) {
+            anyhow::ensure!(
+                args.cloud != Some(false),
+                "isolation 'cloud' cannot be used with cloud=false."
+            );
+            anyhow::ensure!(
+                args.device
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_none(),
+                "isolation 'cloud' cannot be combined with an explicit device target."
+            );
+            args.cloud = Some(true);
+        }
         let preferred = spec.map(|r| r.preferred.as_slice()).unwrap_or_default();
+        let eligibilities: Vec<CrewHarnessEligibility> =
+            self.harnesses.iter().map(DispatchHarness::eligibility).collect();
+        let enforce_cross_harness = role == MissionRole::Reviewer
+            && self
+                .preset
+                .should_enforce_cross_harness_review(implementer_harness, &eligibilities);
         let id = if let Some(raw) = &args.harness {
             let id = super::parse_enum("harness", raw).map_err(anyhow::Error::msg)?;
             anyhow::ensure!(
@@ -636,12 +795,12 @@ impl DispatchCrew {
             );
             id
         } else {
-            self.harnesses.iter()
-                .filter(|h| h.connected && self.preset.allows_harness(h.harness))
+            self.harnesses
+                .iter()
+                .filter(|h| self.preset.is_eligible_crew_harness(h.eligibility()))
                 .filter(|h| args.cloud != Some(true) || super::CLOUD_HARNESSES.contains(&h.harness))
                 .min_by_key(|h| {
-                    let avoid_same_harness = role == MissionRole::Reviewer
-                        && self.preset.cross_harness_review
+                    let avoid_same_harness = enforce_cross_harness
                         && implementer_harness.is_some_and(|ih| ih == h.harness);
                     let rank = preferred.iter().position(|t| t.harness == h.harness);
                     let headroom = match h.headroom.as_str() {
@@ -650,10 +809,20 @@ impl DispatchCrew {
                         "exhausted" => 3,
                         _ => 1,
                     };
-                    (h.harness == HarnessId::Mock, avoid_same_harness, rank.is_none(), headroom == 3,
-                        rank.unwrap_or(usize::MAX), headroom)
+                    (
+                        avoid_same_harness,
+                        rank.is_none(),
+                        headroom == 3,
+                        rank.unwrap_or(usize::MAX),
+                        headroom,
+                    )
                 })
-                .ok_or_else(|| anyhow::anyhow!("No connected harness allowed by {}. Connect a provider or edit the crew in Navigator settings.",self.preset.name))?
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "No connected harness allowed by {}. Connect a provider or edit the crew in Navigator settings.",
+                        self.preset.name
+                    )
+                })?
                 .harness
         };
         args.harness = Some(id.as_str().to_owned());
@@ -673,17 +842,29 @@ impl DispatchCrew {
                 .map(|t| &t.target)
                 .unwrap_or(&self.preset.default_target)
             {
-                ExecutionTarget::Cloud => args.cloud = Some(true),
+                ExecutionTarget::Cloud => {
+                    args.cloud = Some(true);
+                    if args.isolation.is_none() {
+                        args.isolation = Some(TaskIsolation::Cloud);
+                    }
+                }
                 ExecutionTarget::Device { device_id } => args.device = Some(device_id.clone()),
                 ExecutionTarget::SameHost => {}
             }
         }
-        if !role.is_read_only()
-            && args.isolation.is_none()
-            && let Some(spec) = spec
-            && spec.default_isolation != TaskIsolation::Auto
-        {
-            args.isolation = Some(spec.default_isolation);
+        if args.isolation == Some(TaskIsolation::Remote) {
+            anyhow::ensure!(
+                args.cloud != Some(true),
+                "isolation 'remote' cannot be combined with cloud=true."
+            );
+            anyhow::ensure!(
+                args.device
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_some(),
+                "isolation 'remote' requires a target remote device (pass `device` or configure an ExecutionTarget::Device in the active crew preset)."
+            );
         }
         Ok(())
     }
@@ -786,5 +967,242 @@ mod routing_tests {
             .configure(&mut args_same, Some(HarnessId::Codex))
             .unwrap();
         assert_eq!(args_same.harness.as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn reviewer_routing_ignores_mock_disabled_uninstalled_and_disconnected_harnesses() {
+        let crew: DispatchCrew = serde_json::from_value(json!({
+            "preset":{"id":"cross-review","name":"Cross Review","crossHarnessReview":true,"roles":[
+                {"role":"reviewer","preferred":[{"harness":"claude-code"},{"harness":"codex"}]}
+            ]},
+            "maxDepth":1,"workerAccess":"inherit","harnesses":[
+                {"harness":"codex","installed":true,"enabled":true,"connected":true,"headroom":"healthy"},
+                {"harness":"mock","installed":true,"enabled":true,"connected":true,"headroom":"healthy"},
+                {"harness":"claude-code","installed":true,"enabled":false,"connected":true,"headroom":"healthy"},
+                {"harness":"cursor","installed":true,"enabled":true,"connected":false,"headroom":"healthy"},
+                {"harness":"grok","installed":false,"enabled":true,"connected":true,"headroom":"healthy"}
+            ]
+        }))
+        .unwrap();
+
+        let mut args = serde_json::from_value(json!({"role":"reviewer"})).unwrap();
+        crew.configure(&mut args, Some(HarnessId::Codex)).unwrap();
+        assert_eq!(args.harness.as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn unknown_or_misspelled_role_slug_is_rejected() {
+        let crew: DispatchCrew = serde_json::from_value(json!({
+            "preset":{"id":"auto-crew","name":"Auto","roles":[
+                {"role":"implementer"},
+                {"role":"reviewer"},
+                {"role":"ui-specialist"}
+            ]},
+            "maxDepth":1,"workerAccess":"inherit","harnesses":[
+                {"harness":"codex","connected":true,"headroom":"healthy"}
+            ]
+        }))
+        .unwrap();
+
+        let mut typo = serde_json::from_value(json!({"role":"reveiwer"})).unwrap();
+        let err = crew.configure(&mut typo, None).unwrap_err();
+        assert!(err.to_string().contains("Unknown role 'reveiwer'"), "{err}");
+
+        let mut declared = serde_json::from_value(json!({"role":"ui-specialist"})).unwrap();
+        crew.configure(&mut declared, None).unwrap();
+        assert_eq!(declared.harness.as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn cloud_and_remote_isolation_reconcile_with_execution_target() {
+        let crew: DispatchCrew = serde_json::from_value(json!({
+            "preset":{"id":"mixed","name":"Mixed","roles":[
+                {"role":"implementer","defaultIsolation":"cloud","preferred":[{"harness":"codex"}]},
+                {"role":"tester","defaultIsolation":"remote","preferred":[{"harness":"codex"}]}
+            ]},
+            "maxDepth":1,"workerAccess":"inherit","harnesses":[
+                {"harness":"codex","connected":true,"headroom":"healthy"}
+            ]
+        }))
+        .unwrap();
+
+        // Role with default_isolation=cloud automatically enables cloud=true.
+        let mut cloud_role = serde_json::from_value(json!({"role":"implementer"})).unwrap();
+        crew.configure(&mut cloud_role, None).unwrap();
+        assert_eq!(cloud_role.isolation, Some(TaskIsolation::Cloud));
+        assert_eq!(cloud_role.cloud, Some(true));
+
+        // Explicit cloud=false overrides role default_isolation=cloud without leaving cloud label.
+        let mut forced_local =
+            serde_json::from_value(json!({"role":"implementer","cloud":false})).unwrap();
+        crew.configure(&mut forced_local, None).unwrap();
+        assert_eq!(forced_local.cloud, Some(false));
+        assert_ne!(forced_local.isolation, Some(TaskIsolation::Cloud));
+
+        // Explicit isolation=cloud with cloud=false is rejected.
+        let mut conflict =
+            serde_json::from_value(json!({"isolation":"cloud","cloud":false})).unwrap();
+        assert!(crew.configure(&mut conflict, None).is_err());
+
+        // Task with isolation=remote and no device target fails fast instead of running locally.
+        let mut remote_missing = serde_json::from_value(json!({"role":"tester"})).unwrap();
+        let err = crew.configure(&mut remote_missing, None).unwrap_err();
+        assert!(err.to_string().contains("remote"), "{err}");
+
+        // Task with isolation=remote and an explicit device target succeeds.
+        let mut remote_ok =
+            serde_json::from_value(json!({"role":"tester","device":"linux-box"})).unwrap();
+        crew.configure(&mut remote_ok, None).unwrap();
+        assert_eq!(remote_ok.isolation, Some(TaskIsolation::Remote));
+        assert_eq!(remote_ok.device.as_deref(), Some("linux-box"));
+    }
+
+    #[test]
+    fn rollback_and_commit_check_conditional_ownership_and_preserve_concurrent_work() {
+        let now = Utc::now();
+        let initial_t1 = MissionTask {
+            id: "t1".into(),
+            title: "Task 1".into(),
+            status: MissionTaskStatus::Planned,
+            ..Default::default()
+        };
+        let mut board = MissionBoard {
+            mission_id: "m1".into(),
+            status: MissionStatus::PausedGuardrail,
+            pause_reason: Some(zeron_proto::MissionPauseReason::ConcurrencyCap { limit: 2 }),
+            tasks: vec![
+                MissionTask {
+                    id: "t1".into(),
+                    title: "Task 1".into(),
+                    status: MissionTaskStatus::Running,
+                    worker_chat_id: Some("worker-b".into()),
+                    reviewer_chat_id: Some("reviewer-b".into()),
+                    branch: Some("cielon/worker-b".into()),
+                    attempts: 1,
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "t2".into(),
+                    title: "Task 2".into(),
+                    status: MissionTaskStatus::Running,
+                    worker_chat_id: Some("worker-2".into()),
+                    attempts: 1,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        // Stale rollback for worker-a MUST NOT clobber worker-b's active binding or attempts.
+        let stale_worker_rollback = BoundWorkerRollback {
+            task_id: "t1".into(),
+            child_chat_id: "worker-a".into(),
+            is_reviewer: false,
+            previous: initial_t1.clone(),
+        };
+        assert!(!apply_rollback_worker_binding(
+            &mut board,
+            &stale_worker_rollback,
+            now
+        ));
+        assert_eq!(
+            board.task("t1").unwrap().worker_chat_id.as_deref(),
+            Some("worker-b")
+        );
+        assert_eq!(board.task("t1").unwrap().attempts, 1);
+        assert_eq!(
+            board.task("t2").unwrap().worker_chat_id.as_deref(),
+            Some("worker-2")
+        );
+
+        // Stale commit for worker-a MUST NOT bump worker-b's attempts.
+        assert!(!apply_commit_worker_dispatch(
+            &mut board, "t1", "worker-a", false, now
+        ));
+        assert_eq!(board.task("t1").unwrap().attempts, 1);
+
+        // Stale reviewer rollback for reviewer-a MUST NOT overwrite reviewer-b.
+        let stale_rev_rollback = BoundWorkerRollback {
+            task_id: "t1".into(),
+            child_chat_id: "reviewer-a".into(),
+            is_reviewer: true,
+            previous: initial_t1.clone(),
+        };
+        assert!(!apply_rollback_worker_binding(
+            &mut board,
+            &stale_rev_rollback,
+            now
+        ));
+        assert_eq!(
+            board.task("t1").unwrap().reviewer_chat_id.as_deref(),
+            Some("reviewer-b")
+        );
+
+        // Owned rollback for worker-b restores only worker-binding fields, preserving
+        // concurrent reviewer binding, board guardrail pause status, and other tasks.
+        let owned_worker_rollback = BoundWorkerRollback {
+            task_id: "t1".into(),
+            child_chat_id: "worker-b".into(),
+            is_reviewer: false,
+            previous: initial_t1,
+        };
+        assert!(apply_rollback_worker_binding(
+            &mut board,
+            &owned_worker_rollback,
+            now
+        ));
+        assert_eq!(board.task("t1").unwrap().worker_chat_id, None);
+        assert_eq!(
+            board.task("t1").unwrap().reviewer_chat_id.as_deref(),
+            Some("reviewer-b")
+        );
+        assert_eq!(board.status, MissionStatus::PausedGuardrail);
+        assert_eq!(
+            board.task("t2").unwrap().worker_chat_id.as_deref(),
+            Some("worker-2")
+        );
+    }
+
+    #[test]
+    fn resolve_delivery_mode_distinguishes_steer_run_and_queue() {
+        let working = zeron_proto::Session {
+            last_turn_outcome: None,
+            terminal_activity: None,
+            last_completed_turn: None,
+            chat_id: "c1".into(),
+            device_id: "d1".into(),
+            status: zeron_proto::SessionStatus::Working,
+            started_at: None,
+            updated_at: Utc::now(),
+            running_subagents: 0,
+            background_tasks: Vec::new(),
+            waiting: None,
+            blocked_on_wait: false,
+        };
+        let idle = zeron_proto::Session {
+            status: zeron_proto::SessionStatus::Idle,
+            ..working.clone()
+        };
+        let awaiting = zeron_proto::Session {
+            status: zeron_proto::SessionStatus::AwaitingInput,
+            ..working.clone()
+        };
+        assert_eq!(
+            super::super::resolve_delivery_mode("auto", Some(&working), "c1").unwrap(),
+            "steer"
+        );
+        assert_eq!(
+            super::super::resolve_delivery_mode("auto", Some(&idle), "c1").unwrap(),
+            "run"
+        );
+        assert_eq!(
+            super::super::resolve_delivery_mode("queue", Some(&working), "c1").unwrap(),
+            "queue"
+        );
+        assert_eq!(
+            super::super::resolve_delivery_mode("queue", Some(&awaiting), "c1").unwrap(),
+            "queue"
+        );
+        assert!(super::super::resolve_delivery_mode("auto", Some(&awaiting), "c1").is_err());
     }
 }

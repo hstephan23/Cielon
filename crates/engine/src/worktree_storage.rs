@@ -358,6 +358,8 @@ impl Storage {
 
     /// Immediately hibernates a landed or discarded Navigator worker worktree,
     /// recording a Git recovery ref before removing the checkout directory.
+    /// Matches only the exact managed worktree root (never enclosing ancestors)
+    /// and never force-deletes dirty checkouts when `allow_unmerged` is false.
     pub(crate) async fn hibernate_ephemeral(
         &self,
         path: &Path,
@@ -371,6 +373,30 @@ impl Storage {
             .await
             .map_err(|e| EngineError::Other(e.to_string()))?
             .map_err(error)
+    }
+
+    /// Reclaims a freshly provisioned, clean, unmerged-free managed worktree by
+    /// its exact worktree ID (e.g. after dispatch/guardrail rejection). Never
+    /// infers ownership from an ancestor path and never force-deletes dirty worktrees.
+    pub(crate) async fn reclaim_ephemeral_by_id(
+        &self,
+        id: &str,
+        expected_path: Option<&Path>,
+    ) -> Result<bool, EngineError> {
+        if !self.db_path().exists() {
+            return Ok(false);
+        }
+        let (s, id, expected) = (
+            self.clone(),
+            id.to_owned(),
+            expected_path.map(Path::to_owned),
+        );
+        tokio::task::spawn_blocking(move || {
+            s.reclaim_ephemeral_by_id_sync(&id, expected.as_deref())
+        })
+        .await
+        .map_err(|e| EngineError::Other(e.to_string()))?
+        .map_err(error)
     }
 
     /// Restores a previously hibernated Navigator worker worktree from its recovery ref.
@@ -414,6 +440,28 @@ impl Storage {
             }
         }
         Ok(())
+    }
+
+    /// Matches only the exact managed worktree root path (raw or canonicalized),
+    /// never an enclosing ancestor worktree.
+    fn find_exact(&self, path: &Path) -> Result<Option<String>> {
+        if !self.db_path().try_exists()? {
+            return Ok(None);
+        }
+        let mut candidates = vec![path.to_path_buf()];
+        if let Ok(canonical) = path.canonicalize()
+            && canonical != path
+        {
+            candidates.push(canonical);
+        }
+        Ok(self
+            .db()?
+            .query_row(
+                "SELECT id FROM tasks WHERE path IN (SELECT value FROM json_each(?)) LIMIT 1",
+                [serde_json::to_string(&candidates)?],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     // Query indexed paths rather than decoding every checkout for every file
