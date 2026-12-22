@@ -2,7 +2,10 @@ import { DurableObject } from "cloudflare:workers";
 import {
   ANTIGRAVITY_VAULT_GRANT_REFUSAL,
   ANTIGRAVITY_VAULT_UPLOAD_REFUSAL,
-  isKeyProvider
+  isKeyProvider,
+  isOrgVaultAllowedProvider,
+  ORG_VAULT_OAUTH_GRANT_REFUSAL,
+  ORG_VAULT_OAUTH_REFUSAL
 } from "./api";
 import type {
   Grant,
@@ -445,6 +448,9 @@ export class VaultAccount extends DurableObject<Env> {
     const owner = this.claim(userId, provider, scope);
     if (owner) return Promise.resolve(owner);
     if (provider === "antigravity") return Promise.resolve(fail("bad_request", ANTIGRAVITY_VAULT_UPLOAD_REFUSAL));
+    if (this.vaultScope === "org" && !isOrgVaultAllowedProvider(provider)) {
+      return Promise.resolve(fail("bad_request", ORG_VAULT_OAUTH_REFUSAL));
+    }
     return this.guard(async () => {
       const adapter = this.adapter();
       if (!adapter.parseUpload) return fail("bad_request", `${provider} cannot be uploaded; use the device flow`);
@@ -472,6 +478,10 @@ export class VaultAccount extends DurableObject<Env> {
     if (slot === null) {
       this.deleteMeta("active");
     } else {
+      if (provider === "antigravity") return fail("bad_request", ANTIGRAVITY_VAULT_UPLOAD_REFUSAL);
+      if (this.vaultScope === "org" && !isOrgVaultAllowedProvider(provider)) {
+        return fail("bad_request", ORG_VAULT_OAUTH_REFUSAL);
+      }
       if (!this.row(slot)) return fail("not_found", `no such ${provider} account`);
       this.setMeta("active", slot);
     }
@@ -621,6 +631,9 @@ export class VaultAccount extends DurableObject<Env> {
     if (provider === "antigravity") {
       return Promise.resolve(fail("needs_reconnect", ANTIGRAVITY_VAULT_GRANT_REFUSAL));
     }
+    if (this.vaultScope === "org" && !isOrgVaultAllowedProvider(provider)) {
+      return Promise.resolve(fail("needs_reconnect", ORG_VAULT_OAUTH_GRANT_REFUSAL));
+    }
     return this.guard(async () => {
       const allowed = (row: AccountRow): VaultFailure | undefined => {
         const devices = parseDevices(row.authorized_devices);
@@ -655,6 +668,9 @@ export class VaultAccount extends DurableObject<Env> {
     const owner = this.claim(userId, provider, scope);
     if (owner) return Promise.resolve(owner);
     if (!hasUsage(provider)) return Promise.resolve(fail("not_found", `${provider} has no usage view`));
+    if (this.vaultScope === "org" && !isOrgVaultAllowedProvider(provider)) {
+      return Promise.resolve(fail("needs_reconnect", ORG_VAULT_OAUTH_GRANT_REFUSAL));
+    }
     return this.guard(async () => {
       const usable = await this.usableMaterial(slot, () => undefined);
       if (!usable.ok) return usable;
@@ -822,6 +838,9 @@ export class VaultAccount extends DurableObject<Env> {
   private async canaryOne(row: AccountRow, at: number): Promise<{ ok: boolean; status: string }> {
     try {
       if (this.provider === "antigravity") return { ok: false, status: "not_refreshable" };
+      if (this.vaultScope === "org" && !isOrgVaultAllowedProvider(this.provider)) {
+        return { ok: false, status: "not_refreshable" };
+      }
       if (row.status !== "connected") return { ok: false, status: "needs_reconnect" };
       const secret = await this.open(row);
       const adapter = this.adapter();
@@ -1334,6 +1353,9 @@ export class VaultAccount extends DurableObject<Env> {
     const adapter = this.adapter();
     const { provider } = this;
     if (provider === "antigravity") return fail("needs_reconnect", ANTIGRAVITY_VAULT_GRANT_REFUSAL);
+    if (this.vaultScope === "org" && !isOrgVaultAllowedProvider(provider)) {
+      return fail("needs_reconnect", ORG_VAULT_OAUTH_GRANT_REFUSAL);
+    }
     let refreshed = false;
     for (let pass = 0; pass < 4; pass++) {
       if (requireActive && this.getMeta("active") !== slot) {

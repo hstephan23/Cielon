@@ -2,13 +2,20 @@
 
 The credential vault Worker (design: `docs/design/cloud-device.md`, "Credential vault"). It
 holds users' provider credentials encrypted, refreshes them, and hands enrolled devices
-short-lived **grants**: access tokens only, never refresh tokens. Providers: sign-ins `codex`,
+short-lived **grants**: access tokens only, never refresh tokens. Providers: personal sign-ins `codex`,
 `claude`, `github`, `grok`, `xai-oauth`, `nous`, `muse`, `copilot`, `devin`, and
-the user's own API keys (`anthropic-key`,
+API keys (`anthropic-key`,
 `openai-key`, `openrouter-key`, `gemini-key`, `xai-key`, `deepseek-key`, `ai-gateway-key`,
 `meta-key`, `cursor-key`). Cloud and Org Cloud Antigravity authenticate via `gemini-key`
 (`GEMINI_API_KEY`) only, per Google Antigravity Terms of Service (`antigravity` stays a retired
 provider ID solely so legacy stored rows can be inspected, disconnected, forgotten, or purged).
+**Organization Vault (`scope: "org"`)** accepts **team API keys** (`VAULT_KEY_PROVIDERS`) and
+**GitHub App** (`github`) connections only — never individual consumer OAuth logins (`codex`,
+`claude`, `copilot`, `devin`, `grok`, `xai-oauth`, `nous`, `muse`, `antigravity`). Legacy org
+OAuth rows cannot be uploaded, activated, refreshed, or leased (`grant`/`grantMany` return
+`409 needs_reconnect` without aborting valid API-key/GitHub grants in a batch), while `status`,
+`accounts`, `activateAccount(..., null)`, `forgetAccount`, `disconnect`, and `purgeOrg` stay
+available so org admins can cleanly remove them.
 Which agent runs on which is `docs/design/cloud-device.md`,
 "Providers".
 

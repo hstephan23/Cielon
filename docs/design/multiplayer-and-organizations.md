@@ -314,7 +314,7 @@ Personal Cloud (`cloud1/{orgId}/{userId}`) remains unchanged for individual subs
 ### 5.2 Org Vault & Org GitHub App (`edge/vault/` & `edge/src/vault-routes.ts`)
 
 - **Namespace:** Add org-scoped vault DO keys (`vault-org/{orgId}/{provider}` and `vault-org-devices/{orgId}`), managed strictly by org `admin`s (verified via `UserDirectory` / WorkOS before calling `VAULT` service binding).
-- **Org Provider Credentials:** Admins connect shared Anthropic / OpenAI / Codex / Gemini / etc. API keys or OAuth slots once for the org.
+- **Org Provider Credentials (API Keys & GitHub App Only):** Organization Vault (`scope: "org"`) accepts **team API keys** (`anthropic-key`, `openai-key`, `openrouter-key`, `gemini-key`, `xai-key`, `deepseek-key`, `ai-gateway-key`, `meta-key`, `cursor-key`) and **GitHub App** (`github`) connections only — never individual consumer OAuth logins (`codex`, `claude`, `copilot`, `devin`, `grok`, `xai-oauth`, `nous`, `muse`, `antigravity`). Enforced at both the Edge route (`PUT /vault/org/:orgId/credentials/:provider` returns `400 bad_request`) and Vault layers (`putCredential` / `activateAccount` with a non-null slot return `400 bad_request`, and `grant` / `grantMany` return `409 needs_reconnect` for any legacy org OAuth rows without calling upstream refresh or aborting API-key/GitHub grants in the same batch). Inspection and cleanup (`status`, `accounts`, `activateAccount(..., null)`, `forgetAccount`, `disconnect`, and `purgeOrg`) remain available for all providers so org admins can remove any previously uploaded OAuth rows.
 - **Org GitHub App:** Admins connect the Zeron GitHub App installation(s) at the org level so every member can browse org repositories and spin up Org Cloud sessions without individual re-linking.
 - **Usage Policy (Security Default):**
   - By default (`allowLocalVaultLeases = false`), org vault credentials and GitHub tokens are **only** leased to enrolled `OrgCloudAccount` sandboxes (`org-cloud-{uuid}`), so raw org API keys never land on developer laptops and revoking a member severs credential access immediately.
@@ -380,7 +380,7 @@ Triggered by `DELETE /auth/orgs/:orgId/members/:id`, `POST /auth/orgs/:orgId/lea
    - `Settings → Organization`: Org name, security policy toggles (`allowWholeOrgShare`, `allowLocalHostDrivers`, `allowLocalVaultLeases`), Leave Org, Delete Org (with confirmation + step-up).
    - `Settings → Members` (`members.luau`): Existing member/invite UI + per-member Org Cloud monthly credit usage and spend cap editor.
    - `Settings → Cloud` (`cloud.luau`): Split into **Personal Cloud** and **Org Cloud** tabs (org plan/Stripe portal, credit balance, member usage breakdown, Org GitHub App repos).
-   - `Settings → Providers` (`providers.luau`): Personal providers + **Org Vault** section (admin-editable org keys/OAuth + local-lease policy toggle).
+   - `Settings → Providers` (`providers.luau`): Personal providers + **Org Vault** section (admin-editable team API keys + local-lease policy toggle; never shared consumer OAuth logins).
    - `Settings → Org Catalog` (new screen + badges in Plugins / Templates / Themes / MCP): Manage org Ed25519 signing keys, publish/pin catalog artifacts, and install org-verified items locally with consent.
 
 ---
