@@ -39,7 +39,8 @@ fn ring(app: &mut TestApp) -> bool {
 const FIELD: &str = "#palette-search";
 
 fn is_open(app: &mut TestApp) -> bool {
-    app.find(FIELD).is_some() && app.tree().lines().any(|l| l.contains("#palette-search") && !l.contains(" hidden"))
+    // The search field can fall beyond the default tree dump's line budget.
+    app.find(FIELD).is_some_and(|id| zgx_script::driver::shows(&app.ui.scene.borrow(), id))
 }
 
 #[derive(Clone, Copy, Debug)]
