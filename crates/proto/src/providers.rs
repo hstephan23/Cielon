@@ -377,6 +377,15 @@ pub fn cloud_key_providers(harness: HarnessId) -> Vec<crate::VaultProvider> {
         .collect()
 }
 
+pub const ANTIGRAVITY_TERMS_URL: &str = "https://antigravity.google/terms";
+
+pub fn terms_url(harness: HarnessId) -> Option<&'static str> {
+    match harness {
+        HarnessId::Antigravity => Some(ANTIGRAVITY_TERMS_URL),
+        _ => None,
+    }
+}
+
 pub fn cloud_note(harness: HarnessId) -> Option<&'static str> {
     match harness {
         HarnessId::Antigravity => Some(

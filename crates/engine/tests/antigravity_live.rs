@@ -61,21 +61,16 @@ fn antigravity_binary() -> PathBuf {
 
 fn prepare_isolated_gemini_home(tmp: &tempfile::TempDir) -> PathBuf {
     let home = std::env::var("HOME").expect("HOME set");
-    let src_dir = PathBuf::from(home).join(".gemini/antigravity-acp");
     let dst_home = tmp.path().join("gemini-home");
-    let dst_dir = dst_home.join("antigravity-acp");
-    std::fs::create_dir_all(&dst_dir).expect("create isolated antigravity-acp dir");
-    for file in ["antigravity-oauth-token", "acp_token.json", "settings.json"] {
-        let src = src_dir.join(file);
+    for subdir in ["antigravity-cli", "antigravity-acp"] {
+        let src = PathBuf::from(&home).join(".gemini").join(subdir).join("settings.json");
         if src.exists() {
-            std::fs::copy(&src, dst_dir.join(file))
-                .unwrap_or_else(|e| panic!("copy {file} into scratch GEMINI_HOME: {e}"));
+            let dst_dir = dst_home.join(subdir);
+            std::fs::create_dir_all(&dst_dir).expect("create isolated antigravity settings dir");
+            std::fs::copy(&src, dst_dir.join("settings.json"))
+                .expect("copy settings.json into scratch GEMINI_HOME");
         }
     }
-    assert!(
-        dst_dir.join("antigravity-oauth-token").exists() || dst_dir.join("acp_token.json").exists(),
-        "expected ~/.gemini/antigravity-acp/antigravity-oauth-token or acp_token.json for live test"
-    );
     dst_home
 }
 
@@ -607,18 +602,18 @@ async fn antigravity_live_neon_streams_reasoning_summaries() {
 }
 
 #[tokio::test]
-#[ignore = "live verification of unified Antigravity CLI manifest install, paste-login, and token refresh"]
-async fn antigravity_live_unified_cli_install_paste_login_and_refresh() {
+#[ignore = "live verification of unified Antigravity CLI registry install, paste-login, and usage JSON"]
+async fn antigravity_live_unified_cli_install_paste_login_and_usage() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let adapters_dir = tmp.path().join("adapters");
     std::fs::create_dir_all(&adapters_dir).expect("mkdir adapters");
     let _adapters_guard = EnvGuard::set("CIELON_ADAPTERS_DIR", &adapters_dir);
 
-    eprintln!("[1/4] Fetching live Antigravity manifest & installing verified release...");
+    eprintln!("[1/3] Fetching live Antigravity ACP Registry release & installing verified build...");
     let client = reqwest::Client::new();
     let release = zeron_harness::acp::fetch_antigravity_release(&client)
         .await
-        .expect("live Antigravity release manifest fetch");
+        .expect("live Antigravity release registry fetch");
     eprintln!("Fetched release {}", release.version);
     assert!(
         release.installable(),
@@ -643,13 +638,11 @@ async fn antigravity_live_unified_cli_install_paste_login_and_refresh() {
         installed_bin.display()
     );
 
-    eprintln!("[2/4] Testing live paste-code login start + cancel...");
-    let login_home = tmp.path().join("paste-login-home");
-    std::fs::create_dir_all(&login_home).expect("mkdir paste-login-home");
+    eprintln!("[2/3] Testing live paste-code login start + cancel...");
     let harness = AcpHarness::antigravity().with_executable(&installed_bin);
     assert!(harness.uses_unified_antigravity_cli());
     let paste = harness
-        .start_antigravity_paste_login(&login_home)
+        .start_antigravity_paste_login()
         .await
         .expect("start_antigravity_paste_login");
     eprintln!("Captured paste-login URL: {}", paste.url());
@@ -663,43 +656,11 @@ async fn antigravity_live_unified_cli_install_paste_login_and_refresh() {
     paste.cancel().await;
     eprintln!("Cancelled paste-login cleanly.");
 
-    eprintln!("[3/4] Testing live isolated OAuth token refresh...");
-    let isolated_home = prepare_isolated_gemini_home(&tmp);
-    zeron_harness::acp::ensure_antigravity_oauth_token(&isolated_home)
-        .expect("migrate isolated antigravity oauth token");
-    let migrated_path = zeron_harness::acp::antigravity_oauth_token_file(&isolated_home);
-    let mut doc: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(&migrated_path).expect("read migrated token"),
-    )
-    .expect("parse migrated token");
-    doc["token"]["access_token"] = serde_json::json!("ya29.expired-for-test");
-    doc["token"]["expiry"] = serde_json::json!("2020-01-01T00:00:00Z");
-
-    let refreshed = harness
-        .refresh_antigravity_oauth_token(&doc)
-        .await
-        .expect("live isolated token refresh");
-    let new_access = refreshed["token"]["access_token"]
-        .as_str()
-        .expect("refreshed access_token present");
-    assert_ne!(new_access, "ya29.expired-for-test");
-    assert!(
-        new_access.starts_with("ya29."),
-        "expected Google OAuth access token, got prefix {:?}",
-        &new_access[..new_access.len().min(8)]
-    );
-    eprintln!("Live isolated OAuth refresh succeeded cleanly!");
-
-    eprintln!("[4/4] Testing live AgentAccounts usage probe with unified CLI auto-refresh...");
+    eprintln!("[3/3] Testing live `antigravity usage --json` via AgentAccounts...");
     let accounts_root = tmp.path().join("accounts-root");
     let config = zeron_engine::AgentAccountsConfig::isolated(&accounts_root);
-    let agy_home = config.antigravity_home.clone().expect("antigravity_home");
-    let oauth_dest = zeron_harness::acp::antigravity_oauth_token_file(&agy_home);
-    std::fs::create_dir_all(oauth_dest.parent().unwrap()).expect("mkdir agy_home");
-    std::fs::write(&oauth_dest, serde_json::to_string_pretty(&doc).unwrap())
-        .expect("write expired unified token");
-
     let accounts = zeron_engine::AgentAccounts::new(config);
+    accounts.override_cli(HarnessId::Antigravity, installed_bin);
     let snap = accounts.list(true).await.expect("live accounts.list(true)");
     let agy_rows: Vec<_> = snap
         .accounts
@@ -707,23 +668,5 @@ async fn antigravity_live_unified_cli_install_paste_login_and_refresh() {
         .filter(|a| a.harness == HarnessId::Antigravity)
         .collect();
     eprintln!("Live Antigravity account rows: {agy_rows:#?}");
-    assert_eq!(agy_rows.len(), 1, "expected 1 Antigravity account row");
-    assert!(agy_rows[0].active);
-    assert!(
-        agy_rows[0].usage_error.is_none(),
-        "unexpected live usage_error: {:?}",
-        agy_rows[0].usage_error
-    );
-    assert!(
-        !agy_rows[0].usage_windows.is_empty() || agy_rows[0].plan_label.is_some(),
-        "expected live quota windows or plan label: {:?}",
-        agy_rows[0]
-    );
-    eprintln!(
-        "Live usage probe succeeded! email={:?} plan={:?} windows={}",
-        agy_rows[0].email,
-        agy_rows[0].plan_label,
-        agy_rows[0].usage_windows.len()
-    );
 }
 

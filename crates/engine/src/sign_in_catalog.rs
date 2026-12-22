@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use zeron_proto::providers::cloud_credentials;
+use zeron_proto::providers::{cloud_credentials, cloud_login_options};
 use zeron_proto::{HarnessId, Model};
 
 const DISCOVERY_LIMIT: Duration = Duration::from_secs(120);
@@ -14,6 +14,7 @@ pub type CatalogPublisher = Arc<dyn Fn(HarnessId, Vec<Model>) -> BoxFuture<'stat
 pub fn discovers_at_sign_in(harness: HarnessId) -> bool {
     let credentials = cloud_credentials(harness);
     !matches!(harness, HarnessId::ClaudeCode | HarnessId::Codex)
+        && !cloud_login_options(harness).is_empty()
         && credentials
             .first()
             .is_some_and(|first| credentials.iter().all(|c| c.group == first.group))
@@ -105,18 +106,7 @@ pub async fn print_discovered(harness: &str) -> anyhow::Result<()> {
 pub fn home_env(harness: HarnessId, home: &Path) -> Vec<(String, OsString)> {
     let at = |path: PathBuf| path.into_os_string();
     match harness {
-        HarnessId::Antigravity => vec![
-            ("GEMINI_HOME".into(), at(home.to_path_buf())),
-            ("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()),
-            (
-                "SSH_CONNECTION".into(),
-                zeron_harness::acp::ANTIGRAVITY_SSH_FILE_STORAGE_VALUE.into(),
-            ),
-            (
-                zeron_harness::acp::ANTIGRAVITY_FORCE_FILE_TOKEN_STORAGE_ENV.into(),
-                "1".into(),
-            ),
-        ],
+        HarnessId::Antigravity => vec![("GEMINI_HOME".into(), at(home.to_path_buf()))],
         HarnessId::Grok => vec![("GROK_HOME".into(), at(home.to_path_buf()))],
         HarnessId::Devin => vec![
             ("XDG_DATA_HOME".into(), at(home.join("data"))),
@@ -144,12 +134,16 @@ mod tests {
 
     #[test]
     fn single_provider_agents_discover_at_sign_in() {
-        for id in [HarnessId::Antigravity, HarnessId::Grok, HarnessId::Muse, HarnessId::Cursor, HarnessId::Devin] {
+        for id in [HarnessId::Grok, HarnessId::Muse, HarnessId::Cursor, HarnessId::Devin] {
             assert!(discovers_at_sign_in(id), "{id:?}");
         }
-        for id in [HarnessId::Pi, HarnessId::Opencode, HarnessId::Hermes, HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Mock] {
+        for id in [HarnessId::Antigravity, HarnessId::Pi, HarnessId::Opencode, HarnessId::Hermes, HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Mock] {
             assert!(!discovers_at_sign_in(id), "{id:?}");
         }
+        assert_eq!(
+            home_env(HarnessId::Antigravity, Path::new("/tmp/agy-home")),
+            vec![("GEMINI_HOME".to_string(), OsString::from("/tmp/agy-home"))]
+        );
     }
 
     #[cfg(unix)]

@@ -993,6 +993,8 @@
       "installing": "正在安装",
       "install": "安装",
       "manual": "请自行安装 {name} 以使用。",
+      "terms_notice": "将安装 {name} 的官方版本，并受其服务条款约束。",
+      "terms_link": "服务条款",
       "unavailable": "无法在{where}检查智能体",
       "unavailable_hint": "已设置的智能体会继续运行。Cielon 会在可以时再次查找。",
       "sign_in": "登录 {name}",
