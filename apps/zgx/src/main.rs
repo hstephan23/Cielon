@@ -58,6 +58,8 @@ mod menu_tests;
 #[cfg(test)]
 mod shell_tests;
 #[cfg(test)]
+mod multiplayer_tos_tests;
+#[cfg(test)]
 mod label_fade_tests;
 #[cfg(test)]
 mod waiting_toast_tests;

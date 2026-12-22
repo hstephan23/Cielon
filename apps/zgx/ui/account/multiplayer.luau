@@ -963,10 +963,13 @@ local function infer_host_kind(row: any): HostKind
 	if row.host_kind == "org_cloud" or row.host_kind == "personal_cloud" or row.host_kind == "local" then
 		return row.host_kind :: HostKind
 	end
-	local dev = if type(row.device) == "string" then row.device else ""
-	if string.sub(dev, 1, 10) == "org-cloud-" then
+	if row.cloud_scope == "org" or row.scope == "org" then
 		return "org_cloud"
-	elseif string.sub(dev, 1, 6) == "cloud-" or row.cloud == true then
+	end
+	local dev = if type(row.device) == "string" then row.device else ""
+	if dev == "org-cloud" or string.sub(dev, 1, 10) == "org-cloud-" then
+		return "org_cloud"
+	elseif dev == "cloud" or string.sub(dev, 1, 6) == "cloud-" or row.cloud == true then
 		return "personal_cloud"
 	end
 	return "local"
@@ -989,61 +992,67 @@ local function is_api_key_account(acc: any): boolean
 	return false
 end
 
-local function active_provider_is_api_key(harness_id: string, device: string?, here_id: string?, peek: boolean): boolean
+local function pick_active_account(accounts: any): any?
+	if type(accounts) ~= "table" or #accounts == 0 then
+		return nil
+	end
+	for _, a in accounts do
+		if type(a) == "table" and a.active == true then
+			return a
+		end
+	end
+	if type(accounts[1]) == "table" then
+		return accounts[1]
+	end
+	return nil
+end
+
+local function find_active_provider_account(
+	harness_id: string,
+	device: string?,
+	here_id: string?,
+	is_personal_cloud: boolean,
+	peek: boolean
+): any?
 	local on_device = if peek then agents.on_device:peek() else agents.on_device:get()
 	if type(on_device) == "table" then
-		local dev_key = if device == nil or device == "" or (here_id ~= nil and device == here_id) then "" else device
+		local dev_key = if is_personal_cloud
+			then "cloud"
+			elseif device == nil or device == "" or (here_id ~= nil and device == here_id) then ""
+			else device
 		local slot = on_device[dev_key]
-		if slot == nil and dev_key ~= "" and here_id == nil then
+		if not is_personal_cloud and slot == nil and dev_key ~= "" and here_id == nil then
 			slot = on_device[""]
 		end
 		local list = if type(slot) == "table" then slot[harness_id] else nil
-		if type(list) == "table" and #list > 0 then
-			local active_acc: any = nil
-			for _, a in list do
-				if type(a) == "table" and a.active == true then
-					active_acc = a
-					break
-				end
-			end
-			if active_acc == nil then
-				active_acc = list[1]
-			end
-			return is_api_key_account(active_acc)
+		local active_acc = pick_active_account(list)
+		if active_acc ~= nil then
+			return active_acc
 		end
 	end
 
 	local now = if peek then agents.now:peek() else agents.now:get()
 	if type(now) == "table" and type(now.list) == "table" then
 		local target = now.target
-		local is_here = device == nil or device == "" or here_id == nil or device == here_id
-		local target_matches = if is_here
-			then (target == nil or target == "" or (here_id ~= nil and target == here_id))
-			else (target == device)
+		local target_matches: boolean
+		if is_personal_cloud then
+			target_matches = target == "cloud"
+		else
+			local is_here = device == nil or device == "" or here_id == nil or device == here_id
+			target_matches = if is_here
+				then (target == nil or target == "" or (here_id ~= nil and target == here_id))
+				else (target == device)
+		end
 		if target_matches then
 			for _, agent in now.list do
 				if type(agent) == "table" and agent.id == harness_id then
-					local accounts = agent.accounts
-					if type(accounts) == "table" and #accounts > 0 then
-						local active_acc: any = nil
-						for _, a in accounts do
-							if type(a) == "table" and a.active == true then
-								active_acc = a
-								break
-							end
-						end
-						if active_acc == nil then
-							active_acc = accounts[1]
-						end
-						return is_api_key_account(active_acc)
-					end
-					return false
+					return pick_active_account(agent.accounts)
 				end
 			end
 		end
 	end
 
-	return false
+	return nil
 end
 
 local function resolve_owner_driven_reason(
@@ -1056,6 +1065,9 @@ local function resolve_owner_driven_reason(
 		then share_arg
 		elseif chat_id and chat_id ~= "" then (if peek then M.peek_share_for(chat_id) else M.share_for(chat_id))
 		else nil
+	if share ~= nil and share.host_kind == "org_cloud" then
+		return nil
+	end
 	local explicit = M.owner_driven_reason(share)
 	if explicit ~= nil then
 		return explicit
@@ -1064,9 +1076,9 @@ local function resolve_owner_driven_reason(
 		return nil
 	end
 
-	-- Only evaluate local account state when the current user owns this non-org_cloud local chat.
+	-- Only evaluate local / Personal Cloud account state when the current user owns this non-org_cloud chat.
 	if share ~= nil then
-		if share.role ~= "owner" or share.host_kind ~= "local" then
+		if share.role ~= "owner" or (share.host_kind ~= "local" and share.host_kind ~= "personal_cloud") then
 			return nil
 		end
 	end
@@ -1108,12 +1120,15 @@ local function resolve_owner_driven_reason(
 		end
 	end
 
-	if share == nil then
+	local host_kind: HostKind
+	if share ~= nil then
+		host_kind = share.host_kind
+	else
 		if matched_sess == nil and chat_row == nil then
 			return nil
 		end
-		local host_kind = infer_host_kind(matched_sess or chat_row)
-		if host_kind ~= "local" then
+		host_kind = infer_host_kind(matched_sess or chat_row)
+		if host_kind ~= "local" and host_kind ~= "personal_cloud" then
 			return nil
 		end
 	end
@@ -1122,6 +1137,17 @@ local function resolve_owner_driven_reason(
 	local mapped_reason = M.owner_driven_reason_for_harness(harness)
 	if not harness or not mapped_reason then
 		return nil
+	end
+
+	if host_kind == "personal_cloud" then
+		-- For Personal Cloud, only flag consumer OAuth when Cloud account data is loaded and
+		-- explicitly shows a non-API-key active account (avoids false positives on unloaded Cloud
+		-- accounts, especially Antigravity which uses GEMINI_API_KEY on Cloud).
+		local active_acc = find_active_provider_account(harness, "cloud", nil, true, peek)
+		if active_acc == nil or is_api_key_account(active_acc) then
+			return nil
+		end
+		return mapped_reason
 	end
 
 	local here_id: string? = nil
@@ -1142,7 +1168,8 @@ local function resolve_owner_driven_reason(
 		elseif chat_row and type(chat_row.device) == "string" then chat_row.device
 		else nil
 
-	if active_provider_is_api_key(harness, device, here_id, peek) then
+	local active_acc = find_active_provider_account(harness, device, here_id, false, peek)
+	if active_acc ~= nil and is_api_key_account(active_acc) then
 		return nil
 	end
 	return mapped_reason

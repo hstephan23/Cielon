@@ -18,6 +18,7 @@ local lanes = require("@app/screens/chat/lanes")
 local TurnGlue = require("@app/screens/chat/turn_glue")
 local store = require("@app/screens/chat/store")
 local prefs = require("@app/screens/settings/prefs")
+local settings_store = require("@app/screens/settings/store")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
@@ -741,7 +742,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			if multiplayer.peek_is_composer_blocked(chat, current) then
 				local sh = multiplayer.peek_share_for(chat)
 				if sh and sh.role == "viewer" and not sh.frozen then
-					notice:set({ tone = "danger", text = ControlGrants.error_message("grant_expired"), dismissable = true })
+					local odr = multiplayer.peek_resolved_owner_driven_reason(chat, sh, current)
+					notice:set({
+						tone = "danger",
+						text = if odr ~= nil then ControlGrants.provider_tos_message(odr) else ControlGrants.error_message("grant_expired"),
+						dismissable = true,
+					})
 				elseif not sh and (multiplayer.peek_is_former_non_owner_share(chat) or (current and current.id == chat and current.role == "viewer")) then
 					notice:set({ tone = "danger", text = ControlGrants.error_message("forbidden"), dismissable = true })
 				end
@@ -1345,6 +1351,25 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			if k == "fork" then
 				return forking(chat)
 			end
+			local function lane_owner_driven_key(): string?
+				if streamer.active:get() then
+					return nil
+				end
+				local share = multiplayer.share_for(chat)
+				if not share or share.role == "owner" then
+					return nil
+				end
+				local s = view.session:get()
+				if share.frozen == true or share.archived == true or (s ~= nil and s.id == chat and (s.frozen == true or s.archived == true)) then
+					return nil
+				end
+				local odr = multiplayer.resolved_owner_driven_reason(chat, share, s)
+				if not odr then
+					return nil
+				end
+				local can_fork = settings_store.features:get().driving == true
+				return `{share.role}|{odr}|{tostring(can_fork)}|{chat}`
+			end
 			local body: { [any]: any } = {
 				grow = 1,
 				w_full = true,
@@ -1360,6 +1385,48 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 					end),
 					ControlGrants.Banner(function(): string?
 						return chat
+					end),
+					ui.presence(lane_owner_driven_key, function(mode: string): Node
+						local role, odr, fork_str = string.match(mode, "^([^|]*)|([^|]*)|([^|]*)|")
+						local is_driver = role == "driver"
+						local can_fork = fork_str == "true"
+						local actions: { any } = {
+							{
+								label = locale.t("multiplayer.notes.button"),
+								on_click = function()
+									local panel: any = boundary.load("@app/screens/panel")
+									if panel and panel.show_notes then
+										panel.show_notes()
+									end
+								end,
+							},
+						}
+						if can_fork then
+							table.insert(actions, {
+								label = locale.t("multiplayer.fork.button"),
+								primary = true,
+								on_click = function()
+									local modal: any = boundary.load("@app/screens/chat/fork_modal")
+									if modal and modal.open_for then
+										modal.open_for(chat)
+									end
+								end,
+							})
+						end
+						return ui.div {
+							id = "lane-owner-driven-banner",
+							w_full = true,
+							px = "$space.4",
+							pt = "$space.2",
+							ds.Callout {
+								tone = if is_driver then "warning" else "info",
+								icon = if is_driver then "shield-check" else "eye",
+								title = if is_driver
+									then ControlGrants.owner_driven_driver_message(odr)
+									else ControlGrants.owner_driven_viewer_message(odr),
+								actions = actions,
+							},
+						}
 					end),
 					ui.column { w_full = true, grow = 1, min_h = 0, relative = true, transcript, find.Bar() },
 				},

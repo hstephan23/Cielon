@@ -279,6 +279,75 @@ local function Session(id: Id?): Node
 					fill = true,
 				}
 			end
+			local driver_banner_key = ui.computed(function(): string?
+				if streamer.active:get() then
+					return nil
+				end
+				local id = which()
+				if not id then
+					return nil
+				end
+				local s = store.session:get()
+				local share = multiplayer.share_for(id)
+				if not share or share.role ~= "driver" then
+					return nil
+				end
+				if multiplayer.is_read_only(id) or multiplayer.is_composer_blocked(id, s) then
+					return nil
+				end
+				local is_archived_guest = share.archived == true or (s ~= nil and s.id == id and s.archived == true)
+				local is_frozen = share.frozen == true or (s ~= nil and s.id == id and s.frozen == true)
+				if is_archived_guest or is_frozen then
+					return nil
+				end
+				local odr = multiplayer.resolved_owner_driven_reason(id, share, s)
+				if odr ~= nil then
+					local can_fork = settings_store.features:get().driving == true
+					return `owner_driven|{odr}|{tostring(can_fork)}|{id}`
+				end
+				return `usage|{share.host_kind}`
+			end)
+			local readonly_banner_key = ui.computed(function(): string?
+				if streamer.active:get() then
+					return nil
+				end
+				local id = which()
+				if not id then
+					return nil
+				end
+				local s = store.session:get()
+				local share = multiplayer.share_for(id)
+				local ro = multiplayer.is_composer_blocked(id, s)
+				if not ro then
+					return nil
+				end
+				local is_archived_guest = (share ~= nil and share.archived == true and share.role ~= "owner")
+					or (s ~= nil and s.id == id and s.archived == true and s.role ~= "owner")
+				local is_frozen = not is_archived_guest
+					and ((share ~= nil and share.frozen == true) or (s ~= nil and s.id == id and s.frozen == true))
+				local odr = if not is_archived_guest and not is_frozen
+					then multiplayer.resolved_owner_driven_reason(id, share, s)
+					else nil
+				local can_fork = settings_store.features:get().driving == true
+				local pol: any = settings_store.policies:get()
+				local local_drivers_blocked = share ~= nil
+					and share.host_kind == "local"
+					and pol ~= nil
+					and (pol.allowLocalHostDrivers == false or pol.allow_local_host_drivers == false)
+				local can_request = not is_archived_guest
+					and not is_frozen
+					and odr == nil
+					and ControlGrants.can_request_control(id)
+					and multiplayer.supports_control_grants(id)
+					and not local_drivers_blocked
+				local kind_tag = if is_archived_guest
+					then "archived"
+					elseif is_frozen then "frozen"
+					elseif odr ~= nil then "owner_driven"
+					elseif share and share.host_kind == "local" then "local"
+					else "viewer"
+				return `{kind_tag}|{odr or ""}|{tostring(can_fork)}|{tostring(can_request)}|{id}`
+			end)
 			return ui.column {
 				hook = "chat.transcript",
 				w_full = true,
@@ -295,16 +364,50 @@ local function Session(id: Id?): Node
 				end, function(): Node
 					return ControlGrants.Banner(which)
 				end),
-				ui.presence(function(): string?
-					if streamer.active:get() then
-						return nil
+				ui.presence(driver_banner_key, function(mode: string): Node
+					if string.sub(mode, 1, 13) == "owner_driven|" then
+						local odr, fork_str = string.match(mode, "^owner_driven|([^|]*)|([^|]*)|")
+						local can_fork = fork_str == "true"
+						local actions: { any } = {
+							{
+								label = locale.t("multiplayer.notes.button"),
+								on_click = function()
+									local panel: any = boundary.load("@app/screens/panel")
+									if panel and panel.show_notes then
+										panel.show_notes()
+									end
+								end,
+							},
+						}
+						if can_fork then
+							table.insert(actions, {
+								label = locale.t("multiplayer.fork.button"),
+								primary = true,
+								on_click = function()
+									local open_id = which()
+									if open_id and open_id ~= "" then
+										local modal: any = boundary.load("@app/screens/chat/fork_modal")
+										if modal and modal.open_for then
+											modal.open_for(open_id)
+										end
+									end
+								end,
+							})
+						end
+						return ui.div {
+							id = "session-owner-driven-banner",
+							w_full = true,
+							px = "$space.4",
+							pt = "$space.2",
+							ds.Callout {
+								tone = "warning",
+								icon = "shield-check",
+								title = ControlGrants.owner_driven_driver_message(odr),
+								actions = actions,
+							},
+						}
 					end
-					local share = multiplayer.share_for(which())
-					if share and share.role == "driver" and not multiplayer.is_read_only(share.chat_id) then
-						return share.host_kind
-					end
-					return nil
-				end, function(host: string): Node
+					local host = string.sub(mode, 7)
 					return ui.div {
 						id = "session-driver-usage",
 						w_full = true,
@@ -320,34 +423,14 @@ local function Session(id: Id?): Node
 						},
 					}
 				end),
-				ui.presence(function(): string?
-					if streamer.active:get() then
-						return nil
-					end
-					local id = which()
-					if not id then
-						return nil
-					end
-					local s = store.session:get()
-					local share = multiplayer.share_for(id)
-					local ro = multiplayer.is_composer_blocked(id, s)
-					if not ro then
-						return nil
-					end
-					local is_archived_guest = (share ~= nil and share.archived == true and share.role ~= "owner")
-						or (s ~= nil and s.id == id and s.archived == true and s.role ~= "owner")
-					local is_frozen = not is_archived_guest
-						and ((share ~= nil and share.frozen == true) or (s ~= nil and s.id == id and s.frozen == true))
-					local can_fork = settings_store.features:get().driving == true
-					local can_request = not is_archived_guest and not is_frozen and can_fork and share ~= nil and share.role == "viewer"
-					return `{if is_archived_guest then "archived" elseif is_frozen then "frozen" elseif share and share.host_kind == "local" then "local" else "viewer"}:{id}:{tostring(can_fork)}:{tostring(can_request)}`
-				end, function(mode: string): Node
-					local is_archived_guest = string.sub(mode, 1, 8) == "archived"
-					local is_frozen = string.sub(mode, 1, 6) == "frozen"
-					local can_fork = settings_store.features:peek().driving == true
-					local id_now = which()
-					local sh_now = if id_now then multiplayer.peek_share_for(id_now) else nil
-					local can_request = not is_archived_guest and not is_frozen and can_fork and sh_now ~= nil and sh_now.role == "viewer"
+				ui.presence(readonly_banner_key, function(mode: string): Node
+					local kind_tag, odr_str, fork_str, req_str = string.match(mode, "^([^|]*)|([^|]*)|([^|]*)|([^|]*)|")
+					local is_archived_guest = kind_tag == "archived"
+					local is_frozen = kind_tag == "frozen"
+					local is_owner_driven = kind_tag == "owner_driven"
+					local odr = if odr_str ~= nil and odr_str ~= "" then odr_str else nil
+					local can_fork = fork_str == "true"
+					local can_request = req_str == "true"
 					local actions: { any } = {}
 					if not is_archived_guest then
 						table.insert(actions, {
@@ -386,6 +469,20 @@ local function Session(id: Id?): Node
 							end,
 						})
 					end
+					if is_owner_driven then
+						return ui.div {
+							id = "session-readonly-banner",
+							w_full = true,
+							px = "$space.4",
+							pt = "$space.2",
+							ds.Callout {
+								tone = "info",
+								icon = "eye",
+								title = ControlGrants.owner_driven_viewer_message(odr),
+								actions = if #actions > 0 then actions else nil,
+							},
+						}
+					end
 					return ui.div {
 						id = "session-readonly-banner",
 						w_full = true,
@@ -397,7 +494,7 @@ local function Session(id: Id?): Node
 							title = if is_archived_guest
 								then locale.t("multiplayer.readonly.archived_banner")
 								elseif is_frozen then locale.t("multiplayer.readonly.frozen_banner")
-								elseif string.sub(mode, 1, 5) == "local" then locale.t("multiplayer.readonly.local_banner")
+								elseif kind_tag == "local" then locale.t("multiplayer.readonly.local_banner")
 								else locale.t("multiplayer.readonly.viewer_banner"),
 							actions = if #actions > 0 then actions else nil,
 						},
