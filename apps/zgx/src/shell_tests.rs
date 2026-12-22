@@ -1634,6 +1634,14 @@ fn navigator_revisit_does_not_race_an_outstanding_save() {
     assert_navigator_clean(&app);
 }
 
+fn choose_crew_option(app: &mut TestApp, selector: &str, value: &str) {
+    scroll_into_view(app, "#navigator-crew-editor", selector);
+    app.click(selector);
+    app.frames(10);
+    app.click(&format!("role:menuitem \"{value}\""));
+    app.frames(12);
+}
+
 #[test]
 fn navigator_crew_isolation_guides_primary_and_fallback_destinations() {
     const ROLE: &str = "#crew-role-implementer";
@@ -1645,14 +1653,7 @@ fn navigator_crew_isolation_guides_primary_and_fallback_destinations() {
     open_navigator_settings(&mut app);
     app.click("#settings >> role:button \"Configure\"[1]");
     app.frames(20);
-    let choose = |app: &mut TestApp, selector: &str, value: &str| {
-        scroll_into_view(app, ROLE, selector);
-        app.click(selector);
-        app.frames(10);
-        app.click(&format!("role:menuitem \"{value}\""));
-        app.frames(12);
-    };
-    choose(&mut app, ISOLATION, "Cloud sandbox");
+    choose_crew_option(&mut app, ISOLATION, "Cloud sandbox");
     for label in ["+ Pin harness & model", "+ Add fallback"] {
         let button = format!("{ROLE} >> \"{label}\"");
         scroll_into_view(&mut app, ROLE, &button);
@@ -1662,17 +1663,17 @@ fn navigator_crew_isolation_guides_primary_and_fallback_destinations() {
     assert_eq!(app.text(PRIMARY), "Cloud");
     assert_eq!(app.text(FALLBACK), "Cloud");
     let cloud_warning = "#crew-role-implementer >> \"Set #2 to Cloud for Cloud sandbox isolation.\"";
-    choose(&mut app, FALLBACK, "Local host");
+    choose_crew_option(&mut app, FALLBACK, "Local host");
     assert!(app.find(cloud_warning).is_some());
-    choose(&mut app, FALLBACK, "Cloud");
+    choose_crew_option(&mut app, FALLBACK, "Cloud");
     assert!(app.find(cloud_warning).is_none());
 
-    choose(&mut app, ISOLATION, "Remote");
-    choose(&mut app, PRIMARY, "Local host");
-    choose(&mut app, FALLBACK, "devbox");
-    let remote_warning = "#crew-role-implementer >> \"Set #1 to a device for Remote isolation.\"";
+    choose_crew_option(&mut app, ISOLATION, "Remote");
+    choose_crew_option(&mut app, PRIMARY, "Local host");
+    choose_crew_option(&mut app, FALLBACK, "devbox");
+    let remote_warning = "#crew-role-implementer >> \"Set #1 to another computer for Remote isolation.\"";
     assert!(app.find(remote_warning).is_some());
-    choose(&mut app, PRIMARY, "devbox");
+    choose_crew_option(&mut app, PRIMARY, "devbox");
     assert!(app.find(remote_warning).is_none());
     let save = "#navigator-crew-editor >> \"Save Crew\"";
     scroll_into_view(&mut app, ROLE, save);
@@ -1685,6 +1686,35 @@ fn navigator_crew_isolation_guides_primary_and_fallback_destinations() {
     for entry in role["preferred"].as_array().unwrap() {
         assert_eq!(entry["target"], json!({"kind": "device", "deviceId": "box"}));
     }
+    assert_navigator_clean(&app);
+}
+
+#[test]
+fn navigator_crew_remote_isolation_warns_for_this_device_and_pins_an_online_remote() {
+    const ROLE: &str = "#crew-role-implementer";
+    const PRIMARY: &str = "#crew-role-implementer >> role:button \"Destination\"[1]";
+    let mut app = mount();
+    // The local MacBook and offline devbox both precede the connected Mac Studio.
+    assert!(app.host.run_command("fixture.more_devices"));
+    open_navigator_settings(&mut app);
+    app.click("#settings >> role:button \"Configure\"[1]");
+    app.frames(20);
+    choose_crew_option(&mut app, "#navigator-crew-editor >> role:button \"Default Execution Target\"", "MacBook Pro");
+    choose_crew_option(&mut app, "#crew-role-implementer >> role:button \"Isolation\"", "Remote");
+    let inherited = "#crew-role-implementer >> \"Remote isolation requires another computer. Change the crew default or pin a target.\"";
+    assert!(app.find(inherited).is_some(), "the crew default is this computer");
+
+    let pin = "#crew-role-implementer >> \"+ Pin harness & model\"";
+    scroll_into_view(&mut app, ROLE, pin);
+    app.click(pin);
+    app.frames(12);
+    assert_eq!(app.text(PRIMARY), "Mac Studio");
+    assert!(app.find(inherited).is_none());
+    let warning = "#crew-role-implementer >> \"Set #1 to another computer for Remote isolation.\"";
+    choose_crew_option(&mut app, PRIMARY, "MacBook Pro");
+    assert!(app.find(warning).is_some(), "a local device ID cannot satisfy Remote isolation");
+    choose_crew_option(&mut app, PRIMARY, "Mac Studio");
+    assert!(app.find(warning).is_none());
     assert_navigator_clean(&app);
 }
 
@@ -1769,6 +1799,37 @@ fn navigator_mission_reviewer_only_task_opens_its_side_chat() {
     let active = panel["tabs"].as_array().unwrap().iter().find(|t| t["id"] == panel["active"]).unwrap();
     assert_eq!(active["kind"], "side_chat");
     assert_eq!(active["chat"], "reviewer-1");
+    assert_navigator_clean(&app);
+}
+
+#[test]
+fn navigator_guardrail_retry_limit_honors_the_paused_task_override() {
+    let mut app = mount();
+    app.click("#shell-sidebar >> role:button \"Fix the build\"");
+    app.frames(15);
+    let config = json!({"maxRetriesPerTask": 10});
+    let mut board = json!({
+        "status": "pausedGuardrail",
+        "pauseReason": {"kind": "retryLimit", "taskId": "t2", "attempts": 3},
+        "tasks": [
+            {"id": "t1", "title": "Other task", "status": "landed", "maxAttempts": 9},
+            {"id": "t2", "title": "Retry me", "status": "failed", "attempts": 3, "maxAttempts": 0}
+        ]
+    });
+    show_mission(&mut app, config.clone(), board.clone());
+    let capped = app.target("#mission-shelf-needs >> role:button \"At max (10 retries)\"").unwrap();
+    assert!(app.ui.semantics.borrow().get(capped).unwrap().disabled, "zero inherits the global limit");
+
+    board["tasks"][1]["maxAttempts"] = json!(3);
+    show_mission(&mut app, config, board);
+    let add = "#mission-shelf-needs >> role:button \"Add 2 retries\"";
+    let button = app.target(add).expect("the paused task has room for two more retries");
+    assert!(!app.ui.semantics.borrow().get(button).unwrap().disabled);
+    app.click(add);
+    app.frames(15);
+    assert!(stub_calls_json(&app).iter().any(|call| {
+        call.starts_with("settings.engine:ContinueNavigator:") && call.contains("\"extraRetries\":2")
+    }));
     assert_navigator_clean(&app);
 }
 

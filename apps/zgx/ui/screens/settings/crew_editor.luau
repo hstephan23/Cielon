@@ -309,6 +309,21 @@ local function execution_target(value: string): navigator.ExecutionTarget
 	return { kind = if value == "cloud" then "cloud" else "sameHost" }
 end
 
+-- Keep offline remote pins identifiable, but only suggest connected computers for new pins.
+local remote_devices = ui.computed(function()
+	local by_id: { [string]: sessions.Device } = {}
+	local first_online: string? = nil
+	for _, device in sessions.computers(sessions.devices:get(), true) do
+		if not device.here and trim(device.id) ~= "" then
+			by_id[device.id] = device
+			if device.online and not first_online then
+				first_online = device.id
+			end
+		end
+	end
+	return { by_id = by_id, first_online = first_online }
+end)
+
 local function destinations(selected: string): { any }
 	local options: { any } = {
 		{ value = "sameHost", label = "Local host" },
@@ -788,10 +803,19 @@ local RoleCard = ui.component(function(props: RoleCardProps): Node
 			toast.show { title = "Allow a harness before pinning a target", tone = "warning" }
 			return
 		end
+		local mode = isolation:peek()
+		local target = execution_target(if mode == "cloud" then "cloud" else props.default_target:peek())
+		if mode == "remote" then
+			local remotes = remote_devices:peek()
+			local preferred = remotes.by_id[target.deviceId or ""]
+			if remotes.first_online and not (preferred and preferred.online) then
+				target = { kind = "device", deviceId = remotes.first_online }
+			end
+		end
 		table.insert(chain, {
 			_uid = alloc_uid(),
 			harness = chosen,
-			target = execution_target(if isolation:peek() == "cloud" then "cloud" else props.default_target:peek()),
+			target = target,
 		})
 		update("preferred", chain)
 	end
@@ -919,10 +943,10 @@ local RoleCard = ui.component(function(props: RoleCardProps): Node
 			return nil
 		end
 		local label = if mode == "cloud" then "Cloud sandbox" else "Remote"
-		local required = if mode == "cloud" then "Cloud" else "a device"
+		local required = if mode == "cloud" then "Cloud" else "another computer"
 		local function conflicts_with(target: navigator.ExecutionTarget): boolean
 			return if mode == "cloud" then target.kind ~= "cloud"
-				else target.kind ~= "device" or trim(target.deviceId) == ""
+				else target.kind ~= "device" or remote_devices:get().by_id[trim(target.deviceId)] == nil
 		end
 		local targets = chain()
 		if #targets == 0 then
