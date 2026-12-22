@@ -464,14 +464,15 @@ local Home = ui.component(function(): Node
 		return headline_top:get() - 8 - hero_size:get()
 	end
 
+	-- Captain art has ~9% transparent padding above the cap, so 4pt above and 6pt before the headline keeps visual air.
 	local navigator_hero_size = ui.computed(function(): number
 		local h = pane_h:get()
 		local preferred = if h >= 640 then 204 elseif h >= 520 then 164 elseif h >= 440 then 120 else 76
-		return math.min(preferred, headline_top:get() - 20)
+		return math.min(preferred, headline_top:get() - 10)
 	end)
 
 	local function navigator_hero_top(): number
-		return headline_top:get() - 8 - navigator_hero_size:get()
+		return headline_top:get() - 6 - navigator_hero_size:get()
 	end
 
 	local function navigator_hero_side(): number
@@ -493,7 +494,8 @@ local Home = ui.component(function(): Node
 			return 0
 		end
 		local active_hero_top = if show_navigator:get() then navigator_hero_top() else hero_top()
-		return -math.min(16, math.max(0, active_hero_top - 9))
+		local min_clearance = if show_navigator:get() then 4 else 9
+		return -math.min(16, math.max(0, active_hero_top - min_clearance))
 	end), { stiffness = 240, damping = 28 })
 
 	return ui.overlay {

@@ -1098,16 +1098,16 @@ fn assert_captain_stage(app: &mut TestApp) -> Rect {
     } else {
         76.
     };
-    let available = headline.y - pane.y - 20.;
+    let available = headline.y - pane.y - 10.;
     assert!(
         logo.width == logo.height && logo.width >= 60. && (logo.width - preferred.min(available)).abs() <= 1.,
         "expected a responsive square Captain above {headline:?} in {pane:?}, got {logo:?}"
     );
     assert!(
         (logo.x + logo.width / 2. - (pane.x + pane.width / 2.)).abs() <= 1.
-            && logo.y >= pane.y + 8.
-            && (logo.y + logo.height - (headline.y - 8.)).abs() <= 1.,
-        "Captain {logo:?} must be centered and anchored 8px above {headline:?} in {pane:?}"
+            && logo.y >= pane.y + 4.
+            && (logo.y + logo.height - (headline.y - 6.)).abs() <= 1.,
+        "Captain {logo:?} must be centered and anchored 6px above {headline:?} in {pane:?}"
     );
     logo
 }
@@ -1158,7 +1158,7 @@ fn navigator_home_and_settings_render_cleanly() {
     app.click("#home-kind-switch >> \"Navigator\"");
     app.frames(15);
     let home_logo = assert_captain_stage(&mut app);
-    assert_eq!(home_logo.width, 160., "At 1200x800, 204px preferred Captain clamps cleanly to headline_top - 20 (160px)");
+    assert_eq!(home_logo.width, 170., "At 1200x800, 204px preferred Captain clamps cleanly to headline_top - 10 (170px)");
     // On a tall window with headroom >= 204px, the Captain renders at the full 204px preferred size
     app.ui.scene.borrow_mut().resize(W, 900.);
     app.frames(15);
@@ -3228,14 +3228,14 @@ fn navigator_home_captain_waves_without_overlapping_or_flickering_across_sizes()
 
         assert_eq!(headline.y, chat_headline.y, "{label}: headline shifted vertically between Chat and Navigator");
         assert_eq!(
-            logo.y + logo.height,
             chat_arc.y + chat_arc.height,
-            "{label}: hero bottom anchor shifted between Chat Horizon Arc and Navigator Captain"
+            headline.y - 8.,
+            "{label}: Chat Horizon Arc must anchor 8px above headline"
         );
         assert_eq!(
             logo.y + logo.height,
-            headline.y - 8.,
-            "{label}: Navigator Captain must anchor 8px above headline"
+            headline.y - 6.,
+            "{label}: Navigator Captain must anchor 6px above headline"
         );
         if label == "wide" {
             assert_eq!(logo.width, 204., "{label}: wide window should render full 204px Navigator Captain");
