@@ -3289,6 +3289,216 @@ fn chat_horizon_arc_switches_agents_opens_picker_and_respects_reduced_motion() {
 }
 
 #[test]
+fn chat_horizon_arc_drag_spin_capture_wheel_and_keyboard() {
+    use std::time::Duration;
+    use zgx::cursor::Cursor;
+    use zgx::input::{InputEvent, Key, Modifiers, PointerButton};
+
+    let clock = zgx::clock::VirtualClock::new();
+    let mut now = Duration::ZERO;
+    let tick = |app: &mut TestApp, now: &mut Duration, n: usize| {
+        for _ in 0..n {
+            *now += Duration::from_secs_f64(1. / 60.);
+            clock.advance(*now, || {});
+            app.frame();
+        }
+    };
+    let send = |app: &mut TestApp, event: InputEvent| {
+        app.ui.dispatch_with_modifiers(event, Modifiers::default());
+        app.settle();
+    };
+    let glide = |app: &mut TestApp, now: &mut Duration, from: (f32, f32), to: (f32, f32), steps: usize| {
+        for i in 1..=steps {
+            let t = i as f32 / steps as f32;
+            let x = from.0 + (to.0 - from.0) * t;
+            let y = from.1 + (to.1 - from.1) * t;
+            send(app, InputEvent::PointerMove { x, y });
+            tick(app, now, 1);
+        }
+    };
+
+    let mut app = mount();
+    assert!(app.host.run_command("catalog_multi_agent"));
+    tick(&mut app, &mut now, 25);
+    assert_eq!(state_json(&app, "chat_model"), "claude-code/opus");
+
+    let arc = app.bounds("#home-horizon-arc");
+    let zenith = app.bounds("#home-horizon-zenith");
+    let add = app.bounds("#home-horizon-add");
+    let zc = (zenith.x + zenith.width * 0.5, zenith.y + zenith.height * 0.5);
+    let ac = (add.x + add.width * 0.5, add.y + add.height * 0.5);
+    // Blank arc room between zenith and stations shows grab cursor; stations show pointer.
+    let blank = (arc.x + 20., arc.y + arc.height - 20.);
+    {
+        let scene = app.ui.scene.borrow();
+        assert_eq!(app.ui.input.cursor_at(&scene, blank.0, blank.1), Some(Cursor::Grab));
+        assert_eq!(app.ui.input.cursor_at(&scene, zc.0, zc.1), Some(Cursor::Pointer));
+        assert_eq!(app.ui.input.cursor_at(&scene, ac.0, ac.1), Some(Cursor::Pointer));
+    }
+
+    // Focus the composer first: spinning the Horizon Arc must leave caret focus in the composer.
+    app.click("role:textbox \"Message\"");
+    tick(&mut app, &mut now, 5);
+
+    // 1. Slow drag starting directly ON the zenith station and ending outside the arc box:
+    // pointer capture must keep tracking past the box edge, switch agent without opening picker,
+    // and show Grabbing cursor while held.
+    let btn = PointerButton::Primary;
+    send(&mut app, InputEvent::PointerMove { x: zc.0, y: zc.1 });
+    tick(&mut app, &mut now, 1);
+    send(&mut app, InputEvent::PointerDown { x: zc.0, y: zc.1, button: btn });
+    // Drag left ~1 station (~74px), then pause > STILL_MS so there is no flick carry, while moving below the arc box.
+    glide(&mut app, &mut now, zc, (zc.0 - 76., arc.y + arc.height + 40.), 10);
+    {
+        let scene = app.ui.scene.borrow();
+        let captured = app.ui.input.captured().expect("dragging from zenith must hold pointer capture outside the arc");
+        assert_eq!(
+            scene.cursor_for(captured),
+            Some(Cursor::Grabbing),
+            "captured station must show grabbing cursor while dragging"
+        );
+        assert_eq!(
+            app.ui.input.cursor_at(&scene, blank.0, blank.1),
+            Some(Cursor::Grabbing),
+            "Horizon Arc backdrop must show grabbing cursor while held"
+        );
+    }
+    tick(&mut app, &mut now, 6); // 100ms pause (> STILL_MS = 60ms) -> clean settle, no flick carry
+    send(&mut app, InputEvent::PointerUp { x: zc.0 - 76., y: arc.y + arc.height + 40., button: btn });
+    app.ui.input.forget_clicks();
+    tick(&mut app, &mut now, 30);
+    assert_eq!(state_json(&app, "chat_model"), "codex/gpt-5.4", "slow 1-station drag left should land on Codex");
+    assert!(app.find("role:option \"GPT-5.4 Codex\"").is_none(), "drag starting on zenith must not open model picker");
+
+    // Composer still holds keyboard focus after dragging the Horizon Arc.
+    app.ui.dispatch(InputEvent::Text("hi".into()));
+    app.settle();
+    tick(&mut app, &mut now, 2);
+    assert_eq!(state_json(&app, "chat.composer.text"), "hi", "dragging Horizon Arc must keep composer focus");
+    set_json_state(&app, "chat.composer.text", json!(""));
+    tick(&mut app, &mut now, 25);
+
+    // 2. Dragging starting ON "+" turns the wheel and suppresses Settings navigation.
+    send(&mut app, InputEvent::PointerMove { x: ac.0, y: ac.1 });
+    tick(&mut app, &mut now, 1);
+    send(&mut app, InputEvent::PointerDown { x: ac.0, y: ac.1, button: btn });
+    glide(&mut app, &mut now, ac, (ac.0 - 76., ac.1), 10);
+    tick(&mut app, &mut now, 6);
+    send(&mut app, InputEvent::PointerUp { x: ac.0 - 76., y: ac.1, button: btn });
+    app.ui.input.forget_clicks();
+    tick(&mut app, &mut now, 30);
+    assert_eq!(state_json(&app, "chat_model"), "gemini/2.5-pro", "drag starting on + should advance wheel to Gemini");
+    assert!(app.find("#settings").is_none(), "drag starting on + must not open Settings");
+
+    // 3. Fast flick carries momentum past the drag distance across multiple agents.
+    let flick_start = (arc.x + arc.width * 0.5 + 80., zc.1);
+    let flick_end = (arc.x + arc.width * 0.5 - 60., zc.1); // ~140px (~1.9 agents) in 3 frames (~50ms -> ~38 agents/s)
+    send(&mut app, InputEvent::PointerMove { x: flick_start.0, y: flick_start.1 });
+    tick(&mut app, &mut now, 1);
+    send(&mut app, InputEvent::PointerDown { x: flick_start.0, y: flick_start.1, button: btn });
+    glide(&mut app, &mut now, flick_start, flick_end, 3);
+    send(&mut app, InputEvent::PointerUp { x: flick_end.0, y: flick_end.1, button: btn });
+    app.ui.input.forget_clicks();
+    let after_flick = state_json(&app, "chat_model");
+    // 1.9 agents from Gemini (2) without carry would land on Claude (0); with carry (> 2 agents) it spins further.
+    // Catch mid-spin after 4 frames by pressing and releasing on zenith without moving: must stop spin and not open picker.
+    tick(&mut app, &mut now, 4);
+    send(&mut app, InputEvent::PointerMove { x: zc.0, y: zc.1 });
+    send(&mut app, InputEvent::PointerDown { x: zc.0, y: zc.1, button: btn });
+    tick(&mut app, &mut now, 1);
+    send(&mut app, InputEvent::PointerUp { x: zc.0, y: zc.1, button: btn });
+    app.ui.input.forget_clicks();
+    tick(&mut app, &mut now, 30);
+    assert!(
+        app.find("role:option \"Opus\"").is_none() && app.find("role:option \"GPT-5.4 Codex\"").is_none(),
+        "catching a spinning wheel on zenith must not open the model picker (after_flick={after_flick})"
+    );
+
+    // Reset to Claude via explicit model state and verify flick lands past 1-step carry cleanly when uncaught.
+    set_json_state(&app, "chat_model", json!("claude-code/opus"));
+    tick(&mut app, &mut now, 30);
+    let mid_start = (zc.0 + 30., zc.1);
+    let mid_end = (zc.0 - 40., zc.1); // ~70px (~0.95 agents) in 4 frames (~67ms -> ~14 agents/s -> carries ~4+ agents)
+    send(&mut app, InputEvent::PointerMove { x: mid_start.0, y: mid_start.1 });
+    tick(&mut app, &mut now, 1);
+    send(&mut app, InputEvent::PointerDown { x: mid_start.0, y: mid_start.1, button: btn });
+    glide(&mut app, &mut now, mid_start, mid_end, 4);
+    send(&mut app, InputEvent::PointerUp { x: mid_end.0, y: mid_end.1, button: btn });
+    app.ui.input.forget_clicks();
+    tick(&mut app, &mut now, 80);
+    assert_ne!(
+        state_json(&app, "chat_model"),
+        "codex/gpt-5.4",
+        "fast flick across ~1 station must carry past the immediate neighbor"
+    );
+
+    // 4. Micro-jitter below SLOP (< 4px) on a station still counts as a click.
+    set_json_state(&app, "chat_model", json!("claude-code/opus"));
+    tick(&mut app, &mut now, 30);
+    let codex_btn = app.bounds("#home-horizon-arc >> role:button \"Switch to Codex\"");
+    let cc = (codex_btn.x + codex_btn.width * 0.5, codex_btn.y + codex_btn.height * 0.5);
+    send(&mut app, InputEvent::PointerMove { x: cc.0, y: cc.1 });
+    send(&mut app, InputEvent::PointerDown { x: cc.0, y: cc.1, button: btn });
+    send(&mut app, InputEvent::PointerMove { x: cc.0 + 2., y: cc.1 });
+    send(&mut app, InputEvent::PointerUp { x: cc.0 + 2., y: cc.1, button: btn });
+    app.ui.input.forget_clicks();
+    tick(&mut app, &mut now, 25);
+    assert_eq!(state_json(&app, "chat_model"), "codex/gpt-5.4", "press with <SLOP jitter must still click station");
+
+    // 5. Horizontal trackpad / wheel scroll over the arc turns and settles onto the next agent.
+    send(&mut app, InputEvent::Scroll { x: zc.0, y: zc.1, delta_x: 78., delta_y: 0. });
+    tick(&mut app, &mut now, 15); // 250ms (> WHEEL_SETTLE_MS = 140ms) + settle
+    tick(&mut app, &mut now, 25);
+    assert_eq!(state_json(&app, "chat_model"), "gemini/2.5-pro", "horizontal scroll over arc should advance to Gemini");
+
+    // 6. Focused station supports ArrowRight / ArrowLeft rotation.
+    let zenith_node = app.find("#home-horizon-zenith").expect("zenith node");
+    app.ui.input.focus(&app.ui.scene, Some(zenith_node));
+    app.settle();
+    app.key_with(Key::ArrowRight, Modifiers::default());
+    tick(&mut app, &mut now, 25);
+    assert_eq!(state_json(&app, "chat_model"), "cursor/auto", "ArrowRight on focused station should step forward");
+    app.key_with(Key::ArrowLeft, Modifiers::default());
+    tick(&mut app, &mut now, 25);
+    assert_eq!(state_json(&app, "chat_model"), "gemini/2.5-pro", "ArrowLeft on focused station should step backward");
+
+    // 7. Reduced motion snaps directly without flick carry.
+    set_json_state(&app, "motion_reduce", json!(true));
+    set_json_state(&app, "chat_model", json!("claude-code/opus"));
+    tick(&mut app, &mut now, 5);
+    send(&mut app, InputEvent::PointerMove { x: zc.0, y: zc.1 });
+    send(&mut app, InputEvent::PointerDown { x: zc.0, y: zc.1, button: btn });
+    glide(&mut app, &mut now, zc, (zc.0 - 76., zc.1), 2); // fast flick under reduced motion
+    send(&mut app, InputEvent::PointerUp { x: zc.0 - 76., y: zc.1, button: btn });
+    app.ui.input.forget_clicks();
+    tick(&mut app, &mut now, 5);
+    assert_eq!(
+        state_json(&app, "chat_model"),
+        "codex/gpt-5.4",
+        "under reduced motion, a fast flick across 1 station must snap directly without extra carry"
+    );
+    set_json_state(&app, "motion_reduce", json!(false));
+
+    // 8. Single-agent catalog disables turning and does not show grab cursor on empty arc space.
+    let single = json!({
+        "state": "ready",
+        "complete": true,
+        "harnesses": [{ "id": "claude-code", "label": "Claude", "mark": "claude" }],
+        "models": [{ "value": "claude-code/opus", "label": "Opus", "harness": "claude-code", "default": true }]
+    });
+    set_json_state(&app, "chat.catalog", single);
+    tick(&mut app, &mut now, 10);
+    {
+        let scene = app.ui.scene.borrow();
+        assert_ne!(
+            app.ui.input.cursor_at(&scene, blank.0, blank.1),
+            Some(Cursor::Grab),
+            "single agent should not show grab cursor on Horizon Arc"
+        );
+    }
+}
+
+#[test]
 fn navigator_mission_accessible_from_cmd_r_panel_home() {
     let mut app = mount();
 

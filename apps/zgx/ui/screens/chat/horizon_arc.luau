@@ -1,6 +1,8 @@
--- Celestial Horizon Arc for New Chat: shows connected agents along a quiet
--- compass arc centered on the active agent, with a subtle "+" station to add
--- more. Mirrors Navigator's hero slot, breathing halo, and draft fade.
+-- Celestial Horizon Arc for New Chat: the connected agents ride a wheel along a
+-- quiet compass arc, the active one at its top, with a subtle "+" station at its
+-- end to add more. A drag turns the wheel and a flick spins it; it comes to rest
+-- on an agent, which the new chat then starts with. Mirrors Navigator's hero
+-- slot, breathing halo, and draft fade.
 
 local ds = require("@ds")
 local AgentMark = require("@ds/agent_mark")
@@ -35,6 +37,10 @@ fn fill(input: FillInput) -> vec4<f32> {
 	let zenith_r = max(input.params[2].w, 16.0);
 	let breath = input.params[3].x;
 	let polaris_y = input.params[3].y;
+	// Radians from the top to the next agent, and from there to each one after
+	let step_inner = max(input.params[0].w, 0.01);
+	let step_outer = max(input.params[3].z, 0.01);
+	let turn = input.params[3].w;
 
 	let ink_luma = dot(ink, vec3<f32>(0.2126, 0.7152, 0.0722));
 	let is_light = step(ink_luma, 0.5);
@@ -73,11 +79,13 @@ fn fill(input: FillInput) -> vec4<f32> {
 	let d_inner = abs(dist - (arc_r - 12.0));
 	let inner_line = (1.0 - smoothstep(0.35, 1.15, d_inner)) * inner_fade;
 
-	let tick_step = 0.078539816; // pi / 40 (~4.5 deg)
-	let tick_idx = round(angle / tick_step);
-	let tick_a = tick_idx * tick_step;
-	let tick_d_ang = abs(angle - tick_a) * dist;
-	let is_major = 1.0 - step(0.5, abs(tick_idx - round(tick_idx / 4.0) * 4.0));
+	// Ticks are cut into the wheel, four to an agent and the long one halfway between two, so they turn with it
+	let beyond = step(step_inner, abs_a);
+	let from_top = mix(abs_a / step_inner, 1.0 + (abs_a - step_inner) / step_outer, beyond);
+	let along = (from_top * sign(angle) + turn) * 4.0;
+	let tick_idx = round(along);
+	let tick_d_ang = abs(along - tick_idx) * 0.25 * mix(step_inner, step_outer, beyond) * dist;
+	let is_major = 1.0 - step(0.5, abs(tick_idx - floor(tick_idx / 4.0) * 4.0 - 2.0));
 	let tick_half_len = mix(3.0, 5.5, is_major);
 	let tick_radial = 1.0 - smoothstep(tick_half_len - 0.6, tick_half_len + 0.6, d_main);
 	let tick_width = 1.0 - smoothstep(0.38, 1.08, tick_d_ang);
@@ -191,9 +199,10 @@ local function model_for_harness(harness_id: string, models: { ds.Model }): ds.M
 	return first
 end
 
-local function resolve_active_harness(harnesses: { ds.Harness }, models: { ds.Model }, selected_model: string?): (ds.Harness?, ds.Model?)
+-- Where the active agent is in `harnesses` (0 for the first), and its model.
+local function resolve_active(harnesses: { ds.Harness }, models: { ds.Model }, selected_model: string?): (number, ds.Model?)
 	if #harnesses == 0 then
-		return nil, nil
+		return 0, nil
 	end
 	local active_model: ds.Model? = nil
 	if selected_model and selected_model ~= "" then
@@ -209,24 +218,14 @@ local function resolve_active_harness(harnesses: { ds.Harness }, models: { ds.Mo
 		elseif selected_model then string.match(selected_model, "^([^/]+)/")
 		else nil
 	if hid then
-		for _, h in harnesses do
+		for i, h in harnesses do
 			if h.id == hid then
-				return h, active_model
+				return i - 1, active_model
 			end
 		end
 	end
-	local first = harnesses[1]
-	return first, model_for_harness(first.id, models)
+	return 0, model_for_harness(harnesses[1].id, models)
 end
-
-type Station = {
-	key: string,
-	kind: "zenith" | "agent" | "add",
-	harness: ds.Harness?,
-	model_label: string?,
-	angle: number,
-	size: number,
-}
 
 type Layout = {
 	w: number,
@@ -234,19 +233,23 @@ type Layout = {
 	arc_r: number,
 	arc_cy: number,
 	span_half: number,
-	zenith_r: number,
 	polaris_y: number,
-	glow: { number },
-	stations: { Station },
+	zenith_d: number,
+	side_d: number,
+	add_d: number,
+	-- Radians from the top to the agent beside it, and from there to each one after.
+	step_inner: number,
+	step_outer: number,
+	-- How many agents rest on each side of the top, and where "+" stands.
+	left: number,
+	right: number,
+	add_angle: number,
+	-- How far round an agent goes before it is out of sight on the right, and comes back into it on the left.
+	leave: number,
+	enter: number,
 }
 
-local function compute_layout(
-	box_h: number,
-	pane_w: number,
-	harnesses: { ds.Harness },
-	models: { ds.Model },
-	selected_model: string?
-): Layout
+local function compute_layout(box_h: number, pane_w: number, count: number): Layout
 	local h = math.max(60, box_h)
 	local scale = math.clamp((h - 64) / (156 - 64), 0, 1)
 	local w = math.min(math.max(240, pane_w - 48), math.max(300, math.floor(h * 3.05)))
@@ -274,90 +277,115 @@ local function compute_layout(
 	local max_a_x = math.asin(math.clamp((w * 0.5 - side_d * 0.5 - 12) / arc_r, 0.22, 0.95))
 	local max_a = math.min(max_a_y, max_a_x, 0.86)
 
-	local active, active_model = resolve_active_harness(harnesses, models, selected_model)
-	local others: { ds.Harness } = {}
-	for _, item in harnesses do
-		if not active or item.id ~= active.id then
-			table.insert(others, item)
-		end
-	end
+	-- How many side pairs fit cleanly inside max_a?
+	local can_two_pairs = (step_inner + step_outer) <= max_a
+	local can_add_third = (step_inner + step_outer + step_add) <= max_a
+	local max_others = if can_two_pairs then (if can_add_third then 4 else 3) else 1
+	local shown_others = math.clamp(count - 1, 0, max_others)
+	local left, right = math.ceil(shown_others / 2), math.floor(shown_others / 2)
+	step_inner = math.min(step_inner, max_a)
 
-	local stations: { Station } = {}
-	local max_used = 0.0
-
-	if not active then
-		table.insert(stations, {
-			key = "add",
-			kind = "add",
-			angle = 0,
-			size = zenith_d,
-		})
+	local add_angle = 0
+	if count == 0 then
+		add_d = zenith_d
+	elseif shown_others == 0 then
+		add_angle = step_add_from_zenith
+	elseif shown_others == 1 then
+		add_angle = step_inner
+	elseif shown_others == 2 then
+		add_angle = step_inner + step_add
+	elseif shown_others == 3 then
+		add_angle = step_inner + step_outer
 	else
-		table.insert(stations, {
-			key = `z:{active.id}`,
-			kind = "zenith",
-			harness = active,
-			model_label = if active_model then active_model.label else nil,
-			angle = 0,
-			size = zenith_d,
-		})
-
-		-- How many side pairs fit cleanly inside max_a?
-		local can_two_pairs = (step_inner + step_outer) <= max_a
-		local can_add_third = (step_inner + step_outer + step_add) <= max_a
-		local max_others = if can_two_pairs then (if can_add_third then 4 else 3) else 1
-		local shown_others = math.min(#others, max_others)
-
-		if shown_others == 0 then
-			local a = math.min(step_add_from_zenith, max_a)
-			table.insert(stations, { key = "add", kind = "add", angle = a, size = add_d })
-			max_used = a
-		elseif shown_others == 1 then
-			local a1 = math.min(step_inner, max_a)
-			table.insert(stations, { key = `a:{others[1].id}`, kind = "agent", harness = others[1], angle = -a1, size = side_d })
-			table.insert(stations, { key = "add", kind = "add", angle = a1, size = add_d })
-			max_used = a1
-		elseif shown_others == 2 then
-			local a1 = math.min(step_inner, max_a)
-			table.insert(stations, { key = `a:{others[1].id}`, kind = "agent", harness = others[1], angle = -a1, size = side_d })
-			table.insert(stations, { key = `a:{others[2].id}`, kind = "agent", harness = others[2], angle = a1, size = side_d })
-			local a_add = math.min(a1 + step_add, max_a)
-			table.insert(stations, { key = "add", kind = "add", angle = a_add, size = add_d })
-			max_used = a_add
-		elseif shown_others == 3 then
-			local a1 = step_inner
-			local a2 = math.min(step_inner + step_outer, max_a)
-			table.insert(stations, { key = `a:{others[2].id}`, kind = "agent", harness = others[2], angle = -a2, size = side_d })
-			table.insert(stations, { key = `a:{others[1].id}`, kind = "agent", harness = others[1], angle = -a1, size = side_d })
-			table.insert(stations, { key = `a:{others[3].id}`, kind = "agent", harness = others[3], angle = a1, size = side_d })
-			table.insert(stations, { key = "add", kind = "add", angle = a2, size = add_d })
-			max_used = a2
-		else
-			local a1 = step_inner
-			local a2 = step_inner + step_outer
-			local a_add = math.min(a2 + step_add, max_a)
-			table.insert(stations, { key = `a:{others[2].id}`, kind = "agent", harness = others[2], angle = -a2, size = side_d })
-			table.insert(stations, { key = `a:{others[1].id}`, kind = "agent", harness = others[1], angle = -a1, size = side_d })
-			table.insert(stations, { key = `a:{others[3].id}`, kind = "agent", harness = others[3], angle = a1, size = side_d })
-			table.insert(stations, { key = `a:{others[4].id}`, kind = "agent", harness = others[4], angle = a2, size = side_d })
-			table.insert(stations, { key = "add", kind = "add", angle = a_add, size = add_d })
-			max_used = a_add
-		end
+		add_angle = step_inner + step_outer + step_add
 	end
+	add_angle = math.min(add_angle, max_a)
 
-	local span_half = math.clamp(math.max(max_used + 0.24, 0.56), 0.52, math.min(max_a + 0.22, 0.96))
+	-- "+" is beside the top where nothing rests between them, and an agent slides under it.
+	local leave = right + (if right == 0 then 0.65 else 0.5)
 
 	return {
 		w = w,
 		h = h,
 		arc_r = arc_r,
 		arc_cy = arc_cy,
-		span_half = span_half,
-		zenith_r = zenith_r,
+		span_half = math.clamp(math.max(add_angle + 0.24, 0.56), 0.52, math.min(max_a + 0.22, 0.96)),
 		polaris_y = polaris_y,
-		glow = glow_for(active),
-		stations = stations,
+		zenith_d = zenith_d,
+		side_d = side_d,
+		add_d = add_d,
+		step_inner = step_inner,
+		step_outer = step_outer,
+		left = left,
+		right = right,
+		add_angle = add_angle,
+		leave = leave,
+		enter = math.clamp(count - leave, left, left + 0.5),
 	}
+end
+
+local function smoothstep(t: number): number
+	return t * t * (3 - 2 * t)
+end
+
+-- An agent's angle on the arc, `off` agents round from the top (to its left, below 0).
+local function angle_at(l: Layout, off: number): number
+	local far = math.abs(off)
+	local angle = if far < 1 then far * l.step_inner else l.step_inner + (far - 1) * l.step_outer
+	return if off < 0 then -angle else angle
+end
+
+-- The arc falls away from the pointer past this angle: a drag goes on out to the
+-- window's edges as far round for each point as it went here.
+local STEEP = 0.6
+
+-- `angle_at` the other way: how far round from the top the wheel is under the
+-- pointer, `x` points across the arc's box.
+local function off_at(l: Layout, x: number): number
+	local far = math.abs(x - l.w * 0.5)
+	local steep = l.arc_r * math.sin(STEEP)
+	local angle = if far < steep then math.asin(far / l.arc_r) else STEEP + (far - steep) / (l.arc_r * math.cos(STEEP))
+	local off = if angle < l.step_inner then angle / l.step_inner else 1 + (angle - l.step_inner) / l.step_outer
+	return if x < l.w * 0.5 then -off else off
+end
+
+-- What a station `size` across is at, `angle` round the arc: its left and top.
+local function corner(l: Layout, angle: number, size: number): (number, number)
+	return l.w * 0.5 + math.sin(angle) * l.arc_r - size * 0.5, l.arc_cy - math.cos(angle) * l.arc_r - size * 0.5
+end
+
+local function whole(v: number): number
+	return math.floor(v + 0.5)
+end
+
+type Active = { at: number, harness: ds.Harness?, model_label: string? }
+
+type Press = {
+	x: number,
+	ms: number,
+	-- What of the wheel is under the pointer, in agents round it.
+	from: number,
+	turned: boolean,
+	trail: { { at: number, ms: number } },
+}
+
+-- Points the pointer goes before its press turns the wheel; less is a click.
+local SLOP = 4
+-- A press on the wheel while it has this far to go still catches it, and clicks nothing.
+local CAUGHT = 0.35
+-- Let go at more than FLICK agents a second, the wheel spins on; FASTEST caps it.
+local FLICK, FASTEST = 2.5, 30
+-- The hand's speed is over its last TRAIL_MS, and none once it has held still for STILL_MS.
+local TRAIL_MS, STILL_MS = 100, 60
+local SETTLE_MS = 320
+local WHEEL_SETTLE_MS = 140
+
+local function noop() end
+
+-- How many agents further round a flick takes the wheel: a light one the next or
+-- two, a hard one all of them a few times over.
+local function carry(rate: number): number
+	return (rate - FLICK) * (0.28 + rate * 0.008)
 end
 
 export type Props = {
@@ -372,7 +400,6 @@ M.HorizonArc = ui.component(function(props: Props): Node
 	local visible = ui.use_state(false)
 	local backdrop_ref = ui.ref()
 	local breath_anim: any = nil
-	local glow_anim: any = nil
 
 	ui.effect(function()
 		local mval = model_state:get()
@@ -387,81 +414,321 @@ M.HorizonArc = ui.component(function(props: Props): Node
 		end
 	end)
 
+	local agents = ui.computed(function(): { ds.Harness }
+		return store.catalog:get().harnesses or {}
+	end)
+
+	local active = ui.computed(function(): Active
+		local list = agents:get()
+		local at, model = resolve_active(list, store.catalog:get().models or {}, model_state:get())
+		return { at = at, harness = list[at + 1], model_label = if model then model.label else nil }
+	end)
+
 	local layout = ui.computed(function(): Layout
-		local cat = store.catalog:get()
-		return compute_layout(
-			props.height:get(),
-			props.pane_w:get(),
-			cat.harnesses or {},
-			cat.models or {},
-			model_state:get()
-		)
+		return compute_layout(props.height:get(), props.pane_w:get(), #agents:get())
 	end)
 
-	local stations_list = ui.computed(function(): { Station }
-		return layout:get().stations
+	local can_turn = ui.computed(function(): boolean
+		return #agents:get() > 1 and not props.drafting:get()
 	end)
 
-	local function select_harness(h: ds.Harness)
+	-- How far round the wheel is, in agents: the first is at the top at 0, the
+	-- second at 1, and on past the last to the first again. `rest` is the whole turn
+	-- it stands at, or is on its way to.
+	local rest = active:peek().at
+	local turn = ui.use_state(rest)
+	local held = ui.use_state(false)
+	local press: Press? = nil
+	-- The last press turned the wheel: the click that ends it isn't one.
+	local dragged = false
+	local spin: any = nil
+	local wheel_gen = 0
+	local wheel_acc = 0
+	local last_detent = whole(rest)
+
+	local function stop()
+		if spin then
+			spin:cancel()
+			spin = nil
+		end
+	end
+
+	local function cancel_wheel()
+		wheel_gen += 1
+		wheel_acc = 0
+	end
+
+	-- Brings the wheel to rest at `to`; let go at `rate` agents a second, it slows from that.
+	local function settle(to: number, rate: number?)
+		stop()
+		rest = to
+		local way = math.abs(to - turn:peek())
+		if way < 0.001 or motion.reduced_now() then
+			turn:set(to)
+			return
+		end
+		local ms = SETTLE_MS * math.sqrt(math.max(way, 1))
+		if rate then
+			-- `out(3)` sets off at three times its average speed.
+			ms = math.clamp(3000 * way / rate, 240, 420 + 280 * math.sqrt(way))
+		end
+		spin = anime.animate(turn, { value = to, duration = ms, ease = "out(3)" })
+	end
+
+	-- The turn nearest `rest` with the active agent at the top.
+	local function home(): number
+		local n = #agents:peek()
+		if n == 0 then
+			return 0
+		end
+		local way = (active:peek().at - rest) % n
+		return rest + (if way > n / 2 then way - n else way)
+	end
+
+	local function select_harness(h: ds.Harness): boolean
 		local models = store.catalog:peek().models or {}
 		local target = model_for_harness(h.id, models)
 		if target then
 			last_model_by_harness[h.id] = target.value
 			model_state:set(target.value)
-		else
-			shared.open_model_picker()
+			return true
+		end
+		shared.open_model_picker()
+		return false
+	end
+
+	-- Brings the agent at `to` to the top and starts new chats with it.
+	local function choose(to: number, rate: number?)
+		local list = agents:peek()
+		if #list == 0 then
+			return
+		end
+		local h = list[to % #list + 1]
+		local now = active:peek().harness
+		rest = to
+		if h and (not now or h.id ~= now.id) and not select_harness(h) then
+			to = home()
+		end
+		settle(to, rate)
+	end
+
+	local ring: string? = nil
+	ui.effect(function()
+		local ids: { string } = {}
+		for _, h in agents:get() do
+			table.insert(ids, h.id)
+		end
+		local at = active:get().at
+		local now = table.concat(ids, "\n")
+		if now ~= ring then
+			-- Other agents than before: it stands as they need, without turning there.
+			ring = now
+			press = nil
+			cancel_wheel()
+			stop()
+			held:set(false)
+			rest = at
+			last_detent = whole(at)
+			turn:set(at)
+		elseif not press and home() ~= rest then
+			-- Chosen elsewhere, as in the model picker.
+			cancel_wheel()
+			settle(home())
+		end
+	end)
+
+	local function on_press(e: PointerEvent)
+		dragged = false
+		if not can_turn:peek() then
+			return
+		end
+		cancel_wheel()
+		local at = turn:peek()
+		local caught = math.abs(rest - at) > CAUGHT
+		stop()
+		local now = ui.now()
+		press = {
+			x = e.local_x,
+			ms = now,
+			from = at + off_at(layout:peek(), e.local_x),
+			turned = caught,
+			trail = { { at = at, ms = now } },
+		}
+		held:set(caught)
+	end
+
+	local function on_pointer_move(e: PointerEvent)
+		local p = press
+		if not p then
+			return
+		end
+		local l = layout:peek()
+		local was, under = turn:peek(), off_at(l, e.local_x)
+		local now = ui.now()
+		if not p.turned then
+			local dx = e.local_x - p.x
+			if math.abs(dx) < SLOP then
+				return
+			end
+			p.turned = true
+			-- Anchor just past the slop threshold so slow drags have zero jump and fast single-frame flicks still track immediately.
+			local edge = p.x + (if dx > 0 then SLOP else -SLOP)
+			p.from = was + off_at(l, edge)
+			local base_ms = if now - p.ms <= TRAIL_MS then p.ms else now
+			p.trail = { { at = was, ms = base_ms } }
+			held:set(true)
+		end
+		local at = p.from - under
+		turn:set(at)
+		table.insert(p.trail, { at = at, ms = now })
+		while #p.trail > 2 and now - p.trail[1].ms > TRAIL_MS do
+			table.remove(p.trail, 1)
 		end
 	end
 
-	local function activate_station(st: Station)
+	local function on_release()
+		local p = press
+		press = nil
+		if not p then
+			return
+		end
+		held:set(false)
+		if not p.turned then
+			settle(home())
+			return
+		end
+		dragged = true
+		ui.after(0, function()
+			dragged = false
+		end)
+
+		local at = turn:peek()
+		local first, last = p.trail[1], p.trail[#p.trail]
+		local speed = 0
+		if last.ms > first.ms and ui.now() - last.ms < STILL_MS then
+			speed = (last.at - first.at) / (last.ms - first.ms) * 1000
+		end
+		local rate = math.min(math.abs(speed), FASTEST)
+		if rate <= FLICK or motion.reduced_now() then
+			choose(whole(at))
+		elseif speed > 0 then
+			choose(math.max(whole(at + carry(rate)), math.ceil(at)), rate)
+		else
+			choose(math.min(whole(at - carry(rate)), math.floor(at)), rate)
+		end
+	end
+
+	local function on_wheel(e: WheelEvent): boolean?
+		if not can_turn:peek() or press or e.cmd or e.ctrl then
+			return nil
+		end
+		local delta = if math.abs(e.dx) >= math.abs(e.dy) then e.dx else e.dy
+		if delta == 0 then
+			return nil
+		end
+		local l = layout:peek()
+		local step_px = math.max(l.step_inner * l.arc_r, 32)
+		if motion.reduced_now() then
+			wheel_acc += delta / step_px
+			if math.abs(wheel_acc) >= 0.45 then
+				local dir = if wheel_acc > 0 then 1 else -1
+				wheel_acc = 0
+				choose(rest + dir)
+			end
+			return true
+		end
+		stop()
+		local was = turn:peek()
+		local at = was + delta / step_px
+		turn:set(at)
+		if whole(at) ~= whole(was) then
+			last_detent = whole(at)
+			pcall(ui.invoke, "haptic.step")
+		end
+		wheel_gen += 1
+		local gen = wheel_gen
+		ui.after(WHEEL_SETTLE_MS, function()
+			if wheel_gen == gen and not press and can_turn:peek() then
+				choose(whole(turn:peek()))
+			end
+		end)
+		return true
+	end
+
+	-- A press the window or a draft takes away turns nothing: the wheel goes back.
+	ui.effect(function()
+		if ui.window.active:get() == false or props.drafting:get() then
+			cancel_wheel()
+			if press then
+				press = nil
+				held:set(false)
+				settle(home())
+			end
+		end
+	end)
+
+	local function activate_seat(k: number)
 		if props.drafting:peek() then
 			return
 		end
-		if st.kind == "zenith" then
+		if k == 0 then
 			shared.open_model_picker()
-		elseif st.kind == "agent" and st.harness then
-			select_harness(st.harness)
-		elseif st.kind == "add" then
+		else
+			choose(rest + k)
+		end
+	end
+
+	local function activate_add()
+		if not props.drafting:peek() then
 			route.settings("providers")
 		end
 	end
 
 	local function sync_geometry(node: Element, l: Layout)
 		anime.utils.set(node, {
+			shaderParam3 = l.step_inner,
 			shaderParam8 = l.arc_r,
 			shaderParam9 = l.arc_cy,
 			shaderParam10 = l.span_half,
-			shaderParam11 = l.zenith_r,
+			shaderParam11 = l.zenith_d * 0.5,
 			shaderParam13 = l.polaris_y,
+			shaderParam14 = l.step_outer,
 		})
 	end
 
-	local last_glow = layout:peek().glow
+	-- The ticks go round with the wheel, and the glow from one agent's to the next's.
+	local function sync_turn(node: Element, list: { ds.Harness }, at: number)
+		local from = math.floor(at)
+		local part = smoothstep(at - from)
+		local n = math.max(#list, 1)
+		local a, b = glow_for(list[from % n + 1]), glow_for(list[(from + 1) % n + 1])
+		anime.utils.set(node, {
+			shaderParam0 = a[1] + (b[1] - a[1]) * part,
+			shaderParam1 = a[2] + (b[2] - a[2]) * part,
+			shaderParam2 = a[3] + (b[3] - a[3]) * part,
+			shaderParam15 = at - from,
+		})
+	end
+
 	ui.effect(function()
 		local l = layout:get()
 		local node = backdrop_ref:peek()
-		if not node then
-			last_glow = l.glow
-			return
+		if node then
+			sync_geometry(node, l)
 		end
-		sync_geometry(node, l)
-		local g = l.glow
-		if g[1] ~= last_glow[1] or g[2] ~= last_glow[2] or g[3] ~= last_glow[3] then
-			last_glow = g
-			if glow_anim then
-				glow_anim:cancel()
-				glow_anim = nil
-			end
-			if motion.reduced_now() then
-				anime.utils.set(node, { shaderParam0 = g[1], shaderParam1 = g[2], shaderParam2 = g[3] })
-			else
-				glow_anim = anime.animate(node, {
-					shaderParam0 = g[1],
-					shaderParam1 = g[2],
-					shaderParam2 = g[3],
-					duration = motion.ms(280),
-					ease = "out(3)",
-				})
+	end)
+
+	ui.effect(function()
+		local list, at = agents:get(), turn:get()
+		local node = backdrop_ref:peek()
+		if node then
+			sync_turn(node, list, at)
+		end
+		local detent = whole(at)
+		if detent ~= last_detent then
+			last_detent = detent
+			if (press ~= nil or spin ~= nil) and not motion.reduced_now() then
+				pcall(ui.invoke, "haptic.step")
 			end
 		end
 	end)
@@ -471,24 +738,16 @@ M.HorizonArc = ui.component(function(props: Props): Node
 	end)
 
 	ui.effect(function()
-		local active = can_breathe:get()
-		local reduced = motion.reduced()
+		local breathes = can_breathe:get()
 		local node = backdrop_ref:peek()
 		if breath_anim then
 			breath_anim:cancel()
 			breath_anim = nil
 		end
-		if reduced and glow_anim then
-			glow_anim:cancel()
-			glow_anim = nil
-		end
 		if not node then
 			return
 		end
-		if reduced then
-			local g = layout:peek().glow
-			anime.utils.set(node, { shaderParam0 = g[1], shaderParam1 = g[2], shaderParam2 = g[3], shaderParam12 = 0 })
-		elseif not active then
+		if not breathes then
 			anime.utils.set(node, { shaderParam12 = 0 })
 		else
 			breath_anim = anime.animate(node, {
@@ -503,193 +762,331 @@ M.HorizonArc = ui.component(function(props: Props): Node
 	end)
 
 	ui.on_cleanup(function()
+		cancel_wheel()
+		stop()
 		if breath_anim then
 			breath_anim:cancel()
 			breath_anim = nil
 		end
-		if glow_anim then
-			glow_anim:cancel()
-			glow_anim = nil
-		end
 	end)
 
-	local init_l = layout:peek()
+	-- A station's circle: raised at the top (`top`), lit under the pointer (`hot`).
+	local function disc(node: ContainerProps, top: () -> boolean, hot: () -> boolean): ContainerProps
+		node.absolute = true
+		node.rounded = "$radius.full"
+		node.items = "center"
+		node.justify = "center"
+		node.border = 1
+		node.border_color = function(): string
+			if hot() then
+				return if top() then "$accent" else "$border"
+			end
+			if top() then
+				return if is_light_theme() then "$border" else "$zeron.composer.edge"
+			end
+			return "$border.subtle"
+		end
+		node.bg = function(): string
+			if hot() then
+				return if top() then "$zeron.selected.bg" else "$hover"
+			end
+			if is_light_theme() then
+				return if top() then "$zeron.selected.bg" else "$zeron.secondary.bg"
+			end
+			return if material.see_through() then "$zeron.composer.tint" else "$zeron.composer.solid"
+		end
+		node.backdrop_blur = function(): number
+			if finish and finish.clear() then
+				return 0
+			end
+			return if material.see_through() then 14 else 0
+		end
+		node.shadow = function(): string?
+			if top() then
+				return if material.see_through() then "$zeron.island.shadow" else "$shadow.md"
+			end
+			return "$shadow.sm"
+		end
+		if finish then
+			node.inset_shadow = function(): string?
+				return if top() then "$zeron.selected.highlight" else "$zeron.highlight"
+			end
+		end
+		return node
+	end
 
-	local function station_node(_initial: Station, _idx: State<number>, st_state: State<Station>): Node
-		local hovered = ui.use_state(false)
-		local function st(): Station
-			return st_state:get()
+	local FOCUS = { outline = "$zeron.focus.width", outline_color = "$zeron.focus.ring", outline_offset = "$zeron.focus.offset" }
+
+	local function reachable(): string
+		return if props.drafting:get() then "none" else "auto"
+	end
+
+	local function station_cursor(): Cursor
+		if props.drafting:get() then
+			return "default"
 		end
-		local function is_zenith(): boolean
-			return st().kind == "zenith"
+		return if held:get() then "grabbing" else "pointer"
+	end
+
+	-- The seat under the pointer, by how far round from the top it is.
+	local hovered: State<number?> = ui.use_state(nil :: number?)
+
+	-- An agent on the wheel. It is only drawn: the seat it rests at is what takes the
+	-- pointer and the keys, so nothing pressed or focused ever moves away.
+	local function station_node(initial: ds.Harness, _i: number, item: State<ds.Harness>): Node
+		local at = ui.computed(function(): number
+			for i, h in agents:get() do
+				if h.id == initial.id then
+					return i - 1
+				end
+			end
+			return 0
+		end)
+		-- How far round from the top it is: out of sight on the right, it comes back on the left.
+		local off = ui.computed(function(): number
+			local enter = layout:get().enter
+			return (at:get() - turn:get() + enter) % math.max(#agents:get(), 1) - enter
+		end)
+		local top = ui.computed(function(): boolean
+			return math.abs(off:get()) < 0.5
+		end)
+		local hot = ui.computed(function(): boolean
+			local k = hovered:get()
+			return k ~= nil and not held:get() and (active:get().at + k - at:get()) % math.max(#agents:get(), 1) == 0
+		end)
+		-- 1 at the top, down to 0 at the places beside it.
+		local function rise(): number
+			return 1 - smoothstep(math.min(math.abs(off:get()), 1))
 		end
-		local function is_add(): boolean
-			return st().kind == "add"
+		local function size(): number
+			local l = layout:get()
+			return l.side_d + (l.zenith_d - l.side_d) * rise()
+		end
+		local function place(): (number, number)
+			return corner(layout:get(), angle_at(layout:get(), off:get()), size())
+		end
+		local function glyph_size(): number
+			return whole(layout:get().side_d * 0.5)
+		end
+
+		return ui.row(disc({
+			left = function(): number
+				local x = place()
+				return ui.raw(whole(x), "station horizontal anchor along the horizon arc")
+			end,
+			top = function(): number
+				local _, y = place()
+				return ui.raw(whole(y), "station vertical anchor along the horizon arc")
+			end,
+			w = function(): number
+				return ui.raw(size(), "station circle diameter")
+			end,
+			h = function(): number
+				return ui.raw(size(), "station circle diameter")
+			end,
+			opacity = function(): number
+				local l, o = layout:get(), off:get()
+				local seen = math.min((l.leave - o) / (l.leave - l.right - 0.1), (o + l.enter) / math.max(l.enter - l.left, 0.01), 1)
+				return smoothstep(math.max(seen, 0)) * (if hot:get() then 1 else 0.86 + 0.14 * rise())
+			end,
+			color = function(): string
+				return if top:get() or hot:get() then "$text.primary" else "$text.secondary"
+			end,
+			pointer_events = "none",
+			aria_hidden = true,
+			ui.div {
+				shrink = 0,
+				scale = function(): number
+					local l = layout:get()
+					return 1 + (whole(l.zenith_d * 0.52) / glyph_size() - 1) * rise()
+				end,
+				ui.presence(function(): string
+					local h = item:get()
+					return `{h.id}:{h.mark or ""}:{h.icon or ""}:{glyph_size()}`
+				end, function(): Node
+					local h = item:peek()
+					return AgentMark {
+						label = h.label,
+						mark = h.mark,
+						icon = h.icon,
+						seed = h.id,
+						size = glyph_size(),
+						bare = true,
+					}
+				end),
+			},
+		}, function()
+			return top:get()
+		end, function()
+			return hot:get()
+		end))
+	end
+
+	-- Where agents come to rest, `k` round from the top: at the top the active one,
+	-- which opens its models, and beside it those to switch to.
+	local function seat_node(k: number): Node
+		local zenith = k == 0
+		local function agent(): ds.Harness?
+			local list = agents:get()
+			return list[(active:get().at + k) % math.max(#list, 1) + 1]
 		end
 		local function label_text(): string
-			local cur = st()
-			if cur.kind == "zenith" and cur.harness then
-				return locale.s("chat.home.horizon_active", { agent = cur.harness.label })
-			elseif cur.kind == "agent" and cur.harness then
-				return locale.s("chat.home.horizon_switch", { agent = cur.harness.label })
-			end
-			return locale.s("chat.home.horizon_add")
+			local h = agent()
+			return locale.s(if zenith then "chat.home.horizon_active" else "chat.home.horizon_switch", { agent = if h then h.label else "" })
 		end
 		local function tip_text(): string
-			local cur = st()
-			if cur.kind == "zenith" and cur.harness then
-				if cur.model_label and cur.model_label ~= "" then
-					return locale.s("chat.home.horizon_active_model", { agent = cur.harness.label, model = cur.model_label })
-				end
-				return locale.s("chat.home.horizon_active", { agent = cur.harness.label })
-			elseif cur.kind == "agent" and cur.harness then
-				return locale.s("chat.home.horizon_switch", { agent = cur.harness.label })
+			local h, model = agent(), active:get().model_label
+			if zenith and h and model and model ~= "" then
+				return locale.s("chat.home.horizon_active_model", { agent = h.label, model = model })
 			end
-			return locale.s("chat.home.horizon_add")
+			return label_text()
 		end
-
-		local init_st = st_state:peek()
-		local node_id = if init_st.kind == "zenith"
-			then "home-horizon-zenith"
-			elseif init_st.kind == "add" then "home-horizon-add"
-			else nil
-		local node_class = if init_st.kind == "zenith"
-			then "home-horizon-station home-horizon-zenith"
-			elseif init_st.kind == "add" then "home-horizon-station home-horizon-add"
-			else "home-horizon-station home-horizon-agent"
-
-		return ui.row {
-			id = node_id,
-			class = node_class,
+		local function size(): number
+			local l = layout:get()
+			return if zenith then l.zenith_d else l.side_d
+		end
+		return ui.div {
+			id = if zenith then "home-horizon-zenith" else nil,
+			class = if zenith then "home-horizon-station home-horizon-zenith" else "home-horizon-station home-horizon-agent",
 			role = "button",
 			label = label_text,
 			tooltip = ds.Tooltip { tip_text },
 			focusable = true,
 			disabled = props.drafting,
-			cursor = "pointer",
-			pointer_events = function(): string
-				return if props.drafting:get() then "none" else "auto"
-			end,
+			cursor = station_cursor,
+			pointer_events = reachable,
 			absolute = true,
 			left = function(): number
 				local l = layout:get()
-				local cur = st()
-				local cx = l.w * 0.5 + math.sin(cur.angle) * l.arc_r
-				return ui.raw(math.floor(cx - cur.size * 0.5 + 0.5), "station horizontal anchor along the horizon arc")
+				local x = corner(l, angle_at(l, k), size())
+				return ui.raw(whole(x), "station horizontal anchor along the horizon arc")
 			end,
 			top = function(): number
 				local l = layout:get()
-				local cur = st()
-				local cy = l.arc_cy - math.cos(cur.angle) * l.arc_r
-				return ui.raw(math.floor(cy - cur.size * 0.5 + 0.5), "station vertical anchor along the horizon arc")
+				local _, y = corner(l, angle_at(l, k), size())
+				return ui.raw(whole(y), "station vertical anchor along the horizon arc")
 			end,
 			w = function(): number
-				return ui.raw(st().size, "station circle diameter")
+				return ui.raw(size(), "station circle diameter")
 			end,
 			h = function(): number
-				return ui.raw(st().size, "station circle diameter")
+				return ui.raw(size(), "station circle diameter")
 			end,
 			rounded = "$radius.full",
-			items = "center",
-			justify = "center",
-			border = 1,
-			border_color = function(): string
-				if hovered:get() then
-					return if is_zenith() then "$accent" else "$border"
-				end
-				if is_zenith() then
-					return if is_light_theme() then "$border" else "$zeron.composer.edge"
-				end
-				return "$border.subtle"
-			end,
-			bg = function(): string
-				if hovered:get() then
-					return if is_zenith() then "$zeron.selected.bg" else "$hover"
-				end
-				if is_zenith() then
-					if is_light_theme() then
-						return "$zeron.selected.bg"
-					end
-					return if material.see_through() then "$zeron.composer.tint" else "$zeron.composer.solid"
-				end
-				if is_light_theme() then
-					return "$zeron.secondary.bg"
-				end
-				return if material.see_through() then "$zeron.composer.tint" else "$zeron.composer.solid"
-			end,
-			backdrop_blur = function(): number
-				if finish and finish.clear() then
-					return 0
-				end
-				return if material.see_through() then 14 else 0
-			end,
-			shadow = function(): string?
-				if is_zenith() then
-					return if material.see_through() then "$zeron.island.shadow" else "$shadow.md"
-				end
-				return "$shadow.sm"
-			end,
-			inset_shadow = if finish
-				then function(): string?
-					return if is_zenith() then "$zeron.selected.highlight" else "$zeron.highlight"
-				end
-				else nil,
-			opacity = function(): number
-				if hovered:get() or is_zenith() then
-					return 1
-				end
-				return if is_add() then 0.72 else 0.86
-			end,
-			color = function(): string
-				if is_zenith() or hovered:get() then
-					return "$text.primary"
-				end
-				return if is_add() then "$text.tertiary" else "$text.secondary"
-			end,
-			focus = { outline = "$zeron.focus.width", outline_color = "$zeron.focus.ring", outline_offset = "$zeron.focus.offset" },
+			focus = FOCUS,
 			on_hover = function(inside: boolean)
-				hovered:set(inside)
+				if inside then
+					hovered:set(k)
+				elseif hovered:peek() == k then
+					hovered:set(nil)
+				end
 			end,
+			-- Captures pointer on press so dragging from a station continues outside the arc box.
+			on_press = noop,
+			on_release = noop,
 			on_click = function()
-				activate_station(st_state:peek())
+				if not dragged then
+					activate_seat(k)
+				end
 			end,
 			on_key = function(e): boolean
 				if e.key == " " or e.key == "Enter" then
-					activate_station(st_state:peek())
+					activate_seat(k)
+					return true
+				elseif can_turn:peek() and e.key == "ArrowLeft" then
+					choose(rest - 1)
+					return true
+				elseif can_turn:peek() and e.key == "ArrowRight" then
+					choose(rest + 1)
 					return true
 				end
 				return false
 			end,
-			ui.presence(function(): string
-				local cur = st()
-				if cur.kind == "add" then
-					return `add:{cur.size}`
-				end
-				local h = cur.harness
-				local g = math.floor(cur.size * (if cur.kind == "zenith" then 0.52 else 0.50) + 0.5)
-				return if h then `h:{h.id}:{h.mark or ""}:{g}` else "none"
-			end, function(sig: string): Node
-				local cur = st_state:peek()
-				if cur.kind == "add" then
-					local icon_size = math.max(12, math.floor(cur.size * 0.42 + 0.5))
-					return ds.Icon { name = "plus", size = icon_size, glyph_stroke = true }
-				end
-				local h = cur.harness
-				if not h then
-					return ui.div {}
-				end
-				local glyph_size = math.floor(cur.size * (if cur.kind == "zenith" then 0.52 else 0.50) + 0.5)
-				return AgentMark {
-					label = h.label,
-					mark = h.mark,
-					icon = h.icon,
-					seed = h.id,
-					size = glyph_size,
-					bare = true,
-				}
-			end),
 		}
 	end
+
+	local seats = ui.computed(function(): { number }
+		local l = layout:get()
+		local out: { number } = {}
+		if #agents:get() > 0 then
+			for k = -l.left, l.right do
+				table.insert(out, k)
+			end
+		end
+		return out
+	end)
+
+	local add_hovered = ui.use_state(false)
+	local function add_hot(): boolean
+		return add_hovered:get() and not held:get()
+	end
+	local add = ui.row(disc({
+		id = "home-horizon-add",
+		class = "home-horizon-station home-horizon-add",
+		role = "button",
+		label = function(): string
+			return locale.s("chat.home.horizon_add")
+		end,
+		tooltip = ds.Tooltip {
+			function(): string
+				return locale.s("chat.home.horizon_add")
+			end,
+		},
+		focusable = true,
+		disabled = props.drafting,
+		cursor = station_cursor,
+		pointer_events = reachable,
+		left = function(): number
+			local l = layout:get()
+			local x = corner(l, l.add_angle, l.add_d)
+			return ui.raw(whole(x), "station horizontal anchor along the horizon arc")
+		end,
+		top = function(): number
+			local l = layout:get()
+			local _, y = corner(l, l.add_angle, l.add_d)
+			return ui.raw(whole(y), "station vertical anchor along the horizon arc")
+		end,
+		w = function(): number
+			return ui.raw(layout:get().add_d, "station circle diameter")
+		end,
+		h = function(): number
+			return ui.raw(layout:get().add_d, "station circle diameter")
+		end,
+		opacity = function(): number
+			return if add_hot() then 1 else 0.72
+		end,
+		color = function(): string
+			return if add_hot() then "$text.primary" else "$text.tertiary"
+		end,
+		focus = FOCUS,
+		on_hover = function(inside: boolean)
+			add_hovered:set(inside)
+		end,
+		on_press = noop,
+		on_release = noop,
+		on_click = function()
+			if not dragged then
+				activate_add()
+			end
+		end,
+		on_key = function(e): boolean
+			if e.key == " " or e.key == "Enter" then
+				activate_add()
+				return true
+			end
+			return false
+		end,
+		ui.presence(function(): number
+			return math.max(12, whole(layout:get().add_d * 0.42))
+		end, function(size: number): Node
+			return ds.Icon { name = "plus", size = size, glyph_stroke = true }
+		end),
+	}, function()
+		return false
+	end, add_hot))
+
+	local init_l = layout:peek()
+	local init_glow = glow_for(active:peek().harness)
 
 	return ui.overlay {
 		id = "home-horizon-arc",
@@ -701,7 +1098,21 @@ M.HorizonArc = ui.component(function(props: Props): Node
 			return ui.raw(layout:get().h, "responsive Horizon Arc container height")
 		end,
 		shrink = 0,
-		pointer_events = "none",
+		pointer_events = function(): string
+			return if can_turn:get() then "auto" else "none"
+		end,
+		cursor = function(): Cursor
+			if not can_turn:get() then
+				return "default"
+			end
+			return if held:get() then "grabbing" else "grab"
+		end,
+		-- The caret stays in the composer: spin to an agent, and type.
+		focus_on_press = false,
+		on_press = on_press,
+		on_pointer_move = on_pointer_move,
+		on_release = on_release,
+		on_wheel = on_wheel,
 		-- Shader backdrop: zenith halo, celestial compass arc, degree ticks, Polaris glint
 		ui.div {
 			id = "home-horizon-backdrop",
@@ -715,28 +1126,23 @@ M.HorizonArc = ui.component(function(props: Props): Node
 			aria_hidden = true,
 			bg_shader = HORIZON_ARC_SHADER,
 			shader_params = {
-				{ init_l.glow[1], init_l.glow[2], init_l.glow[3], 1 },
+				{ init_glow[1], init_glow[2], init_glow[3], init_l.step_inner },
 				"$text.primary",
-				{ init_l.arc_r, init_l.arc_cy, init_l.span_half, init_l.zenith_r },
-				{ 0, init_l.polaris_y, 0, 0 },
+				{ init_l.arc_r, init_l.arc_cy, init_l.span_half, init_l.zenith_d * 0.5 },
+				{ 0, init_l.polaris_y, init_l.step_outer, 0 },
 			},
 			on_mount = function(node: Element)
-				local l = layout:peek()
-				sync_geometry(node, l)
-				anime.utils.set(node, {
-					shaderParam0 = l.glow[1],
-					shaderParam1 = l.glow[2],
-					shaderParam2 = l.glow[3],
-				})
+				sync_geometry(node, layout:peek())
+				sync_turn(node, agents:peek(), turn:peek())
 			end,
 			on_visible = function(shown: boolean)
 				visible:set(shown)
 			end,
 		},
-		-- Interactive agent & "+" stations anchored directly on the arc
-		ui.each(stations_list, station_node, {
-			key = function(st: Station): string
-				return st.key
+		-- The agents on the wheel, then what they rest at and "+", which stay put
+		ui.each(agents, station_node, {
+			key = function(h: ds.Harness): string
+				return h.id
 			end,
 			absolute = true,
 			left = 0,
@@ -745,6 +1151,27 @@ M.HorizonArc = ui.component(function(props: Props): Node
 			bottom = 0,
 			pointer_events = "none",
 		}),
+		ui.each(seats, seat_node, {
+			key = function(k: number): number
+				return k
+			end,
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			bottom = 0,
+			pointer_events = "none",
+		}),
+		-- Wrap "+" in a pass-through layer so its tooltip wrapper isn't stretched by the overlay over the seats.
+		ui.div {
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			bottom = 0,
+			pointer_events = "none",
+			add,
+		},
 	}
 end)
 
