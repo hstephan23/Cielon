@@ -1,5 +1,8 @@
 export type HostKind = "local" | "personal_cloud" | "org_cloud";
-export type OwnerDrivenReason = "antigravity_consumer_oauth";
+export type OwnerDrivenReason =
+  | "antigravity_consumer_oauth"
+  | "codex_consumer_oauth"
+  | "claude_consumer_oauth";
 export type OrgShareRole = "none" | "viewer" | "driver";
 export type ShareMemberRole = "viewer" | "driver";
 export type ShareRole = "owner" | "driver" | "viewer";
@@ -403,7 +406,11 @@ export interface PendingDecisionNotificationInput {
 }
 
 export const HOST_KINDS = new Set<HostKind>(["local", "personal_cloud", "org_cloud"]);
-export const OWNER_DRIVEN_REASONS = new Set<OwnerDrivenReason>(["antigravity_consumer_oauth"]);
+export const OWNER_DRIVEN_REASONS = new Set<OwnerDrivenReason>([
+  "antigravity_consumer_oauth",
+  "codex_consumer_oauth",
+  "claude_consumer_oauth"
+]);
 export const ORG_SHARE_ROLES = new Set<OrgShareRole>(["none", "viewer", "driver"]);
 export const SHARE_MEMBER_ROLES = new Set<ShareMemberRole>(["viewer", "driver"]);
 export const PRESENCE_STATES = new Set<PresenceState>(["viewing", "typing", "commenting", "left"]);
@@ -417,10 +424,27 @@ export const isOwnerDrivenReason = (value: unknown): value is OwnerDrivenReason 
 export const OWNER_DRIVEN_TOS_MESSAGE =
   "Google Antigravity Terms of Service do not allow sharing an individual Antigravity account across users. Keep teammates as Viewers (Team Notes and Fork & Propose remain available), or configure GEMINI_API_KEY / enterprise auth / Org Cloud for shared driving.";
 
+export const CODEX_OWNER_DRIVEN_TOS_MESSAGE =
+  "OpenAI Terms of Use do not allow sharing an individual ChatGPT/Codex account across users. Keep teammates as Viewers (Team Notes and Fork & Propose remain available), or configure OPENAI_API_KEY / Org Cloud for shared driving.";
+
+export const CLAUDE_OWNER_DRIVEN_TOS_MESSAGE =
+  "Anthropic Consumer Terms do not allow sharing an individual Claude account across users. Keep teammates as Viewers (Team Notes and Fork & Propose remain available), or configure ANTHROPIC_API_KEY / enterprise auth / Org Cloud for shared driving.";
+
+export const ownerDrivenTosMessage = (reason: OwnerDrivenReason): string => {
+  switch (reason) {
+    case "antigravity_consumer_oauth":
+      return OWNER_DRIVEN_TOS_MESSAGE;
+    case "codex_consumer_oauth":
+      return CODEX_OWNER_DRIVEN_TOS_MESSAGE;
+    case "claude_consumer_oauth":
+      return CLAUDE_OWNER_DRIVEN_TOS_MESSAGE;
+  }
+};
+
 export const providerTosOwnerOnlyError = (reason: OwnerDrivenReason) => ({
   error: "provider_tos_owner_only" as const,
   reason,
-  message: OWNER_DRIVEN_TOS_MESSAGE
+  message: ownerDrivenTosMessage(reason)
 });
 
 export const isOrgShareRole = (value: unknown): value is OrgShareRole =>

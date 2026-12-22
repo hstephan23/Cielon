@@ -40,6 +40,7 @@ import {
   isOwnerDrivenReason,
   isPresenceState,
   isShareMemberRole,
+  ownerDrivenTosMessage,
   providerTosOwnerOnlyError,
   type AclSyncPayload,
   type CommandAuthorKind,
@@ -4213,6 +4214,21 @@ export class ChatRoom implements DurableObject {
         reservedOrgId = orgId;
         reservedChatId = chatId;
       }
+    } else if (state.role === "driver" && (commandKind === "run" || commandKind === "steer")) {
+      const aclState = this.readAclState();
+      const ownerDrivenReason =
+        aclState && aclState.hostKind !== "org_cloud" && isOwnerDrivenReason(aclState.ownerDrivenReason)
+          ? aclState.ownerDrivenReason
+          : null;
+      if (ownerDrivenReason) {
+        send(ws, FRAME.error, {
+          code: "provider_tos_owner_only",
+          reason: ownerDrivenReason,
+          message: ownerDrivenTosMessage(ownerDrivenReason),
+          commandId
+        });
+        return;
+      }
     }
     const result = this.recordCommandAuthor(commandId, state.userId, recordedRole, commandKind);
     if (!result.ok) {
@@ -4331,6 +4347,12 @@ export class ChatRoom implements DurableObject {
         reservedTurn = true;
         reservedOrgId = orgId;
       }
+    } else if (
+      access.role === "driver" &&
+      access.ownerDrivenReason &&
+      (commandKind === "run" || commandKind === "steer")
+    ) {
+      return json(providerTosOwnerOnlyError(access.ownerDrivenReason), 403);
     } else if (this.isAccessReadOnly(access)) {
       return json({ error: "forbidden", message: "Viewers have read-only access." }, 403);
     }

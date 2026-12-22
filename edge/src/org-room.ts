@@ -44,7 +44,7 @@ import {
   isOrgShareRole,
   isOwnerDrivenReason,
   isShareMemberRole,
-  OWNER_DRIVEN_TOS_MESSAGE,
+  ownerDrivenTosMessage,
   providerTosOwnerOnlyError,
   type AclSyncPayload,
   type ChatAccessDetail,
@@ -2888,6 +2888,12 @@ export class OrgRoom extends DurableObject<Env> {
     // Permanent Owner or permanent Driver path (still enforces driving flag, local policy, cloud isolation, and duplicate commandId ownership!).
     if (baseRole === "owner" || baseRole === "driver") {
       if (baseRole === "driver") {
+        if (commandKind === "run" || commandKind === "steer") {
+          const ownerDrivenReason = shareOwnerDrivenReason(share);
+          if (ownerDrivenReason !== null) {
+            return deny(403, "provider_tos_owner_only", ownerDrivenTosMessage(ownerDrivenReason));
+          }
+        }
         const drivingEnabled =
           input.drivingFeatureEnabled !== false &&
           orgFeatures(this.env, { userId: input.userId, orgId }).driving;
@@ -2990,7 +2996,7 @@ export class OrgRoom extends DurableObject<Env> {
       if (updated.length > 0) {
         await this.pushControlGrantSync(share.chat_id, orgId, share.owner_user_id, updated);
       }
-      return deny(403, "provider_tos_owner_only", OWNER_DRIVEN_TOS_MESSAGE);
+      return deny(403, "provider_tos_owner_only", ownerDrivenTosMessage(ownerDrivenReason));
     }
     if ((share.supports_control_grants ?? 0) === 0) {
       const now = Date.now();
@@ -3034,12 +3040,13 @@ export class OrgRoom extends DurableObject<Env> {
       if (!liveShare || liveShare.deleted_at !== null || liveShare.frozen !== 0) {
         return { kind: "deny" as const, status: 403, reason: "session_frozen", message: "Session is no longer writable.", synced };
       }
-      if (shareOwnerDrivenReason(liveShare) !== null) {
+      const liveOwnerDrivenReason = shareOwnerDrivenReason(liveShare);
+      if (liveOwnerDrivenReason !== null) {
         return {
           kind: "deny" as const,
           status: 403,
           reason: "provider_tos_owner_only",
-          message: OWNER_DRIVEN_TOS_MESSAGE,
+          message: ownerDrivenTosMessage(liveOwnerDrivenReason),
           synced
         };
       }
