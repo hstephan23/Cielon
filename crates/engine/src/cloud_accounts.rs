@@ -18,6 +18,8 @@ use crate::cloud_client::CloudClient;
 
 const USAGE_TTL: Duration = Duration::from_secs(5 * 60);
 
+const ORG_CLOUD_NO_SIGN_IN: &str = "Organization Cloud only supports team API keys — add an API key in Settings → Providers → Org Cloud instead of signing in with an individual account.";
+
 const ORIGINAL_PROVIDERS: [VaultProvider; 5] = [
     VaultProvider::Codex,
     VaultProvider::Claude,
@@ -122,11 +124,16 @@ pub(crate) async fn dispatch(
         methods::ACTIVATE_AGENT_ACCOUNT => {
             let p: AccountParams = parse_params(params)?;
             let (provider, slot) = account_ref(p.harness, &p.account_id)?;
+            if cloud.scope() == CloudScope::Org && !provider.is_api_key() {
+                return Err(RpcError::Failed(ORG_CLOUD_NO_SIGN_IN.into()));
+            }
             cloud
                 .vault_activate(provider, Some(slot))
                 .await
                 .map_err(failed)?;
-            if let Some(login) = login_stepping_aside(p.harness, provider) {
+            if cloud.scope() != CloudScope::Org
+                && let Some(login) = login_stepping_aside(p.harness, provider)
+            {
                 cloud.vault_activate(login, None).await.map_err(failed)?;
             }
             RpcReply::value(&snapshot(&cloud, false).await?)
@@ -155,27 +162,25 @@ pub(crate) async fn dispatch(
         }
         methods::START_AGENT_LOGIN => {
             let p: StartParams = parse_params(params)?;
+            if cloud.scope() == CloudScope::Org {
+                return Err(RpcError::Failed(ORG_CLOUD_NO_SIGN_IN.into()));
+            }
             let provider = p.provider.as_deref().filter(|p| !p.is_empty());
             let vault = cloud_login_vault(p.harness, provider)
                 .ok_or_else(|| no_cloud_sign_in(p.harness, provider))?;
             if !cloud.is_available() {
                 return Err(RpcError::Failed(crate::cloud_client::UNAVAILABLE.into()));
             }
-            let devices = if cloud.scope() == CloudScope::Org {
-                Vec::new()
-            } else {
-                let device = cloud
-                    .status()
-                    .await
-                    .map_err(failed)?
-                    .device_id
-                    .ok_or_else(|| {
-                        RpcError::Failed("Turn Cloud on in Settings → Cloud first.".into())
-                    })?;
-                vec![device]
-            };
+            let device = cloud
+                .status()
+                .await
+                .map_err(failed)?
+                .device_id
+                .ok_or_else(|| {
+                    RpcError::Failed("Turn Cloud on in Settings → Cloud first.".into())
+                })?;
             let catalog = catalog_publisher(cloud.clone());
-            let sink = crate::cloud_client::vault_upload_sink(cloud, vault, devices);
+            let sink = crate::cloud_client::vault_upload_sink(cloud, vault, vec![device]);
             let start = accounts
                 .start_capture_login_with(p.harness, provider, sink, Some(catalog))
                 .await
@@ -241,6 +246,25 @@ fn forget_account_ref(
     parse_account_ref(harness, account_id, true)
 }
 
+fn is_legacy_provider(harness: HarnessId, provider: VaultProvider) -> bool {
+    matches!(
+        (harness, provider),
+        (HarnessId::Antigravity, VaultProvider::Antigravity)
+            | (
+                HarnessId::Pi,
+                VaultProvider::Codex | VaultProvider::Claude | VaultProvider::Copilot
+            )
+            | (
+                HarnessId::Opencode,
+                VaultProvider::Codex | VaultProvider::Copilot
+            )
+            | (
+                HarnessId::Hermes,
+                VaultProvider::Codex | VaultProvider::XaiOauth
+            )
+    )
+}
+
 fn parse_account_ref(
     harness: HarnessId,
     account_id: &str,
@@ -255,9 +279,7 @@ fn parse_account_ref(
         .filter(|(p, slot)| {
             !slot.is_empty()
                 && (credential_of(harness, *p).is_some()
-                    || (allow_legacy
-                        && harness == HarnessId::Antigravity
-                        && *p == VaultProvider::Antigravity))
+                    || (allow_legacy && is_legacy_provider(harness, *p)))
         })
         .ok_or_else(|| RpcError::Failed(format!("Unknown Cloud account {account_id}")))?;
     Ok((provider, slot))
@@ -275,6 +297,7 @@ async fn snapshot_knowing(
     force_usage: bool,
     known: Option<(VaultProvider, Vec<VaultAccount>)>,
 ) -> Result<AgentAccountsSnapshot, RpcError> {
+    let scope = cloud.scope();
     let providers: Vec<VaultProvider> = cloud_vault_providers()
         .into_iter()
         .filter(|p| known.as_ref().is_none_or(|(k, _)| k != p))
@@ -291,7 +314,12 @@ async fn snapshot_knowing(
             Ok(listed) => {
                 by_provider.insert(provider, listed);
             }
-            Err(error) if ORIGINAL_PROVIDERS.contains(&provider) => return Err(failed(error)),
+            Err(error)
+                if ORIGINAL_PROVIDERS.contains(&provider)
+                    && (scope != CloudScope::Org || provider.is_api_key()) =>
+            {
+                return Err(failed(error));
+            }
             Err(error) => {
                 tracing::warn!(provider = provider.as_str(), %error, "Cloud accounts: provider unreadable");
             }
@@ -300,6 +328,7 @@ async fn snapshot_knowing(
     let logins: Vec<(VaultProvider, String)> = by_provider
         .iter()
         .filter(|(provider, _)| usage_harness(**provider).is_some())
+        .filter(|(provider, _)| scope != CloudScope::Org || provider.is_api_key())
         .flat_map(|(provider, accounts)| {
             accounts
                 .iter()
@@ -317,7 +346,7 @@ async fn snapshot_knowing(
     .await;
     let usages: HashMap<(VaultProvider, String), CachedUsage> = read.into_iter().collect();
     let accounts = cloud_harnesses()
-        .flat_map(|harness| card(harness, &by_provider, &usages))
+        .flat_map(|harness| card(harness, scope, &by_provider, &usages))
         .collect();
     Ok(AgentAccountsSnapshot {
         accounts,
@@ -335,6 +364,7 @@ fn usage_harness(provider: VaultProvider) -> Option<HarnessId> {
 
 fn card(
     harness: HarnessId,
+    scope: CloudScope,
     by_provider: &HashMap<VaultProvider, Vec<VaultAccount>>,
     usages: &HashMap<(VaultProvider, String), CachedUsage>,
 ) -> Vec<AgentAccount> {
@@ -345,9 +375,10 @@ fn card(
         let Some(accounts) = by_provider.get(&credential.vault) else {
             continue;
         };
-        let in_use = !taken.contains(credential.group);
+        let org_legacy_oauth = scope == CloudScope::Org && !credential.vault.is_api_key();
+        let in_use = !org_legacy_oauth && !taken.contains(credential.group);
         for account in accounts {
-            out.push(to_agent_account(
+            let mut row = to_agent_account(
                 harness,
                 credential.vault,
                 account,
@@ -356,11 +387,19 @@ fn card(
                     .get(&(credential.vault, account.slot.clone()))
                     .cloned(),
                 grouped.then(|| credential.group.to_string()),
-            ));
+            );
+            if org_legacy_oauth {
+                row.switchable = false;
+                row.usage_error = Some(
+                    "Organization Cloud uses API keys only — remove this legacy account and add a team API key.".into(),
+                );
+            }
+            out.push(row);
         }
-        if accounts
-            .iter()
-            .any(|a| a.active && a.status == VaultConnectionStatus::Connected)
+        if !org_legacy_oauth
+            && accounts
+                .iter()
+                .any(|a| a.active && a.status == VaultConnectionStatus::Connected)
         {
             taken.insert(credential.group);
         }
@@ -590,16 +629,18 @@ fn stale(previous: Option<&CachedUsage>) -> CachedUsage {
 
 pub(crate) async fn ready_harnesses(cloud: &CloudClient) -> Option<Vec<HarnessId>> {
     let vault = cloud.vault_status().await.ok().filter(|v| v.available)?;
-    Some(ready_from(&vault))
+    Some(ready_from(&vault, cloud.scope()))
 }
 
-fn ready_from(vault: &zeron_proto::VaultStatus) -> Vec<HarnessId> {
+fn ready_from(vault: &zeron_proto::VaultStatus, scope: CloudScope) -> Vec<HarnessId> {
+    let org = scope == CloudScope::Org || vault.scope == Some(CloudScope::Org);
     let ready = |provider: VaultProvider| {
-        vault.connections.iter().any(|c| {
-            c.provider == provider
-                && c.status == VaultConnectionStatus::Connected
-                && (c.has_active || c.accounts == 0)
-        })
+        (!org || provider.is_api_key())
+            && vault.connections.iter().any(|c| {
+                c.provider == provider
+                    && c.status == VaultConnectionStatus::Connected
+                    && (c.has_active || c.accounts == 0)
+            })
     };
     cloud_harnesses()
         .filter(|harness| cloud_credentials(*harness).iter().any(|c| ready(c.vault)))
@@ -643,7 +684,12 @@ pub(crate) async fn active_accounts(cloud: &CloudClient, harness: HarnessId) -> 
     {
         return accounts.clone();
     }
-    let mut providers: Vec<VaultProvider> = cloud_credentials(harness).iter().map(|c| c.vault).collect();
+    let scope = cloud.scope();
+    let mut providers: Vec<VaultProvider> = cloud_credentials(harness)
+        .iter()
+        .map(|c| c.vault)
+        .filter(|v| scope != CloudScope::Org || v.is_api_key())
+        .collect();
     providers.dedup();
     let listed = futures::future::join_all(
         providers
@@ -655,7 +701,7 @@ pub(crate) async fn active_accounts(cloud: &CloudClient, harness: HarnessId) -> 
     for (provider, accounts) in listed {
         by_provider.insert(provider, accounts.ok()?);
     }
-    let accounts = accounts_key(harness, &by_provider);
+    let accounts = accounts_key(harness, scope, &by_provider);
     active_accounts_cache()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -665,11 +711,15 @@ pub(crate) async fn active_accounts(cloud: &CloudClient, harness: HarnessId) -> 
 
 fn accounts_key(
     harness: HarnessId,
+    scope: CloudScope,
     by_provider: &HashMap<VaultProvider, Vec<VaultAccount>>,
 ) -> Option<String> {
     let mut taken: HashSet<&str> = HashSet::new();
     let mut accounts = Vec::new();
     for credential in cloud_credentials(harness) {
+        if scope == CloudScope::Org && !credential.vault.is_api_key() {
+            continue;
+        }
         if taken.contains(credential.group) {
             continue;
         }
@@ -732,26 +782,69 @@ mod tests {
         let grok_login = vault("g1", "oauth", true);
         let xai_key = vault("k1", "api-key", true);
         assert_eq!(
-            accounts_key(HarnessId::Grok, &by(&[(VaultProvider::Grok, grok_login.clone()), (VaultProvider::XaiKey, xai_key.clone())])).as_deref(),
+            accounts_key(
+                HarnessId::Grok,
+                CloudScope::Personal,
+                &by(&[
+                    (VaultProvider::Grok, grok_login.clone()),
+                    (VaultProvider::XaiKey, xai_key.clone())
+                ])
+            )
+            .as_deref(),
             Some("grok@g1"),
             "the login, not the key behind it"
+        );
+        assert_eq!(
+            accounts_key(
+                HarnessId::Grok,
+                CloudScope::Org,
+                &by(&[
+                    (VaultProvider::Grok, grok_login.clone()),
+                    (VaultProvider::XaiKey, xai_key.clone())
+                ])
+            )
+            .as_deref(),
+            Some("xai-key@k1"),
+            "Org Cloud ignores legacy OAuth logins and uses API keys only"
         );
         let mut broken = grok_login.clone();
         broken.status = VaultConnectionStatus::NeedsReconnect;
         assert_eq!(
-            accounts_key(HarnessId::Grok, &by(&[(VaultProvider::Grok, broken), (VaultProvider::XaiKey, xai_key.clone())])).as_deref(),
+            accounts_key(
+                HarnessId::Grok,
+                CloudScope::Personal,
+                &by(&[
+                    (VaultProvider::Grok, broken),
+                    (VaultProvider::XaiKey, xai_key.clone())
+                ])
+            )
+            .as_deref(),
             Some("xai-key@k1"),
             "a login that no longer works gives way to the key"
         );
-        assert_eq!(accounts_key(HarnessId::Grok, &by(&[(VaultProvider::Grok, vault("g2", "oauth", false))])), None);
+        assert_eq!(
+            accounts_key(
+                HarnessId::Grok,
+                CloudScope::Personal,
+                &by(&[(VaultProvider::Grok, vault("g2", "oauth", false))])
+            ),
+            None
+        );
         let pi = accounts_key(
             HarnessId::Pi,
-            &by(&[(VaultProvider::Codex, vault("c1", "oauth", true)), (VaultProvider::Claude, vault("a1", "oauth", true)), (VaultProvider::OpenrouterKey, vault("o1", "api-key", true))]),
+            CloudScope::Personal,
+            &by(&[
+                (VaultProvider::Codex, vault("c1", "oauth", true)),
+                (VaultProvider::Claude, vault("a1", "oauth", true)),
+                (VaultProvider::Copilot, vault("p1", "oauth", true)),
+                (VaultProvider::AnthropicKey, vault("ak1", "api-key", true)),
+                (VaultProvider::OpenrouterKey, vault("o1", "api-key", true)),
+            ]),
         );
-        assert_eq!(pi.as_deref(), Some("claude@a1,codex@c1,openrouter-key@o1"));
+        assert_eq!(pi.as_deref(), Some("anthropic-key@ak1,openrouter-key@o1"));
         assert_eq!(
             pi,
-            crate::credentials::credential_accounts("openrouter-key@o1:2,codex@c1:9,claude@a1:4"),
+            crate::credentials::credential_accounts("openrouter-key@o1:2,anthropic-key@ak1:4"),
             "the same key a machine's catalog carries"
         );
     }
@@ -786,33 +879,42 @@ mod tests {
             connections,
             ..Default::default()
         };
-        assert_eq!(ready_from(&vault(vec![])), Vec::<HarnessId>::new());
         assert_eq!(
-            ready_from(&vault(vec![
-                connection(
-                    VaultProvider::Claude,
-                    VaultConnectionStatus::Connected,
-                    false
-                ),
-                connection(
-                    VaultProvider::Codex,
-                    VaultConnectionStatus::NeedsReconnect,
-                    true
-                ),
-                connection(
-                    VaultProvider::MetaKey,
-                    VaultConnectionStatus::Connected,
-                    true
-                ),
-            ])),
+            ready_from(&vault(vec![]), CloudScope::Personal),
+            Vec::<HarnessId>::new()
+        );
+        assert_eq!(
+            ready_from(
+                &vault(vec![
+                    connection(
+                        VaultProvider::Claude,
+                        VaultConnectionStatus::Connected,
+                        false
+                    ),
+                    connection(
+                        VaultProvider::Codex,
+                        VaultConnectionStatus::NeedsReconnect,
+                        true
+                    ),
+                    connection(
+                        VaultProvider::MetaKey,
+                        VaultConnectionStatus::Connected,
+                        true
+                    ),
+                ]),
+                CloudScope::Personal
+            ),
             vec![HarnessId::Muse]
         );
         assert_eq!(
-            ready_from(&vault(vec![connection(
-                VaultProvider::AnthropicKey,
-                VaultConnectionStatus::Connected,
-                true
-            )])),
+            ready_from(
+                &vault(vec![connection(
+                    VaultProvider::AnthropicKey,
+                    VaultConnectionStatus::Connected,
+                    true
+                )]),
+                CloudScope::Personal
+            ),
             vec![
                 HarnessId::ClaudeCode,
                 HarnessId::Hermes,
@@ -822,38 +924,154 @@ mod tests {
             ]
         );
         assert_eq!(
-            ready_from(&vault(vec![connection(
-                VaultProvider::Codex,
-                VaultConnectionStatus::Connected,
-                true
-            )])),
-            vec![
-                HarnessId::Codex,
-                HarnessId::Hermes,
-                HarnessId::Pi,
-                HarnessId::Opencode
-            ]
+            ready_from(
+                &vault(vec![connection(
+                    VaultProvider::Codex,
+                    VaultConnectionStatus::Connected,
+                    true
+                )]),
+                CloudScope::Personal
+            ),
+            vec![HarnessId::Codex],
+            "ChatGPT OAuth only readies official Codex on Cloud"
         );
         assert_eq!(
-            ready_from(&vault(vec![connection(
-                VaultProvider::Antigravity,
-                VaultConnectionStatus::Connected,
-                true
-            )])),
+            ready_from(
+                &vault(vec![connection(
+                    VaultProvider::Claude,
+                    VaultConnectionStatus::Connected,
+                    true
+                )]),
+                CloudScope::Personal
+            ),
+            vec![HarnessId::ClaudeCode],
+            "Claude OAuth only readies official Claude Code on Cloud"
+        );
+        assert_eq!(
+            ready_from(
+                &vault(vec![
+                    connection(
+                        VaultProvider::Copilot,
+                        VaultConnectionStatus::Connected,
+                        true
+                    ),
+                    connection(
+                        VaultProvider::XaiOauth,
+                        VaultConnectionStatus::Connected,
+                        true
+                    ),
+                ]),
+                CloudScope::Personal
+            ),
+            Vec::<HarnessId>::new(),
+            "third-party Copilot and xAI OAuth do not ready Pi, OpenCode, or Hermes on Cloud"
+        );
+        assert_eq!(
+            ready_from(
+                &vault(vec![connection(
+                    VaultProvider::Nous,
+                    VaultConnectionStatus::Connected,
+                    true
+                )]),
+                CloudScope::Personal
+            ),
+            vec![HarnessId::Hermes]
+        );
+        assert_eq!(
+            ready_from(
+                &vault(vec![connection(
+                    VaultProvider::Antigravity,
+                    VaultConnectionStatus::Connected,
+                    true
+                )]),
+                CloudScope::Personal
+            ),
             Vec::<HarnessId>::new(),
             "legacy Antigravity OAuth does not ready Cloud Antigravity"
         );
         assert_eq!(
-            ready_from(&vault(vec![connection(
-                VaultProvider::GeminiKey,
-                VaultConnectionStatus::Connected,
-                true
-            )])),
+            ready_from(
+                &vault(vec![connection(
+                    VaultProvider::GeminiKey,
+                    VaultConnectionStatus::Connected,
+                    true
+                )]),
+                CloudScope::Personal
+            ),
             vec![
                 HarnessId::Hermes,
                 HarnessId::Pi,
                 HarnessId::Opencode,
                 HarnessId::Antigravity,
+            ]
+        );
+        assert_eq!(
+            ready_from(
+                &vault(vec![
+                    connection(
+                        VaultProvider::Claude,
+                        VaultConnectionStatus::Connected,
+                        true
+                    ),
+                    connection(
+                        VaultProvider::Codex,
+                        VaultConnectionStatus::Connected,
+                        true
+                    ),
+                    connection(
+                        VaultProvider::Grok,
+                        VaultConnectionStatus::Connected,
+                        true
+                    ),
+                    connection(
+                        VaultProvider::Devin,
+                        VaultConnectionStatus::Connected,
+                        true
+                    ),
+                    connection(
+                        VaultProvider::Muse,
+                        VaultConnectionStatus::Connected,
+                        true
+                    ),
+                    connection(
+                        VaultProvider::Nous,
+                        VaultConnectionStatus::Connected,
+                        true
+                    ),
+                ]),
+                CloudScope::Org
+            ),
+            Vec::<HarnessId>::new(),
+            "Org Cloud ignores legacy OAuth connections for readiness"
+        );
+        assert_eq!(
+            ready_from(
+                &vault(vec![
+                    connection(
+                        VaultProvider::Claude,
+                        VaultConnectionStatus::Connected,
+                        true
+                    ),
+                    connection(
+                        VaultProvider::AnthropicKey,
+                        VaultConnectionStatus::Connected,
+                        true
+                    ),
+                    connection(
+                        VaultProvider::CursorKey,
+                        VaultConnectionStatus::Connected,
+                        true
+                    ),
+                ]),
+                CloudScope::Org
+            ),
+            vec![
+                HarnessId::ClaudeCode,
+                HarnessId::Cursor,
+                HarnessId::Hermes,
+                HarnessId::Fx,
+                HarnessId::Pi,
+                HarnessId::Opencode,
             ]
         );
     }
@@ -876,13 +1094,28 @@ mod tests {
             forget_account_ref(HarnessId::Antigravity, "antigravity:g1").unwrap(),
             (VaultProvider::Antigravity, "g1")
         );
+        assert!(account_ref(HarnessId::Pi, "codex:a1").is_err());
+        assert!(account_ref(HarnessId::Pi, "claude:a1").is_err());
+        assert!(account_ref(HarnessId::Pi, "copilot:a1").is_err());
+        assert!(account_ref(HarnessId::Opencode, "codex:a1").is_err());
+        assert!(account_ref(HarnessId::Opencode, "copilot:a1").is_err());
+        assert!(account_ref(HarnessId::Hermes, "codex:a1").is_err());
+        assert!(account_ref(HarnessId::Hermes, "xai-oauth:a1").is_err());
         assert_eq!(
-            account_ref(HarnessId::Pi, "codex:a1").unwrap(),
+            forget_account_ref(HarnessId::Pi, "codex:a1").unwrap(),
             (VaultProvider::Codex, "a1")
         );
         assert_eq!(
-            account_ref(HarnessId::Pi, "claude:a1").unwrap(),
+            forget_account_ref(HarnessId::Pi, "claude:a1").unwrap(),
             (VaultProvider::Claude, "a1")
+        );
+        assert_eq!(
+            forget_account_ref(HarnessId::Opencode, "copilot:a1").unwrap(),
+            (VaultProvider::Copilot, "a1")
+        );
+        assert_eq!(
+            forget_account_ref(HarnessId::Hermes, "xai-oauth:x1").unwrap(),
+            (VaultProvider::XaiOauth, "x1")
         );
         assert_eq!(
             account_ref(HarnessId::Hermes, "nous:n1").unwrap(),
@@ -920,7 +1153,7 @@ mod tests {
         );
         assert_eq!(
             login_stepping_aside(HarnessId::Pi, VaultProvider::AnthropicKey),
-            Some(VaultProvider::Claude)
+            None
         );
     }
 
@@ -932,7 +1165,10 @@ mod tests {
         };
         assert!(message(HarnessId::Fx, None).contains("uses API keys"));
         assert!(message(HarnessId::Antigravity, None).contains("uses API keys"));
-        assert!(message(HarnessId::Opencode, Some("anthropic")).contains("can't sign in to Anthropic"));
+        assert!(message(HarnessId::Pi, Some("anthropic")).contains("uses API keys"));
+        assert!(message(HarnessId::Opencode, Some("openai")).contains("uses API keys"));
+        assert!(message(HarnessId::Hermes, Some("openai-codex")).contains("can't sign in to ChatGPT"));
+        assert!(message(HarnessId::Hermes, Some("xai-oauth")).contains("can't sign in to xAI"));
         assert!(message(HarnessId::Mock, None).contains("doesn't run on Cloud"));
     }
 
@@ -949,12 +1185,13 @@ mod tests {
         by.insert(VaultProvider::Nous, vec![login("n1", None)]);
         by.insert(VaultProvider::XaiOauth, vec![vault("x1", "oauth", true)]);
         by.insert(VaultProvider::Codex, vec![vault("c1", "oauth", true)]);
+        by.insert(VaultProvider::Copilot, vec![vault("p1", "oauth", true)]);
         by.insert(VaultProvider::Antigravity, vec![login("g1", None)]);
         by.insert(VaultProvider::GeminiKey, vec![vault("gk1", "api-key", true)]);
         by.insert(VaultProvider::Muse, vec![login("m1", Some("Meta account"))]);
         by.insert(VaultProvider::Claude, vec![vault("a1", "oauth", true)]);
         let usages = HashMap::new();
-        let hermes = card(HarnessId::Hermes, &by, &usages);
+        let hermes = card(HarnessId::Hermes, CloudScope::Personal, &by, &usages);
         let rows: Vec<_> = hermes
             .iter()
             .map(|a| (a.id.as_str(), a.provider.as_deref(), a.active))
@@ -962,28 +1199,34 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("codex:c1", Some("openai-codex"), true),
                 ("nous:n1", Some("nous"), true),
-                ("xai-oauth:x1", Some("xai-oauth"), true),
                 ("gemini-key:gk1", Some("gemini"), true),
             ]
         );
-        let nous = &hermes[1];
+        let nous = &hermes[0];
         assert_eq!(nous.display_name.as_deref(), Some("Nous Portal account"));
         assert_eq!(nous.plan_label, None);
         assert_eq!(nous.auth_kind, Some(AgentAuthKind::Oauth));
-        let antigravity = card(HarnessId::Antigravity, &by, &usages);
+        let antigravity = card(HarnessId::Antigravity, CloudScope::Personal, &by, &usages);
         assert_eq!(antigravity.len(), 1);
         assert_eq!(antigravity[0].id, "gemini-key:gk1");
         assert_eq!(antigravity[0].auth_kind, Some(AgentAuthKind::ApiKey));
         assert!(antigravity[0].active);
         assert_eq!(usage_harness(VaultProvider::Antigravity), None);
-        let meta = &card(HarnessId::Muse, &by, &usages)[0];
+        let meta = &card(HarnessId::Muse, CloudScope::Personal, &by, &usages)[0];
         assert_eq!(meta.display_name.as_deref(), Some("Meta account"));
-        let pi = card(HarnessId::Pi, &by, &usages);
-        assert!(pi.iter().any(|a| a.id == "claude:a1"
-            && a.provider.as_deref() == Some("anthropic")
-            && a.active));
+        let pi = card(HarnessId::Pi, CloudScope::Personal, &by, &usages);
+        assert_eq!(
+            pi.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            vec!["gemini-key:gk1"],
+            "Pi on Cloud never shows Claude, Codex, or Copilot OAuth rows"
+        );
+        let opencode = card(HarnessId::Opencode, CloudScope::Personal, &by, &usages);
+        assert_eq!(
+            opencode.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            vec!["gemini-key:gk1"],
+            "OpenCode on Cloud never shows Codex or Copilot OAuth rows"
+        );
     }
 
     #[test]
@@ -996,7 +1239,7 @@ mod tests {
             vec![vault("r1", "api-key", true)],
         );
         let usages = HashMap::new();
-        let codex = card(HarnessId::Codex, &by, &usages);
+        let codex = card(HarnessId::Codex, CloudScope::Personal, &by, &usages);
         let active: Vec<_> = codex
             .iter()
             .filter(|a| a.active)
@@ -1004,7 +1247,7 @@ mod tests {
             .collect();
         assert_eq!(active, ["codex:c1"]);
         assert!(codex.iter().all(|a| a.provider.is_none()));
-        let pi = card(HarnessId::Pi, &by, &usages);
+        let pi = card(HarnessId::Pi, CloudScope::Personal, &by, &usages);
         let groups: Vec<_> = pi
             .iter()
             .map(|a| (a.id.as_str(), a.provider.as_deref(), a.active))
@@ -1012,25 +1255,170 @@ mod tests {
         assert_eq!(
             groups,
             [
-                ("codex:c1", Some("openai-codex"), true),
                 ("openai-key:k1", Some("openai"), true),
                 ("openrouter-key:r1", Some("openrouter"), true),
             ]
         );
         assert_eq!(
-            pi[2].plan_label.as_deref(),
+            pi[1].plan_label.as_deref(),
             Some("OpenRouter API key …abcd")
         );
         assert_eq!(codex[1].plan_label.as_deref(), Some("API key …abcd"));
         by.get_mut(&VaultProvider::Codex).unwrap()[0].status =
             VaultConnectionStatus::NeedsReconnect;
-        let codex = card(HarnessId::Codex, &by, &usages);
+        let codex = card(HarnessId::Codex, CloudScope::Personal, &by, &usages);
         let active: Vec<_> = codex
             .iter()
             .filter(|a| a.active)
             .map(|a| a.id.as_str())
             .collect();
         assert_eq!(active, ["openai-key:k1"]);
+
+        // On Org Cloud, a legacy OAuth row is never active/switchable and never blocks an API key.
+        by.get_mut(&VaultProvider::Codex).unwrap()[0].status = VaultConnectionStatus::Connected;
+        let org_codex = card(HarnessId::Codex, CloudScope::Org, &by, &usages);
+        assert_eq!(org_codex.len(), 2);
+        assert_eq!(org_codex[0].id, "codex:c1");
+        assert!(!org_codex[0].active);
+        assert!(!org_codex[0].switchable);
+        assert!(org_codex[0].usage_error.as_deref().is_some_and(|e| e.contains("API keys only")));
+        assert_eq!(org_codex[1].id, "openai-key:k1");
+        assert!(org_codex[1].active);
+        assert!(org_codex[1].switchable);
+    }
+
+    #[tokio::test]
+    async fn org_cloud_rejects_start_login_and_oauth_activation_but_allows_forgetting_legacy() {
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        struct DummyToken;
+        #[async_trait::async_trait]
+        impl zeron_rpc::TokenSource for DummyToken {
+            async fn token(&self) -> Result<String, zeron_rpc::TokenError> {
+                Ok("user-jwt".into())
+            }
+        }
+
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let seen_srv = seen.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let seen_srv = seen_srv.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let header_end = loop {
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+                    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+                    let method = parts.next().unwrap_or("").to_owned();
+                    let path = parts.next().unwrap_or("/").to_owned();
+                    seen_srv.lock().unwrap().push((method.clone(), path.clone()));
+                    let (status, payload) = if method == "DELETE"
+                        && path == "/vault/org/org_1/accounts/claude/legacy1"
+                    {
+                        ("200 OK", r#"{"ok":true}"#.to_string())
+                    } else if method == "GET" && path.contains("/accounts/anthropic-key") {
+                        ("200 OK", r#"{"accounts":[]}"#.to_string())
+                    } else if method == "GET" && path.contains("/accounts/openai-key") {
+                        ("200 OK", r#"{"accounts":[]}"#.to_string())
+                    } else if method == "GET" && path.contains("/accounts/claude") {
+                        (
+                            "403 Forbidden",
+                            r#"{"error":"forbidden","message":"org vault accepts API keys only"}"#
+                                .to_string(),
+                        )
+                    } else {
+                        ("200 OK", r#"{"accounts":[]}"#.to_string())
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let accounts = AgentAccounts::new(crate::agent_accounts::AgentAccountsConfig::detect(
+            tmp.path(),
+        ));
+        let org_cloud = CloudClient::new(format!("http://{addr}"), "org_1", Arc::new(DummyToken))
+            .with_scope(CloudScope::Org);
+
+        for params in [
+            serde_json::json!({"harness": "claude-code"}),
+            serde_json::json!({"harness": "codex"}),
+            serde_json::json!({"harness": "hermes", "provider": "nous"}),
+            serde_json::json!({"harness": "cursor"}),
+            serde_json::json!({"harness": "pi"}),
+        ] {
+            let err = dispatch(
+                org_cloud.clone(),
+                accounts.clone(),
+                methods::START_AGENT_LOGIN,
+                params,
+            )
+            .await
+            .err()
+            .expect("Org Cloud must reject START_AGENT_LOGIN");
+            assert_eq!(err.to_string(), ORG_CLOUD_NO_SIGN_IN);
+        }
+
+        for params in [
+            serde_json::json!({"harness": "claude-code", "accountId": "claude:legacy1"}),
+            serde_json::json!({"harness": "codex", "accountId": "codex:legacy1"}),
+            serde_json::json!({"harness": "hermes", "accountId": "nous:legacy1"}),
+            serde_json::json!({"harness": "grok", "accountId": "grok:legacy1"}),
+        ] {
+            let err = dispatch(
+                org_cloud.clone(),
+                accounts.clone(),
+                methods::ACTIVATE_AGENT_ACCOUNT,
+                params,
+            )
+            .await
+            .err()
+            .expect("Org Cloud must reject activating legacy OAuth slots");
+            assert_eq!(err.to_string(), ORG_CLOUD_NO_SIGN_IN);
+        }
+
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "rejected Org Cloud login/activate calls must not hit the edge"
+        );
+
+        let reply = dispatch(
+            org_cloud.clone(),
+            accounts.clone(),
+            methods::FORGET_AGENT_ACCOUNT,
+            serde_json::json!({"harness": "claude-code", "accountId": "claude:legacy1"}),
+        )
+        .await
+        .expect("admins must be able to forget legacy org OAuth rows even if OAuth listing is 403");
+        let _ = reply;
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|(m, p)| m == "DELETE" && p == "/vault/org/org_1/accounts/claude/legacy1")
+        );
+
+        server.abort();
     }
 
     #[test]
