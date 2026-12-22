@@ -3,32 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Cielon · Build together. Command a crew. From anywhere.</title>
-  <meta name="description" content="Open-source workspace built for Multiplayer coding sessions and autonomous Navigators. Share a live thread with teammates or hand a goal to a Captain orchestrating your AI agents across isolated worktrees.">
-  <meta name="theme-color" content="#080f2d">
+  <title>Cielon · Build together. Command a crew.</title>
+  <meta name="description" content="Open-source workspace for Multiplayer coding threads and autonomous Navigators orchestrating AI agents across isolated worktrees.">
+  <meta name="theme-color" content="#0e0e15">
   <link rel="canonical" href="https://cielon.dev/">
-  <meta property="og:title" content="Cielon · Build together. Command a crew. From anywhere.">
-  <meta property="og:description" content="Multiplayer coding sessions and autonomous Navigators in one open-source workspace.">
+  <meta property="og:title" content="Cielon · Build together. Command a crew.">
+  <meta property="og:description" content="Multiplayer coding threads and autonomous Navigators in one open-source workspace.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://cielon.dev/">
   <meta property="og:image" content="https://cielon.dev/assets/social.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Cielon. Build together. Command a crew. From anywhere.">
+  <meta property="og:image:alt" content="Cielon. Build together. Command a crew.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="assets/cielon.svg" type="image/svg+xml">
   <link rel="preload" as="image" href="assets/sky.webp">
   <script src="appearance.js" data-intro></script>
   <link rel="stylesheet" href="site.css">
-  <link rel="stylesheet" href="sharing.css">
   <link rel="stylesheet" href="experience.css">
-  <link rel="stylesheet" href="navigators.css">
   <link rel="stylesheet" href="showcase.css">
   <link rel="stylesheet" href="marks.css">
   <script src="site.js" defer></script>
-  <script src="navigators.js" defer></script>
   <script src="showcase.js" defer></script>
-  <script src="motion.js" defer></script>
 </head>
 <body id="top">
   <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -36,44 +32,37 @@
     <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
     <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4.6c0-1.3 1.4-2 2.5-1.3l12 7.4c1 .6 1 2 0 2.6l-12 7.4c-1.1.7-2.5 0-2.5-1.3Z" stroke="none"/></symbol>
     <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></symbol>
-    <symbol id="replay" viewBox="0 0 24 24"><path d="M3 4v6h6M3.5 10a9 9 0 1 1 1.6 8"/></symbol>
     <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
     <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v15m-6-6 6 6 6-6"/></symbol>
-    <symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
-    <symbol id="members" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.25"/><path d="M2.5 19v-1c0-2.5 2.6-4.5 6.5-4.5s6.5 2 6.5 4.5v1M15 5a3 3 0 0 1 0 6m2 3c2.5.4 4.5 1.8 4.5 4.5"/></symbol>
-    <symbol id="desktop" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
-    <symbol id="phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 19h2"/></symbol>
-    <symbol id="cloud" viewBox="0 0 24 24"><path d="M6 19h12a4.6 4.6 0 0 0 .3-9.2A6.6 6.6 0 0 0 5.4 9 5 5 0 0 0 6 19Z"/></symbol>
-    <symbol id="branch" viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 3v12.5c0-6 12-1 12-7"/></symbol>
-
-    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.6"/><path d="m15 15 6 6"/></symbol>
     <symbol id="up" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="up-send" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.6"/><path d="m15 15 6 6"/></symbol>
     <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
     <symbol id="switch" viewBox="0 0 24 24"><path d="m7 10 5-5 5 5M7 14l5 5 5-5"/></symbol>
     <symbol id="book" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M5 17h14M9 7h6M9 11h4"/></symbol>
     <symbol id="orbit-mark" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9" transform="rotate(35 12 12)"/></symbol>
-    <symbol id="compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="15.8,8.2 13.7,13.7 8.2,15.8 10.3,10.3"/></symbol>
-    <symbol id="shuffle" viewBox="0 0 24 24"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></symbol>
-    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z"/><path d="M12 8v4m0 3.5h.01"/></symbol>
-    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
-    <symbol id="chat" viewBox="0 0 24 24"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7A2.5 2.5 0 0 1 17.5 16H10l-4.5 3.5V16H6.5A2.5 2.5 0 0 1 4 13.5Z"/></symbol>
-    <symbol id="layers" viewBox="0 0 24 24"><path d="m12 3 9 4.5-9 4.5-9-4.5L12 3ZM3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></symbol>
-    <symbol id="key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8m-3 3 2.5 2.5M17 6l2 2"/></symbol>
-    <symbol id="unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 7.4-2"/></symbol>
+    <symbol id="sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="clip" viewBox="0 0 24 24"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 1 1-2.8-2.8l8.5-8.5"/></symbol>
+    <symbol id="branch" viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 3v12.5c0-6 12-1 12-7"/></symbol>
+    <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+    <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 0 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z"/></symbol>
+    <symbol id="split" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
   </svg>
   <div class="prelude" aria-hidden="true"><img src="assets/cielon.svg" alt="" width="86" height="86"></div>
   <a class="skip" href="#main">Skip to content</a>
+
   <header class="mast">
     <div class="wrap bar">
       <a href="#top" class="brand" aria-label="Cielon home"><img src="assets/cielon.svg" width="40" height="40" alt="">Cielon</a>
       <button type="button" id="menu" aria-controls="navigation" aria-expanded="false" aria-label="Menu"><span></span><span></span></button>
       <nav id="navigation" aria-label="Main">
-        <a href="#demo">Multiplayer</a>
-        <a href="#navigators">Navigators</a>
-        <a href="#orchestrate">Workflow</a>
         <a href="#showcase">Capabilities</a>
-        <a href="#sharing">Access</a>
-        <a href="#changelog">Changelog</a>
+        <a href="#agents">Agents</a>
+        <a href="/changelog">Changelog</a>
         <a href="/docs">Docs</a>
       </nav>
       <div class="tools">
@@ -99,487 +88,305 @@
   </header>
 
   <main id="main">
+    <!-- BEAT 1: FORA-STYLE PARALLAX HERO + NATIVE CIELON DESKTOP APP WINDOW -->
     <section class="hero" aria-labelledby="hero-title">
       <div class="horizon" aria-hidden="true">
         <img fetchpriority="high" src="assets/sky.webp" width="1900" height="828" alt="">
-        <div class="clouds"><i></i><i></i><i></i></div>
         <div class="sunbeam"></div>
+        <div class="cloud-layer cloud-far" data-parallax-speed="69"></div>
+        <div class="cloud-layer cloud-mid" data-parallax-speed="83"></div>
       </div>
+
       <div class="wrap hero-inner">
-        <div class="introduction">
-          <h1 id="hero-title"><span>Build together.</span> <span>Command a crew.</span> <span>From anywhere.</span></h1>
-          <p>Code with teammates in a live Multiplayer thread, or give a Navigator a goal and let it coordinate your AI agents. All in one open-source workspace.</p>
+        <div class="hero-copy">
+          <h1 id="hero-title"><span>Build together.</span><em>Command a crew.</em></h1>
+          <p>Work with teammates in calm Multiplayer threads, or hand a goal to an autonomous Navigator running your agents in isolated worktrees.</p>
           <div class="actions">
-            <a class="button primary" href="#demo">Try Multiplayer <svg class="icon" aria-hidden="true"><use href="#up"/></svg></a>
-            <a class="button glass" href="#navigators">Meet Navigators <svg class="icon" aria-hidden="true"><use href="#compass"/></svg></a>
-          </div>
-        </div>
-        <div class="constellation" aria-hidden="true">
-          <svg viewBox="0 0 640 600" class="orbit" fill="none">
-            <defs>
-              <linearGradient id="trail" x2="1" y2="1">
-                <stop stop-color="white" stop-opacity="0"/>
-                <stop offset=".43" stop-color="#ccd7ff" stop-opacity=".76"/>
-                <stop offset=".92" stop-color="white" stop-opacity=".05"/>
-              </linearGradient>
-            </defs>
-            <ellipse id="uptrack" cx="343" cy="303" rx="382" ry="138" pathLength="100" transform="rotate(-36 343 303)" stroke="url(#trail)"/>
-            <ellipse id="downtrack" cx="343" cy="303" rx="358" ry="142" pathLength="100" transform="rotate(29 343 303)" stroke="url(#trail)"/>
-            <g transform="translate(343 303) rotate(-36) scale(1 .3613)">
-              <g class="glint"><path d="M382 0A382 382 0 0 1 381.1 26.6" stroke="#fff6" stroke-width="10"/><path d="M382 0A382 382 0 0 1 381.1 26.6" stroke="white" stroke-width="3.4"/></g>
-            </g>
-            <g transform="translate(343 303) rotate(29) scale(1 .3966)">
-              <g class="glint glint-b"><path d="M358 0A358 358 0 0 1 357 26.2" stroke="#fff6" stroke-width="10"/><path d="M358 0A358 358 0 0 1 357 26.2" stroke="white" stroke-width="3.4"/></g>
-            </g>
-            <g fill="white">
-              <circle cx="166" cy="121" r="2.5"/><circle cx="582" cy="491" r="2"/>
-              <circle cx="395" cy="91" r="2"/><circle cx="278" cy="505" r="2"/>
-            </g>
-          </svg>
-          <div class="perspective">
-            <div class="pane">
-              <div class="chrome">
-                <span class="traffic"><i></i><i></i><i></i></span>
-                <span class="pane-title-group">
-                  <b>Checkout retries</b>
-                  <span class="pane-nav-chip"><img src="assets/navigators/14-cosmic-navy.webp" width="20" height="20" alt="">Navigator</span>
-                </span>
-                <svg class="icon" aria-hidden="true"><use href="#members"/></svg>
-              </div>
-              <div class="pane-chat">
-                <div class="by"><img alt="" src="assets/marks/claude.svg"> Claude Code</div>
-                <div class="patch"><span><svg class="icon" aria-hidden="true"><use href="#branch"/></svg> checkout.ts</span>
-                  <code><em>−</em> await pay(order)</code>
-                  <code><em>+</em> await retry(() =&gt; pay(order))</code>
-                </div>
-                <div class="whisper">
-                  <span class="initial">M</span><div><div class="by">Maya <small>Team only</small></div>
-                  What if the payment went through?</div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="satellite claude"><img width="64" height="64" src="assets/marks/claude.svg" alt=""></div>
-          <div class="satellite codex"><img width="64" height="64" src="assets/marks/openai.svg" alt=""></div>
-          <div class="satellite cursor"><img width="64" height="64" src="assets/marks/cursor.svg" alt=""></div>
-        </div>
-      </div>
-    </section>
-    <section class="wrap chapter demo" id="demo" aria-labelledby="demo-title">
-      <div class="demo-intro">
-        <div>
-          <h2 id="demo-title">One thread. <br>A whole team.</h2>
-          <p>Invite Maya to look at a checkout fix. Her comment stays with the team until you choose to share it with an agent.</p>
-        </div>
-        <ul class="chapters" aria-label="Playground scenes">
-          <li><button data-step="0" aria-pressed="true"><span>01</span>Start a session</button></li>
-          <li><button data-step="1" aria-pressed="false"><span>02</span>Invite Maya</button></li>
-          <li><button data-step="2" aria-pressed="false"><span>03</span>Review her comment</button></li>
-          <li><button data-step="3" aria-pressed="false"><span>04</span>Check in on mobile</button></li>
-        </ul>
-        <button type="button" id="watch"><svg class="icon" aria-hidden="true"><use href="#play"/></svg><span>Watch demo</span></button>
-      </div>
-      <div class="lab" id="walkthrough">
-        <div class="lab-controls">
-          <div class="view-switch" role="group" aria-label="Playground layout">
-            <button data-view="desktop" aria-label="Desktop view" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#desktop"/></svg></button>
-            <button data-view="phone" aria-label="Mobile view" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#phone"/></svg></button>
-          </div>
-          <button type="button" id="reset"><svg class="icon" aria-hidden="true"><use href="#replay"/></svg> Restart</button>
-        </div>
-        <div class="simulation" data-view="desktop" role="group" aria-label="Simulated coding session">
-          <div class="screen">
-            <div class="chrome"><span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span><b>Checkout retries</b>
-              <span class="participants"><span class="initial">Y</span><span class="initial" id="guest" hidden>M</span></span>
-            </div>
-            <div class="thread">
-              <div class="picker" role="group" aria-label="Choose a simulated agent">
-                <button data-agent="Claude Code" aria-pressed="true"><img alt="" src="assets/marks/claude.svg"> Claude Code</button>
-                <button data-agent="Codex" aria-pressed="false"><img alt="" src="assets/marks/openai.svg"> Codex</button>
-              </div>
-              <div class="conversation" tabindex="-1" role="group" aria-label="Current scene">
-                <div data-scene="0">
-                  <p class="request">Retry checkout if the connection drops.</p>
-                  <div class="by"><span data-speaker>Claude Code</span></div>
-                  <p id="proposal">I’ll retry the payment when the connection returns.</p>
-                  <div class="patch"><span><svg class="icon" aria-hidden="true"><use href="#branch"/></svg> checkout.ts</span><code><em>−</em> await pay(order)</code><code><em>+</em> await retry(() =&gt; pay(order))</code></div>
-                  <div class="choices"><button class="next" data-next="1"><svg class="icon" aria-hidden="true"><use href="#members"/></svg> Invite Maya to review</button></div>
-                </div>
-                <div data-scene="1" hidden>
-                  <p class="context" id="context">Claude Code added an automatic retry.</p>
-                  <div class="whisper"><span class="initial">M</span><div><div class="by">Maya <small>Viewer · Team only</small></div>
-                    <p>What if the first payment went through? A retry could charge the customer twice.</p></div>
-                  </div>
-                  <p class="kept" hidden>The comment stayed with your team. The agent received nothing.</p>
-                  <div class="choices"><button class="next" data-next="2">Review in composer <svg class="icon" aria-hidden="true"><use href="#up"/></svg></button><button class="quiet" id="keep">Keep private</button></div>
-                </div>
-                <div data-scene="2" hidden>
-                  <div class="by">Maya <small>Team only</small></div>
-                  <p>“A retry could charge the customer twice.”</p>
-                  <label for="prompt">Your draft for <span data-speaker>Codex</span></label>
-                  <textarea spellcheck="false" maxlength="500" rows="3" id="prompt">Reuse the same payment key on every retry. Test that a lost response never causes a second charge.</textarea>
-                  <div class="choices"><button class="next" id="send">Send in demo <svg class="icon" aria-hidden="true"><use href="#up"/></svg></button><button class="quiet" id="discard">Keep private</button></div>
-                </div>
-                <div data-scene="3" hidden>
-                  <p class="request" id="sent"></p>
-                  <div class="by" id="responder">Codex</div>
-                  <p id="answer"></p>
-                  <div class="result"><svg class="icon" aria-hidden="true"><use href="#check"/></svg> Simulated test passed</div>
-                  <div class="choices"><button class="quiet" data-next="2">Edit draft</button><button class="next" data-next="0">Try again <svg class="icon" aria-hidden="true"><use href="#replay"/></svg></button></div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-        <p class="demo-note">Interactive demo · Nothing is sent to an agent.</p>
-        <span class="sr" id="demo-status" role="status"></span>
-      </div>
-    </section>
-
-    <section class="wrap chapter navigators" id="navigators" aria-labelledby="navigators-title">
-      <div class="nav-head">
-        <span class="nav-eyebrow"><svg class="icon" aria-hidden="true"><use href="#compass"/></svg>Navigators</span>
-        <h2 id="navigators-title">Hand over the goal.<br>Let a Navigator run the crew.</h2>
-        <p>Pick a captain and a Crew preset. Follow your agents from plan to merge on the Mission Board. You decide which tool requests to approve.</p>
-      </div>
-
-      <div class="nav-bridge">
-        <div class="captain-deck" style="--cap-accent:#6fd6ff" aria-label="Meet your Captain">
-          <div class="captain-spotlight">
-            <button type="button" class="captain-portrait-btn" id="nav-captain-salute" aria-label="Salute Glacier Blue">
-              <span class="captain-orbit" aria-hidden="true"><i></i><i></i></span>
-              <img id="nav-captain-img" src="assets/navigators/01-glacier-blue.webp" width="144" height="144" alt="Glacier Blue Navigator captain">
-              <span class="captain-online-dot" aria-hidden="true"></span>
-            </button>
-            <div class="captain-meta">
-              <div class="captain-name-row">
-                <h3 id="nav-captain-name">Glacier Blue</h3>
-                <span class="captain-badge" id="nav-captain-state" data-state="readonly">Read-only helm</span>
-              </div>
-              <p class="captain-trait" id="nav-captain-trait">Cool-headed planner, zero wasted tokens.</p>
-            </div>
-          </div>
-          <p class="captain-log">
-            <span class="captain-log-tag">Bridge log</span>
-            <span id="nav-captain-log">“Aye! Ready for Wave 1.”</span>
-          </p>
-
-          <div class="captain-roster-head">
-            <span class="roster-label"><strong>16 captains</strong> Tap portrait to salute</span>
-            <button type="button" class="nav-random-btn" id="nav-random-captain">
-              <svg class="icon" aria-hidden="true"><use href="#shuffle"/></svg><span>Random captain</span>
-            </button>
-          </div>
-
-          <div class="captain-grid" role="group" aria-label="Choose a Navigator captain">
-            <button type="button" class="captain-tile" data-captain="0" data-name="Glacier Blue" data-trait="Cool-headed planner, zero wasted tokens." data-accent="#6fd6ff" aria-pressed="true" aria-label="Glacier Blue — Cool-headed planner, zero wasted tokens." title="Glacier Blue"><img src="assets/navigators/01-glacier-blue.webp" width="52" height="52" loading="lazy" alt="Glacier Blue"></button>
-            <button type="button" class="captain-tile" data-captain="1" data-name="Golden Amber" data-trait="Warm clarity under tight shipping deadlines." data-accent="#f8c166" aria-pressed="false" aria-label="Golden Amber — Warm clarity under tight shipping deadlines." title="Golden Amber"><img src="assets/navigators/02-golden-amber.webp" width="52" height="52" loading="lazy" alt="Golden Amber"></button>
-            <button type="button" class="captain-tile" data-captain="2" data-name="Lime Mint" data-trait="Crisp diffs, fast loops, spotless branches." data-accent="#7be6a1" aria-pressed="false" aria-label="Lime Mint — Crisp diffs, fast loops, spotless branches." title="Lime Mint"><img src="assets/navigators/03-lime-mint.webp" width="52" height="52" loading="lazy" alt="Lime Mint"></button>
-            <button type="button" class="captain-tile" data-captain="3" data-name="Cyberpunk Violet" data-trait="Parallel fan-out specialist for big refactors." data-accent="#b88cff" aria-pressed="false" aria-label="Cyberpunk Violet — Parallel fan-out specialist for big refactors." title="Cyberpunk Violet"><img src="assets/navigators/04-cyberpunk-violet.webp" width="52" height="52" loading="lazy" alt="Cyberpunk Violet"></button>
-            <button type="button" class="captain-tile" data-captain="4" data-name="Sakura Pink" data-trait="Gentle handoffs, uncompromising code review standards." data-accent="#ff9bc4" aria-pressed="false" aria-label="Sakura Pink — Gentle handoffs, uncompromising code review standards." title="Sakura Pink"><img src="assets/navigators/05-sakura-pink.webp" width="52" height="52" loading="lazy" alt="Sakura Pink"></button>
-            <button type="button" class="captain-tile" data-captain="5" data-name="Coral Sunset" data-trait="Turns messy backlogs into calm waves." data-accent="#ff9c7d" aria-pressed="false" aria-label="Coral Sunset — Turns messy backlogs into calm waves." title="Coral Sunset"><img src="assets/navigators/06-coral-sunset.webp" width="52" height="52" loading="lazy" alt="Coral Sunset"></button>
-            <button type="button" class="captain-tile" data-captain="6" data-name="Volcanic Ruby" data-trait="Fierce on flaky tests and edge cases." data-accent="#ff6b7c" aria-pressed="false" aria-label="Volcanic Ruby — Fierce on flaky tests and edge cases." title="Volcanic Ruby"><img src="assets/navigators/07-volcanic-ruby.webp" width="52" height="52" loading="lazy" alt="Volcanic Ruby"></button>
-            <button type="button" class="captain-tile" data-captain="7" data-name="Ocean Teal" data-trait="Steady helm across deep multi-repo seas." data-accent="#52d6d0" aria-pressed="false" aria-label="Ocean Teal — Steady helm across deep multi-repo seas." title="Ocean Teal"><img src="assets/navigators/08-ocean-teal.webp" width="52" height="52" loading="lazy" alt="Ocean Teal"></button>
-            <button type="button" class="captain-tile" data-captain="8" data-name="Cyber Charcoal" data-trait="Minimal chatter, surgical worktree discipline." data-accent="#9fb0c7" aria-pressed="false" aria-label="Cyber Charcoal — Minimal chatter, surgical worktree discipline." title="Cyber Charcoal"><img src="assets/navigators/09-cyber-charcoal.webp" width="52" height="52" loading="lazy" alt="Cyber Charcoal"></button>
-            <button type="button" class="captain-tile" data-captain="9" data-name="Steampunk Bronze" data-trait="Precision gears for tangled dependency graphs." data-accent="#dfa573" aria-pressed="false" aria-label="Steampunk Bronze — Precision gears for tangled dependency graphs." title="Steampunk Bronze"><img src="assets/navigators/10-steampunk-bronze.webp" width="52" height="52" loading="lazy" alt="Steampunk Bronze"></button>
-            <button type="button" class="captain-tile" data-captain="10" data-name="Lavender Sky" data-trait="Keeps Cloud sandboxes humming in sync." data-accent="#b8b5ff" aria-pressed="false" aria-label="Lavender Sky — Keeps Cloud sandboxes humming in sync." title="Lavender Sky"><img src="assets/navigators/11-lavender-sky.webp" width="52" height="52" loading="lazy" alt="Lavender Sky"></button>
-            <button type="button" class="captain-tile" data-captain="11" data-name="Forest Moss" data-trait="Patient scout who reads twice before branching." data-accent="#89cf84" aria-pressed="false" aria-label="Forest Moss — Patient scout who reads twice before branching." title="Forest Moss"><img src="assets/navigators/12-forest-moss.webp" width="52" height="52" loading="lazy" alt="Forest Moss"></button>
-            <button type="button" class="captain-tile" data-captain="12" data-name="Snow White" data-trait="Leaves every target checkout spotless and green." data-accent="#dbe8ff" aria-pressed="false" aria-label="Snow White — Leaves every target checkout spotless and green." title="Snow White"><img src="assets/navigators/13-snow-white.webp" width="52" height="52" loading="lazy" alt="Snow White"></button>
-            <button type="button" class="captain-tile" data-captain="13" data-name="Cosmic Navy" data-trait="Charts ambitious goals across every harness." data-accent="#86a8ff" aria-pressed="false" aria-label="Cosmic Navy — Charts ambitious goals across every harness." title="Cosmic Navy"><img src="assets/navigators/14-cosmic-navy.webp" width="52" height="52" loading="lazy" alt="Cosmic Navy"></button>
-            <button type="button" class="captain-tile" data-captain="14" data-name="Autumn Amber" data-trait="Seasoned auditor with an eye for regressions." data-accent="#f09a5b" aria-pressed="false" aria-label="Autumn Amber — Seasoned auditor with an eye for regressions." title="Autumn Amber"><img src="assets/navigators/15-autumn-amber.webp" width="52" height="52" loading="lazy" alt="Autumn Amber"></button>
-            <button type="button" class="captain-tile" data-captain="15" data-name="Matrix Green" data-trait="Spots race conditions before tests even run." data-accent="#5be684" aria-pressed="false" aria-label="Matrix Green — Spots race conditions before tests even run." title="Matrix Green"><img src="assets/navigators/16-matrix-green.webp" width="52" height="52" loading="lazy" alt="Matrix Green"></button>
+            <a class="button primary" href="#get">Get Cielon <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+            <a class="button glass" href="/docs">Read the docs <svg class="icon" aria-hidden="true"><use href="#book"/></svg></a>
           </div>
         </div>
 
-        <div class="mission-console" aria-label="Live Mission Board simulator">
-          <div class="mission-toolbar">
-            <div class="preset-picker" role="group" aria-label="Choose a Crew preset">
-              <button type="button" data-preset="auto-crew" aria-pressed="false">
-                <strong>Auto Crew</strong>
-                <span>Adaptive worktrees</span>
-              </button>
-              <button type="button" data-preset="cross-review" aria-pressed="true">
-                <strong>Cross-Review</strong>
-                <span>Codex → Claude</span>
-              </button>
-              <button type="button" data-preset="cloud-parallel" aria-pressed="false">
-                <strong>Cloud Parallel</strong>
-                <span>Cloud sandboxes</span>
-              </button>
+        <div class="hero-stage" data-parallax-speed="80">
+          <div class="cielon-app" role="region" aria-label="Interactive Cielon desktop workspace preview">
+            <!-- Offline-safe DOM image banks (base64-inlined by motion/build.mjs) -->
+            <div data-mark-bank hidden aria-hidden="true">
+              <img data-mark-key="claude" src="assets/marks/claude.svg" alt="">
+              <img data-mark-key="openai" src="assets/marks/openai.svg" alt="">
+              <img data-mark-key="antigravity" src="assets/marks/antigravity.svg" alt="">
             </div>
-            <button type="button" role="switch" aria-checked="true" id="nav-reviewer-toggle" class="gate-switch">
-              <span class="gate-copy">
-                <strong>Reviewer gate</strong>
-                <small id="nav-reviewer-note">Cross-harness audit</small>
-              </span>
-              <span class="gate-track" aria-hidden="true"><i></i></span>
-            </button>
-          </div>
-
-          <div class="goal-chips" role="group" aria-label="Select a mission goal">
-            <span aria-hidden="true">Goal</span>
-            <button type="button" data-goal="0" aria-pressed="true">Charts &amp; export</button>
-            <button type="button" data-goal="1" aria-pressed="false">Auth tokens</button>
-            <button type="button" data-goal="2" aria-pressed="false">Offline queue</button>
-          </div>
-
-          <div class="mission-board">
-            <div class="nav-mark-bank" hidden aria-hidden="true">
-              <img data-mark-src="claude" src="assets/marks/claude.svg" alt="">
-              <img data-mark-src="openai" src="assets/marks/openai.svg" alt="">
-              <img data-mark-src="antigravity" src="assets/marks/antigravity.svg" alt="">
+            <div data-captain-bank hidden aria-hidden="true">
+              <img src="assets/navigators/14-cosmic-navy.webp" alt="Cosmic Navy">
+              <img src="assets/navigators/04-cyberpunk-violet.webp" alt="Cyberpunk Violet">
+              <img src="assets/navigators/01-glacier-blue.webp" alt="Glacier Blue">
+              <img src="assets/navigators/03-lime-mint.webp" alt="Lime Mint">
+              <img src="assets/navigators/06-coral-sunset.webp" alt="Coral Sunset">
+              <img src="assets/navigators/08-ocean-teal.webp" alt="Ocean Teal">
             </div>
 
-            <div class="board-header">
-              <div class="board-captain">
-                <img id="nav-mini-avatar" src="assets/navigators/01-glacier-blue.webp" width="36" height="36" alt="">
-                <div class="board-title-group">
-                  <span class="board-kicker">Mission Board</span>
-                  <strong id="nav-goal-title">Ship dark-mode charts &amp; export tests</strong>
+            <!-- Left macOS Sidebar -->
+            <aside class="app-sidebar" aria-label="Workspace sessions">
+              <div class="app-side-bar" aria-hidden="true">
+                <div class="app-side-icons">
+                  <svg class="icon"><use href="#sidebar"/></svg>
+                </div>
+                <div class="app-side-icons">
+                  <svg class="icon"><use href="#plus"/></svg>
                 </div>
               </div>
-              <div class="board-header-right">
-                <span class="wave-pill" id="nav-wave-pill">Wave 1/4 · Plan</span>
-                <div class="board-transport">
-                  <button type="button" id="nav-play" class="nav-ctrl primary-ctrl">
-                    <svg class="icon" aria-hidden="true"><use href="#play"/></svg><span>Play mission</span>
+              <div class="app-side-nav">
+                <div class="app-projects-row">
+                  <svg class="icon" aria-hidden="true"><use href="#folder"/></svg>
+                  <span>All projects</span>
+                </div>
+                <div class="app-side-section">
+                  <span>Sessions</span>
+                  <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg>
+                </div>
+                <div class="app-sessions" role="tablist" aria-label="Cielon sessions">
+                  <button type="button" class="app-session-btn" role="tab" data-session-btn="checkout" aria-selected="true" aria-controls="session-checkout">
+                    <span class="app-session-dot" data-state="active" aria-hidden="true"></span>
+                    <img class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
+                    <span class="app-session-name">Checkout retries</span>
+                    <span class="app-session-time">2m</span>
                   </button>
-                  <button type="button" id="nav-restart" class="nav-ctrl icon-only" aria-label="Restart mission" title="Restart mission">
-                    <svg class="icon" aria-hidden="true"><use href="#replay"/></svg>
+                  <button type="button" class="app-session-btn" role="tab" data-session-btn="oauth" aria-selected="false" aria-controls="session-oauth">
+                    <span class="app-session-dot" data-state="active" aria-hidden="true"></span>
+                    <img class="app-captain-18" data-oauth-captain-icon src="assets/navigators/14-cosmic-navy.webp" width="18" height="18" alt="">
+                    <span class="app-session-name">OAuth PKCE migration</span>
+                    <span class="app-session-time">now</span>
+                  </button>
+                  <button type="button" class="app-session-btn" role="tab" data-session-btn="release" aria-selected="false" aria-controls="session-release">
+                    <span class="app-session-dot" data-state="done" aria-hidden="true"></span>
+                    <img class="app-captain-18" src="assets/navigators/04-cyberpunk-violet.webp" width="18" height="18" alt="">
+                    <span class="app-session-name">Cross-review release</span>
+                    <span class="app-session-time">14m</span>
                   </button>
                 </div>
               </div>
-            </div>
-
-            <div class="needs-you-card" id="nav-approval-card" hidden>
-              <div class="needs-you-head">
-                <span class="needs-badge"><svg class="icon" aria-hidden="true"><use href="#shield"/></svg><span id="nav-approval-label">Needs you</span></span>
-                <span class="needs-worker" id="nav-approval-worker">Implementer B · Codex</span>
+              <div class="app-side-footer">
+                <span class="app-local-pill"><span class="app-local-badge" aria-hidden="true">L</span>Local</span>
+                <div class="app-side-icons" aria-hidden="true">
+                  <svg class="icon"><use href="#mic"/></svg>
+                  <svg class="icon"><use href="#branch"/></svg>
+                  <svg class="icon"><use href="#gear"/></svg>
+                </div>
               </div>
-              <code class="needs-you-cmd" id="nav-approval-cmd">npm test -- --coverage</code>
-              <div class="needs-you-actions" id="nav-approval-actions">
-                <button type="button" id="nav-allow" class="approval-btn allow">Allow once</button>
-                <button type="button" id="nav-deny" class="approval-btn deny">Deny</button>
+            </aside>
+
+            <!-- Compact session bar for mobile / narrow viewports -->
+            <div class="app-mobile-tabs" role="tablist" aria-label="Cielon sessions">
+              <button type="button" class="app-mobile-tab" role="tab" data-session-btn="checkout" aria-selected="true">
+                <img class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
+                <span>Checkout retries</span>
+              </button>
+              <button type="button" class="app-mobile-tab" role="tab" data-session-btn="oauth" aria-selected="false">
+                <img class="app-captain-18" data-oauth-mobile-icon src="assets/navigators/14-cosmic-navy.webp" width="18" height="18" alt="">
+                <span>OAuth PKCE</span>
+              </button>
+              <button type="button" class="app-mobile-tab" role="tab" data-session-btn="release" aria-selected="false">
+                <img class="app-captain-18" src="assets/navigators/04-cyberpunk-violet.webp" width="18" height="18" alt="">
+                <span>Cross-review</span>
+              </button>
+            </div>
+
+            <!-- Main Workspace Pane -->
+            <div class="app-workspace">
+              <div class="app-topbar">
+                <div class="app-topbar-title">
+                  <img id="app-topbar-icon" class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
+                  <span id="app-topbar-title">Checkout retries</span>
+                </div>
+                <div class="app-topbar-right">
+                  <span class="app-presence"><span class="app-presence-dot" aria-hidden="true"></span><span id="app-topbar-presence">Viewer · 2 online</span></span>
+                  <div class="app-topbar-icons" aria-hidden="true">
+                    <svg class="icon"><use href="#split"/></svg>
+                    <svg class="icon"><use href="#sidebar"/></svg>
+                  </div>
+                </div>
               </div>
-              <p class="needs-you-note" id="nav-approval-note"></p>
-              <div class="needs-you-result" id="nav-approval-result" tabindex="-1" hidden></div>
-            </div>
 
-            <div class="wave-callout" id="nav-wave-callout" data-tone="plan">
-              <span class="callout-tag" id="nav-callout-tag">Wave 1 · Plan</span>
-              <p id="nav-callout-text">The Scout maps chart colors and SVG export hooks. Two workers will build the palette and test exports in parallel.</p>
-            </div>
-
-            <ul class="task-graph" id="nav-task-list" aria-label="Mission tasks">
-              <li class="task-row" data-status="running">
-                <span class="task-dot" aria-hidden="true"></span>
-                <div class="task-main">
-                  <div class="task-top">
-                    <strong class="task-title">Map chart tokens &amp; export hooks</strong>
-                    <span class="role-badge">Scout</span>
-                  </div>
-                  <div class="task-meta">
-                    <span class="harness-chip" data-harness="antigravity"><img src="assets/marks/antigravity.svg" width="14" height="14" alt="">Antigravity</span>
-                    <span class="iso-badge">shared · read-only</span>
+              <!-- Session (a): Checkout retries (Multiplayer thread) -->
+              <div class="app-session-view" id="session-checkout" role="tabpanel" data-session-panel="checkout">
+                <div class="app-thread-col">
+                  <div class="app-messages">
+                    <div class="app-user-bubble">Retry checkout if the connection drops between client and gateway.</div>
+                    <div class="app-reply">
+                      <p>I wrapped the payment call with exponential backoff in <code>checkout.ts</code> and added a timeout guard.</p>
+                      <div class="app-inline-diff">
+                        <div class="app-inline-diff-head"><span>src/checkout.ts</span><span class="app-diff-stat"><span class="add">+14</span><span class="del">-3</span></span></div>
+                        <code class="app-diff-del">- await pay(order)</code>
+                        <code class="app-diff-add">+ await retry(() =&gt; pay(order))</code>
+                      </div>
+                    </div>
+                    <div class="app-whisper">
+                      <div class="app-whisper-head">
+                        <span class="app-whisper-author">Maya <span class="app-whisper-tag">· Team only</span></span>
+                      </div>
+                      <p>What if the first payment already went through? Reuse the same idempotency key so a retry never double-charges.</p>
+                      <button type="button" class="app-draft-btn" data-use-draft>Use as draft</button>
+                    </div>
+                    <p class="app-handoff-note" id="app-draft-sent" hidden></p>
                   </div>
                 </div>
-                <span class="task-stat" data-kind="state">Scanning…</span>
-              </li>
-              <li class="task-row" data-status="planned">
-                <span class="task-dot" aria-hidden="true"></span>
-                <div class="task-main">
-                  <div class="task-top">
-                    <strong class="task-title">Add dark-mode palette &amp; contrast scales</strong>
-                    <span class="role-badge">Implementer A</span>
-                  </div>
-                  <div class="task-meta">
-                    <span class="harness-chip" data-harness="openai"><img src="assets/marks/openai.svg" width="14" height="14" alt="">Codex</span>
-                    <span class="iso-badge"><svg class="icon" aria-hidden="true"><use href="#branch"/></svg>worktree · cielon/nav-charts</span>
-                  </div>
-                </div>
-                <span class="task-stat" data-kind="state">Queued</span>
-              </li>
-              <li class="task-row" data-status="planned">
-                <span class="task-dot" aria-hidden="true"></span>
-                <div class="task-main">
-                  <div class="task-top">
-                    <strong class="task-title">Write SVG/PNG export snapshot suite</strong>
-                    <span class="role-badge">Implementer B</span>
-                  </div>
-                  <div class="task-meta">
-                    <span class="harness-chip" data-harness="openai"><img src="assets/marks/openai.svg" width="14" height="14" alt="">Codex</span>
-                    <span class="iso-badge"><svg class="icon" aria-hidden="true"><use href="#branch"/></svg>worktree · cielon/nav-exports</span>
-                  </div>
-                </div>
-                <span class="task-stat" data-kind="state">Queued</span>
-              </li>
-              <li class="task-row" data-status="planned">
-                <span class="task-dot" aria-hidden="true"></span>
-                <div class="task-main">
-                  <div class="task-top">
-                    <strong class="task-title">Cross-harness audit before landing</strong>
-                    <span class="role-badge">Reviewer</span>
-                  </div>
-                  <div class="task-meta">
-                    <span class="harness-chip" data-harness="claude"><img src="assets/marks/claude.svg" width="14" height="14" alt="">Claude Code</span>
-                    <span class="iso-badge">shared · read-only</span>
-                  </div>
-                </div>
-                <span class="task-stat" data-kind="state">Gate armed</span>
-              </li>
-            </ul>
+              </div>
 
-            <div class="wave-stepper" role="group" aria-label="Mission waves">
-              <button type="button" data-wave="0" aria-pressed="true"><span>01</span>Plan</button>
-              <button type="button" data-wave="1" aria-pressed="false"><span>02</span>Fan-out</button>
-              <button type="button" data-wave="2" aria-pressed="false"><span>03</span>Verify</button>
-              <button type="button" data-wave="3" aria-pressed="false"><span>04</span>Land</button>
-            </div>
+              <!-- Session (b): OAuth PKCE migration (Navigator + Mission Board) -->
+              <div class="app-session-view" id="session-oauth" role="tabpanel" data-session-panel="oauth" hidden>
+                <div class="app-thread-col">
+                  <div class="app-messages">
+                    <div class="app-user-bubble">Migrate OAuth login to PKCE across web and desktop, keeping refresh tokens backwards-compatible.</div>
+                    <div class="app-reply">
+                      <p>Scout finished mapping the callback routes. Two workers are implementing the verifier store and fallback refresh suite in isolated worktrees with a cross-harness Reviewer gate.</p>
+                      <div class="app-handoff-note">
+                        <img class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
+                        <span>2 worktrees active · 1 command waiting for your approval</span>
+                      </div>
+                    </div>
+                    <div class="app-reply">
+                      <p>Once you approve the test run in the Mission Board, Codex will finish verification and hand the commit to the Reviewer before landing.</p>
+                    </div>
+                  </div>
+                </div>
 
-            <div class="board-footer">
-              <span class="tele-item"><i class="tele-dot" aria-hidden="true"></i>Active workers <strong id="nav-active-workers">1/4</strong></span>
-              <span class="tele-item" id="nav-guardrails">3 fix waves max · Depth 1</span>
-              <span class="board-sim-note">Simulation · Runs in your browser</span>
+                <!-- Companion Panel -> Mission Board (modeled on mission.luau) -->
+                <aside class="app-mission-panel" aria-label="Mission Board">
+                  <div class="mb-header">
+                    <button type="button" class="mb-captain-btn" id="mb-captain-cycle" title="Captain: Cosmic Navy (click to switch)" aria-label="Switch Navigator captain">
+                      <img id="mb-captain-img" class="app-captain-20" src="assets/navigators/14-cosmic-navy.webp" width="20" height="20" alt="Cosmic Navy">
+                    </button>
+                    <div class="mb-head-text">
+                      <span class="mb-head-title">Mission · Wave 2</span>
+                      <span class="mb-head-sub">Auto Crew · Reviewer gate</span>
+                    </div>
+                  </div>
+
+                  <div class="mb-body">
+                    <!-- Shelf 1: Needs you -->
+                    <div class="mb-shelf">
+                      <button type="button" class="mb-shelf-head" data-shelf-toggle aria-expanded="true" aria-controls="mb-shelf-needs">
+                        <svg class="icon mb-chevron" aria-hidden="true"><use href="#chevron"/></svg>
+                        <span class="mb-shelf-title">Needs you</span>
+                        <span class="mb-count" data-tone="warn"><i aria-hidden="true"></i><span id="mb-needs-count">1</span></span>
+                      </button>
+                      <div id="mb-shelf-needs">
+                        <div class="mb-approval" id="mb-approval-card">
+                          <div class="mb-approval-top">
+                            <span>Needs approval</span>
+                            <span class="mb-approval-worker">Codex</span>
+                          </div>
+                          <code class="mb-approval-cmd">npm test -- --pkce</code>
+                          <div class="mb-approval-actions">
+                            <button type="button" class="mb-btn-allow" id="mb-allow-once">Allow once</button>
+                            <button type="button" class="mb-btn-deny" id="mb-deny">Deny</button>
+                          </div>
+                        </div>
+                        <div class="mb-resolved" id="mb-approval-resolved" hidden>
+                          <span id="mb-approval-resolved-text">Allowed once · resuming worker</span>
+                          <button type="button" class="mb-reset-link" id="mb-reset-approval">Reset</button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Shelf 2: Working -->
+                    <div class="mb-shelf">
+                      <button type="button" class="mb-shelf-head" data-shelf-toggle aria-expanded="true" aria-controls="mb-shelf-working">
+                        <svg class="icon mb-chevron" aria-hidden="true"><use href="#chevron"/></svg>
+                        <span class="mb-shelf-title">Working</span>
+                        <span class="mb-count" data-tone="work"><i aria-hidden="true"></i>2</span>
+                      </button>
+                      <div id="mb-shelf-working">
+                        <div class="mb-task-row">
+                          <img class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
+                          <span class="mb-task-title">PKCE verifier &amp; state store</span>
+                          <span class="app-diff-stat"><span class="add">+142</span><span class="del">-18</span></span>
+                        </div>
+                        <div class="mb-task-row">
+                          <img class="app-mark app-mark-mono" src="assets/marks/openai.svg" width="14" height="14" alt="">
+                          <span class="mb-task-title">Refresh token fallback tests</span>
+                          <span class="app-diff-stat"><span class="add">+86</span><span class="del">-12</span></span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Shelf 3: Completed -->
+                    <div class="mb-shelf">
+                      <button type="button" class="mb-shelf-head" data-shelf-toggle aria-expanded="true" aria-controls="mb-shelf-completed">
+                        <svg class="icon mb-chevron" aria-hidden="true"><use href="#chevron"/></svg>
+                        <span class="mb-shelf-title">Completed</span>
+                        <span class="mb-count" data-tone="done"><i aria-hidden="true"></i>1</span>
+                      </button>
+                      <div id="mb-shelf-completed">
+                        <div class="mb-task-row" data-done="true">
+                          <img class="app-mark" src="assets/marks/antigravity.svg" width="14" height="14" alt="">
+                          <span class="mb-task-title">Audit OAuth callback routes</span>
+                          <span class="app-diff-stat"><span class="add">+19</span><span class="del">-4</span></span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mb-footer">2 active · 3 tasks · isolated worktrees</div>
+                </aside>
+              </div>
+
+              <!-- Session (c): Cross-review release (Verified Navigator run) -->
+              <div class="app-session-view" id="session-release" role="tabpanel" data-session-panel="release" hidden>
+                <div class="app-thread-col">
+                  <div class="app-messages">
+                    <div class="app-user-bubble">Prepare the v0.4.2 release branch, verify migrations with a second model, and land cleanly on main.</div>
+                    <div class="app-reply">
+                      <div class="app-reply-meta">
+                        <img class="app-mark app-mark-mono" src="assets/marks/openai.svg" width="14" height="14" alt="">
+                        <span>Codex Reviewer approved commit <code>8f4a21c</code></span>
+                      </div>
+                      <p>All three isolated worktrees passed integration checks and landed sequentially onto <code>main</code>. Temporary worktrees were hibernated with recovery refs preserved.</p>
+                      <div class="app-landed-summary">
+                        <span class="app-landed-badge"><svg class="icon" aria-hidden="true"><use href="#check"/></svg>Landed on main</span>
+                        <span class="app-diff-stat"><span class="add">+318</span><span class="del">-64</span></span>
+                        <span class="app-whisper-tag">Direct write unlocked</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Shared native rounded "Do anything..." composer pill -->
+              <div class="app-composer-wrap">
+                <form class="app-composer" id="app-composer-form">
+                  <svg class="icon app-composer-clip" aria-hidden="true"><use href="#clip"/></svg>
+                  <label class="sr" for="app-composer-input">Message composer</label>
+                  <input id="app-composer-input" type="text" placeholder="Do anything..." autocomplete="off">
+                  <span class="app-composer-model">
+                    <img id="app-composer-model-mark" class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
+                    <span id="app-composer-model-label">claude-sonnet-4</span>
+                  </span>
+                  <button type="submit" class="app-composer-send" aria-label="Send draft in preview">
+                    <svg class="icon" aria-hidden="true"><use href="#up-send"/></svg>
+                  </button>
+                </form>
+              </div>
             </div>
+            <span class="sr" id="app-live-status" role="status" aria-live="polite"></span>
           </div>
-          <span class="sr" id="nav-status" role="status" aria-live="polite"></span>
         </div>
       </div>
 
-      <ul class="nav-pillars" role="list">
-        <li>
-          <span>01</span>
-          <h3>Parallel work, separate files</h3>
-          <p>Your Navigator reads and plans. Workers can edit in parallel, each in a separate Git worktree or Cloud sandbox.</p>
-        </li>
-        <li>
-          <span>02</span>
-          <h3>Your Crew, your harnesses</h3>
-          <p>Let Cielon pick an available agent or save a Crew preset. Try Codex for implementation and Claude Code for review.</p>
-        </li>
-        <li>
-          <span>03</span>
-          <h3>Approvals stay human</h3>
-          <p>Your Navigator handles technical questions. When a worker needs permission to run a command, the request goes to you.</p>
-        </li>
-        <li>
-          <span>04</span>
-          <h3>One clean landing</h3>
-          <p>Cielon merges verified changes into your target branch and puts temporary worktrees to sleep. You can restore them later.</p>
-        </li>
-      </ul>
+      <!-- Foreground parallax cloud rising gently over the bottom edge of the app window on scroll -->
+      <div class="cloud-layer cloud-fore" data-parallax-speed="100" aria-hidden="true"></div>
+      <div class="hero-floor" aria-hidden="true"></div>
+    </section>
 
-      <div class="nav-docs-row">
-        <a class="text-link" href="/docs/navigators">Read the Navigators guide <svg class="icon" aria-hidden="true"><use href="#up"/></svg></a>
+    <!-- BEAT 2: CALM FORA DIM-TO-BRIGHT INTRO -->
+    <section class="intro-beat" id="intro" aria-label="Overview">
+      <div class="wrap intro-copy">
+        <p data-lit="true">Pull up a chair beside a teammate working with an agent—without interrupting the thread.</p>
+        <p data-lit="false">Or hand a multi-step goal to a Navigator that delegates across isolated worktrees and verifies every commit.</p>
+        <p data-lit="false">Local by default, open source, and built to keep human approvals firmly in your hands.</p>
       </div>
     </section>
 
-    <section class="orchestrate" id="orchestrate" aria-labelledby="orchestrate-title">
-      <div class="wrap orch-inner">
-        <h2 id="orchestrate-title">Hand it to Cielon.</h2>
-
-        <article class="orch-row" data-orchid-row="0" data-active="true">
-          <div class="orch-copy">
-            <h3>One thread. The whole room.</h3>
-            <p>Pull up a chair beside a teammate working with an agent. Comments stay between humans until you decide to promote them into a prompt.</p>
-            <a class="orch-cta" href="#demo">Try Multiplayer <svg class="icon" aria-hidden="true"><use href="#up"/></svg></a>
-            <ul class="orch-list" role="list">
-              <li><svg class="icon" aria-hidden="true"><use href="#eye"/></svg><span>Viewer access by default — share a link without handing over control</span></li>
-              <li><svg class="icon" aria-hidden="true"><use href="#chat"/></svg><span>Team-only whispers stay hidden from the agent until drafted</span></li>
-              <li><svg class="icon" aria-hidden="true"><use href="#shield"/></svg><span>Optional Driver handoff with strictly owner-only approvals</span></li>
-            </ul>
-          </div>
-          <div class="orch-visual orch-visual-multiplayer" aria-hidden="true">
-            <div class="orch-cluster">
-              <div class="orch-tile orch-tile-a"><img src="assets/marks/claude.svg" width="32" height="32" alt=""></div>
-              <div class="orch-tile orch-tile-b"><img src="assets/marks/openai.svg" width="32" height="32" alt=""></div>
-              <div class="orch-tile orch-tile-c"><img src="assets/marks/antigravity.svg" width="32" height="32" alt=""></div>
-              <span class="orch-pill orch-pill-viewers">2 viewers</span>
-              <span class="orch-pill orch-pill-whisper">1 whisper</span>
-              <span class="orch-pill orch-pill-live"><i class="orch-live-dot"></i>live</span>
-              <div class="orch-whisper-tile">
-                <span class="initial">M</span>
-                <div>
-                  <strong>Maya <small>Team only</small></strong>
-                  <span>Reuse the payment key before retrying.</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </article>
-
-        <div class="orch-divider" data-orchid-divider="0" aria-hidden="true">
-          <span class="orch-rule"></span>
-          <svg class="orch-petals" viewBox="0 0 116 20" width="116" height="20" fill="none">
-            <path class="orch-petal" data-petal="0" d="M12 10c4.5-3.2 9.5-3.2 14 0-4.5 3.2-9.5 3.2-14 0Z"/>
-            <path class="orch-petal" data-petal="1" d="M32 10c4.5-3.8 9.5-3.8 14 0-4.5 3.8-9.5 3.8-14 0Z"/>
-            <path class="orch-petal" data-petal="2" d="M51 10c4.7-4.5 9.3-4.5 14 0-4.7 4.5-9.3 4.5-14 0Z"/>
-            <path class="orch-petal" data-petal="3" d="M70 10c4.5-3.8 9.5-3.8 14 0-4.5 3.8-9.5 3.8-14 0Z"/>
-            <path class="orch-petal" data-petal="4" d="M90 10c4.5-3.2 9.5-3.2 14 0-4.5 3.2-9.5 3.2-14 0Z"/>
-          </svg>
-          <span class="orch-rule"></span>
-        </div>
-
-        <article class="orch-row" data-orchid-row="1" data-active="false">
-          <div class="orch-copy">
-            <h3>The work moves without you in every thread.</h3>
-            <p>Hand over an outcome and step back. Your Navigator stays read-only at the helm, fans workers into isolated git worktrees, and verifies every commit before landing.</p>
-            <a class="orch-cta" href="#navigators">Meet the 16 Captains <svg class="icon" aria-hidden="true"><use href="#up"/></svg></a>
-            <ul class="orch-list" role="list">
-              <li><svg class="icon" aria-hidden="true"><use href="#branch"/></svg><span>Parallel writers automatically receive clean managed worktrees</span></li>
-              <li><svg class="icon" aria-hidden="true"><use href="#check"/></svg><span>Cross-harness Reviewer audits each HEAD SHA before mission_land</span></li>
-              <li><svg class="icon" aria-hidden="true"><use href="#layers"/></svg><span>Finished worktrees hibernate immediately with recovery refs kept</span></li>
-            </ul>
-          </div>
-          <div class="orch-visual orch-visual-navigators" aria-hidden="true">
-            <div class="orch-dialogue">
-              <div class="orch-msg-in">
-                <img class="orch-avatar" src="assets/navigators/01-glacier-blue.webp" width="34" height="34" alt="">
-                <div class="orch-bubble orch-bubble-light">Implementer B wants to run <code>cargo test --workspace</code>.<br>Allow once or deny?</div>
-              </div>
-              <div class="orch-msg-out">
-                <div class="orch-bubble orch-bubble-blue">Allow once — keep main clean</div>
-              </div>
-            </div>
-          </div>
-        </article>
-
-        <div class="orch-divider" data-orchid-divider="1" aria-hidden="true">
-          <span class="orch-rule"></span>
-          <svg class="orch-petals" viewBox="0 0 116 20" width="116" height="20" fill="none">
-            <path class="orch-petal" data-petal="0" d="M12 10c4.5-3.2 9.5-3.2 14 0-4.5 3.2-9.5 3.2-14 0Z"/>
-            <path class="orch-petal" data-petal="1" d="M32 10c4.5-3.8 9.5-3.8 14 0-4.5 3.8-9.5 3.8-14 0Z"/>
-            <path class="orch-petal" data-petal="2" d="M51 10c4.7-4.5 9.3-4.5 14 0-4.7 4.5-9.3 4.5-14 0Z"/>
-            <path class="orch-petal" data-petal="3" d="M70 10c4.5-3.8 9.5-3.8 14 0-4.5 3.8-9.5 3.8-14 0Z"/>
-            <path class="orch-petal" data-petal="4" d="M90 10c4.5-3.2 9.5-3.2 14 0-4.5 3.2-9.5 3.2-14 0Z"/>
-          </svg>
-          <span class="orch-rule"></span>
-        </div>
-
-        <article class="orch-row" data-orchid-row="2" data-active="false">
-          <div class="orch-copy">
-            <h3>Leave your desk. Keep the mission moving.</h3>
-            <p>Approve a worker command from your phone, invite teammates into accountless Ed25519 rooms, and come back to verified commits already merged on main.</p>
-            <a class="orch-cta" href="/docs/navigators">Read the guides <svg class="icon" aria-hidden="true"><use href="#up"/></svg></a>
-            <ul class="orch-list" role="list">
-              <li><svg class="icon" aria-hidden="true"><use href="#phone"/></svg><span>Live Mission Boards &amp; Multiplayer threads synced across Mac and mobile</span></li>
-              <li><svg class="icon" aria-hidden="true"><use href="#key"/></svg><span>Accountless teams on edge.cielon.dev or your own self-hosted Edge</span></li>
-              <li><svg class="icon" aria-hidden="true"><use href="#unlock"/></svg><span>Direct write access unlocks automatically once the mission is quiescent</span></li>
-            </ul>
-          </div>
-          <div class="orch-visual orch-visual-sync" aria-hidden="true">
-            <div class="orch-notif">
-              <img class="orch-notif-icon" src="assets/navigators/14-cosmic-navy.webp" width="44" height="44" alt="">
-              <div class="orch-notif-body">
-                <div class="orch-notif-head"><strong>Cielon</strong><span>now</span></div>
-                <p>Mission landed on main: 2 worktrees merged &amp; hibernated, Maya approved checkout retry.</p>
-              </div>
-            </div>
-          </div>
-        </article>
-      </div>
-    </section>
-
+    <!-- BEAT 3: 3x2 MICROSOFT AI 3D SCROLL-FLIGHT CAPABILITIES -->
     <section class="showcase" id="showcase" aria-labelledby="showcase-title">
       <div class="showcase-models" data-models-root>
         <div class="showcase-track" data-models-track>
@@ -592,61 +399,118 @@
             <div class="showcase-plane">
               <div class="showcase-comp" data-models-comp>
                 <div class="showcase-grid" data-models-grid>
+                  <!-- Row 1: Multiplayer -->
                   <article class="showcase-card" data-models-card>
                     <span class="showcase-cat">Multiplayer</span>
-                    <div class="showcase-art showcase-art-float"><img src="assets/sharing/viewer.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
-                    <h3>Viewer-first sharing</h3>
-                    <p>Invite teammates to read the full thread and inspect diffs before you hand over control.</p>
-                    <a class="showcase-more" aria-label="Learn more about Viewer-first sharing" href="/docs/multiplayer">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                    <h3>Viewer by default</h3>
+                    <div class="sc-vignette" aria-hidden="true">
+                      <div class="sc-v-row">
+                        <span class="sc-v-left">
+                          <img class="sc-v-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
+                          <strong>Checkout retries</strong>
+                        </span>
+                        <span class="sc-v-pill"><i class="sc-v-dot"></i>2 online</span>
+                      </div>
+                      <div class="sc-v-row">
+                        <span class="sc-v-muted">Invitees inspect threads safely</span>
+                        <span class="sc-v-pill">Viewer</span>
+                      </div>
+                    </div>
+                    <p>Share a live session link so teammates can read the full thread and diffs without handing over control.</p>
+                    <a class="showcase-more" aria-label="Learn more about Viewer by default" href="/docs/multiplayer#roles-the-viewer-first-model">Read the guide <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
                   </article>
+
                   <article class="showcase-card" data-models-card>
                     <span class="showcase-cat">Multiplayer</span>
-                    <div class="showcase-art showcase-art-float"><img src="assets/sharing/notes.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
-                    <h3>Team-only whispers</h3>
-                    <p>Discuss edge cases with teammates. You choose which notes to share with the agent.</p>
-                    <a class="showcase-more" aria-label="Learn more about Team-only whispers" href="/docs/multiplayer">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                    <h3>Private team whispers</h3>
+                    <div class="sc-vignette" aria-hidden="true">
+                      <div class="sc-v-row">
+                        <span class="sc-v-left"><strong>Maya</strong><span class="sc-v-muted">· Team only</span></span>
+                        <span class="sc-v-pill sc-v-pill-action">Use as draft</span>
+                      </div>
+                      <span class="sc-v-muted">“Reuse the payment key on every retry.”</span>
+                    </div>
+                    <p>Talk through edge cases with teammates privately. Notes only reach an agent when you promote them into a draft.</p>
+                    <a class="showcase-more" aria-label="Learn more about Private team whispers" href="/docs/multiplayer#team-notes-review-in-composer">Read the guide <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
                   </article>
+
                   <article class="showcase-card" data-models-card>
                     <span class="showcase-cat">Multiplayer</span>
-                    <div class="showcase-art showcase-art-float"><img src="assets/sharing/driver.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
-                    <h3>Accountless teams</h3>
-                    <p>Use local Ed25519 keys to join a team on edge.cielon.dev or your own Edge server.</p>
-                    <a class="showcase-more" aria-label="Learn more about Accountless teams" href="/docs/accountless-teams">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                    <h3>Accountless invite links</h3>
+                    <div class="sc-vignette" aria-hidden="true">
+                      <div class="sc-v-link">
+                        <span>edge.cielon.dev/t/8f4a21c</span>
+                        <span class="sc-v-pill">Ed25519</span>
+                      </div>
+                      <div class="sc-v-row">
+                        <span class="sc-v-muted">No email sign-up · Self-hostable</span>
+                      </div>
+                    </div>
+                    <p>Join teams with local Ed25519 keys on edge.cielon.dev or deploy your own self-hosted Cielon Edge worker.</p>
+                    <a class="showcase-more" aria-label="Learn more about Accountless invite links" href="/docs/multiplayer#viewer-first-invitation-rule">Read the guide <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
                   </article>
+
+                  <!-- Row 2: Navigators -->
                   <article class="showcase-card" data-models-card>
                     <span class="showcase-cat">Navigators</span>
-                    <div class="showcase-art showcase-art-captain"><img src="assets/navigators/14-cosmic-navy.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
-                    <h3>Auto &amp; custom crews</h3>
-                    <p>Let Cielon pick agents by available capacity or choose a fallback for each role.</p>
-                    <a class="showcase-more" aria-label="Learn more about Auto &amp; custom crews" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                    <h3>Ribbon Horizon &amp; Crews</h3>
+                    <div class="sc-vignette" aria-hidden="true">
+                      <div class="sc-v-row">
+                        <div class="sc-v-capsule">
+                          <span>Chat</span>
+                          <span class="is-on">Navigator</span>
+                        </div>
+                        <span class="sc-v-left">
+                          <img class="sc-v-cap" src="assets/navigators/14-cosmic-navy.webp" width="20" height="20" alt="">
+                          <span class="sc-v-muted">Auto Crew</span>
+                        </span>
+                      </div>
+                      <span class="sc-v-muted">Switch modes in one pill · Route by role</span>
+                    </div>
+                    <p>Flip any new session into a Navigator, pick a Crew preset, and pair different harnesses for coding and review.</p>
+                    <a class="showcase-more" aria-label="Learn more about Ribbon Horizon and Crews" href="/docs/navigators#built-in-custom-crew-presets">Read the guide <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
                   </article>
+
                   <article class="showcase-card" data-models-card>
                     <span class="showcase-cat">Navigators</span>
-                    <div class="showcase-art showcase-art-captain"><img src="assets/navigators/01-glacier-blue.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
-                    <h3>Adaptive worktrees</h3>
-                    <p>One writer can use your checkout. Parallel writers get separate Git worktrees.</p>
-                    <a class="showcase-more" aria-label="Learn more about Adaptive worktrees" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                    <h3>Parallel git worktrees</h3>
+                    <div class="sc-vignette" aria-hidden="true">
+                      <div class="sc-v-row">
+                        <span class="sc-v-left">
+                          <img class="sc-v-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
+                          <span class="sc-v-title">PKCE verifier store</span>
+                        </span>
+                        <span class="sc-v-mono sc-v-stat"><span class="add">+142</span><span class="del">-18</span></span>
+                      </div>
+                      <div class="sc-v-row">
+                        <span class="sc-v-left">
+                          <img class="sc-v-mark sc-v-mark-mono" src="assets/marks/openai.svg" width="14" height="14" alt="">
+                          <span class="sc-v-title">Refresh fallback tests</span>
+                        </span>
+                        <span class="sc-v-mono sc-v-stat"><span class="add">+86</span><span class="del">-12</span></span>
+                      </div>
+                    </div>
+                    <p>Parallel writers automatically receive clean Git worktrees, land verified commits in order, and hibernate cleanly.</p>
+                    <a class="showcase-more" aria-label="Learn more about Parallel git worktrees" href="/docs/navigators#adaptive-worktree-isolation-landing-cleanup">Read the guide <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
                   </article>
+
                   <article class="showcase-card" data-models-card>
                     <span class="showcase-cat">Navigators</span>
-                    <div class="showcase-art showcase-art-captain"><img src="assets/navigators/04-cyberpunk-violet.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
-                    <h3>Cross-harness review</h3>
-                    <p>Require an independent, read-only Reviewer to approve the exact commit before it lands.</p>
-                    <a class="showcase-more" aria-label="Learn more about Cross-harness review" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                  </article>
-                  <article class="showcase-card" data-models-card>
-                    <span class="showcase-cat">Safety</span>
-                    <div class="showcase-art showcase-art-float"><img src="assets/sharing/approval.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
                     <h3>Human-only approvals</h3>
-                    <p>Worker requests to run commands go to you. A Navigator can’t grant permission.</p>
-                    <a class="showcase-more" aria-label="Learn more about Human-only approvals" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                  </article>
-                  <article class="showcase-card" data-models-card>
-                    <span class="showcase-cat">Everywhere</span>
-                    <div class="showcase-art showcase-art-captain"><img src="assets/navigators/06-coral-sunset.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
-                    <h3>Cloud &amp; mobile sync</h3>
-                    <p>Run parallel tasks in Cloud sandboxes and approve requests from your phone.</p>
-                    <a class="showcase-more" aria-label="Learn more about Cloud &amp; mobile sync" href="/docs/cloud-and-usage">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                    <div class="sc-vignette" aria-hidden="true">
+                      <div class="sc-v-approval">
+                        <div class="sc-v-approval-head">
+                          <span class="sc-v-warn">Needs you</span>
+                          <span class="sc-v-mono">npm test -- --pkce</span>
+                        </div>
+                        <div class="sc-v-btns">
+                          <span class="sc-v-allow">Allow once</span>
+                          <span class="sc-v-deny">Deny</span>
+                        </div>
+                      </div>
+                    </div>
+                    <p>Navigators answer technical questions, never tool permissions. Sensitive command requests always route to you.</p>
+                    <a class="showcase-more" aria-label="Learn more about Human-only approvals" href="/docs/navigators#split-triage-permissions-human-only-approvals">Read the guide <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
                   </article>
                 </div>
               </div>
@@ -659,28 +523,7 @@
       </div>
     </section>
 
-    <section id="sharing" aria-labelledby="sharing-title">
-      <div class="sharing-inner">
-        <h2 id="sharing-title"><span>Share your coding session.</span><br><span>Choose who can steer it.</span></h2>
-        <div class="motion-stage">
-          <ul class="permissions" role="list">
-            <li data-model="viewer"><img src="assets/sharing/viewer.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Viewer access by default</span></li>
-            <li data-model="history"><img src="assets/sharing/history.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Complete thread history</span></li>
-            <li data-model="notes"><img src="assets/sharing/notes.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Team-only comments</span></li>
-            <li data-model="review"><img src="assets/sharing/review.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Review in composer</span></li>
-            <li data-model="driver"><img src="assets/sharing/driver.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Optional Driver access</span></li>
-            <li data-model="approval"><img src="assets/sharing/approval.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Owner-only approvals</span></li>
-          </ul>
-        </div>
-        <div class="sharing-note">
-          <p>On your computer, Drivers use your AI account. Only you can answer approval requests. Team sharing works via invite links on edge.cielon.dev (creating new teams requires a server password) or your own self-hosted Cielon Edge.</p>
-          <button type="button" class="motion-replay" aria-label="Replay icon animations" hidden>
-            <svg class="icon" aria-hidden="true"><use href="#replay"/></svg>Replay
-          </button>
-        </div>
-      </div>
-    </section>
-
+    <!-- BEAT 4: 12 AGENTS (VERBATIM) -->
     <section class="wrap chapter agents" id="agents" aria-labelledby="agents-title">
       <h2 id="agents-title">Bring the agents you already use.</h2>
       <p>Switch agents mid-thread with teammates, or let a Navigator route them in parallel as a Crew.</p>
@@ -700,101 +543,8 @@
       </ul>
       <div class="agent-info" aria-live="polite" aria-atomic="true"><strong>Claude Code</strong><p>Plan a change before editing, then steer the agent between steps.</p></div>
     </section>
-    <section class="wrap chapter devices" id="devices" aria-labelledby="devices-title">
-      <div class="device-art" aria-hidden="true">
-        <div class="ripples"><i></i><i></i><i></i><i></i></div>
-        <img class="app-icon" width="144" height="144" src="assets/app.webp" alt="">
-        <div class="node desktop"><svg class="icon"><use href="#desktop"/></svg></div>
-        <div class="node mobile"><svg class="icon"><use href="#phone"/></svg></div>
-        <div class="node cloud"><svg class="icon"><use href="#cloud"/></svg></div>
-      </div>
-      <div class="device-copy">
-        <h2 id="devices-title">Leave your desk.<br>Keep the thread.</h2>
-        <p>Choose where the work runs and where you follow along.</p>
-        <ul>
-          <li><svg class="icon" aria-hidden="true"><use href="#desktop"/></svg><div><h3>On your computer</h3><p>Pre-built for Apple silicon Macs (macOS 13+); build from source on Windows and Linux. Personal workspaces stay 100% local on your computer.</p></div></li>
-          <li><svg class="icon" aria-hidden="true"><use href="#cloud"/></svg><div><h3>On a server</h3><p>Run the headless engine on an always-on Linux machine so agents keep working when your laptop sleeps.</p></div></li>
-          <li><svg class="icon" aria-hidden="true"><use href="#phone"/></svg><div><h3>On the go</h3><p>When connected to a team on edge.cielon.dev or a self-hosted Cielon Edge, pair your phone to follow progress, answer questions and steer sessions.</p></div></li>
-        </ul>
-      </div>
-    </section>
 
-    <section class="letter" id="story" aria-labelledby="why">
-      <div class="wrap">
-        <div class="letter-sky" aria-hidden="true"><img alt="" width="92" height="92" src="assets/cielon.svg"></div>
-        <article>
-          <h2 id="why">Why I built Cielon.</h2>
-          <p>I wanted to be able to pull up a chair next to someone working with an AI agent. To see what they’d tried, spot a problem and ask a question without interrupting the work.</p>
-          <p>That’s why a teammate’s comment starts as a conversation between people. You decide when it becomes an instruction for the agent.</p>
-          <p>Cielon is a free, independent fork of <a href="https://github.com/zeronsh/zeron">Zeron</a>. Thank you to Wing and the Zeron contributors for making this possible.</p>
-          <a class="text-link" href="https://github.com/hstephan23/Cielon/blob/main/CONTRIBUTORS.md">Contribute to Cielon <svg class="icon" aria-hidden="true"><use href="#up"/></svg></a>
-        </article>
-      </div>
-    </section>
-    <section class="wrap chapter journal" id="changelog" aria-labelledby="journal-title">
-      <div>
-        <h2 id="journal-title">Changelog.</h2>
-        <p>Notes from the project.</p>
-        <a class="text-link" href="https://github.com/hstephan23/Cielon/commits/main/">See all commits <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
-      </div>
-      <ol>
-        <li>
-          <div><time datetime="2026-12-17">Dec 17, 2026</time><span>Improvements</span></div>
-          <h3><a href="https://github.com/hstephan23/Cielon/pull/8">Separate apps and profiles <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a></h3>
-          <p>The standard Cielon app now has its own install location, profile and links. You can keep your other installations alongside it.</p>
-        </li>
-        <li>
-          <div><time datetime="2026-12-17">Dec 17, 2026</time><span>Improvements</span></div>
-          <h3><a href="https://github.com/hstephan23/Cielon/pull/6">Local workspaces by default <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a></h3>
-          <p>The open-source build starts locally. You choose which service to connect for sign-in and updates.</p>
-        </li>
-        <li>
-          <div><time datetime="2026-12-17">Dec 17, 2026</time><span>Improvements</span></div>
-          <h3><a href="https://github.com/hstephan23/Cielon/pull/5">Your Git settings stay yours <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a></h3>
-          <p>Cielon leaves your Git hooks and commit credits alone. The sidebar and About window now take you to the Cielon project.</p>
-        </li>
-        <li>
-          <div><time datetime="2026-12-16">Dec 16, 2026</time><span>Features</span></div>
-          <h3><a href="https://github.com/hstephan23/Cielon/pull/4">Cielon Community for Mac <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a></h3>
-          <p>The Apple silicon preview lets you start a local workspace without a team account. You can keep your team app installed alongside it.</p>
-        </li>
-      </ol>
-    </section>
-
-    <section class="wrap chapter questions" id="faq" aria-labelledby="faq-title">
-      <h2 id="faq-title">Questions, answered.</h2>
-      <div class="answers">
-        <details>
-          <summary>Can I use Cielon on my own?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
-          <p>Yes. Cielon Community starts in Personal (Local) mode on Apple silicon with no account or server required. Your local projects and chat history stay on your Mac. Your coding agents may still need their own accounts and internet connections.</p>
-        </details>
-        <details>
-          <summary>How do orgs, team sharing and mobile sync work?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
-          <p>Cielon Community includes accountless teams powered by local Ed25519 keys and invite links — no email or WorkOS account required. Join a team with an invite link, create one on <code>edge.cielon.dev</code> with a server password, or deploy your own open-source <a href="/docs/self-hosting">self-hosted Cielon Edge Worker</a> on Cloudflare. See the <a href="/docs/accountless-teams">Accountless Teams guide</a>.</p>
-        </details>
-        <details>
-          <summary>What can a teammate do in my session?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
-          <p>In an organization on a synced deployment with sharing enabled, teammates join as Viewers. They can read the full thread and leave comments. You or a Driver can turn a comment into a draft, edit it and send it to the agent.</p>
-        </details>
-        <details>
-          <summary>Who controls the agent on my computer?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
-          <p>Only you can answer approval requests on a local session. Where your organization allows it, you can grant a teammate Driver access. Their prompts use your AI account and can cause the agent to change files or run commands, including actions that run automatically.</p>
-        </details>
-        <details>
-          <summary>What happens when I switch agents?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
-          <p>The next agent receives earlier conversation context so you can continue in the same thread. Tool connections and live processes from the previous agent may need to be reopened.</p>
-        </details>
-        <details>
-          <summary>What is a Navigator?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
-          <p>A Navigator is a chat that coordinates a crew of agents around one goal. It plans the work, delegates tasks in parallel, and checks the changes before merging. You keep control of tool approvals. <a href="#navigators">Try a mission</a> or read the <a href="/docs/navigators">Navigators guide</a>.</p>
-        </details>
-        <details>
-          <summary>Can I change the workspace itself?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
-          <p>Pick a theme, adjust the transparency of Cielon Liquid or ask an agent to build a custom panel. You can preview a new desktop layout before keeping it.</p>
-        </details>
-      </div>
-    </section>
-
+    <!-- BEAT 5: GET CIELON (VERBATIM) -->
     <section class="closing" id="get" aria-labelledby="get-title">
       <div class="wrap">
         <img class="app-icon" width="84" height="84" src="assets/app.webp" alt="">
@@ -815,24 +565,26 @@
       </div>
     </section>
   </main>
+
   <footer>
     <div class="wrap">
       <a href="#top" class="brand" aria-label="Cielon, back to top"><img src="assets/cielon.svg" width="40" height="40" alt="">Cielon</a>
       <a href="/docs">Docs</a>
+      <a href="/docs/navigators">Navigators</a>
+      <a href="/changelog">Changelog</a>
       <a href="/community">Community</a>
-      <a href="#faq">FAQ</a>
       <a href="https://github.com/hstephan23/Cielon">GitHub</a>
-      <a href="https://github.com/hstephan23/Cielon/blob/main/LICENSE">MIT License</a>
       <a href="#top">Back to top <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
     </div>
   </footer>
+
   <dialog id="commands" aria-label="Command palette">
     <div class="search-row">
       <svg class="icon" aria-hidden="true"><use href="#search"/></svg><input type="search" autocomplete="off" placeholder="Find a section or change the theme…" aria-label="Search commands" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="results">
       <button aria-label="Close command palette" type="button"><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button>
     </div>
     <ul id="results" role="listbox" aria-label="Available commands"></ul>
-    <p class="empty" hidden>No matches. Try “theme” or “agents”.</p>
+    <p class="empty" hidden>No matches. Try “theme”, “changelog”, or “agents”.</p>
     <div class="keys"><span>↑ ↓ Navigate</span><span>↵ Choose</span><span>Esc Close</span></div>
   </dialog>
   <div id="signal" role="status"></div>

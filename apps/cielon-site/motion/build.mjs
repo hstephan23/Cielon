@@ -57,6 +57,7 @@ for (const [source, output] of [
   const html = read(source)
     .replaceAll('href="/"', 'href="cielon-preview.html"')
     .replaceAll('href="/community"', 'href="https://cielon.dev/community"')
+    .replaceAll('href="/changelog"', 'href="https://cielon.dev/changelog"')
     .replaceAll('href="/docs"', 'href="https://cielon.dev/docs"')
     .replaceAll('href="/docs/', 'href="https://cielon.dev/docs/')
     .replace(/(src|href)="\/?(assets\/[^"]+)"/g, (_, a, n) => a + '="' + data(n) + '"')
@@ -76,7 +77,7 @@ for (const [source, output] of [
       '</body>',
       () =>
         (source === 'index.html'
-          ? ['site.js', 'navigators.js', 'showcase.js', 'motion.js']
+          ? ['site.js', 'showcase.js']
               .map((f) => '<script>\n' + read(f) + '\n</script>\n')
               .join('')
           : '') + '</body>',

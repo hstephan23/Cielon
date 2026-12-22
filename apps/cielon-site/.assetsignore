@@ -6,13 +6,13 @@
 !/sharing.css
 !/marks.css
 !/experience.css
-!/navigators.css
 !/showcase.css
 !/appearance.js
-!/motion.js
 !/site.js
-!/navigators.js
 !/showcase.js
 !/assets/
 !/docs/
+!/changelog/
+/changelog/*
+!/changelog/index.html
 .DS_Store
