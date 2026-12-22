@@ -22,8 +22,10 @@
   <link rel="stylesheet" href="site.css">
   <link rel="stylesheet" href="sharing.css">
   <link rel="stylesheet" href="experience.css">
+  <link rel="stylesheet" href="navigators.css">
   <link rel="stylesheet" href="marks.css">
   <script src="site.js" defer></script>
+  <script src="navigators.js" defer></script>
   <script src="motion.js" defer></script>
 </head>
 <body id="top">
@@ -48,6 +50,9 @@
     <symbol id="switch" viewBox="0 0 24 24"><path d="m7 10 5-5 5 5M7 14l5 5 5-5"/></symbol>
     <symbol id="book" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M5 17h14M9 7h6M9 11h4"/></symbol>
     <symbol id="orbit-mark" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9" transform="rotate(35 12 12)"/></symbol>
+    <symbol id="compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="15.8,8.2 13.7,13.7 8.2,15.8 10.3,10.3"/></symbol>
+    <symbol id="shuffle" viewBox="0 0 24 24"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z"/><path d="M12 8v4m0 3.5h.01"/></symbol>
   </svg>
   <div class="prelude" aria-hidden="true"><img src="assets/cielon.svg" alt="" width="86" height="86"></div>
   <a class="skip" href="#main">Skip to content</a>
@@ -58,6 +63,7 @@
       <nav id="navigation" aria-label="Main">
         <a href="#demo">Playground</a>
         <a href="#sharing">Access</a>
+        <a href="#navigators">Navigators</a>
         <a href="#agents">Agents</a>
         <a href="#devices">Devices</a>
         <a href="#changelog">Changelog</a>
@@ -224,6 +230,243 @@
       </div>
     </section>
 
+    <section class="wrap chapter navigators" id="navigators" aria-labelledby="navigators-title">
+      <div class="nav-head">
+        <span class="nav-eyebrow"><svg class="icon" aria-hidden="true"><use href="#compass"/></svg>Autonomous Orchestration</span>
+        <h2 id="navigators-title">Hand over the goal.<br>Let a Navigator run the crew.</h2>
+        <p>Assign an outcome and pick a Crew preset. Your Navigator investigates read-only at the helm, dispatches parallel workers across isolated worktrees or Cloud sandboxes, cross-reviews diffs, and lands verified commits cleanly—while tool approvals always stay with you.</p>
+      </div>
+
+      <div class="nav-bridge">
+        <div class="captain-deck" style="--cap-accent:#6fd6ff" aria-label="Meet your Captain">
+          <div class="captain-spotlight">
+            <button type="button" class="captain-portrait-btn" id="nav-captain-salute" aria-label="Salute Glacier Blue">
+              <span class="captain-orbit" aria-hidden="true"><i></i><i></i></span>
+              <img id="nav-captain-img" src="assets/navigators/01-glacier-blue.webp" width="144" height="144" alt="Glacier Blue Navigator captain">
+              <span class="captain-online-dot" aria-hidden="true"></span>
+            </button>
+            <div class="captain-meta">
+              <div class="captain-name-row">
+                <h3 id="nav-captain-name">Glacier Blue</h3>
+                <span class="captain-badge" id="nav-captain-state" data-state="readonly">Read-only helm</span>
+              </div>
+              <p class="captain-trait" id="nav-captain-trait">Cool-headed planner, zero wasted tokens.</p>
+              <p class="captain-log">
+                <span class="captain-log-tag">Bridge log</span>
+                <span id="nav-captain-log" aria-live="polite">“Aye! Ready for Wave 1.”</span>
+              </p>
+            </div>
+          </div>
+
+          <div class="captain-roster-head">
+            <span class="roster-label">16 Captains · Tap portrait to salute</span>
+            <button type="button" class="nav-random-btn" id="nav-random-captain">
+              <svg class="icon" aria-hidden="true"><use href="#shuffle"/></svg><span>Random captain</span>
+            </button>
+          </div>
+
+          <div class="captain-grid" role="group" aria-label="Choose a Navigator captain">
+            <button type="button" class="captain-tile" data-captain="0" data-name="Glacier Blue" data-trait="Cool-headed planner, zero wasted tokens." data-accent="#6fd6ff" aria-pressed="true" aria-label="Glacier Blue — Cool-headed planner, zero wasted tokens." title="Glacier Blue"><img src="assets/navigators/01-glacier-blue.webp" width="52" height="52" loading="lazy" alt="Glacier Blue"></button>
+            <button type="button" class="captain-tile" data-captain="1" data-name="Golden Amber" data-trait="Warm clarity under tight shipping deadlines." data-accent="#f8c166" aria-pressed="false" aria-label="Golden Amber — Warm clarity under tight shipping deadlines." title="Golden Amber"><img src="assets/navigators/02-golden-amber.webp" width="52" height="52" loading="lazy" alt="Golden Amber"></button>
+            <button type="button" class="captain-tile" data-captain="2" data-name="Lime Mint" data-trait="Crisp diffs, fast loops, spotless branches." data-accent="#7be6a1" aria-pressed="false" aria-label="Lime Mint — Crisp diffs, fast loops, spotless branches." title="Lime Mint"><img src="assets/navigators/03-lime-mint.webp" width="52" height="52" loading="lazy" alt="Lime Mint"></button>
+            <button type="button" class="captain-tile" data-captain="3" data-name="Cyberpunk Violet" data-trait="Parallel fan-out specialist for big refactors." data-accent="#b88cff" aria-pressed="false" aria-label="Cyberpunk Violet — Parallel fan-out specialist for big refactors." title="Cyberpunk Violet"><img src="assets/navigators/04-cyberpunk-violet.webp" width="52" height="52" loading="lazy" alt="Cyberpunk Violet"></button>
+            <button type="button" class="captain-tile" data-captain="4" data-name="Sakura Pink" data-trait="Gentle handoffs, uncompromising code review standards." data-accent="#ff9bc4" aria-pressed="false" aria-label="Sakura Pink — Gentle handoffs, uncompromising code review standards." title="Sakura Pink"><img src="assets/navigators/05-sakura-pink.webp" width="52" height="52" loading="lazy" alt="Sakura Pink"></button>
+            <button type="button" class="captain-tile" data-captain="5" data-name="Coral Sunset" data-trait="Turns messy backlogs into calm waves." data-accent="#ff9c7d" aria-pressed="false" aria-label="Coral Sunset — Turns messy backlogs into calm waves." title="Coral Sunset"><img src="assets/navigators/06-coral-sunset.webp" width="52" height="52" loading="lazy" alt="Coral Sunset"></button>
+            <button type="button" class="captain-tile" data-captain="6" data-name="Volcanic Ruby" data-trait="Fierce on flaky tests and edge cases." data-accent="#ff6b7c" aria-pressed="false" aria-label="Volcanic Ruby — Fierce on flaky tests and edge cases." title="Volcanic Ruby"><img src="assets/navigators/07-volcanic-ruby.webp" width="52" height="52" loading="lazy" alt="Volcanic Ruby"></button>
+            <button type="button" class="captain-tile" data-captain="7" data-name="Ocean Teal" data-trait="Steady helm across deep multi-repo seas." data-accent="#52d6d0" aria-pressed="false" aria-label="Ocean Teal — Steady helm across deep multi-repo seas." title="Ocean Teal"><img src="assets/navigators/08-ocean-teal.webp" width="52" height="52" loading="lazy" alt="Ocean Teal"></button>
+            <button type="button" class="captain-tile" data-captain="8" data-name="Cyber Charcoal" data-trait="Minimal chatter, surgical worktree discipline." data-accent="#9fb0c7" aria-pressed="false" aria-label="Cyber Charcoal — Minimal chatter, surgical worktree discipline." title="Cyber Charcoal"><img src="assets/navigators/09-cyber-charcoal.webp" width="52" height="52" loading="lazy" alt="Cyber Charcoal"></button>
+            <button type="button" class="captain-tile" data-captain="9" data-name="Steampunk Bronze" data-trait="Precision gears for tangled dependency graphs." data-accent="#dfa573" aria-pressed="false" aria-label="Steampunk Bronze — Precision gears for tangled dependency graphs." title="Steampunk Bronze"><img src="assets/navigators/10-steampunk-bronze.webp" width="52" height="52" loading="lazy" alt="Steampunk Bronze"></button>
+            <button type="button" class="captain-tile" data-captain="10" data-name="Lavender Sky" data-trait="Keeps Cloud sandboxes humming in sync." data-accent="#b8b5ff" aria-pressed="false" aria-label="Lavender Sky — Keeps Cloud sandboxes humming in sync." title="Lavender Sky"><img src="assets/navigators/11-lavender-sky.webp" width="52" height="52" loading="lazy" alt="Lavender Sky"></button>
+            <button type="button" class="captain-tile" data-captain="11" data-name="Forest Moss" data-trait="Patient scout who reads twice before branching." data-accent="#89cf84" aria-pressed="false" aria-label="Forest Moss — Patient scout who reads twice before branching." title="Forest Moss"><img src="assets/navigators/12-forest-moss.webp" width="52" height="52" loading="lazy" alt="Forest Moss"></button>
+            <button type="button" class="captain-tile" data-captain="12" data-name="Snow White" data-trait="Leaves every target checkout spotless and green." data-accent="#dbe8ff" aria-pressed="false" aria-label="Snow White — Leaves every target checkout spotless and green." title="Snow White"><img src="assets/navigators/13-snow-white.webp" width="52" height="52" loading="lazy" alt="Snow White"></button>
+            <button type="button" class="captain-tile" data-captain="13" data-name="Cosmic Navy" data-trait="Charts ambitious goals across every harness." data-accent="#86a8ff" aria-pressed="false" aria-label="Cosmic Navy — Charts ambitious goals across every harness." title="Cosmic Navy"><img src="assets/navigators/14-cosmic-navy.webp" width="52" height="52" loading="lazy" alt="Cosmic Navy"></button>
+            <button type="button" class="captain-tile" data-captain="14" data-name="Autumn Amber" data-trait="Seasoned auditor with an eye for regressions." data-accent="#f09a5b" aria-pressed="false" aria-label="Autumn Amber — Seasoned auditor with an eye for regressions." title="Autumn Amber"><img src="assets/navigators/15-autumn-amber.webp" width="52" height="52" loading="lazy" alt="Autumn Amber"></button>
+            <button type="button" class="captain-tile" data-captain="15" data-name="Matrix Green" data-trait="Spots race conditions before tests even run." data-accent="#5be684" aria-pressed="false" aria-label="Matrix Green — Spots race conditions before tests even run." title="Matrix Green"><img src="assets/navigators/16-matrix-green.webp" width="52" height="52" loading="lazy" alt="Matrix Green"></button>
+          </div>
+        </div>
+
+        <div class="mission-console" aria-label="Live Mission Board simulator">
+          <div class="mission-toolbar">
+            <div class="preset-picker" role="group" aria-label="Choose a Crew preset">
+              <button type="button" data-preset="auto-crew" aria-pressed="false">
+                <strong>Auto Crew</strong>
+                <span>Adaptive worktrees</span>
+              </button>
+              <button type="button" data-preset="cross-review" aria-pressed="true">
+                <strong>Cross-Review</strong>
+                <span>Codex builds · Claude audits</span>
+              </button>
+              <button type="button" data-preset="cloud-parallel" aria-pressed="false">
+                <strong>Cloud Parallel</strong>
+                <span>Cloud sandboxes · Patch bundle</span>
+              </button>
+            </div>
+            <button type="button" role="switch" aria-checked="true" id="nav-reviewer-toggle" class="gate-switch">
+              <span class="gate-copy">
+                <strong>Reviewer gate</strong>
+                <small id="nav-reviewer-note">Cross-harness audit</small>
+              </span>
+              <span class="gate-track" aria-hidden="true"><i></i></span>
+            </button>
+          </div>
+
+          <div class="goal-chips" role="group" aria-label="Select a mission goal">
+            <button type="button" data-goal="0" aria-pressed="true">Ship dark-mode charts &amp; export tests</button>
+            <button type="button" data-goal="1" aria-pressed="false">Refactor auth tokens + audit edge cases</button>
+            <button type="button" data-goal="2" aria-pressed="false">Add offline queue across API &amp; mobile</button>
+          </div>
+
+          <div class="mission-board">
+            <div class="nav-mark-bank" hidden aria-hidden="true">
+              <img data-mark-src="claude" src="assets/marks/claude.svg" alt="">
+              <img data-mark-src="openai" src="assets/marks/openai.svg" alt="">
+              <img data-mark-src="antigravity" src="assets/marks/antigravity.svg" alt="">
+            </div>
+
+            <div class="board-header">
+              <div class="board-captain">
+                <img id="nav-mini-avatar" src="assets/navigators/01-glacier-blue.webp" width="36" height="36" alt="">
+                <div class="board-title-group">
+                  <span class="board-kicker">Mission Board · Companion Panel</span>
+                  <strong id="nav-goal-title">Ship dark-mode charts &amp; export tests</strong>
+                </div>
+              </div>
+              <div class="board-header-right">
+                <span class="wave-pill" id="nav-wave-pill">Wave 1/4 · Plan</span>
+                <div class="board-transport">
+                  <button type="button" id="nav-play" class="nav-ctrl primary-ctrl">
+                    <svg class="icon" aria-hidden="true"><use href="#play"/></svg><span>Play mission</span>
+                  </button>
+                  <button type="button" id="nav-restart" class="nav-ctrl icon-only" aria-label="Restart mission" title="Restart mission">
+                    <svg class="icon" aria-hidden="true"><use href="#replay"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="needs-you-card" id="nav-approval-card" hidden>
+              <div class="needs-you-head">
+                <span class="needs-badge"><svg class="icon" aria-hidden="true"><use href="#shield"/></svg>Needs you</span>
+                <span class="needs-worker" id="nav-approval-worker">Implementer B · Codex</span>
+              </div>
+              <code class="needs-you-cmd" id="nav-approval-cmd">npm test -- --coverage</code>
+              <p class="needs-you-note" id="nav-approval-note">Navigators never self-approve tool permissions — your call.</p>
+              <div class="needs-you-actions" id="nav-approval-actions">
+                <button type="button" id="nav-allow" class="approval-btn allow">Allow once</button>
+                <button type="button" id="nav-deny" class="approval-btn deny">Deny</button>
+              </div>
+              <div class="needs-you-result" id="nav-approval-result" hidden></div>
+            </div>
+
+            <div class="wave-callout" id="nav-wave-callout" data-tone="plan">
+              <span class="callout-tag" id="nav-callout-tag">Wave 1 · Plan</span>
+              <p id="nav-callout-text">Scout maps chart theme tokens and SVG export hooks read-only. Two concurrent writers will spin up isolated managed worktrees.</p>
+            </div>
+
+            <ul class="task-graph" id="nav-task-list" aria-label="Mission tasks">
+              <li class="task-row" data-status="running">
+                <span class="task-dot" aria-hidden="true"></span>
+                <div class="task-main">
+                  <div class="task-top">
+                    <strong class="task-title">Map chart tokens &amp; export hooks</strong>
+                    <span class="role-badge">Scout</span>
+                  </div>
+                  <div class="task-meta">
+                    <span class="harness-chip" data-harness="antigravity"><img src="assets/marks/antigravity.svg" width="14" height="14" alt="">Antigravity</span>
+                    <span class="iso-badge">shared · read-only</span>
+                  </div>
+                </div>
+                <span class="task-stat" data-kind="state">Scanning…</span>
+              </li>
+              <li class="task-row" data-status="planned">
+                <span class="task-dot" aria-hidden="true"></span>
+                <div class="task-main">
+                  <div class="task-top">
+                    <strong class="task-title">Add dark-mode palette &amp; contrast scales</strong>
+                    <span class="role-badge">Implementer</span>
+                  </div>
+                  <div class="task-meta">
+                    <span class="harness-chip" data-harness="openai"><img src="assets/marks/openai.svg" width="14" height="14" alt="">Codex</span>
+                    <span class="iso-badge"><svg class="icon" aria-hidden="true"><use href="#branch"/></svg>worktree · cielon/nav-charts</span>
+                  </div>
+                </div>
+                <span class="task-stat" data-kind="state">Queued</span>
+              </li>
+              <li class="task-row" data-status="planned">
+                <span class="task-dot" aria-hidden="true"></span>
+                <div class="task-main">
+                  <div class="task-top">
+                    <strong class="task-title">Write SVG/PNG export snapshot suite</strong>
+                    <span class="role-badge">Implementer</span>
+                  </div>
+                  <div class="task-meta">
+                    <span class="harness-chip" data-harness="openai"><img src="assets/marks/openai.svg" width="14" height="14" alt="">Codex</span>
+                    <span class="iso-badge"><svg class="icon" aria-hidden="true"><use href="#branch"/></svg>worktree · cielon/nav-exports</span>
+                  </div>
+                </div>
+                <span class="task-stat" data-kind="state">Queued</span>
+              </li>
+              <li class="task-row" data-status="planned">
+                <span class="task-dot" aria-hidden="true"></span>
+                <div class="task-main">
+                  <div class="task-top">
+                    <strong class="task-title">Cross-harness audit before landing</strong>
+                    <span class="role-badge">Reviewer</span>
+                  </div>
+                  <div class="task-meta">
+                    <span class="harness-chip" data-harness="claude"><img src="assets/marks/claude.svg" width="14" height="14" alt="">Claude Code</span>
+                    <span class="iso-badge">shared · read-only</span>
+                  </div>
+                </div>
+                <span class="task-stat" data-kind="state">Gate armed</span>
+              </li>
+            </ul>
+
+            <div class="wave-stepper" role="group" aria-label="Mission waves">
+              <button type="button" data-wave="0" aria-pressed="true"><span>01</span>Plan</button>
+              <button type="button" data-wave="1" aria-pressed="false"><span>02</span>Fan-out</button>
+              <button type="button" data-wave="2" aria-pressed="false"><span>03</span>Verify</button>
+              <button type="button" data-wave="3" aria-pressed="false"><span>04</span>Land</button>
+            </div>
+
+            <div class="board-footer">
+              <span class="tele-item"><i class="tele-dot" aria-hidden="true"></i>Active workers <strong id="nav-active-workers">1/4</strong></span>
+              <span class="tele-item" id="nav-guardrails">3 fix waves max · Depth 1</span>
+              <span class="board-sim-note">Simulated mission · Nothing leaves this browser</span>
+            </div>
+          </div>
+          <span class="sr" id="nav-status" role="status" aria-live="polite"></span>
+        </div>
+      </div>
+
+      <ul class="nav-pillars" role="list">
+        <li>
+          <span>01</span>
+          <h3>Read-only helm, isolated writers</h3>
+          <p>Your Navigator reads, plans, and verifies without editing files directly. Two or more concurrent writers automatically receive isolated managed worktrees.</p>
+        </li>
+        <li>
+          <span>02</span>
+          <h3>Your Crew, your harnesses</h3>
+          <p>Route roles across Claude Code, Codex, Antigravity, and nine more harnesses using zero-config dynamic headroom or reusable Crew presets.</p>
+        </li>
+        <li>
+          <span>03</span>
+          <h3>Approvals stay human</h3>
+          <p>Navigators answer technical worker questions and escalate product ambiguity, but never self-approve tool or command permissions.</p>
+        </li>
+        <li>
+          <span>04</span>
+          <h3>Clean landing &amp; instant cleanup</h3>
+          <p>Engine-owned <code>mission_land</code> merges verified branches or Cloud patch bundles into <code>main</code>, then immediately hibernates ephemeral worktrees with recovery refs kept.</p>
+        </li>
+      </ul>
+
+      <div class="nav-docs-row">
+        <a class="text-link" href="/docs/navigators">Read the Navigators guide <svg class="icon" aria-hidden="true"><use href="#up"/></svg></a>
+      </div>
+    </section>
+
     <section class="wrap chapter agents" id="agents" aria-labelledby="agents-title">
       <h2 id="agents-title">Bring the agents you already use.</h2>
       <p>Keep your accounts and settings. Switch agents and Cielon brings the earlier messages along.</p>
@@ -326,6 +569,10 @@
         <details>
           <summary>What happens when I switch agents?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
           <p>The next agent receives earlier conversation context so you can continue in the same thread. Tool connections and live processes from the previous agent may need to be reopened.</p>
+        </details>
+        <details>
+          <summary>What is a Navigator?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+          <p>A Navigator is a dedicated orchestrating chat kind in Cielon. You hand over a goal and choose a Crew preset; the Navigator stays read-only while coordinating parallel worker chats across your connected harnesses in isolated managed worktrees or Cloud sandboxes, optionally running a cross-harness Reviewer gate before engine-owned <code>mission_land</code> merges verified changes cleanly. Tool and command approvals always stay with you. Read the <a href="/docs/navigators">Navigators guide</a>.</p>
         </details>
         <details>
           <summary>Can I change the workspace itself?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>

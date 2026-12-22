@@ -6,9 +6,11 @@
 !/sharing.css
 !/marks.css
 !/experience.css
+!/navigators.css
 !/appearance.js
 !/motion.js
 !/site.js
+!/navigators.js
 !/assets/
 !/docs/
 .DS_Store

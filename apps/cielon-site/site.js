@@ -256,6 +256,7 @@
     ['Home', 'top'],
     ['Try the playground', 'demo'],
     ['Sharing and access', 'sharing'],
+    ['Meet Navigators', 'navigators'],
     ['Explore agents', 'agents'],
     ['Devices', 'devices'],
     ['Why I built Cielon', 'story'],
@@ -283,6 +284,14 @@
       icon: 'book',
       run: () => {
         location.href = '/docs'
+      },
+    },
+    {
+      label: 'Navigators & Crews',
+      group: 'Docs',
+      icon: 'book',
+      run: () => {
+        location.href = '/docs/navigators'
       },
     },
     {
