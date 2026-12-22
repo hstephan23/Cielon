@@ -423,8 +423,8 @@ describe("staged rollout feature flags and non-destructive enforcement", () => {
     expect(created.status).toBe(200);
     expect(
       (
-        await callWithEnv({}, "PUT", `/vault/org/${orgId}/credentials/claude`, adminTok, {
-          material: { claudeAiOauth: { accessToken: "sk-ant-test" } },
+        await callWithEnv({}, "PUT", `/vault/org/${orgId}/credentials/anthropic-key`, adminTok, {
+          material: { key: "sk-ant-api03-test-0123456789" },
           authorizedDevices: []
         })
       ).status

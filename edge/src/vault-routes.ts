@@ -1,7 +1,9 @@
 import {
   ANTIGRAVITY_VAULT_UPLOAD_REFUSAL,
   CONNECTION_ID_RE,
+  isOrgVaultAllowedProvider,
   LEGACY_VAULT_PROVIDERS,
+  ORG_VAULT_OAUTH_REFUSAL,
   VAULT_PROVIDERS,
   type ConnectionGrantManyRequest,
   type ConnectionGrantRequest,
@@ -222,6 +224,7 @@ export const handleVaultRoute = async (
     if (!isProvider(provider)) return bad("Unknown provider.");
     if (method === "PUT") {
       if (provider === "antigravity") return bad(ANTIGRAVITY_VAULT_UPLOAD_REFUSAL);
+      if (isOrgRoute && !isOrgVaultAllowedProvider(provider)) return bad(ORG_VAULT_OAUTH_REFUSAL);
       const b = await body();
       if (b instanceof Response) return b;
       const authorizedDevices = deviceList(b.authorizedDevices);
@@ -261,6 +264,8 @@ export const handleVaultRoute = async (
       if (b instanceof Response) return b;
       const slot = b.slot;
       if (slot !== null && (typeof slot !== "string" || !ID_RE.test(slot))) return bad("Expected {slot: id | null}.");
+      if (slot !== null && provider === "antigravity") return bad(ANTIGRAVITY_VAULT_UPLOAD_REFUSAL);
+      if (slot !== null && isOrgRoute && !isOrgVaultAllowedProvider(provider)) return bad(ORG_VAULT_OAUTH_REFUSAL);
       return list(() => vault.activateAccount(caller, provider, slot));
     }
     const slot = rest[2];

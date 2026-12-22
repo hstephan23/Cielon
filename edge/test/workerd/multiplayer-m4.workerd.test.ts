@@ -478,7 +478,7 @@ describe("Milestone 4: Org Vault & Policy Enforcement", () => {
 
     // Admin sets up credentials, GitHub, and MCP connection; Vault status replies preserve scope, allowLocalVaultLeases, and isAdmin.
     const putVaultRes = await jsonOf<{ scope: string; allowLocalVaultLeases: boolean; isAdmin: boolean }>(
-      await api("PUT", `/vault/org/${orgId}/credentials/codex`, adminTok, { material: { token: "x" }, authorizedDevices: ["mac-alice"] })
+      await api("PUT", `/vault/org/${orgId}/credentials/openai-key`, adminTok, { material: { key: "sk-org-key-0123456789" }, authorizedDevices: ["mac-alice"] })
     );
     expect(putVaultRes).toMatchObject({ status: 200, body: { scope: "org", allowLocalVaultLeases: false, isAdmin: true } });
     expect(

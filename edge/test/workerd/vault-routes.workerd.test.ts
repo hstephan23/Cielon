@@ -1,6 +1,11 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { ANTIGRAVITY_VAULT_UPLOAD_REFUSAL } from "../../vault/src/api";
+import {
+  ANTIGRAVITY_VAULT_UPLOAD_REFUSAL,
+  ORG_VAULT_OAUTH_REFUSAL,
+  VAULT_KEY_PROVIDERS,
+  type VaultProviderId
+} from "../../vault/src/api";
 import { signWorkOsPayload } from "../../src/user-directory";
 import { call, newUser, userBearer } from "./cloud-helpers";
 
@@ -315,5 +320,126 @@ describe("/vault routes → VAULT service binding", () => {
     expect((await lastCall("forgetAccount")).args).toEqual([orgCaller, "antigravity", "a1"]);
     expect((await call("DELETE", `/vault/org/${orgId}/credentials/antigravity`, adminBearer)).status).toBe(200);
     expect((await lastCall("disconnect")).args).toEqual([orgCaller, "antigravity"]);
+  });
+
+  it("restricts /vault/org/:orgId credential uploads and slot activation to API keys and GitHub App while keeping legacy cleanup and personal vault working", async () => {
+    const orgId = `org_keys_${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
+    const adminId = `user_keys_${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
+    const stamp = "2026-10-01T10:00:00.000Z";
+    const sendWebhook = async (event: string, data: Record<string, unknown>) => {
+      const payload = JSON.stringify({
+        id: `evt_${crypto.randomUUID()}`,
+        event,
+        data,
+        created_at: new Date().toISOString()
+      });
+      const t = Date.now();
+      const v1 = await signWorkOsPayload("workos_whsec_test", t, payload);
+      const res = await SELF.fetch("https://edge.test/workos/webhook", {
+        method: "POST",
+        headers: { "content-type": "application/json", "workos-signature": `t=${t}, v1=${v1}` },
+        body: payload
+      });
+      expect(res.status).toBe(200);
+      await res.body?.cancel();
+    };
+    await sendWebhook("organization.created", {
+      object: "organization",
+      id: orgId,
+      name: `Org ${orgId}`,
+      external_id: null,
+      domains: [],
+      created_at: stamp,
+      updated_at: stamp
+    });
+    await sendWebhook("user.created", {
+      object: "user",
+      id: adminId,
+      email: `${adminId}@example.net`,
+      first_name: "Admin",
+      last_name: "User",
+      profile_picture_url: null,
+      created_at: stamp,
+      updated_at: stamp
+    });
+    await sendWebhook("organization_membership.created", {
+      object: "organization_membership",
+      id: `om_${adminId}_${orgId}`,
+      user_id: adminId,
+      organization_id: orgId,
+      status: "active",
+      role: { slug: "admin" },
+      created_at: stamp,
+      updated_at: stamp
+    });
+
+    const adminBearer = `Bearer ${adminId}@${orgId}`;
+    const orgCaller = { userId: adminId, orgId, kind: "user", scope: "org", isAdmin: true };
+    const putCallsBefore = (await env.VAULT.calls()).filter((c) => c.method === "putCredential").length;
+    const activateCallsBefore = (await env.VAULT.calls()).filter((c) => c.method === "activateAccount").length;
+
+    const oauthProviders: readonly VaultProviderId[] = [
+      "codex",
+      "claude",
+      "copilot",
+      "grok",
+      "xai-oauth",
+      "nous",
+      "devin",
+      "muse"
+    ];
+    for (const provider of oauthProviders) {
+      const res = await call("PUT", `/vault/org/${orgId}/credentials/${provider}`, adminBearer, {
+        material: { token: "oauth-token" },
+        authorizedDevices: ["org-cloud-1"]
+      });
+      expect(res.status, `PUT org ${provider}`).toBe(400);
+      expect(await res.json()).toEqual({ error: "bad_request", message: ORG_VAULT_OAUTH_REFUSAL });
+
+      const actRes = await call("POST", `/vault/org/${orgId}/accounts/${provider}/active`, adminBearer, { slot: "a1" });
+      expect(actRes.status, `activate org ${provider}`).toBe(400);
+      expect(await actRes.json()).toEqual({ error: "bad_request", message: ORG_VAULT_OAUTH_REFUSAL });
+    }
+    const agRes = await call("PUT", `/vault/org/${orgId}/credentials/antigravity`, adminBearer, {
+      material: { antigravityToken: { token: { refresh_token: "1//rt" } } },
+      authorizedDevices: ["org-cloud-1"]
+    });
+    expect(agRes.status).toBe(400);
+    expect(await agRes.json()).toEqual({ error: "bad_request", message: ANTIGRAVITY_VAULT_UPLOAD_REFUSAL });
+    expect((await env.VAULT.calls()).filter((c) => c.method === "putCredential")).toHaveLength(putCallsBefore);
+    expect((await env.VAULT.calls()).filter((c) => c.method === "activateAccount")).toHaveLength(activateCallsBefore);
+
+    // Org legacy OAuth cleanup routes remain operational (accounts, deactivate slot: null, forget, disconnect).
+    for (const provider of ["codex", "claude"] as const) {
+      expect((await call("GET", `/vault/org/${orgId}/accounts/${provider}`, adminBearer)).status).toBe(200);
+      expect((await lastCall("accounts")).args).toEqual([orgCaller, provider]);
+      expect((await call("POST", `/vault/org/${orgId}/accounts/${provider}/active`, adminBearer, { slot: null })).status).toBe(200);
+      expect((await lastCall("activateAccount")).args).toEqual([orgCaller, provider, null]);
+      expect((await call("DELETE", `/vault/org/${orgId}/accounts/${provider}/a1`, adminBearer)).status).toBe(200);
+      expect((await lastCall("forgetAccount")).args).toEqual([orgCaller, provider, "a1"]);
+      expect((await call("DELETE", `/vault/org/${orgId}/credentials/${provider}`, adminBearer)).status).toBe(200);
+      expect((await lastCall("disconnect")).args).toEqual([orgCaller, provider]);
+    }
+
+    // All API keys and GitHub App remain allowed in Org Vault.
+    for (const provider of VAULT_KEY_PROVIDERS) {
+      const req = { material: { key: `sk-${provider}-org-0123456789` }, authorizedDevices: ["org-cloud-1"] };
+      expect((await call("PUT", `/vault/org/${orgId}/credentials/${provider}`, adminBearer, req)).status, provider).toBe(200);
+      expect((await lastCall("putCredential")).args).toEqual([orgCaller, provider, req]);
+    }
+    expect((await call("POST", `/vault/org/${orgId}/accounts/openai-key/active`, adminBearer, { slot: "a1" })).status).toBe(200);
+    expect((await lastCall("activateAccount")).args).toEqual([orgCaller, "openai-key", "a1"]);
+    expect((await call("POST", `/vault/org/${orgId}/github/device`, adminBearer, { authorizedDevices: ["org-cloud-1"] })).status).toBe(200);
+    expect((await lastCall("githubDeviceStart")).args).toEqual([orgCaller, ["org-cloud-1"]]);
+
+    // Personal vault routes continue allowing personal consumer OAuth providers unchanged.
+    const u = newUser();
+    const personalBearer = userBearer(u);
+    const personalCaller = { userId: u.userId, orgId: "org1", kind: "user" };
+    const codexPut = { material: { authJson: { tokens: { access_token: "at", refresh_token: "rt" } } }, authorizedDevices: ["cloud-1"] };
+    expect((await call("PUT", "/vault/org1/credentials/codex", personalBearer, codexPut)).status).toBe(200);
+    expect((await lastCall("putCredential")).args).toEqual([personalCaller, "codex", codexPut]);
+    expect((await call("POST", "/vault/org1/accounts/codex/active", personalBearer, { slot: "a1" })).status).toBe(200);
+    expect((await lastCall("activateAccount")).args).toEqual([personalCaller, "codex", "a1"]);
   });
 });

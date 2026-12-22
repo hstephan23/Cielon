@@ -1,6 +1,10 @@
 import {
+  ANTIGRAVITY_VAULT_GRANT_REFUSAL,
   ANTIGRAVITY_VAULT_UPLOAD_REFUSAL,
+  isOrgVaultAllowedProvider,
   LEGACY_VAULT_PROVIDERS,
+  ORG_VAULT_OAUTH_GRANT_REFUSAL,
+  ORG_VAULT_OAUTH_REFUSAL,
   VAULT_PROVIDERS,
   type AdminGithubAppInfo,
   type AdminGithubAppInstallation,
@@ -87,6 +91,7 @@ export class Vault implements VaultRpc {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       if (provider === "github") return fail("bad_request", "github connects through the device flow");
       if (provider === "antigravity") return fail("bad_request", ANTIGRAVITY_VAULT_UPLOAD_REFUSAL);
+      if (scope === "org" && !isOrgVaultAllowedProvider(provider)) return fail("bad_request", ORG_VAULT_OAUTH_REFUSAL);
       const material = (request as Partial<PutCredentialRequest> | null)?.material;
       if (typeof material !== "object" || material === null) return fail("bad_request", "material is required");
       const devices = parseDeviceList(request.authorizedDevices);
@@ -223,18 +228,23 @@ export class Vault implements VaultRpc {
         expectedOwnerUserId
       );
       if (!verified.ok) return verified;
-      const grant = await accountStub(this.env, principalId, request.provider, scope).grant(
-        principalId,
-        request.provider,
-        request.deviceId,
-        verified.value.parentId,
-        request.repo,
-        caller.kind === "runner" ? request.inheritFrom : undefined,
-        request.supportsClaudeBaseUrl === true,
-        request.forceRefresh,
-        request.slot,
-        scope
-      );
+      const grant =
+        request.provider === "antigravity"
+          ? fail("needs_reconnect", ANTIGRAVITY_VAULT_GRANT_REFUSAL)
+          : scope === "org" && !isOrgVaultAllowedProvider(request.provider)
+            ? fail("needs_reconnect", ORG_VAULT_OAUTH_GRANT_REFUSAL)
+            : await accountStub(this.env, principalId, request.provider, scope).grant(
+                principalId,
+                request.provider,
+                request.deviceId,
+                verified.value.parentId,
+                request.repo,
+                caller.kind === "runner" ? request.inheritFrom : undefined,
+                request.supportsClaudeBaseUrl === true,
+                request.forceRefresh,
+                request.slot,
+                scope
+              );
       await this.audit(principalId, scope, {
         event: grant.ok ? "grant" : "grant_denied",
         orgId: caller.orgId,
@@ -272,6 +282,12 @@ export class Vault implements VaultRpc {
       if (!verified.ok) return verified;
       const results = await Promise.all(
         request.providers.map(async (provider) => {
+          if (provider === "antigravity") {
+            return { provider, result: fail("needs_reconnect", ANTIGRAVITY_VAULT_GRANT_REFUSAL) };
+          }
+          if (scope === "org" && !isOrgVaultAllowedProvider(provider)) {
+            return { provider, result: fail("needs_reconnect", ORG_VAULT_OAUTH_GRANT_REFUSAL) };
+          }
           try {
             return {
               provider,
@@ -391,6 +407,12 @@ export class Vault implements VaultRpc {
     return this.run(caller, {}, async (principalId, scope) => {
       if (!isProvider(provider)) return fail("bad_request", "unknown provider");
       if (slot !== null && !isId(slot)) return fail("bad_request", "malformed account id");
+      if (slot !== null && provider === "antigravity") {
+        return fail("bad_request", ANTIGRAVITY_VAULT_UPLOAD_REFUSAL);
+      }
+      if (slot !== null && scope === "org" && !isOrgVaultAllowedProvider(provider)) {
+        return fail("bad_request", ORG_VAULT_OAUTH_REFUSAL);
+      }
       const disabled = await this.userDisabled(principalId, scope);
       if (disabled) return disabled;
       const result = await accountStub(this.env, principalId, provider, scope).activate(principalId, provider, slot, scope);

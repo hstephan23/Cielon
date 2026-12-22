@@ -2,7 +2,6 @@ import type { VaultProviderId } from "../api";
 import { readJsonObject, upstream, type FetchFn, type GrantMaterial } from "./types";
 
 export const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
-export const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 
 export type UsageOutcome =
   | { readonly kind: "ok"; readonly body: Record<string, unknown> }
@@ -10,7 +9,7 @@ export type UsageOutcome =
   | { readonly kind: "failed"; readonly reason: string };
 
 export const hasUsage = (provider: VaultProviderId): boolean =>
-  provider === "anthropic-key" || provider === "claude" || provider === "codex";
+  provider === "anthropic-key" || provider === "claude";
 
 const refusal = (response: Response | undefined): UsageOutcome | undefined => {
   if (!response) return { kind: "failed", reason: "usage request timed out" };
@@ -83,25 +82,14 @@ export const fetchUsage = async (
   fetchFn: FetchFn
 ): Promise<UsageOutcome> => {
   if (provider === "anthropic-key") return gatewayUsage(material, fetchFn);
-  let response: Response | undefined;
-  if (provider === "claude") {
-    response = await upstream(fetchFn, CLAUDE_USAGE_URL, {
-      headers: {
-        authorization: `Bearer ${material.accessToken}`,
-        "anthropic-beta": "oauth-2025-04-20",
-        "content-type": "application/json"
-      }
-    });
-  } else if (provider === "codex") {
-    response = await upstream(fetchFn, CODEX_USAGE_URL, {
-      headers: {
-        authorization: `Bearer ${material.accessToken}`,
-        "chatgpt-account-id": material.accountId ?? ""
-      }
-    });
-  } else {
-    return { kind: "unsupported" };
-  }
+  if (provider !== "claude") return { kind: "unsupported" };
+  const response = await upstream(fetchFn, CLAUDE_USAGE_URL, {
+    headers: {
+      authorization: `Bearer ${material.accessToken}`,
+      "anthropic-beta": "oauth-2025-04-20",
+      "content-type": "application/json"
+    }
+  });
   const refused = refusal(response);
   if (refused) return refused;
   const body = await readJsonObject(response!);
