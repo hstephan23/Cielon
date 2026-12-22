@@ -1,5 +1,6 @@
 package dev.cielon.android.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ListItemDefaults
@@ -24,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -44,8 +47,15 @@ import uniffi.zeron_core.SessionRow
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun ArchivedScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit) {
+fun ArchivedScreen(
+    model: AppModel,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onChatDeleted: (String) -> Unit = {},
+) {
     val workspace by model.workspace.collectAsState()
+    val sharedChats by model.sharedChats.collectAsState()
+    val sharedById = remember(sharedChats) { sharedChats.associateBy { it.chatId } }
     val rows = workspace?.archived.orEmpty()
     val list = rememberLazyListState()
     Box(Modifier.fillMaxSize()) {
@@ -69,7 +79,15 @@ fun ArchivedScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit
             }
             itemsIndexed(rows, key = { _, r -> r.id }) { i, row ->
                 Box(Modifier.animateItem().padding(horizontal = 16.dp).padding(bottom = ListItemDefaults.SegmentedGap)) {
-                    ArchivedRow(model, row, i, rows.size, onOpen)
+                    ArchivedRow(
+                        model = model,
+                        row = row,
+                        index = i,
+                        count = rows.size,
+                        isShared = sharedById[row.id] != null,
+                        onOpen = onOpen,
+                        onDeleted = onChatDeleted,
+                    )
                 }
             }
         }
@@ -79,11 +97,20 @@ fun ArchivedScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ArchivedRow(model: AppModel, row: SessionRow, index: Int, count: Int, onOpen: (String) -> Unit) {
+private fun ArchivedRow(
+    model: AppModel,
+    row: SessionRow,
+    index: Int,
+    count: Int,
+    isShared: Boolean,
+    onOpen: (String) -> Unit,
+    onDeleted: (String) -> Unit,
+) {
     val state = rememberSwipeToDismissBoxState()
     val shape = segmentedShapes(index, count).shape
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     SwipeToDismissBox(
         state = state,
@@ -110,17 +137,52 @@ private fun ArchivedRow(model: AppModel, row: SessionRow, index: Int, count: Int
                 supportingContent = {
                     Text(row.project?.name ?: row.deviceName ?: "No project", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
-                trailingContent = { Text(row.timeLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline) },
+                trailingContent = {
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(row.timeLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline)
+                        if (isShared) SharedBadge()
+                    }
+                },
             ) { Text(row.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            ActionMenu(
+            GroupedActionMenu(
                 menu,
                 { menu = false },
                 listOf(
-                    MenuAction("Unarchive", ZIcons.Unarchive) { model.unarchive(row.id) },
-                    MenuAction("Rename…", ZIcons.Rename) { renaming = true },
+                    listOf(
+                        MenuAction("Unarchive", ZIcons.Unarchive) { model.unarchive(row.id) },
+                        MenuAction("Rename…", ZIcons.Rename) { renaming = true },
+                    ),
+                    listOf(
+                        MenuAction("Delete", ZIcons.Delete, destructive = true) { confirmDelete = true },
+                    ),
                 ),
             )
         }
     }
     if (renaming) RenameDialog(row.title, onDismiss = { renaming = false }) { model.rename(row.id, it) }
+    if (confirmDelete) {
+        val name = row.takeIf { it.hasTitle }?.title ?: "New session"
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            icon = { ZIcon(ZIcons.Delete, null) },
+            title = { Text("Delete session?") },
+            text = {
+                Text(
+                    deleteSessionWarning(
+                        title = name,
+                        isCloud = row.isCloud,
+                        isShared = isShared,
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    model.delete(row.id)
+                    onDeleted(row.id)
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
 }

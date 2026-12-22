@@ -104,6 +104,7 @@ fun Composer(
     beforeSend: () -> Boolean = { true },
     openModelPicker: Boolean = false,
     readOnly: Boolean = false,
+    readOnlyPlaceholder: String? = null,
 ) {
     val scope = rememberCoroutineScope()
     var picker by remember { mutableStateOf(false) }
@@ -255,7 +256,7 @@ fun Composer(
             model = draft,
             placeholder = when {
                 editingId != null -> "Edit queued message"
-                readOnly -> "Read-only session"
+                readOnly -> readOnlyPlaceholder ?: "Read-only session"
                 else -> "Message ${row?.harnessLabel ?: "the agent"}"
             },
             action = when {

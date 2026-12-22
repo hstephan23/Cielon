@@ -70,6 +70,18 @@ class TabletShellState {
         }
     }
 
+    fun clearIfSelected(chatId: String) {
+        if (selected == chatId) {
+            select(null)
+        } else if (inspectorChat == chatId) {
+            hideInspector()
+        }
+        if (inspector.any { it is InspectorPage.SideChat && it.id == chatId }) {
+            inspector.removeAll { it is InspectorPage.SideChat && it.id == chatId }
+            if (inspector.isEmpty()) inspectorChat = null
+        }
+    }
+
     fun newSession() {
         select(null)
         draftToken++

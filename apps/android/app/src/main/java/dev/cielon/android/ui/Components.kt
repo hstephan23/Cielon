@@ -219,13 +219,127 @@ fun displayMemberName(
 }
 
 fun sharedOwnerLabel(item: SharedChatItem, currentUserId: String? = null): String =
-    item.ownerName?.takeIf { it.isNotBlank() }
-        ?: displayMemberName(item.ownerUserId, currentUserId, item)
+    displayMemberName(item.ownerUserId, currentUserId, item)
 
-fun readOnlyBannerText(isFrozen: Boolean, isReadOnly: Boolean, canFork: Boolean = true): String? = when {
+fun isOwnedSharedChat(item: SharedChatItem, currentUserId: String? = null): Boolean =
+    item.role == ShareRole.OWNER ||
+        (!currentUserId.isNullOrBlank() && item.ownerUserId == currentUserId)
+
+fun activeSharedChats(
+    sharedChats: List<SharedChatItem>,
+    archivedChatIds: Set<String> = emptySet(),
+): List<SharedChatItem> = sharedChats.filter { !it.archived && it.chatId !in archivedChatIds }
+
+fun activeSharedSectionItems(
+    sharedChats: List<SharedChatItem>,
+    localChatIds: Set<String>,
+    currentUserId: String? = null,
+): List<SharedChatItem> = sharedChats.filter { item ->
+    if (item.archived) return@filter false
+    !(isOwnedSharedChat(item, currentUserId) && item.chatId in localChatIds)
+}
+
+fun deleteSessionWarning(
+    title: String,
+    isCloud: Boolean,
+    isShared: Boolean,
+): String {
+    val name = title.ifBlank { "New session" }
+    val base = if (isCloud) {
+        "\u201C$name\u201D and its Cloud machine will be permanently deleted, with anything not pushed from it."
+    } else {
+        "\u201C$name\u201D will be permanently deleted."
+    }
+    val sharedNote = if (isShared) {
+        " Teammates will lose access and its Team Notes will be removed."
+    } else {
+        ""
+    }
+    return "$base$sharedNote This can\u2019t be undone."
+}
+
+fun isSessionReadOnly(
+    isReadOnly: Boolean,
+    isFrozen: Boolean,
+    isArchived: Boolean = false,
+    shareRole: ShareRole = ShareRole.VIEWER,
+    shareRemovalReason: String? = null,
+): Boolean = isReadOnly ||
+    isFrozen ||
+    !shareRemovalReason.isNullOrBlank() ||
+    (isArchived && shareRole != ShareRole.OWNER)
+
+fun readOnlyBannerText(
+    isFrozen: Boolean,
+    isReadOnly: Boolean,
+    canFork: Boolean = true,
+    isArchived: Boolean = false,
+    shareRole: ShareRole = ShareRole.VIEWER,
+    shareRemovalReason: String? = null,
+): String? = when {
+    shareRemovalReason == "chat_deleted" -> "This shared chat was deleted"
+    !shareRemovalReason.isNullOrBlank() -> "Access removed"
+    isArchived && shareRole != ShareRole.OWNER -> "This shared chat is archived (read-only)"
     isFrozen -> if (canFork) "Frozen shared session — read-only. Fork to continue." else "Frozen shared session — read-only."
     isReadOnly -> "Viewer — read-only"
     else -> null
+}
+
+fun readOnlyBannerDetail(shareRemovalReason: String?): String? = when {
+    shareRemovalReason == "chat_deleted" -> "The owner permanently deleted this conversation."
+    !shareRemovalReason.isNullOrBlank() -> "You no longer have access to this shared chat."
+    else -> null
+}
+
+fun readOnlyComposerPlaceholder(
+    isArchived: Boolean,
+    shareRole: ShareRole,
+    shareRemovalReason: String?,
+): String = when {
+    shareRemovalReason == "chat_deleted" -> "This shared chat was deleted"
+    !shareRemovalReason.isNullOrBlank() -> "Access removed"
+    isArchived && shareRole != ShareRole.OWNER -> "This shared chat is archived (read-only)"
+    else -> "Read-only session"
+}
+
+enum class TeamNotesLockReason {
+    Deleted,
+    AccessRevoked,
+    Archived,
+    Unavailable,
+}
+
+fun teamNotesLockReason(
+    shareRemovalReason: String?,
+    isArchived: Boolean,
+    shareRole: ShareRole,
+    handleReadFailed: Boolean = false,
+): TeamNotesLockReason? = when {
+    handleReadFailed -> TeamNotesLockReason.Unavailable
+    shareRemovalReason == "chat_deleted" -> TeamNotesLockReason.Deleted
+    !shareRemovalReason.isNullOrBlank() -> TeamNotesLockReason.AccessRevoked
+    isArchived && shareRole != ShareRole.OWNER -> TeamNotesLockReason.Archived
+    else -> null
+}
+
+fun teamNotesLockNotice(reason: TeamNotesLockReason): String = when (reason) {
+    TeamNotesLockReason.Deleted -> "This shared chat was deleted. Team Notes are read-only."
+    TeamNotesLockReason.AccessRevoked -> "Access removed. Team Notes are read-only."
+    TeamNotesLockReason.Archived -> "This shared chat is archived (read-only). Team Notes are read-only."
+    TeamNotesLockReason.Unavailable -> "Team Notes are read-only."
+}
+
+fun controlGrantExpireMessage(reason: String?): String? = when (reason?.trim()?.ifEmpty { null }) {
+    null -> null
+    "turn_consumed" -> "Control ended after the turn finished"
+    "time_elapsed" -> "Control timed out"
+    "share_frozen" -> "Control ended — this shared chat was frozen"
+    "share_deleted" -> "Control ended — this shared chat was deleted"
+    "share_archived" -> "Control ended — this shared chat was archived"
+    "policy_denied" -> "Control ended by organization policy"
+    "host_incompatible" -> "Control ended — host doesn't support control grants"
+    "superseded" -> "Control transferred to another teammate"
+    else -> "Control ended"
 }
 
 fun formatRelativeTime(epochTimestamp: Long, nowMs: Long = System.currentTimeMillis()): String {
@@ -239,6 +353,18 @@ fun formatRelativeTime(epochTimestamp: Long, nowMs: Long = System.currentTimeMil
         diffSec < 7L * 86400L -> "${diffSec / 86400L}d ago"
         else -> SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(tsMs))
     }
+}
+
+@Composable
+fun SharedBadge(modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    MultiplayerBadge(
+        text = "Shared",
+        containerColor = scheme.primaryContainer,
+        contentColor = scheme.onPrimaryContainer,
+        modifier = modifier,
+        icon = dev.cielon.android.design.ZIcons.Share,
+    )
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

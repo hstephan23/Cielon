@@ -185,6 +185,7 @@ fun SessionsScreen(
     selected: String? = null,
     onSearch: () -> Unit = {},
     onSettings: () -> Unit = {},
+    onChatArchived: (String) -> Unit = {},
     searchActions: @Composable RowScope.() -> Unit = {},
 ) {
     val workspace by model.workspace.collectAsState()
@@ -203,14 +204,35 @@ fun SessionsScreen(
     val pull = rememberPullToRefreshState()
     val ws = workspace
     val counts = remember(ws) { ws?.let { liveCounts(it) } ?: (0 to 0) }
-    val currentUserId = remember(ws) { model.currentUserId() }
-    val hasSharedSection = sharedChats.isNotEmpty() || (
-        orgFeatures.multiplayer && (
-            sharedFeedState == SubscriptionState.LOADING ||
-                sharedFeedState == SubscriptionState.DISCONNECTED ||
-                sharedFeedState == SubscriptionState.FAILED
-            )
+    val currentUserId = remember(ws, sharedChats) { model.currentUserId() }
+    val localFrontRows = remember(ws) { ws?.let(::frontRows).orEmpty() }
+    val archivedIds = remember(ws) { ws?.archived?.mapTo(HashSet()) { it.id }.orEmpty() }
+    val localChatIds = remember(localFrontRows, archivedIds) {
+        HashSet<String>(localFrontRows.size + archivedIds.size).apply {
+            localFrontRows.forEach { add(it.id) }
+            addAll(archivedIds)
+        }
+    }
+    val sharedById = remember(sharedChats) { sharedChats.associateBy { it.chatId } }
+    val activeShared = remember(sharedChats, archivedIds) { activeSharedChats(sharedChats, archivedIds) }
+    val activeSharedById = remember(activeShared) { activeShared.associateBy { it.chatId } }
+    val sharedSectionChats = remember(sharedChats, localChatIds, currentUserId) {
+        activeSharedSectionItems(sharedChats, localChatIds, currentUserId)
+    }
+    val ownedActiveSharedRows = remember(localFrontRows, activeSharedById, currentUserId) {
+        localFrontRows.filter { row ->
+            val item = activeSharedById[row.id] ?: return@filter false
+            isOwnedSharedChat(item, currentUserId)
+        }
+    }
+    val sharedFeedNeedsBanner = orgFeatures.multiplayer && (
+        sharedFeedState == SubscriptionState.LOADING ||
+            sharedFeedState == SubscriptionState.DISCONNECTED ||
+            sharedFeedState == SubscriptionState.FAILED
         )
+    val hasSharedSection = sharedSectionChats.isNotEmpty() || sharedFeedNeedsBanner
+    val sharedFilterCount = ownedActiveSharedRows.size + sharedSectionChats.size
+    val hasSharedFilter = sharedFilterCount > 0 || sharedFeedNeedsBanner
 
     val subtitle = when {
         connectivity?.state == ConnectivityState.OFFLINE -> "Offline"
@@ -220,14 +242,18 @@ fun SessionsScreen(
     }
 
     val userSections = ws?.front?.sections
-    val actions = remember(model, onOpen, selected, userSections) {
+    val actions = remember(model, onOpen, onChatArchived, selected, userSections, sharedById) {
         RowActions(
             model = model,
             onOpen = onOpen,
-            archive = { row -> model.archive(row.id) },
+            archive = { row ->
+                model.archive(row.id)
+                onChatArchived(row.id)
+            },
             sections = userSections.orEmpty().map { it.id to it.name },
             newSection = { chatId -> newSection = chatId ?: "" },
             selected = selected,
+            sharedById = sharedById,
         )
     }
 
@@ -304,7 +330,7 @@ fun SessionsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         for (f in Filter.entries) {
-                            if (f == Filter.Shared && !hasSharedSection && filter != Filter.Shared) continue
+                            if (f == Filter.Shared && !hasSharedFilter && filter != Filter.Shared) continue
                             Pill(
                                 f.label,
                                 filter == f,
@@ -312,14 +338,14 @@ fun SessionsScreen(
                                 count = when (f) {
                                     Filter.NeedsYou -> counts.second
                                     Filter.Working -> counts.first
-                                    Filter.Shared -> sharedChats.size
+                                    Filter.Shared -> sharedFilterCount
                                     else -> null
                                 },
                             )
                         }
                     }
                 }
-                if (ws == null && !hasSharedSection) return@LazyColumn
+                if (ws == null && !hasSharedFilter) return@LazyColumn
                 val front = ws?.front
                 when (filter) {
                     Filter.All -> {
@@ -346,7 +372,7 @@ fun SessionsScreen(
                         }
                         if (hasSharedSection) {
                             sharedGroup(
-                                items = sharedChats,
+                                items = sharedSectionChats,
                                 feedState = sharedFeedState,
                                 collapsed = "shared" in collapsedGroups,
                                 onToggle = { model.setGroupCollapsed("shared", "shared" !in collapsedGroups) },
@@ -356,7 +382,7 @@ fun SessionsScreen(
                                 onOpen = onOpen,
                             )
                         }
-                        if (front != null && ws != null) {
+                        if (front != null) {
                             if (groupByProject) {
                                 for (g in projectGroups(front.recent, ws.projects)) {
                                     group(
@@ -377,23 +403,36 @@ fun SessionsScreen(
                     Filter.NeedsYou -> ws?.let { group("f", null, frontRows(it).filter { r -> r.indicator == ChatIndicator.AWAITING_INPUT }, actions) }
                     Filter.Working -> ws?.let { group("f", null, frontRows(it).filter { r -> r.indicator == ChatIndicator.WORKING || r.indicator == ChatIndicator.WAITING }, actions) }
                     Filter.Pinned -> front?.let { group("f", null, it.pinned, actions) }
-                    Filter.Shared -> sharedGroup(
-                        items = sharedChats,
-                        feedState = sharedFeedState,
-                        collapsed = false,
-                        onToggle = null,
-                        onRetry = { scope.launch { model.refresh() } },
-                        selected = selected,
-                        currentUserId = currentUserId,
-                        onOpen = onOpen,
-                    )
+                    Filter.Shared -> {
+                        if (ownedActiveSharedRows.isNotEmpty()) {
+                            group(
+                                "f-shared-owned",
+                                if (sharedSectionChats.isNotEmpty()) "Shared by you" else null,
+                                ownedActiveSharedRows,
+                                actions,
+                            )
+                        }
+                        if (sharedSectionChats.isNotEmpty() || sharedFeedNeedsBanner) {
+                            sharedGroup(
+                                items = sharedSectionChats,
+                                feedState = sharedFeedState,
+                                collapsed = false,
+                                onToggle = null,
+                                onRetry = { scope.launch { model.refresh() } },
+                                selected = selected,
+                                currentUserId = currentUserId,
+                                onOpen = onOpen,
+                                title = if (ownedActiveSharedRows.isNotEmpty()) "Shared with you" else null,
+                            )
+                        }
+                    }
                 }
                 val empty = when (filter) {
                     Filter.All -> (front == null || (front.pinned.isEmpty() && front.sections.isEmpty() && front.recent.isEmpty())) && !hasSharedSection
                     Filter.NeedsYou -> counts.second == 0
                     Filter.Working -> counts.first == 0
                     Filter.Pinned -> front?.pinned?.isEmpty() != false
-                    Filter.Shared -> sharedChats.isEmpty() && sharedFeedState == SubscriptionState.READY
+                    Filter.Shared -> sharedFilterCount == 0 && sharedFeedState == SubscriptionState.READY
                 }
                 if (empty) item("empty") { EmptyState(filter) }
             }
@@ -449,6 +488,7 @@ class RowActions(
     val sections: List<Pair<String, String>>,
     val newSection: (String?) -> Unit,
     val selected: String? = null,
+    val sharedById: Map<String, SharedChatItem> = emptyMap(),
 )
 
 private fun LazyListScope.group(
@@ -557,6 +597,7 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions) {
     var renaming by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     val model = actions.model
+    val isShared = actions.sharedById[row.id] != null
     Box {
         SegmentedListItem(
             onClick = { actions.onOpen(row.id) },
@@ -573,7 +614,15 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions) {
             trailingContent = {
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusLabel(row)
-                    row.pullRequest?.let { PrBadge(it.number, it.state) }
+                    if (isShared || row.pullRequest != null) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (isShared) SharedBadge()
+                            row.pullRequest?.let { PrBadge(it.number, it.state) }
+                        }
+                    }
                 }
             },
         ) {
@@ -762,20 +811,21 @@ private fun LazyListScope.sharedGroup(
     selected: String?,
     currentUserId: String?,
     onOpen: (String) -> Unit,
+    title: String? = "Shared",
 ) {
-    if (onToggle != null) {
+    if (title != null) {
         item("h-shared") {
             Row(
                 Modifier
                     .animateItem()
                     .fillMaxWidth()
-                    .clickable(onClick = onToggle)
+                    .then(if (onToggle != null) Modifier.clickable(onClick = onToggle) else Modifier)
                     .padding(start = 28.dp, end = 12.dp, top = 20.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Shared",
+                        title,
                         style = MaterialTheme.typography.titleSmallEmphasized,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
@@ -787,8 +837,10 @@ private fun LazyListScope.sharedGroup(
                         Text("${items.size}", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                IconButton(onClick = onToggle, modifier = Modifier.size(32.dp)) {
-                    ZIcon(if (collapsed) ZIcons.ChevronDown else ZIcons.ChevronUp, if (collapsed) "Expand Shared" else "Collapse Shared", Modifier.size(18.dp))
+                if (onToggle != null) {
+                    IconButton(onClick = onToggle, modifier = Modifier.size(32.dp)) {
+                        ZIcon(if (collapsed) ZIcons.ChevronDown else ZIcons.ChevronUp, if (collapsed) "Expand Shared" else "Collapse Shared", Modifier.size(18.dp))
+                    }
                 }
             }
         }
