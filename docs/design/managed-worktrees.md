@@ -1,6 +1,6 @@
 # Managed worktrees
 
-[Worktree storage settings](../reference/worktree-storage.md) are enabled by default on the host (opt-out in Settings). Checkout choice remains independent. The [storage manager](../../crates/engine/src/worktree_storage.rs) coordinates [cleanup planning](../../crates/engine/src/worktree_storage/policy.rs) and [Git recovery](../../crates/engine/src/worktree_storage/checkout.rs).
+[Worktree storage settings](../reference/worktree-storage.md) are enabled by default on the host (opt-out in Settings). Checkout choice remains independent. The [storage manager](../../crates/engine/src/worktree_storage.rs) coordinates [cleanup planning](../../crates/engine/src/worktree_storage/policy.rs), [Git recovery](../../crates/engine/src/worktree_storage/checkout.rs) and the per-repository [worktree slot pool](../../crates/engine/src/worktree_storage/pool.rs).
 
 ## Decision
 
@@ -12,21 +12,23 @@ The engine on the machine that holds the repository is the only writer. A client
 
 ```mermaid
 flowchart TB
-    UI["Desktop · Storage settings"] -->|Preview, pin, sweep, restore| RPC["Host RPC"]
+    UI["Desktop · Storage settings"] -->|Preview, pin, sweep, trim, reset, restore| RPC["Host RPC"]
     Chat["Chat · first run or resume"] -->|Durable command| Doc["Doc host"]
     subgraph Host["Engine on the repository device"]
         RPC --> Manager["Worktree manager"]
         Doc --> Manager
         Activity["Runs, terminals, builds and editors"] -->|Acquire and release leases| Manager
         Scheduler["Idle timer and disk pressure"] -->|Request a plan| Manager
-        Manager <-->|Ownership, pins, journal| DB[("Device-local SQLite")]
+        Manager <-->|Ownership, pins, slots, journal| DB[("Device-local SQLite")]
         Manager -->|Recheck under lock| Policy{"Permitted action?"}
         Policy -->|In use or uncertain| Hold["Keep and explain"]
         Policy -->|Rebuildable output| Cache["Build cache adapter"]
         Policy -->|Archived or finished ephemeral| Git["Git worktree adapter"]
+        Policy -->|Warm parallel worker| Pool["Worktree slot pool"]
         Git --> Trees["Isolated checkout per task"]
         Git --> Refs["Branch and recovery ref"]
-        Cache --> Private["Private build output per checkout"]
+        Pool --> Slots["Fixed .slots/slot-N checkouts"]
+        Cache --> Private["Private build output per checkout or slot"]
         Cache --> Shared["Bounded local compiler cache"]
     end
 ```
@@ -37,7 +39,7 @@ flowchart TB
 | [Doc host](../../crates/engine/src/doc_host.rs) and [RPC](../../crates/engine/src/rpc.rs) | Use the same resolve-and-acquire operation for queued runs, forks, direct creation and resumed chats. Handle a sleeping checkout even when a follow-up has no worktree spec. |
 | [Sessions](../../crates/engine/src/sessions.rs), [terminals](../../crates/engine/src/terminals.rs) and [Project Actions](../../crates/engine/src/project_actions.rs) | Acquire a lease before using files. Hold it through process exit, including detached terminals and background setup. |
 | [Repos](../../crates/engine/src/repos.rs) and [titles](../../crates/engine/src/titles.rs) | Validate physical Git identity, track managed branch renames, and implement reversible hibernation separately from explicit deletion. |
-| [General settings](../../apps/zgx/ui/screens/settings/general.luau) and [checkout picker](../../apps/zgx/ui/screens/chat/where.luau) | Keep checkout selection separate from storage policy. Show usage, pin controls, finished-worker sweep and recovery in a Storage view. |
+| [General settings](../../apps/zgx/ui/screens/settings/general.luau) and [checkout picker](../../apps/zgx/ui/screens/chat/where.luau) | Keep checkout selection separate from storage policy. Show usage, pool slot configuration and live slot status, pin controls, finished-worker sweep, idle slot cache trimming, quarantine reset and recovery in a Storage view. |
 
 ## One task, two independent lifetimes
 
@@ -69,6 +71,7 @@ The device data directory holds `worktree-storage/registry.sqlite`. The settings
 | Record | Key facts |
 | --- | --- |
 | Managed checkout | Stable random ID, local clone identity, canonical common Git directory, expected checkout path and Git directory, current branch, integration ref, saved HEAD, generation, state, last use, pin, ownership evidence, `ephemeral` marker and `pending_hibernate` flag |
+| Pool slot | Stable slot ID and 1-based `slot_index` in the `slots` table, profile owner, canonical `.slots/slot-<N>` path, repository and common Git identity, `SlotPhase` (`Available`, `Leased`, `PendingRelease`, `Releasing`, `Quarantined`), active branch/base/task name, deferred release flags, `quarantine_reason`, persistent build `generation`/`allocation`/`disposing`, last use and optimistic `revision` |
 | Chat binding | Profile and chat ID → managed ID, archived time and relative working subdirectory. Multiple bindings can point to one checkout. |
 | Lease | A shared kernel lock on the task lease file protects live consumers. Its modification time records last use. Kernel locks are released on process exit. The host also checks queues and external use. |
 | Cache allocation | Managed ID or sharing scope, Cargo workspace, adapter, validated storage root, generation, last use and measured bytes |
@@ -82,10 +85,14 @@ Keep writable outputs private. For example, two chats building the same Cielon c
 
 ```text
 <device data>/worktree-storage/builds/<managed-id>-<generation>/<workspace-path-hash>/
+<device data>/worktree-storage/builds/slot-<slot-id>-<generation>/<workspace-path-hash>/
 <device data>/worktree-storage/compiler/<profile-and-clone-hash>/cache/
 <device data>/worktree-storage/registry.sqlite
 <device data>/worktree-storage/<managed-id>.{gate,lease,disposal}
+<device data>/worktree-storage/<slot-id>.{gate,lease,disposal}
+<device data>/worktree-storage/<common-dir-hash>.pool-lock
 <configured worktree root>/<project>/<checkout>/
+<configured worktree root>/<project>/.slots/slot-<N>/
 <configured worktree root>/<project>/.cielon-sleep-<managed-id>/checkout/
 ```
 
@@ -106,7 +113,8 @@ Managed build storage, shared compiler caching (when `sccache` is installed) and
 | Shared compiler cache | On by default when local `sccache` is installed (opt-out in Settings). Injects `CARGO_INCREMENTAL=0` alongside `RUSTC_WRAPPER`. |
 | Hibernation | On by default (opt-out in Settings). For regular managed worktrees, require every bound chat to be archived and the checkout unused for 7 days, measured from the later event. |
 | Undo | Stage regular archived checkouts for 24 hours before final removal. Count staged files as occupied until removal succeeds. |
-| Branches | Retain local branches for regular managed worktrees. For ephemeral Navigator worktrees, safely prune merged local `cielon/*` branches (`git branch -d`) while retaining `refs/cielon/sleep/<id>` for full Restore. |
+| Branches | Retain local branches for regular managed worktrees. For ephemeral Navigator worktrees and released pool slots, safely prune merged local `cielon/*` branches (`git branch -d`) while retaining `refs/cielon/sleep/<id>` for full Restore. |
+| Worktree slot pool | On by default (`poolEnabled = true`, `poolSize = 4`, configurable `1..=16` per repository). Operates independently of global `enabled`, keeps warm slots bounded to `O(MaxConcurrent)`, and falls back to ephemeral worktrees when all slots are busy or quarantined. |
 
 Run a first scan after 45 seconds, then every 30 minutes. Batch policy changes and lease releases for 60 seconds. Sample free space on the build volume during each scan. Under pressure, only accelerate eligible cache eviction. If protected builds alone exceed budget, show the shortfall. A soft budget cannot guarantee free space during concurrent builds.
 
@@ -120,6 +128,34 @@ Navigator worker tasks run in ephemeral managed worktrees with tighter lifecycle
 4. **Allowlisted gitignored cache cleanup.** Before running the strict cleanliness check on an ephemeral checkout, the engine cleans only strictly allowlisted gitignored build caches (verified as gitignored, same-volume, non-symlink directories). Any `.env` or secret files, symlinks, unallowlisted ignored files, untracked files, or dirty tracked edits still block hibernation.
 5. **Safe merged branch pruning.** After Git removes the ephemeral checkout, Cielon safely prunes merged local `cielon/*` branches with `git branch -d` (never `-D`) while always keeping `refs/cielon/sleep/<id>` intact so full **Restore** and **Recover** remain available.
 6. **One-click sweep.** The `WorktreeStorage` RPC exposes `{ action = "sweepEphemeral" }` (paired with `ephemeralSweepCount` and `ephemeralSweepBytes` in `preview`) so users can reclaim clean, finished Navigator worker worktrees on demand from Storage settings.
+
+### Per-repository Worktree Slot Pool
+
+Creating a brand-new worktree path per worker task causes `O(TotalTasks)` disk churn and invalidates path-sensitive incremental caches (Cargo fingerprints, CMake build trees, `node_modules`, bundler caches). The [worktree slot pool](../../crates/engine/src/worktree_storage/pool.rs) bounds warm checkouts per repository to **`O(MaxConcurrent)`** (`poolSize`, default `4`, range `1..=16`) by reusing a fixed set of canonical directories:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Leased: Provision .slots/slot-N
+    Leased --> PendingRelease: Release requested while lease held
+    PendingRelease --> Releasing: Lease drops and cleanliness passes
+    Leased --> Releasing: Clean release, record virtual sleeping task
+    Releasing --> Available: Detach HEAD and prune merged branch
+    Available --> Leased: MRU reuse via git checkout -B
+    Leased --> Quarantined: Dirty files, .env/secrets or identity mismatch
+    PendingRelease --> Quarantined: Dirty files or unexpected ignored files
+    Available --> Quarantined: External edits detected before reuse
+    Releasing --> Quarantined: Interrupted release found dirty state
+    Quarantined --> Available: User cleans files and runs Reset slot
+```
+
+1. **Fixed canonical paths.** Slots live at `<configured worktree root>/<project>/.slots/slot-<N>` (`N` in `1..=poolSize`), outside the repository itself. Because the checkout path never changes across sequential tasks, Cargo fingerprints, CMake caches, `node_modules`, `.next`, `.vite`, `.turbo` and other allowlisted disposable caches stay warm across branch switches (`git checkout -B <branch> <base>`). Unmanaged worktree discovery skips `.slots` so slots appear exclusively in the structured `pool.slots` inventory.
+2. **MRU warm reuse.** Selection serializes per repository via `<common-dir-hash>.pool-lock` and picks `Available` slots in **most-recently-used** order (`slot-1` on ties). Keeping recent tasks concentrated on the lowest active slots maximizes incremental build hit rates while allowing higher-numbered burst slots to age out and be trimmed.
+3. **Persistent per-slot build directory.** Every build inside a slot receives a persistent per-slot `CARGO_BUILD_BUILD_DIR` at `<device data>/worktree-storage/builds/slot-<slot-id>-<generation>/{workspace-path-hash}` plus shared per-repo `sccache` with `CARGO_INCREMENTAL=0` (respecting existing wrappers and Cargo config). The build directory survives task releases until idle or pressure trimming retires it.
+4. **Virtual sleeping task rebinding on release.** Before detaching a released slot's HEAD, the engine creates a `Phase::Sleeping` history entry in `tasks` under a distinct virtual path (`<worktrees_root>/<project>/<logical_name>`, disambiguated on collision) backed by a verified Git recovery ref (`refs/cielon/sleep/<entry-id>`). Finished chats rebind to this virtual sleeping task instead of pointing at `.slots/slot-<N>`, so opening or resuming an older chat can never see or overwrite files from a later task reusing the same physical slot; waking it restores the exact saved commit to its own path.
+5. **Quarantine safety on dirty files and `.env`/secrets.** Before both release and reuse, `verify_clean_allowing_caches` verifies slot identity, Git registration, a clean index, zero tracked edits, zero untracked files and zero non-allowlisted ignored files while leaving allowlisted disposable caches in place. Any modified file, untracked file, symlink, `.env` or secret file transitions the slot to **`Quarantined`** with `quarantine_reason` recorded — leaving user files untouched. Resetting via `{ action = "resetSlot", id }` succeeds only after the user removes or saves all uncommitted/non-cache files, clearing any remaining allowlisted caches and returning the slot to `Available`.
+6. **Deferred release and crash recovery.** If a kernel lease is still held when release is requested (such as an open terminal or running build), the slot enters `PendingRelease` and background maintenance retries automatically once the lease clears. Journaled `Releasing` transitions reconcile cleanly after an engine restart by finishing `git checkout --detach` and merged branch pruning (`git branch -d`, never `-D`).
+7. **Idle and pressure cache trimming.** Background maintenance trims `Available` slots idle past `idleHours` (default 24 hours) or whenever build storage exceeds budget or low-space pressure — removing allowlisted in-slot cache directories and atomically retiring the per-slot `CARGO_BUILD_BUILD_DIR` allocation (bumping `generation`) while leaving the clean checkout ready for immediate reuse. Users can also invoke `{ action = "trimPool" }` on demand from Storage settings.
+8. **Overflow fallback.** Whenever `poolEnabled` is false or all `poolSize` slots are non-`Available` (`Leased`, `PendingRelease`, `Releasing` or `Quarantined`), `acquire_pool_slot` returns `None` and callers fall back transparently to creating a regular ephemeral worktree so parallel work is never blocked.
 
 ### What blocks an action
 
@@ -143,9 +179,10 @@ Navigator worker tasks run in ephemeral managed worktrees with tighter lifecycle
 
 ## Storage view and validation
 
-The [storage panel](../../apps/zgx/ui/screens/settings/worktree_storage.luau) shows total checkout size alongside managed build cache and shared compiler cache, plus each checkout's path, branch, related chats, last activity, managed bytes, checkout size and the reason for the next action. Offer **Pin**, **Preview cleanup**, **Clean up finished worker worktrees** (when clean, finished ephemeral worktrees are ready to reclaim), **Clear build cache**, **Hibernate** and **Restore**. A preview lists exclusions and approximate savings. An apply request carries an opaque plan ID and expected generations. The owning engine rechecks permissions and safety before acting, even if the preview is recent.
+The [storage panel](../../apps/zgx/ui/screens/settings/worktree_storage.luau) shows total checkout size alongside managed build cache and shared compiler cache, **Reuse worktree slots** and **Pool size per repo** settings (hidden automatically when talking to an older engine whose settings payload predates `poolEnabled`), a **Worktree pool slots** list with live phase, active branch, checkout/cache sizes, quarantine reason and **Reset slot** controls, plus each checkout's path, branch, related chats, last activity, managed bytes, checkout size and the reason for the next action. Offer **Pin**, **Preview cleanup**, **Clean up finished worker worktrees** (when clean, finished ephemeral worktrees are ready to reclaim), **Trim idle slot caches** (when `Available` pool slots exist), **Clear build cache**, **Hibernate**, **Restore** and **Reset slot** (for `Quarantined` slots). A preview lists exclusions and approximate savings. An apply request carries an opaque plan ID and expected generations. The owning engine rechecks permissions and safety before acting, even if the preview is recent.
 
 1. **Inventory first.** Report only. Test multiple profiles, remote clients, existing worktrees, nested Cargo workspaces and shared disk blocks.
 2. **Bound build storage.** Verify default-on cache eviction, `CARGO_BUILD_BUILD_DIR` routing and `CARGO_INCREMENTAL=0` with `sccache`. Test two parallel builds, cache misses, detached terminals, symlink replacement, a pinned checkout and a restart during disposal.
 3. **Reversible hibernation and ephemeral sweep.** Extend [worktree-on-run tests](../../crates/engine/tests/worktree_on_run.rs) through archive, stage, land/discard, `pending_hibernate`, allowlisted cache cleaning, merged branch pruning, `sweepEphemeral`, restart and restore. Cover `.env`/ignored secrets, symlinks, a late write, two simultaneous wake requests, a moved branch and a failed Git command. Verify one checkout, the original commit and no repeated setup.
-4. **Keep checkout choice independent.** Storage management defaults to on, while new-chat worktree creation remains an independent desktop preference. Regular branch pruning remains user-initiated.
+4. **Worktree slot pool.** Verify in [worktree storage unit tests](../../crates/engine/src/worktree_storage/tests.rs) that `.slots/slot-<N>` paths preserve warm caches and persistent `CARGO_BUILD_BUILD_DIR` across MRU reuse, overflow falls back cleanly when `poolSize` slots are busy or quarantined, release rebinds history to a virtual sleeping task with `refs/cielon/sleep/<id>`, dirty/`.env` files quarantine safely until cleaned and reset via `resetSlot`, and idle/pressure/`trimPool` trimming reclaims caches without removing slots.
+5. **Keep checkout choice independent.** Storage management and slot pooling default to on, while new-chat worktree creation remains an independent desktop preference. Regular branch pruning remains user-initiated.

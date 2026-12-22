@@ -7,6 +7,7 @@ local toast = require("@ds/toast")
 local M = {}
 local busy = ui.state("storage_busy", false)
 local sweeping = ui.state("storage_sweeping", false)
+local trimming = ui.state("storage_trimming", false)
 local available = ui.state("storage_available", false)
 local supported = ui.state("storage_supported", false)
 local compiler_available = ui.state("storage_compiler_available", false)
@@ -16,6 +17,10 @@ local hibernate = ui.state("storage_hibernate", true)
 local budget = ui.state("storage_budget", "30")
 local idle = ui.state("storage_idle", "24")
 local archive = ui.state("storage_archive", "7")
+local pool_supported = ui.state("storage_pool_supported", false)
+local pool_enabled: State<boolean> = ui.state("storage_pool_enabled", true)
+local pool_size = ui.state("storage_pool_size", "4")
+local pool_slots = ui.state("storage_pool_slots", {} :: { any })
 local rows = ui.state("storage_rows", {} :: { any })
 local report = ui.state("storage_report", nil :: any)
 local saved = ui.state("storage_saved", nil :: any)
@@ -29,6 +34,14 @@ local function settings(s: any)
 	budget:set(tostring(s.budgetGb))
 	idle:set(tostring(s.idleHours))
 	archive:set(tostring(s.archiveDays))
+	local has_pool = s.poolEnabled ~= nil
+	pool_supported:set(has_pool)
+	if has_pool then
+		pool_enabled:set(s.poolEnabled == true)
+		if s.poolSize ~= nil then
+			pool_size:set(tostring(s.poolSize))
+		end
+	end
 end
 
 local function updating(): boolean
@@ -48,15 +61,51 @@ local function size(bytes: number?): string
 	return "0 B"
 end
 
+local function basename(path: string?): string?
+	if type(path) ~= "string" or path == "" then
+		return nil
+	end
+	local trimmed = string.gsub(path, "[/\\]+$", "")
+	return string.match(trimmed, "[^/\\]+$") or trimmed
+end
+
+local function time_ago(ms: number?): string?
+	if type(ms) ~= "number" then
+		return nil
+	end
+	local hours = math.max(0, math.floor((os.time() - ms / 1000) / 3600))
+	local ago = if hours < 1 then ui.t("settings.about.ago.just_now")
+		elseif hours < 24 then ui.t("settings.about.ago.hours", { n = hours })
+		else ui.t("settings.about.ago.days", { n = math.floor(hours / 24) })
+	return ago:get()
+end
+
+local function slot_phase_label(phase: string?): string
+	if phase == "Available" then
+		return ui.t("settings.storage.slot_phase.available"):get()
+	elseif phase == "Leased" then
+		return ui.t("settings.storage.slot_phase.leased"):get()
+	elseif phase == "PendingRelease" then
+		return ui.t("settings.storage.slot_phase.pending_release"):get()
+	elseif phase == "Releasing" then
+		return ui.t("settings.storage.slot_phase.releasing"):get()
+	elseif phase == "Quarantined" then
+		return ui.t("settings.storage.slot_phase.quarantined"):get()
+	end
+	return tostring(phase or "")
+end
+
 local function request(args: any)
 	if busy:peek() then
 		return
 	end
 	busy:set(true)
 	sweeping:set(args.action == "sweepEphemeral")
+	trimming:set(args.action == "trimPool")
 	host.call("settings.engine", { method = "WorktreeStorage", params = args }):after(function(value: any)
 		busy:set(false)
 		sweeping:set(false)
+		trimming:set(false)
 		if not value or not value.settings then
 			available:set(false)
 			failed:set("outdated")
@@ -96,19 +145,46 @@ local function request(args: any)
 					tone = tone,
 				}
 			end
+		elseif args.action == "trimPool" then
+			local trimmed = if type(value.trimmed) == "number" then value.trimmed else 0
+			local reclaimed = if type(value.reclaimedBytes) == "number" then value.reclaimedBytes else 0
+			if trimmed > 0 then
+				toast.show {
+					title = ui.t("settings.storage.trimmed_toast", { n = trimmed, size = size(reclaimed) }):get(),
+					tone = "success",
+				}
+			else
+				toast.show {
+					title = ui.t("settings.storage.trimmed_none"):get(),
+					tone = "neutral",
+				}
+			end
+		elseif args.action == "resetSlot" then
+			toast.show {
+				title = ui.t("settings.storage.slot_reset_toast"):get(),
+				tone = "success",
+			}
 		end
 		if args.action == "preview" then
 			report:set(value)
 			rows:set(value.rows or {})
+			local pool = value.pool
+			if type(pool) == "table" and type(pool.slots) == "table" then
+				pool_slots:set(pool.slots)
+			else
+				pool_slots:set({})
+			end
 		elseif args.action == "settings" then
 			report:set(nil)
 			rows:set({})
+			pool_slots:set({})
 		elseif report:peek() then
 			request({ action = "preview" })
 		end
 	end, function(err: any)
 		busy:set(false)
 		sweeping:set(false)
+		trimming:set(false)
 		if args.action == "settings" then
 			available:set(false)
 			failed:set(err.message or "outdated")
@@ -117,12 +193,22 @@ local function request(args: any)
 		if saved:peek() then
 			settings(saved:peek())
 		end
+		local err_body = if args.action == "resetSlot" and type(err) == "table" and type(err.message) == "string" and err.message ~= ""
+			then err.message
+			else ui.t("settings.storage.retry"):get()
 		toast.show {
 			title = ui.t("settings.storage.failed"):get(),
-			body = ui.t("settings.storage.retry"):get(),
+			body = err_body,
 			tone = "danger",
 		}
-		if args.action == "apply" or args.action == "restore" or args.action == "recover" or args.action == "sweepEphemeral" then
+		if
+			args.action == "apply"
+			or args.action == "restore"
+			or args.action == "recover"
+			or args.action == "sweepEphemeral"
+			or args.action == "trimPool"
+			or args.action == "resetSlot"
+		then
 			request({ action = "preview" })
 		end
 	end)
@@ -133,25 +219,33 @@ function M.load()
 end
 
 local function configure()
+	local payload: { [string]: any } = {
+		enabled = enabled:peek(),
+		budgetGb = tonumber(budget:peek()),
+		idleHours = tonumber(idle:peek()),
+		archiveDays = tonumber(archive:peek()),
+		hibernate = hibernate:peek(),
+		compilerCache = compiler:peek(),
+	}
+	if pool_supported:peek() then
+		payload.poolEnabled = pool_enabled:peek()
+		payload.poolSize = tonumber(pool_size:peek()) or 4
+	end
 	request({
 		action = "configure",
-		settings = {
-			enabled = enabled:peek(),
-			budgetGb = tonumber(budget:peek()),
-			idleHours = tonumber(idle:peek()),
-			archiveDays = tonumber(archive:peek()),
-			hibernate = hibernate:peek(),
-			compilerCache = compiler:peek(),
-		},
+		settings = payload,
 	})
 end
 
-local function limit(name: Message, value: State<string>, choices: { number }, unit: string | Message): Node
+local function limit(name: Message, value: State<string>, choices: { number }, unit: string | Message | (number) -> string): Node
 	local function options(): { any }
-		local suffix = if type(unit) == "string" then unit else unit:get()
 		local out: { any } = {}
 		for _, n in choices do
-			table.insert(out, { value = tostring(n), label = `{n} {suffix}` })
+			local label = if type(unit) == "function"
+				then unit(n)
+				elseif type(unit) == "string" then `{n} {unit}`
+				else `{n} {unit:get()}`
+			table.insert(out, { value = tostring(n), label = label })
 		end
 		return out
 	end
@@ -197,12 +291,9 @@ local function entry(_item: any, _index: number, row: State<any>): Node
 			if item.id then
 				table.insert(parts, ui.t("settings.storage.cache", { size = size(item.bytes) }):get())
 				table.insert(parts, ui.t("settings.storage.chats", { n = #(item.chats or {}) }):get())
-				if item.lastUse then
-					local hours = math.max(0, math.floor((os.time() - item.lastUse / 1000) / 3600))
-					local ago = if hours < 1 then ui.t("settings.about.ago.just_now")
-						elseif hours < 24 then ui.t("settings.about.ago.hours", { n = hours })
-						else ui.t("settings.about.ago.days", { n = math.floor(hours / 24) })
-					table.insert(parts, ago:get())
+				local ago = time_ago(item.lastUse)
+				if ago then
+					table.insert(parts, ago)
 				end
 			end
 			return table.concat(parts, "  ·  ")
@@ -260,13 +351,97 @@ local function entry(_item: any, _index: number, row: State<any>): Node
 	}
 end
 
+local function slot_entry(_item: any, _index: number, slot: State<any>): Node
+	return ds.Settings.Row {
+		label = function()
+			local item = slot:get()
+			local name = if item.index ~= nil then `slot-{item.index}` else (basename(item.path) or item.path or "slot")
+			local parts = { name }
+			local repo = basename(item.repo)
+			if repo and repo ~= "" then
+				table.insert(parts, repo)
+			end
+			if type(item.activeBranch) == "string" and item.activeBranch ~= "" then
+				table.insert(parts, item.activeBranch)
+			end
+			return table.concat(parts, "  ·  ")
+		end,
+		private_label = true,
+		description = function()
+			return slot:get().path or ""
+		end,
+		private_description = true,
+		byline = function()
+			local item = slot:get()
+			local parts = {
+				ui.t("settings.storage.checkout", { size = size(item.checkoutBytes) }):get(),
+				ui.t("settings.storage.cache", { size = size(item.bytes) }):get(),
+			}
+			local ago = time_ago(item.lastUse)
+			if ago then
+				table.insert(parts, ago)
+			end
+			return table.concat(parts, "  ·  ")
+		end,
+		detail = function()
+			local item = slot:get()
+			local phase = slot_phase_label(item.phase)
+			if item.phase == "Quarantined" and type(item.quarantineReason) == "string" and item.quarantineReason ~= "" then
+				return `{phase}  ·  {item.quarantineReason}`
+			end
+			return phase
+		end,
+		stacked = true,
+		control = ui.show(function()
+			local item = slot:get()
+			return item.phase == "Quarantined" and item.id ~= nil
+		end, ui.row {
+			gap = "$space.2",
+			flex_wrap = true,
+			ds.Button {
+				ui.t("settings.storage.reset_slot"),
+				tone = "secondary",
+				size = "sm",
+				disabled = busy,
+				on_click = function()
+					local item = slot:peek()
+					request({ action = "resetSlot", id = item.id })
+				end,
+			},
+		}),
+	}
+end
+
 function M.view(): Node
 	local function active(): boolean
 		return enabled:get() and available:get()
 	end
+	local function pool_visible(): boolean
+		return available:get() and pool_supported:get()
+	end
+	local function pool_size_visible(): boolean
+		return pool_visible() and pool_enabled:get()
+	end
 	local function has_ephemeral_sweep(): boolean
 		local r = report:get()
 		return r ~= nil and type(r.ephemeralSweepCount) == "number" and r.ephemeralSweepCount > 0
+	end
+	local function available_slot_stats(): (number, number)
+		local count = 0
+		local cache_bytes = 0
+		for _, item in pool_slots:get() do
+			if item.phase == "Available" then
+				count += 1
+				if type(item.bytes) == "number" then
+					cache_bytes += item.bytes
+				end
+			end
+		end
+		return count, cache_bytes
+	end
+	local function has_pool_trim(): boolean
+		local count = available_slot_stats()
+		return count > 0
 	end
 	return ds.Settings.Section {
 		title = ui.t("settings.storage.title"),
@@ -320,6 +495,18 @@ function M.view(): Node
 					label = ui.t("settings.storage.archive"),
 					control = limit(ui.t("settings.storage.archive"), archive, { 3, 7, 14, 30, 60, 90 }, ui.t("settings.storage.days")),
 				}),
+				ds.Settings.Later(pool_visible, ds.Settings.Row {
+					label = ui.t("settings.storage.pool_enable"),
+					description = ui.t("settings.storage.pool_enable_hint"),
+					control = ds.Switch { value = pool_enabled, label = ui.t("settings.storage.pool_enable"), disabled = updating, on_change = configure },
+				}),
+				ds.Settings.Later(pool_size_visible, ds.Settings.Row {
+					label = ui.t("settings.storage.pool_size"),
+					description = ui.t("settings.storage.pool_size_hint"),
+					control = limit(ui.t("settings.storage.pool_size"), pool_size, { 1, 2, 3, 4, 6, 8, 12, 16 }, function(n: number): string
+						return ui.t("settings.storage.pool_slots_count", { n = n }):get()
+					end),
+				}),
 			},
 			ui.column {
 				w_full = true,
@@ -344,7 +531,7 @@ function M.view(): Node
 						local r = report:get()
 						if not r then
 							return nil
-						elseif #rows:get() == 0 then
+						elseif #rows:get() == 0 and #pool_slots:get() == 0 then
 							return ui.t("settings.storage.empty"):get()
 						elseif r.projectedBytes > r.settings.budgetGb * 1000000000 then
 							return ui.t("settings.storage.over"):get()
@@ -359,7 +546,7 @@ function M.view(): Node
 							return busy:get() or not available:get()
 						end,
 						busy = function()
-							return busy:get() and not sweeping:get()
+							return busy:get() and not sweeping:get() and not trimming:get()
 						end,
 						on_click = function()
 							request({ action = "preview" })
@@ -388,8 +575,52 @@ function M.view(): Node
 						end,
 					},
 				}),
+				ds.Settings.Later(has_pool_trim, ds.Settings.Row {
+					label = ui.t("settings.storage.trim_pool"),
+					description = function()
+						local count, cache_bytes = available_slot_stats()
+						if cache_bytes > 0 then
+							return ui.t("settings.storage.trim_pool_hint_bytes", { n = count, size = size(cache_bytes) }):get()
+						end
+						return ui.t("settings.storage.trim_pool_hint", { n = count }):get()
+					end,
+					control = ds.Button {
+						ui.t("settings.storage.trim_pool_action"),
+						id = "settings-storage-trim-pool",
+						tone = "secondary",
+						size = "sm",
+						disabled = function()
+							return busy:get() or not available:get()
+						end,
+						busy = trimming,
+						on_click = function()
+							request({ action = "trimPool" })
+						end,
+					},
+				}),
 			},
 		},
+		ui.show(function(): boolean
+			return #pool_slots:get() > 0
+		end, ui.column {
+			id = "settings-storage-pool-slots",
+			w_full = true,
+			gap = "$space.2",
+			pt = "$space.2",
+			ui.row {
+				w_full = true,
+				px = ds.Settings.inset(),
+				items = "center",
+				ds.SectionTitle {
+					ui.t("settings.storage.pool_slots_title"),
+				},
+			},
+			ds.Settings.Each(pool_slots, slot_entry, {
+				key = function(item: any)
+					return item.id or item.path
+				end,
+			}),
+		}),
 		ds.Settings.Each(rows, entry, { key = function(item: any)
 			return item.id or item.path
 		end }),
