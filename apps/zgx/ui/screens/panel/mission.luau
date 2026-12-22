@@ -1,10 +1,13 @@
 -- Companion Panel → Mission Board tab for Cielon Navigator sessions.
--- Surfaces live worker approvals ("Needs approval" / "Question"), guardrail soft-pauses,
--- resolved Worker Access policy, structured mission tasks with live worker status/model,
--- dependency chains, isolated-only Land controls, and 1-click "Open crew in Split".
+-- Activity-bar visual language: calm de-duplicated header, anchored popovers,
+-- quiet collapsible shelves (Needs you / Working / Planned / Completed),
+-- borderless rows with bare 14px provider marks, FadeText titles, StatusIcons,
+-- mono tabular diff stats, reason-specific guardrail recovery, and 1-click Split.
 
 local ds = require("@ds")
 local toast = require("@ds/toast")
+local control = require("@ds/control")
+local Menu = require("@ds/menu")
 local chat = require("@app/screens/chat/store")
 local lanes = require("@app/screens/chat/lanes")
 local sessions = require("@account/sessions")
@@ -18,12 +21,56 @@ local child_asks = ui.shared("chat.asks", {} :: { [string]: string })
 local child_ask_details = ui.shared("chat.ask_details", {} :: { [string]: any })
 
 local ACCESS_OPTIONS: { { value: string, label: string } } = {
+	{ value = "", label = "Crew default" },
 	{ value = "inherit", label = "Match Navigator" },
 	{ value = "supervised", label = "Supervised" },
 	{ value = "auto-accept-edits", label = "Auto-accept edits" },
 	{ value = "auto", label = "Auto" },
 	{ value = "full-access", label = "Full access" },
 }
+
+local HARNESS_MARKS: { [string]: string } = {
+	["claude-code"] = "claude",
+	claude = "claude",
+	codex = "openai",
+	openai = "openai",
+	antigravity = "antigravity",
+	cursor = "cursor",
+	grok = "grok",
+	devin = "devin",
+	opencode = "opencode",
+	pi = "pi",
+	omp = "omp",
+	hermes = "hermes",
+	muse = "muse",
+}
+
+local function err_message(err: any): string
+	if type(err) == "string" and err ~= "" then
+		return err
+	elseif type(err) == "table" then
+		if type(err.message) == "string" and err.message ~= "" then
+			return err.message
+		elseif type(err.error) == "string" and err.error ~= "" then
+			return err.error
+		end
+	end
+	return "Unknown error"
+end
+
+local function harness_to_mark(harness: string?): string?
+	if type(harness) ~= "string" or harness == "" then
+		return nil
+	end
+	local lower = string.lower(harness)
+	if HARNESS_MARKS[lower] then
+		return HARNESS_MARKS[lower]
+	end
+	if string.sub(lower, 1, 4) == "acp." then
+		return harness
+	end
+	return nil
+end
 
 local function status_meta(status: string?): (string, string)
 	if status == "landed" then
@@ -62,6 +109,20 @@ local function pause_label(reason: any): string
 		return `Provider "{reason.harness}" rate limit exhausted.`
 	end
 	return "Navigator paused by a guardrail."
+end
+
+local function guardrail_action(reason: any): (string, { [string]: any })
+	local kind = if type(reason) == "table" then reason.kind else nil
+	if kind == "retryLimit" then
+		return "Add 2 retries", { extraRetries = 2 }
+	elseif kind == "softBudget" then
+		return "Raise budget (+$2)", { extraBudgetUsd = 2.0 }
+	elseif kind == "concurrencyCap" then
+		return "Allow +2 workers", { extraConcurrency = 2 }
+	elseif kind == "depthLimit" then
+		return "Allow deeper nesting", { extraDepth = 1 }
+	end
+	return "Continue", {}
 end
 
 local function format_usd(usage: any): string?
@@ -108,15 +169,23 @@ local function children_index(parent_id: string, now: any): ({ any }, { [string]
 	return list, by_id
 end
 
+type ApprovalVM = {
+	child_id: string,
+	title: string,
+	kind: string,
+	is_approval: boolean,
+	req_id: string,
+	prompt: string,
+}
+
 local function child_approvals(
-	parent_id: string,
 	board: any,
 	children_list: { any },
 	child_by_id: { [string]: any },
 	asks: { [string]: string },
 	details: { [string]: any }
-): { any }
-	local out = {}
+): { ApprovalVM }
+	local out: { ApprovalVM } = {}
 	local seen: { [string]: boolean } = {}
 
 	local function consider(chat_id: string?, fallback_title: string?)
@@ -126,11 +195,24 @@ local function child_approvals(
 		seen[chat_id] = true
 		local kind = asks[chat_id]
 		if kind == "approval" or kind == "question" or kind == "input" then
-			local child = child_by_id[chat_id] or { id = chat_id, title = fallback_title or "Worker" }
+			local child = child_by_id[chat_id]
+			local title = if type(child) == "table" and type(child.title) == "string" and child.title ~= ""
+				then child.title
+				else (fallback_title or "Worker")
+			local detail = details[chat_id]
+			local req_id = if type(detail) == "table" and type(detail.request) == "string" then detail.request else ""
+			local prompt = if type(detail) == "table" and type(detail.command) == "string" and detail.command ~= ""
+				then detail.command
+				elseif type(detail) == "table" and type(detail.detail) == "string" and detail.detail ~= ""
+				then detail.detail
+				else (title or "Worker requests confirmation")
 			table.insert(out, {
-				child = child,
+				child_id = chat_id,
+				title = title,
 				kind = kind,
-				detail = details[chat_id],
+				is_approval = kind == "approval",
+				req_id = req_id,
+				prompt = prompt,
 			})
 		end
 	end
@@ -160,16 +242,18 @@ local function crew_chat_ids(parent_id: string, board: any, children_list: { any
 	local seen: { [string]: boolean } = { [parent_id] = true }
 	if type(board) == "table" and type(board.tasks) == "table" then
 		for _, tk in board.tasks do
-			for _, cid in { tk.workerChatId, tk.reviewerChatId } do
-				if type(cid) == "string" and cid ~= "" and not seen[cid] and #ids < splits.MAX then
-					seen[cid] = true
-					table.insert(ids, cid)
+			if type(tk) == "table" then
+				for _, cid in { tk.workerChatId, tk.reviewerChatId } do
+					if type(cid) == "string" and cid ~= "" and not seen[cid] and #ids < splits.MAX then
+						seen[cid] = true
+						table.insert(ids, cid)
+					end
 				end
 			end
 		end
 	end
 	for _, c in children_list do
-		if type(c.id) == "string" and not seen[c.id] and #ids < splits.MAX then
+		if type(c) == "table" and type(c.id) == "string" and not seen[c.id] and #ids < splits.MAX then
 			seen[c.id] = true
 			table.insert(ids, c.id)
 		end
@@ -177,101 +261,43 @@ local function crew_chat_ids(parent_id: string, board: any, children_list: { any
 	return ids
 end
 
-local function approval_card(parent_id: string, item: any): Node
-	local child = item.child
-	local detail = item.detail
-	local req_id = if type(detail) == "table" and type(detail.request) == "string" then detail.request else ""
-	local prompt = if type(detail) == "table" and type(detail.command) == "string" and detail.command ~= ""
-		then detail.command
-		elseif type(detail) == "table" and type(detail.detail) == "string" and detail.detail ~= ""
-		then detail.detail
-		else (child.title or "Worker requests confirmation")
-	local is_approval = item.kind == "approval"
-	return ui.column {
-		id = `mission-approval-{child.id}`,
-		w_full = true,
-		min_w = 0,
-		gap = "$space.2",
-		p = "$space.3",
-		rounded = "$radius.lg",
-		bg = "$surface.raised",
-		border = 1,
-		border_color = "$warning",
-		ui.row {
-			w_full = true,
-			min_w = 0,
-			justify = "between",
-			items = "center",
-			gap = "$space.2",
-			ds.Badge {
-				if is_approval then "Needs approval" else "Question",
-				tone = "warning",
-				size = "sm",
-			},
-			ui.text {
-				child.title or "Worker",
-				literal = true,
-				text_size = "$font.size.xs",
-				color = "$text.tertiary",
-				truncate = true,
-				shrink = 1,
-				min_w = 0,
-			},
-		},
-		ui.text {
-			prompt,
-			literal = true,
-			w_full = true,
-			min_w = 0,
-			wrap = true,
-			text_size = "$font.size.sm",
-			color = "$text.primary",
-		},
-		ui.row {
-			w_full = true,
-			gap = "$space.2",
-			if is_approval
-				then ui.row {
-					w_full = true,
-					gap = "$space.2",
-					ds.Button {
-						tone = "primary",
-						size = "sm",
-						grow = 1,
-						on_click = function()
-							chat.respond_child(child.id, req_id, "once")
-						end,
-						"Allow once",
-					},
-					ds.Button {
-						tone = "ghost",
-						size = "sm",
-						on_click = function()
-							chat.respond_child(child.id, req_id, "deny")
-						end,
-						"Deny",
-					},
-				}
-				else ds.Button {
-					tone = "secondary",
-					size = "sm",
-					on_click = function()
-						lanes.open(parent_id, { kind = "side_chat", id = child.id, title = child.title })
-					end,
-					"Open worker to answer",
-				},
-		},
-	}
-end
+type TaskVM = {
+	id: string,
+	title: string,
+	shelf: "working" | "planned" | "completed",
+	mark: string?,
+	meta: string,
+	status_ui: "working" | "done" | "approval" | "failed" | "planned" | "badge",
+	badge_label: string,
+	badge_tone: string,
+	ask_highlight: boolean,
+	is_failed: boolean,
+	is_cancelled: boolean,
+	is_planned: boolean,
+	is_terminal: boolean,
+	has_diff: boolean,
+	diff_added: number,
+	diff_removed: number,
+	waiting_text: string,
+	has_review: boolean,
+	review_approved: boolean,
+	review_harness: string,
+	last_error: string,
+	worker_id: string?,
+	branch: string?,
+	can_land: boolean,
+	can_restore: boolean,
+}
 
-local function task_row(
-	parent_id: string,
+local function build_task_vm(
 	tk: any,
-	busy_map: State<{ [string]: boolean }>,
+	idx: number,
 	child_by_id: { [string]: any },
 	asks: { [string]: string },
 	title_by_id: { [string]: string }
-): Node
+): TaskVM
+	local tid = if type(tk.id) == "string" and tk.id ~= "" then tk.id else `task-{idx}`
+	local title = if type(tk.title) == "string" and tk.title ~= "" then tk.title else tid
 	local worker_id = if type(tk.workerChatId) == "string" and tk.workerChatId ~= "" then tk.workerChatId else nil
 	local reviewer_id = if type(tk.reviewerChatId) == "string" and tk.reviewerChatId ~= "" then tk.reviewerChatId else nil
 	local live_child = if worker_id then child_by_id[worker_id] else nil
@@ -280,43 +306,68 @@ local function task_row(
 
 	local label, tone = status_meta(tk.status)
 	local ask_highlight = false
+	local is_failed = tk.status == "failed"
+	local is_cancelled = tk.status == "cancelled"
+	local is_planned = (tk.status == "planned" or tk.status == nil) and live_ask == nil
+	local is_terminal = tk.status == "landed" or tk.status == "failed" or tk.status == "cancelled"
+
+	local status_ui: "working" | "done" | "approval" | "failed" | "planned" | "badge" = "badge"
 	if live_ask == "approval" then
 		label, tone = "Needs approval", "warning"
 		ask_highlight = true
+		status_ui = "approval"
 	elseif live_ask == "question" or live_ask == "input" then
 		label, tone = "Question", "warning"
 		ask_highlight = true
+		status_ui = "approval"
 	elseif tk.status == "running" and type(live_child) == "table" and live_child.status == "failed" then
 		label, tone = "Failed", "danger"
+		is_failed = true
+		status_ui = "failed"
+	elseif tk.status == "failed" then
+		status_ui = "failed"
+	elseif tk.status == "running" or tk.status == "reviewing" or tk.status == "landing" then
+		status_ui = "working"
+	elseif tk.status == "landed" then
+		status_ui = "done"
+	elseif is_planned then
+		status_ui = "planned"
 	end
 
-	local diff_txt = if type(tk.diffAdded) == "number" or type(tk.diffRemoved) == "number"
-		then `+{tk.diffAdded or 0} -{tk.diffRemoved or 0}`
-		else nil
+	local shelf: "working" | "planned" | "completed" = if is_terminal
+		then "completed"
+		elseif is_planned then "planned"
+		else "working"
 
-	local meta_parts: { string } = {}
-	if type(tk.role) == "string" and tk.role ~= "" then
-		table.insert(meta_parts, tk.role)
-	end
-	local harness_label = if type(tk.harness) == "string" and tk.harness ~= ""
+	local harness_raw: string? = if type(tk.harness) == "string" and tk.harness ~= ""
 		then tk.harness
 		elseif type(live_child) == "table" and type(live_child.harness_name) == "string" and live_child.harness_name ~= ""
 		then live_child.harness_name
 		elseif type(live_child) == "table" and type(live_child.harness) == "string" and live_child.harness ~= ""
 		then live_child.harness
 		else nil
-	if harness_label then
-		table.insert(meta_parts, harness_label)
+	local mark = harness_to_mark(harness_raw)
+
+	local meta_parts: { string } = {}
+	local role_display = if type(tk.roleName) == "string" and tk.roleName ~= ""
+		then tk.roleName
+		elseif type(tk.role) == "string" and tk.role ~= ""
+		then tk.role
+		else nil
+	if role_display then
+		table.insert(meta_parts, role_display)
 	end
 	local model_label = clean_model_name(
 		if type(tk.model) == "string" and tk.model ~= ""
 			then tk.model
 			elseif type(live_child) == "table" then live_child.model
 			else nil,
-		tk.harness
+		harness_raw
 	)
 	if model_label then
 		table.insert(meta_parts, model_label)
+	elseif harness_raw and not mark then
+		table.insert(meta_parts, harness_raw)
 	end
 	if type(tk.branch) == "string" and tk.branch ~= "" then
 		table.insert(meta_parts, tk.branch)
@@ -333,33 +384,18 @@ local function task_row(
 		table.insert(meta_parts, "hibernated")
 	end
 
-	local is_planned = tk.status == "planned" or tk.status == nil
-	local is_terminal = tk.status == "landed" or tk.status == "cancelled"
+	local status_landable = tk.status == "reviewing"
+		or tk.status == "fixRequested"
+		or tk.status == "awaitingInput"
 	local has_isolated_target = tk.isolation == "worktree"
 		or tk.isolation == "cloud"
 		or tk.isolation == "remote"
 		or (type(tk.branch) == "string" and tk.branch ~= "")
-	local status_landable = not is_planned
-		and tk.status ~= "running"
-		and tk.status ~= "landing"
-		and not is_terminal
-	local can_land = status_landable and has_isolated_target
+	local has_shared_target = tk.isolation == "shared" and worker_id ~= nil
+	local can_land = status_landable and (has_isolated_target or has_shared_target)
 	local can_restore = tk.worktreeHibernated == true and type(tk.worktreePath) == "string" and tk.worktreePath ~= ""
 
-	local function is_busy(): boolean
-		return busy_map:get()[tk.id] == true
-	end
-
-	local function discard_task()
-		busy_map:set_key({ tk.id }, true)
-		navigator.discard_task(parent_id, tk.id, "Cancelled from Mission Board"):after(function()
-			busy_map:set_key({ tk.id }, ui.null)
-		end, function()
-			busy_map:set_key({ tk.id }, ui.null)
-		end)
-	end
-
-	local waiting_node: Node? = nil
+	local waiting_text = ""
 	if is_planned and type(tk.dependsOn) == "table" and #tk.dependsOn > 0 then
 		local dep_names: { string } = {}
 		for _, dep_id in tk.dependsOn do
@@ -368,207 +404,1503 @@ local function task_row(
 			end
 		end
 		if #dep_names > 0 then
-			waiting_node = ui.text {
-				`Waiting on: {table.concat(dep_names, ", ")}`,
-				literal = true,
-				w_full = true,
-				min_w = 0,
-				wrap = true,
-				text_size = "$font.size.xs",
-				color = "$text.tertiary",
+			waiting_text = `Waiting on: {table.concat(dep_names, ", ")}`
+		end
+	end
+
+	local has_review = type(tk.review) == "table"
+	local review_approved = has_review and tk.review.verdict == "approved"
+	local review_harness = if has_review and type(tk.review.harness) == "string" then tk.review.harness else ""
+	local last_error = if type(tk.lastError) == "string" then tk.lastError else ""
+	local has_diff = type(tk.diffAdded) == "number" or type(tk.diffRemoved) == "number"
+
+	return {
+		id = tid,
+		title = title,
+		shelf = shelf,
+		mark = mark,
+		meta = table.concat(meta_parts, " · "),
+		status_ui = status_ui,
+		badge_label = label,
+		badge_tone = tone,
+		ask_highlight = ask_highlight,
+		is_failed = is_failed,
+		is_cancelled = is_cancelled,
+		is_planned = is_planned,
+		is_terminal = is_terminal,
+		has_diff = has_diff,
+		diff_added = if type(tk.diffAdded) == "number" then tk.diffAdded else 0,
+		diff_removed = if type(tk.diffRemoved) == "number" then tk.diffRemoved else 0,
+		waiting_text = waiting_text,
+		has_review = has_review,
+		review_approved = review_approved,
+		review_harness = review_harness,
+		last_error = last_error,
+		worker_id = worker_id,
+		branch = if type(tk.branch) == "string" and tk.branch ~= "" then tk.branch else nil,
+		can_land = can_land,
+		can_restore = can_restore,
+	}
+end
+
+local function save_navigator_config(cid: string, next_nav: { [string]: any }, err_title: string)
+	local p = navigator.set_chat_navigator(cid, "navigator", next_nav)
+	if p and p.after then
+		p:after(function() end, function(err: any)
+			toast.show {
+				title = err_title,
+				body = err_message(err),
+				tone = "danger",
 			}
-		end
+		end)
 	end
+end
 
-	local review_node: Node? = nil
-	if type(tk.review) == "table" then
-		local rev = tk.review
-		local approved = rev and rev.verdict == "approved"
-		review_node = ui.row {
-			items = "center",
-			gap = "$space.2",
-			ds.Badge {
-				if approved then "Reviewer approved" else "Changes requested",
-				tone = if approved then "success" else "warning",
-				size = "sm",
-			},
-			ui.text {
-				rev and rev.harness or "",
-				literal = true,
-				text_size = "$font.size.xs",
-				color = "$text.tertiary",
-			},
-		}
-	end
-
-	local err_node: Node? = nil
-	if type(tk.lastError) == "string" and tk.lastError ~= "" then
-		err_node = ui.text {
-			tk.lastError,
+local function count_pill(count_fn: () -> number, hue: string, dot_kind: ds.StatusKind?): Node
+	return ui.row {
+		shrink = 0,
+		relative = true,
+		h = 16,
+		px = "$space.1",
+		gap = "$space.1",
+		items = "center",
+		rounded = "$radius.full",
+		ui.div {
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			bottom = 0,
+			rounded = "$radius.full",
+			bg = hue,
+			opacity = 0.1,
+			pointer_events = "none",
+		},
+		if dot_kind
+			then ds.StatusDot { kind = dot_kind, size = 5 }
+			else ui.div { w = 5, h = 5, shrink = 0, rounded = "$radius.full", bg = hue, opacity = 0.75 },
+		ui.text {
+			function(): string
+				local c = count_fn()
+				return if c > 99 then "99+" else tostring(c)
+			end,
 			literal = true,
-			w_full = true,
-			min_w = 0,
-			wrap = true,
 			text_size = "$font.size.xs",
-			color = "$danger",
-		}
-	end
+			weight = "$font.weight.medium",
+			color = hue,
+			tabular = true,
+		},
+	}
+end
 
-	local actions: { Node } = {}
-	if not is_planned then
-		if worker_id then
-			table.insert(actions, ds.Button {
-				tone = "ghost",
-				size = "xs",
-				on_click = function()
-					lanes.open(parent_id, { kind = "side_chat", id = worker_id, title = tk.title })
-				end,
-				"Inspect",
-			})
+local function shelf_header(props: {
+	id: string?,
+	title: string,
+	open: State<boolean>,
+	count: () -> number,
+	hue: string,
+	dot_kind: ds.StatusKind?,
+}): Node
+	return ui.row {
+		id = props.id,
+		w_full = true,
+		h = 26,
+		px = "$space.2",
+		gap = "$space.1",
+		items = "center",
+		rounded = "$radius.md",
+		color = "$text.tertiary",
+		cursor = "pointer",
+		role = "button",
+		expanded = function(): boolean
+			return props.open:get()
+		end,
+		hover = { bg = "$hover", color = "$text.secondary" },
+		active = { bg = "$pressed" },
+		on_click = function()
+			props.open:set(not props.open:peek())
+		end,
+		ui.div {
+			shrink = 0,
+			w = 12,
+			h = 12,
+			items = "center",
+			justify = "center",
+			ds.Icon {
+				name = function()
+					return if props.open:get() then "alt-arrow-down" else "alt-arrow-right"
+				end :: any,
+				size = 11,
+			},
+		},
+		ds.FadeText {
+			props.title,
+			grow = 1,
+			text_size = "$font.size.xs",
+			weight = "$font.weight.medium",
+		},
+		count_pill(props.count, props.hue, props.dot_kind),
+	}
+end
+
+local function approval_card(
+	parent_id: string,
+	first: ApprovalVM,
+	now: State<any>,
+	sending_map: State<{ [string]: boolean }>
+): Node
+	local child_id = first.child_id
+	local function cur(): ApprovalVM
+		return (now:get() or first) :: ApprovalVM
+	end
+	local function peek_cur(): ApprovalVM
+		return (now:peek() or first) :: ApprovalVM
+	end
+	local function is_sending(): boolean
+		return sending_map:get()[child_id] == true
+	end
+	local function respond(decision: string)
+		local item = peek_cur()
+		if item.req_id == "" then
+			toast.show {
+				title = "Approval unavailable",
+				body = "Missing approval request ID — open the worker chat to respond.",
+				tone = "warning",
+			}
+			return
 		end
-		if can_land then
-			table.insert(actions, ds.Button {
-				tone = "secondary",
-				size = "xs",
-				disabled = is_busy,
-				on_click = function()
-					busy_map:set_key({ tk.id }, true)
-					navigator.land_task(parent_id, tk.id):after(function(res: any)
-						busy_map:set_key({ tk.id }, ui.null)
-						if type(res) == "table" and res.status == "conflict" then
-							toast.show { title = "Merge conflict", body = "Target checkout kept clean — ask Navigator to spawn an Integrator.", tone = "warning" }
-						else
-							toast.show { title = "Task landed", body = tk.title or tk.id, tone = "success" }
-						end
-					end, function(err: any)
-						busy_map:set_key({ tk.id }, ui.null)
-						toast.show { title = "Could not land task", body = err and err.message or "Unknown error", tone = "danger" }
-					end)
-				end,
-				"Land",
-			})
-		end
-		if can_restore then
-			table.insert(actions, ds.Button {
-				tone = "ghost",
-				size = "xs",
-				disabled = is_busy,
-				on_click = function()
-					busy_map:set_key({ tk.id }, true)
-					navigator.restore_worktree(parent_id, tk.id):after(function()
-						busy_map:set_key({ tk.id }, ui.null)
-						toast.show { title = "Worktree restored", body = tk.branch or tk.id, tone = "success" }
-					end, function(err: any)
-						busy_map:set_key({ tk.id }, ui.null)
-						toast.show { title = "Restore failed", body = err and err.message or "Unknown error", tone = "danger" }
-					end)
-				end,
-				"Restore worktree",
-			})
-		end
-		if not is_terminal and #actions > 0 then
-			table.insert(actions, ds.Button {
-				tone = "ghost",
-				size = "xs",
-				disabled = is_busy,
-				on_click = discard_task,
-				"Cancel",
-			})
+		sending_map:set_key({ child_id }, true)
+		local p = chat.respond_child(item.child_id, item.req_id, decision)
+		if p and p.after then
+			p:after(function()
+				sending_map:set_key({ child_id }, ui.null)
+			end, function(err: any)
+				sending_map:set_key({ child_id }, ui.null)
+				toast.show {
+					title = "Could not send response",
+					body = err_message(err),
+					tone = "danger",
+				}
+			end)
+		else
+			sending_map:set_key({ child_id }, ui.null)
 		end
 	end
 
 	return ui.column {
-		id = `mission-task-{tk.id}`,
-		key = tk.id,
+		id = `mission-approval-{child_id}`,
 		w_full = true,
 		min_w = 0,
 		gap = "$space.2",
 		p = "$space.3",
-		rounded = "$radius.md",
-		bg = "$surface.base",
+		rounded = "$radius.lg",
+		bg = "$zeron.tone.warning.wash",
 		border = 1,
-		border_color = if ask_highlight then "$warning" else "$border.subtle",
+		border_color = "$zeron.tone.warning.edge",
 		ui.row {
 			w_full = true,
 			min_w = 0,
 			justify = "between",
 			items = "center",
 			gap = "$space.2",
-			ui.text {
-				tk.title or tk.id,
-				literal = true,
-				text_size = "$font.size.sm",
-				weight = "$font.weight.medium",
-				color = "$text.primary",
-				truncate = true,
-				grow = 1,
-				min_w = 0,
+			ds.Badge {
+				function(): string
+					return if cur().is_approval then "Needs approval" else "Question"
+				end,
+				tone = "warning",
+				size = "sm",
 			},
-			ui.row {
-				items = "center",
-				gap = "$space.1",
-				shrink = 0,
-				ds.Badge { label, tone = tone :: any, size = "sm" },
-				if is_planned
-					then ds.Button {
-						tone = "ghost",
-						size = "xs",
-						icon = true,
-						tooltip = "Cancel task",
-						disabled = is_busy,
-						on_click = discard_task,
-						ds.Icon { name = "close", size = 12 },
-					}
-					else nil,
+			ds.FadeText {
+				function(): string
+					return cur().title
+				end,
+				shrink = 1,
+				min_w = 0,
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
 			},
 		},
-		if #meta_parts > 0 or diff_txt
-			then ui.row {
-				w_full = true,
-				min_w = 0,
-				justify = "between",
-				items = "center",
-				gap = "$space.2",
-				ui.text {
-					table.concat(meta_parts, " · "),
-					literal = true,
-					text_size = "$font.size.xs",
-					color = "$text.tertiary",
-					truncate = true,
-					grow = 1,
-					min_w = 0,
-				},
-				if diff_txt
-					then ui.text {
-						diff_txt,
-						literal = true,
-						shrink = 0,
-						text_size = "$font.size.xs",
-						color = "$text.secondary",
-						tabular = true,
-					}
-					else nil,
-			}
-			else nil,
-		waiting_node,
-		review_node,
-		err_node,
-		if #actions > 0
-			then ui.row {
-				w_full = true,
-				gap = "$space.1",
-				flex_wrap = true,
-				table.unpack(actions),
-			}
-			else nil,
+		ui.text {
+			function(): string
+				return cur().prompt
+			end,
+			literal = true,
+			w_full = true,
+			min_w = 0,
+			wrap = true,
+			text_size = "$font.size.sm",
+			color = "$text.primary",
+		},
+		ui.show(
+			function(): boolean
+				return cur().is_approval
+			end,
+			function(): Node
+				return ui.row {
+					w_full = true,
+					gap = "$space.2",
+					ds.Button {
+						tone = "primary",
+						size = "sm",
+						grow = 1,
+						disabled = function(): boolean
+							return is_sending() or cur().req_id == ""
+						end,
+						on_click = function()
+							respond("once")
+						end,
+						"Allow once",
+					},
+					ds.Button {
+						tone = "ghost",
+						size = "sm",
+						disabled = function(): boolean
+							return is_sending() or cur().req_id == ""
+						end,
+						on_click = function()
+							respond("deny")
+						end,
+						"Deny",
+					},
+				}
+			end,
+			function(): Node
+				return ds.Button {
+					tone = "secondary",
+					size = "sm",
+					w_full = true,
+					on_click = function()
+						local item = peek_cur()
+						lanes.open(parent_id, { kind = "side_chat", id = item.child_id, title = item.title })
+					end,
+					"Open worker to answer",
+				}
+			end
+		),
 	}
 end
 
-M.Tab = ui.component(function(_props: { session: any?, key: string?, tab: any? }): Node
+local function task_row(parent_id: string, first: TaskVM, now: State<any>, busy_map: State<{ [string]: boolean }>): Node
+	local tid = first.id
+	local function cur(): TaskVM
+		return (now:get() or first) :: TaskVM
+	end
+	local function peek_cur(): TaskVM
+		return (now:peek() or first) :: TaskVM
+	end
+	local function is_busy(): boolean
+		return busy_map:get()[tid] == true
+	end
+	local function open_worker()
+		local vm = peek_cur()
+		if vm.worker_id then
+			lanes.open(parent_id, { kind = "side_chat", id = vm.worker_id, title = vm.title })
+		end
+	end
+	local function discard_task()
+		busy_map:set_key({ tid }, true)
+		local p = navigator.discard_task(parent_id, tid, "Cancelled from Mission Board")
+		if p and p.after then
+			p:after(function()
+				busy_map:set_key({ tid }, ui.null)
+			end, function(err: any)
+				busy_map:set_key({ tid }, ui.null)
+				toast.show {
+					title = "Could not cancel task",
+					body = err_message(err),
+					tone = "danger",
+				}
+			end)
+		else
+			busy_map:set_key({ tid }, ui.null)
+		end
+	end
+	local function land_task()
+		local vm = peek_cur()
+		busy_map:set_key({ tid }, true)
+		local p = navigator.land_task(parent_id, tid)
+		if p and p.after then
+			p:after(function(res: any)
+				busy_map:set_key({ tid }, ui.null)
+				if type(res) == "table" and res.status == "conflict" then
+					toast.show {
+						title = "Merge conflict",
+						body = "Target checkout kept clean — ask Navigator to spawn an Integrator.",
+						tone = "warning",
+					}
+				else
+					toast.show { title = "Task landed", body = vm.title, tone = "success" }
+				end
+			end, function(err: any)
+				busy_map:set_key({ tid }, ui.null)
+				toast.show { title = "Could not land task", body = err_message(err), tone = "danger" }
+			end)
+		else
+			busy_map:set_key({ tid }, ui.null)
+		end
+	end
+	local function restore_worktree()
+		local vm = peek_cur()
+		busy_map:set_key({ tid }, true)
+		local p = navigator.restore_worktree(parent_id, tid)
+		if p and p.after then
+			p:after(function()
+				busy_map:set_key({ tid }, ui.null)
+				toast.show { title = "Worktree restored", body = vm.branch or tid, tone = "success" }
+			end, function(err: any)
+				busy_map:set_key({ tid }, ui.null)
+				toast.show { title = "Restore failed", body = err_message(err), tone = "danger" }
+			end)
+		else
+			busy_map:set_key({ tid }, ui.null)
+		end
+	end
+
+	return ui.div {
+		id = `mission-task-{tid}`,
+		w_full = true,
+		min_w = 0,
+		relative = true,
+		rounded = "$radius.lg",
+		overflow = "hidden",
+		bg = function(): string
+			local vm = cur()
+			if vm.ask_highlight then
+				return "$zeron.tone.warning.wash"
+			elseif vm.is_failed then
+				return "$zeron.tone.danger.wash"
+			end
+			return "#00000000"
+		end,
+		hover = { bg = "$hover" },
+		active = { bg = "$pressed" },
+		-- Subtle left accent bar ONLY for Needs approval / Question / Failed
+		ui.show(function(): boolean
+			local vm = cur()
+			return vm.ask_highlight or vm.is_failed
+		end, function(): Node
+			return ui.div {
+				absolute = true,
+				left = 0,
+				top = 4,
+				bottom = 4,
+				w = 2,
+				rounded = "$radius.full",
+				pointer_events = "none",
+				bg = function(): string
+					return if cur().ask_highlight then "$warning" else "$danger"
+				end,
+			}
+		end),
+		ui.column {
+			w_full = true,
+			min_w = 0,
+			px = "$space.2",
+			py = "$zeron.space.tight",
+			gap = "$space.1",
+			-- Main row (clicking opens worker side lane when workerChatId is present)
+			ui.row {
+				w_full = true,
+				min_w = 0,
+				gap = "$space.2",
+				items = "start",
+				cursor = function(): string
+					return if cur().worker_id then "pointer" else "default"
+				end,
+				on_click = open_worker,
+				-- Left: bare 14px provider ds.Mark or subtle muted dot when unassigned
+				ui.div {
+					w = 18,
+					h = 18,
+					shrink = 0,
+					items = "center",
+					justify = "center",
+					color = "$text.secondary",
+					opacity = function(): number
+						local vm = cur()
+						return if vm.is_terminal and not vm.is_failed then 0.55 else 0.92
+					end,
+					ui.presence(function(): string
+						return cur().mark or ""
+					end, function(mark_name: string): Node
+						if mark_name == "" then
+							return ui.div { w = 5, h = 5, rounded = "$radius.full", bg = "$text.disabled" }
+						end
+						return ds.Mark { name = mark_name :: any, size = 14, bare = true }
+					end),
+				},
+				-- Center + Right content
+				ui.column {
+					grow = 1,
+					min_w = 0,
+					gap = "$zeron.space.hair",
+					-- Primary line: FadeText title + right-aligned diff stat + status indicator
+					ui.row {
+						w_full = true,
+						min_w = 0,
+						items = "center",
+						gap = "$space.2",
+						ds.FadeText {
+							function(): string
+								return cur().title
+							end,
+							grow = 1,
+							text_size = "$font.size.sm",
+							weight = "$font.weight.medium",
+							color = function(): string
+								return if cur().is_cancelled then "$text.tertiary" else "$text.primary"
+							end,
+						},
+						ui.row {
+							shrink = 0,
+							items = "center",
+							gap = "$space.1",
+							ui.show(function(): boolean
+								return cur().has_diff
+							end, function(): Node
+								return ui.row {
+									shrink = 0,
+									gap = "$zeron.space.tight",
+									items = "center",
+									ui.text {
+										function(): string
+											return `+{cur().diff_added}`
+										end,
+										literal = true,
+										font = "$font.mono",
+										text_size = "$font.size.xs",
+										tabular = true,
+										color = "$success",
+									},
+									ui.text {
+										function(): string
+											return `−{cur().diff_removed}`
+										end,
+										literal = true,
+										font = "$font.mono",
+										text_size = "$font.size.xs",
+										tabular = true,
+										color = "$danger",
+									},
+								}
+							end),
+							ui.presence(function(): string
+								local vm = cur()
+								return `{vm.status_ui}:{vm.badge_label}:{vm.badge_tone}`
+							end, function(): Node
+								local vm = peek_cur()
+								if vm.status_ui == "working" then
+									return ui.div {
+										shrink = 0,
+										w = 16,
+										h = 16,
+										items = "center",
+										justify = "center",
+										tooltip = vm.badge_label,
+										ds.StatusIcon { kind = "working", size = 14 },
+									}
+								elseif vm.status_ui == "done" then
+									return ui.div {
+										shrink = 0,
+										w = 16,
+										h = 16,
+										items = "center",
+										justify = "center",
+										tooltip = vm.badge_label,
+										ds.StatusIcon { kind = "done", size = 14 },
+									}
+								elseif vm.status_ui == "approval" then
+									return ds.Badge { vm.badge_label, tone = "warning", size = "sm" }
+								elseif vm.status_ui == "failed" then
+									return ui.row {
+										shrink = 0,
+										items = "center",
+										gap = "$zeron.space.hair",
+										ds.StatusIcon { kind = "failed", size = 13 },
+										ds.Badge { vm.badge_label, tone = "danger", size = "sm" },
+									}
+								elseif vm.status_ui == "planned" then
+									return ui.div {}
+								end
+								return ds.Badge { vm.badge_label, tone = vm.badge_tone :: any, size = "sm" }
+							end),
+							ui.show(function(): boolean
+								return cur().is_planned
+							end, function(): Node
+								return ds.Button {
+									tone = "ghost",
+									size = "xs",
+									icon = true,
+									tooltip = "Cancel task",
+									disabled = is_busy,
+									on_click = discard_task,
+									ds.Icon { name = "close", size = 12 },
+								}
+							end),
+						},
+					},
+					-- Secondary detail line: {role_display} · {model} · {branch_or_isolation}
+					ui.show(function(): boolean
+						return cur().meta ~= ""
+					end, function(): Node
+						return ds.FadeText {
+							function(): string
+								return cur().meta
+							end,
+							w_full = true,
+							text_size = "$font.size.xs",
+							color = "$text.tertiary",
+						}
+					end),
+					-- Planned dependency names
+					ui.show(function(): boolean
+						return cur().waiting_text ~= ""
+					end, function(): Node
+						return ui.text {
+							function(): string
+								return cur().waiting_text
+							end,
+							literal = true,
+							w_full = true,
+							min_w = 0,
+							wrap = true,
+							text_size = "$font.size.xs",
+							color = "$text.tertiary",
+						}
+					end),
+					-- Reviewer verdict line
+					ui.show(function(): boolean
+						return cur().has_review
+					end, function(): Node
+						return ui.row {
+							w_full = true,
+							min_w = 0,
+							items = "center",
+							gap = "$space.2",
+							pt = "$zeron.space.hair",
+							ui.presence(function(): string
+								return if cur().review_approved then "approved" else "changes"
+							end, function(verdict: string): Node
+								local approved = verdict == "approved"
+								return ds.Badge {
+									if approved then "Reviewer approved" else "Changes requested",
+									tone = if approved then "success" else "warning",
+									size = "sm",
+								}
+							end),
+							ui.show(function(): boolean
+								return cur().review_harness ~= ""
+							end, function(): Node
+								return ui.text {
+									function(): string
+										return cur().review_harness
+									end,
+									literal = true,
+									text_size = "$font.size.xs",
+									color = "$text.tertiary",
+									truncate = true,
+								}
+							end),
+						}
+					end),
+					-- Error line when lastError is set
+					ui.show(function(): boolean
+						return cur().last_error ~= ""
+					end, function(): Node
+						return ui.text {
+							function(): string
+								return cur().last_error
+							end,
+							literal = true,
+							w_full = true,
+							min_w = 0,
+							wrap = true,
+							text_size = "$font.size.xs",
+							color = "$danger",
+						}
+					end),
+				},
+			},
+			-- Contextual action row (outside open_worker click handler, aligned with title column)
+			ui.show(function(): boolean
+				local vm = cur()
+				return vm.can_land or vm.can_restore or (not vm.is_planned and not vm.is_terminal)
+			end, function(): Node
+				return ui.row {
+					w_full = true,
+					pl = ui.raw(26, "align contextual actions with the task title column"),
+					gap = "$space.1",
+					flex_wrap = true,
+					ui.show(function(): boolean
+						return cur().can_land
+					end, function(): Node
+						return ds.Button {
+							tone = "secondary",
+							size = "xs",
+							disabled = is_busy,
+							on_click = land_task,
+							"Land",
+						}
+					end),
+					ui.show(function(): boolean
+						return cur().can_restore
+					end, function(): Node
+						return ds.Button {
+							tone = "ghost",
+							size = "xs",
+							disabled = is_busy,
+							on_click = restore_worktree,
+							"Restore worktree",
+						}
+					end),
+					ui.show(function(): boolean
+						local vm = cur()
+						return not vm.is_planned and not vm.is_terminal
+					end, function(): Node
+						return ds.Button {
+							tone = "ghost",
+							size = "xs",
+							disabled = is_busy,
+							on_click = discard_task,
+							"Cancel",
+						}
+					end),
+				}
+			end),
+		},
+	}
+end
+
+local ChatMissionView = ui.component(function(props: { cid: string }): Node
+	local cid = props.cid
 	local busy_map = ui.use_state({} :: { [string]: boolean })
+	local sending_map = ui.use_state({} :: { [string]: boolean })
 	local continuing = ui.use_state(false)
 	local picking_avatar = ui.use_state(false)
 	local picking_access = ui.use_state(false)
+	local picking_crew = ui.use_state(false)
+	local open_needs = ui.use_state(true)
+	local open_working = ui.use_state(true)
+	local open_planned = ui.use_state(true)
+	local open_completed = ui.use_state(true)
+
+	local snapshot = ui.computed(function()
+		local s = chat.session:get()
+		if type(s) ~= "table" or s.id ~= cid then
+			s = { id = cid }
+		end
+		local nav = s.navigator
+		local board = s.mission
+		local preset_id = if type(nav) == "table" and type(nav.crewPresetId) == "string" and nav.crewPresetId ~= ""
+			then nav.crewPresetId
+			else "auto-crew"
+		local preset = navigator.preset_by_id(preset_id)
+		local preset_label = navigator.preset_name(preset_id)
+		local nav_settings = navigator.settings:get()
+		local now = sessions.now:get()
+		local asks = child_asks:get() or {}
+		local details = child_ask_details:get() or {}
+		local children_list, child_by_id = children_index(cid, now)
+		local approvals = child_approvals(board, children_list, child_by_id, asks, details)
+		local raw_tasks = if type(board) == "table" and type(board.tasks) == "table" then board.tasks else {}
+		local crew_ids = crew_chat_ids(cid, board, children_list)
+		local cost = format_usd(s.api_usage)
+
+		local eff_threads: number? = if type(nav) == "table" and type(nav.maxConcurrentWorkers) == "number" and nav.maxConcurrentWorkers > 0
+			then nav.maxConcurrentWorkers
+			elseif preset and type(preset.maxConcurrentWorkers) == "number" and preset.maxConcurrentWorkers > 0
+			then preset.maxConcurrentWorkers
+			elseif nav_settings and type(nav_settings.maxConcurrentWorkers) == "number" and nav_settings.maxConcurrentWorkers > 0
+			then nav_settings.maxConcurrentWorkers
+			else nil
+
+		local crew_default_policy = if preset and type(preset.workerAccess) == "string" and preset.workerAccess ~= ""
+			then preset.workerAccess
+			elseif nav_settings and type(nav_settings.defaultWorkerAccess) == "string" and nav_settings.defaultWorkerAccess ~= ""
+			then nav_settings.defaultWorkerAccess
+			else "inherit"
+		local has_access_override = type(nav) == "table" and type(nav.workerAccess) == "string" and nav.workerAccess ~= ""
+		local eff_policy = navigator.effective_worker_access_policy(nav, preset)
+		local eff_reviewer = navigator.effective_require_reviewer(nav, preset)
+		local access_badge_label = if eff_policy == "inherit"
+			then navigator.resolve_worker_access_label("inherit", s.access)
+			else `Workers: {navigator.access_label(eff_policy)}`
+
+		local title_by_id: { [string]: string } = {}
+		local active_count = 0
+		local live_children_active = 0
+		for _, c in children_list do
+			if type(c) == "table" and (c.status == "working" or c.status == "connecting" or c.status == "input" or c.status == "approval") then
+				live_children_active += 1
+			end
+		end
+		for _, tk in raw_tasks do
+			if type(tk) == "table" then
+				if type(tk.id) == "string" and tk.id ~= "" then
+					title_by_id[tk.id] = if type(tk.title) == "string" and tk.title ~= "" then tk.title else tk.id
+				end
+				local w_ask = if type(tk.workerChatId) == "string" then asks[tk.workerChatId] else nil
+				if tk.status == "running" or tk.status == "reviewing" or tk.status == "awaitingInput" or tk.status == "landing" or w_ask ~= nil then
+					active_count += 1
+				end
+			end
+		end
+
+		local working_tasks: { TaskVM } = {}
+		local planned_tasks: { TaskVM } = {}
+		local completed_tasks: { TaskVM } = {}
+		for idx, tk in raw_tasks do
+			if type(tk) == "table" then
+				local vm = build_task_vm(tk, idx, child_by_id, asks, title_by_id)
+				if vm.shelf == "working" then
+					table.insert(working_tasks, vm)
+				elseif vm.shelf == "planned" then
+					table.insert(planned_tasks, vm)
+				else
+					table.insert(completed_tasks, vm)
+				end
+			end
+		end
+
+		local write_policy = navigator.effective_write_policy(nav)
+		local write_unlocked = navigator.is_quiescent_writable(nav, board, math.max(active_count, live_children_active))
+		local is_paused = type(board) == "table" and board.status == "pausedGuardrail"
+		local pause_reason = if is_paused then board.pauseReason else nil
+		local goal = if type(board) == "table" and type(board.goal) == "string" then board.goal else ""
+		local wave = if type(board) == "table" and type(board.wave) == "number" then board.wave else nil
+
+		return {
+			s = s,
+			nav = nav,
+			board = board,
+			preset_id = preset_id,
+			preset = preset,
+			preset_label = preset_label,
+			avatar_src = navigator.avatar_src(type(nav) == "table" and nav.avatar or nil, cid),
+			eff_threads = eff_threads,
+			crew_default_policy = crew_default_policy,
+			has_access_override = has_access_override,
+			eff_policy = eff_policy,
+			eff_reviewer = eff_reviewer,
+			access_badge_label = access_badge_label,
+			write_policy = write_policy,
+			write_unlocked = write_unlocked,
+			is_paused = is_paused,
+			pause_reason = pause_reason,
+			goal = goal,
+			wave = wave,
+			cost = cost,
+			active_count = active_count,
+			total_tasks = #raw_tasks,
+			approvals = approvals,
+			needs_count = (if is_paused then 1 else 0) + #approvals,
+			working_tasks = working_tasks,
+			planned_tasks = planned_tasks,
+			completed_tasks = completed_tasks,
+			crew_ids = crew_ids,
+		}
+	end)
+
+	local function snap()
+		return snapshot:get()
+	end
+	local function snap_peek()
+		return snapshot:peek()
+	end
+
+	local approvals_list = ui.computed(function(): { ApprovalVM }
+		return snapshot:get().approvals
+	end)
+	local working_list = ui.computed(function(): { TaskVM }
+		return snapshot:get().working_tasks
+	end)
+	local planned_list = ui.computed(function(): { TaskVM }
+		return snapshot:get().planned_tasks
+	end)
+	local completed_list = ui.computed(function(): { TaskVM }
+		return snapshot:get().completed_tasks
+	end)
+
+	local avatar_inner_radius = ui.raw(control.nest("$radius.xl", 1, "$zeron.space.hair"), "concentric avatar corners")
+	local avatar_trigger = ui.div {
+		id = "mission-navigator-logo",
+		cursor = "pointer",
+		p = "$zeron.space.hair",
+		shrink = 0,
+		rounded = "$radius.xl",
+		bg = "$surface.raised",
+		border = 1,
+		border_color = function(): string
+			return if picking_avatar:get() then "$accent" else "$border"
+		end,
+		tooltip = "Change Navigator icon",
+		on_click = function()
+			local next_open = not picking_avatar:peek()
+			picking_avatar:set(next_open)
+			if next_open then
+				picking_access:set(false)
+				picking_crew:set(false)
+			end
+		end,
+		ui.presence(function(): string
+			return snap().avatar_src
+		end, function(src: string): Node
+			return ui.image {
+				src = src,
+				w = 40,
+				h = 40,
+				fit = "cover",
+				rounded = avatar_inner_radius,
+			}
+		end),
+	}
+
+	local avatar_control = ui.div {
+		shrink = 0,
+		ui.popover(Menu.panel {
+			id = "mission-avatar-popover",
+			open = picking_avatar,
+			anchor = avatar_trigger,
+			placement = { side = "bottom", align = "start", offset = 6 },
+			w = ui.raw(248, "mission avatar picker popover width"),
+			p = "$space.2",
+			build = function(): Node
+				return ui.column {
+					w_full = true,
+					gap = "$space.2",
+					ui.text {
+						"Navigator icon",
+						literal = true,
+						px = "$space.1",
+						text_size = "$font.size.xs",
+						weight = "$font.weight.medium",
+						color = "$text.tertiary",
+					},
+					AvatarPicker.Picker {
+						value = function(): string?
+							local nav = snap().nav
+							return if type(nav) == "table" then nav.avatar else nil
+						end,
+						include_random = false,
+						compact = true,
+						on_select = function(id: string?)
+							if not id then
+								return
+							end
+							local cur_nav = snap_peek().nav
+							local next_nav: { [string]: any } = if type(cur_nav) == "table" then table.clone(cur_nav) else {}
+							next_nav.avatar = id
+							picking_avatar:set(false)
+							save_navigator_config(cid, next_nav, "Could not update Navigator icon")
+						end,
+					},
+				}
+			end,
+		}),
+	}
+
+	local crew_trigger = ui.row {
+		id = "mission-crew-switcher",
+		cursor = "pointer",
+		items = "center",
+		gap = "$zeron.space.hair",
+		max_w = "100%",
+		min_w = 0,
+		rounded = "$radius.sm",
+		color = "$text.tertiary",
+		hover = { color = "$text.secondary" },
+		tooltip = "Switch Crew preset",
+		on_click = function()
+			local next_open = not picking_crew:peek()
+			picking_crew:set(next_open)
+			if next_open then
+				picking_avatar:set(false)
+				picking_access:set(false)
+			end
+		end,
+		ds.FadeText {
+			function(): string
+				return snap().preset_label
+			end,
+			shrink = 1,
+			min_w = 0,
+			text_size = "$font.size.xs",
+		},
+		ui.div {
+			shrink = 0,
+			ds.Icon { name = "alt-arrow-down", size = 10 },
+		},
+	}
+
+	local crew_control = ui.div {
+		w_full = true,
+		min_w = 0,
+		ui.popover(Menu.panel {
+			id = "mission-crew-popover",
+			open = picking_crew,
+			anchor = crew_trigger,
+			placement = { side = "bottom", align = "start", offset = 6 },
+			w = ui.raw(236, "mission crew switcher popover width"),
+			build = function(): Node
+				return ui.column {
+					w_full = true,
+					Menu.Group {
+						heading = "Crew preset",
+						ui.each(navigator.presets, function(p: any): Node
+							local pid = p.id
+							return Menu.Row {
+								label = p.name,
+								checked = function(): boolean
+									return snap().preset_id == pid
+								end,
+								on_click = function()
+									local cur_nav = snap_peek().nav
+									local next_nav: { [string]: any } = if type(cur_nav) == "table" then table.clone(cur_nav) else {}
+									next_nav.crewPresetId = pid
+									picking_crew:set(false)
+									save_navigator_config(cid, next_nav, "Could not switch crew preset")
+								end,
+							}
+						end, {
+							key = function(p: any): string
+								return p.id
+							end,
+							w_full = true,
+							gap = "$zeron.list.gap",
+						}),
+					},
+					Menu.Rule {},
+					Menu.Group {
+						Menu.Row {
+							icon = "tuning",
+							label = "Configure crews…",
+							on_click = function()
+								picking_crew:set(false)
+								navigator.open_crew_settings(snap_peek().preset_id)
+							end,
+						},
+					},
+				}
+			end,
+		}),
+	}
+
+	local access_trigger = ui.div {
+		id = "mission-worker-access",
+		cursor = "pointer",
+		shrink = 0,
+		on_click = function()
+			local next_open = not picking_access:peek()
+			picking_access:set(next_open)
+			if next_open then
+				picking_avatar:set(false)
+				picking_crew:set(false)
+			end
+		end,
+		ds.Badge {
+			function(): string
+				return snap().access_badge_label
+			end,
+			tone = "accent",
+			size = "sm",
+			tooltip = function(): string
+				if snap().write_policy == "readOnly" then
+					return "Strict read-only policy: Navigator always delegates edits while workers run with this access policy (scouts and reviewers stay read-only). Click to adjust."
+				end
+				return "Navigator delegates edits while workers run with this access policy (scouts and reviewers stay read-only), and unlocks direct write access once all tasks are landed. Click to adjust."
+			end,
+		},
+	}
+
+	local access_control = ui.div {
+		shrink = 0,
+		ui.popover(Menu.panel {
+			id = "mission-access-popover",
+			open = picking_access,
+			anchor = access_trigger,
+			placement = { side = "bottom", align = "start", offset = 6 },
+			w = ui.raw(252, "mission worker access picker width"),
+			build = function(): Node
+				local option_rows: { Node } = {}
+				for i, opt in ACCESS_OPTIONS do
+					local val = opt.value
+					if i == 2 then
+						table.insert(option_rows, Menu.Rule {})
+					end
+					table.insert(option_rows, Menu.Row {
+						label = opt.label,
+						trail = if val == ""
+							then {
+								ui.text {
+									function(): string
+										return navigator.access_label(snap().crew_default_policy)
+									end,
+									literal = true,
+									shrink = 0,
+									text_size = "$font.size.xs",
+									color = "$text.tertiary",
+								},
+							}
+							else nil,
+						checked = function(): boolean
+							local st = snap()
+							if val == "" then
+								return not st.has_access_override
+							end
+							return st.has_access_override and st.eff_policy == val
+						end,
+						on_click = function()
+							local cur_nav = snap_peek().nav
+							local next_nav: { [string]: any } = if type(cur_nav) == "table" then table.clone(cur_nav) else {}
+							if val == "" then
+								next_nav.workerAccess = nil
+							else
+								next_nav.workerAccess = val
+							end
+							picking_access:set(false)
+							save_navigator_config(cid, next_nav, "Could not update worker access")
+						end,
+					})
+				end
+				return ui.column {
+					w_full = true,
+					Menu.Group {
+						heading = "Worker access",
+						table.unpack(option_rows),
+					},
+					Menu.Rule {},
+					ui.div {
+						w_full = true,
+						px = "$space.3",
+						py = "$space.2",
+						ui.text {
+							"Scouts & reviewers always remain read-only.",
+							literal = true,
+							w_full = true,
+							min_w = 0,
+							wrap = true,
+							text_size = "$font.size.xs",
+							color = "$text.tertiary",
+						},
+					},
+				}
+			end,
+		}),
+	}
+
+	return ui.column {
+		w_full = true,
+		h_full = true,
+		min_w = 0,
+		min_h = 0,
+		-- Lean, de-duplicated fixed header (clean at 360px and 280px)
+		ui.column {
+			w_full = true,
+			min_w = 0,
+			shrink = 0,
+			gap = "$space.2",
+			px = "$space.3",
+			py = "$space.3",
+			-- Row 1: Navigator avatar + Mission title & single Crew switcher subtitle + right-aligned Configure crew
+			ui.row {
+				w_full = true,
+				min_w = 0,
+				items = "center",
+				gap = "$space.2",
+				avatar_control,
+				ui.column {
+					grow = 1,
+					min_w = 0,
+					gap = "$zeron.space.hair",
+					ds.FadeText {
+						function(): string
+							local w = snap().wave
+							return if w then `Mission · Wave {w}` else "Navigator Mission"
+						end,
+						w_full = true,
+						text_size = "$font.size.sm",
+						weight = "$font.weight.semibold",
+						color = "$text.primary",
+					},
+					crew_control,
+				},
+				ds.Button {
+					id = "mission-configure-crew",
+					tone = "ghost",
+					size = "xs",
+					shrink = 0,
+					px = "$zeron.space.tight",
+					gap = "$space.1",
+					tooltip = "Configure crew preset & guardrails",
+					on_click = function()
+						navigator.open_crew_settings(snap_peek().preset_id)
+					end,
+					ds.Icon { name = "tuning", size = 12 },
+					ui.text {
+						"Configure crew",
+						literal = true,
+						text_size = "$font.size.xs",
+						weight = "$font.weight.medium",
+					},
+				},
+			},
+			-- Row 2: Compact policy strip (Worker Access picker + active-only indicators)
+			ui.row {
+				w_full = true,
+				min_w = 0,
+				items = "center",
+				gap = "$space.1",
+				flex_wrap = true,
+				access_control,
+				ui.presence(function(): string
+					local st = snap()
+					if st.write_unlocked then
+						return "unlocked"
+					elseif st.write_policy == "readOnly" then
+						return "readOnly"
+					end
+					return ""
+				end, function(phase: string): Node
+					if phase == "unlocked" then
+						return ui.div {
+							id = "mission-write-phase",
+							shrink = 0,
+							ds.Badge {
+								"Direct write unlocked",
+								tone = "info",
+								size = "sm",
+								tooltip = "All mission tasks are landed with zero active workers — Navigator can now make direct edits, run tests, and commit/push on this branch (bounded by the Access pill).",
+							},
+						}
+					elseif phase == "readOnly" then
+						return ui.div {
+							id = "mission-write-phase",
+							shrink = 0,
+							ds.Badge {
+								"Always read-only",
+								tone = "neutral",
+								size = "sm",
+								tooltip = "Strict read-only policy is enabled in Navigator settings; all writes are delegated to workers.",
+							},
+						}
+					end
+					return ui.div {}
+				end),
+				ui.show(function(): boolean
+					return snap().eff_threads ~= nil
+				end, ds.Badge {
+					function(): string
+						return `Max {snap().eff_threads or 0} threads`
+					end,
+					tone = "neutral",
+					size = "sm",
+				}),
+				ui.show(function(): boolean
+					return snap().eff_reviewer
+				end, ds.Badge {
+					"Reviewer gate",
+					tone = "success",
+					size = "sm",
+				}),
+			},
+		},
+		ui.div { h = 1, w_full = true, shrink = 0, bg = "$border.subtle" },
+		-- Scrollable body (mounted once per chat id — never resets scroll on updates!)
+		ui.column {
+			w_full = true,
+			min_w = 0,
+			grow = 1,
+			min_h = 0,
+			overflow = "scroll",
+			px = "$space.2",
+			py = "$space.2",
+			gap = "$space.3",
+			-- Calm mission goal summary inside scroll body
+			ui.show(function(): boolean
+				return snap().goal ~= ""
+			end, ui.div {
+				w_full = true,
+				min_w = 0,
+				px = "$space.2",
+				pt = "$space.1",
+				ui.text {
+					id = "mission-board-goal",
+					function(): string
+						return snap().goal
+					end,
+					literal = true,
+					w_full = true,
+					min_w = 0,
+					wrap = true,
+					line_height = 18,
+					text_size = "$font.size.xs",
+					color = "$text.secondary",
+				},
+			}),
+			-- Shelf 1: Needs you (Guardrail pause + live worker approvals & questions)
+			ui.show(function(): boolean
+				return snap().needs_count > 0
+			end, ui.column {
+				id = "mission-shelf-needs",
+				w_full = true,
+				min_w = 0,
+				gap = "$space.1",
+				shelf_header {
+					id = "mission-shelf-needs-head",
+					title = "Needs you",
+					open = open_needs,
+					count = function(): number
+						return snap().needs_count
+					end,
+					hue = "$zeron.status.approval",
+					dot_kind = "approval",
+				},
+				ui.show(open_needs, ui.column {
+					w_full = true,
+					min_w = 0,
+					gap = "$space.2",
+					px = "$space.1",
+					-- Guardrail pause banner with reason-specific extension button
+					ui.presence(function(): string
+						local st = snap()
+						if not st.is_paused then
+							return ""
+						end
+						local r = st.pause_reason
+						local kind = if type(r) == "table" and type(r.kind) == "string" then r.kind else "unknown"
+						return `{kind}:{pause_label(r)}`
+					end, function(sig: string): Node
+						if sig == "" then
+							return ui.div {}
+						end
+						local reason = snap_peek().pause_reason
+						local btn_label, continue_opts = guardrail_action(reason)
+						return ui.column {
+							w_full = true,
+							min_w = 0,
+							gap = "$space.2",
+							p = "$space.3",
+							rounded = "$radius.lg",
+							bg = "$zeron.tone.warning.wash",
+							border = 1,
+							border_color = "$zeron.tone.warning.edge",
+							ds.Badge { "Guardrail pause", tone = "warning", size = "sm" },
+							ui.text {
+								pause_label(reason),
+								literal = true,
+								w_full = true,
+								min_w = 0,
+								wrap = true,
+								text_size = "$font.size.sm",
+								color = "$text.primary",
+							},
+							ui.row {
+								w_full = true,
+								gap = "$space.2",
+								ds.Button {
+									tone = "primary",
+									size = "sm",
+									grow = 1,
+									disabled = continuing,
+									on_click = function()
+										continuing:set(true)
+										local p = navigator.continue_mission(cid, continue_opts :: any)
+										if p and p.after then
+											p:after(function()
+												continuing:set(false)
+											end, function(err: any)
+												continuing:set(false)
+												toast.show {
+													title = "Could not continue mission",
+													body = err_message(err),
+													tone = "danger",
+												}
+											end)
+										else
+											continuing:set(false)
+										end
+									end,
+									btn_label,
+								},
+								ds.Button {
+									tone = "ghost",
+									size = "sm",
+									on_click = function()
+										chat.interrupt(cid)
+									end,
+									"Stop",
+								},
+							},
+						}
+					end),
+					-- Live worker approval & question cards
+					ui.each(approvals_list, function(item: ApprovalVM, _i: number, now: State<any>): Node
+						return approval_card(cid, item, now, sending_map)
+					end, {
+						key = function(item: ApprovalVM): string
+							return item.child_id
+						end,
+						w_full = true,
+						min_w = 0,
+						gap = "$space.2",
+					}),
+				}),
+			}),
+			-- Shelf 2: Working (active tasks — expanded by default)
+			ui.show(function(): boolean
+				return #working_list:get() > 0
+			end, ui.column {
+				id = "mission-shelf-working",
+				w_full = true,
+				min_w = 0,
+				gap = "$zeron.list.gap",
+				shelf_header {
+					id = "mission-shelf-working-head",
+					title = "Working",
+					open = open_working,
+					count = function(): number
+						return #working_list:get()
+					end,
+					hue = "$zeron.status.working",
+					dot_kind = "working",
+				},
+				ui.show(open_working, ui.each(working_list, function(vm: TaskVM, _i: number, now: State<any>): Node
+					return task_row(cid, vm, now, busy_map)
+				end, {
+					key = function(vm: TaskVM): string
+						return vm.id
+					end,
+					w_full = true,
+					min_w = 0,
+					gap = "$zeron.list.gap",
+				})),
+			}),
+			-- Shelf 3: Planned (queued tasks — expanded by default)
+			ui.show(function(): boolean
+				return #planned_list:get() > 0
+			end, ui.column {
+				id = "mission-shelf-planned",
+				w_full = true,
+				min_w = 0,
+				gap = "$zeron.list.gap",
+				shelf_header {
+					id = "mission-shelf-planned-head",
+					title = "Planned",
+					open = open_planned,
+					count = function(): number
+						return #planned_list:get()
+					end,
+					hue = "$text.tertiary",
+				},
+				ui.show(open_planned, ui.each(planned_list, function(vm: TaskVM, _i: number, now: State<any>): Node
+					return task_row(cid, vm, now, busy_map)
+				end, {
+					key = function(vm: TaskVM): string
+						return vm.id
+					end,
+					w_full = true,
+					min_w = 0,
+					gap = "$zeron.list.gap",
+				})),
+			}),
+			-- Shelf 4: Completed (landed / failed / cancelled — collapsible with count pill)
+			ui.show(function(): boolean
+				return #completed_list:get() > 0
+			end, ui.column {
+				id = "mission-shelf-completed",
+				w_full = true,
+				min_w = 0,
+				gap = "$zeron.list.gap",
+				shelf_header {
+					id = "mission-shelf-completed-head",
+					title = "Completed",
+					open = open_completed,
+					count = function(): number
+						return #completed_list:get()
+					end,
+					hue = "$zeron.status.done",
+					dot_kind = "done",
+				},
+				ui.show(open_completed, ui.each(completed_list, function(vm: TaskVM, _i: number, now: State<any>): Node
+					return task_row(cid, vm, now, busy_map)
+				end, {
+					key = function(vm: TaskVM): string
+						return vm.id
+					end,
+					w_full = true,
+					min_w = 0,
+					gap = "$zeron.list.gap",
+				})),
+			}),
+			-- Empty state when no tasks have been planned yet
+			ui.show(function(): boolean
+				return snap().total_tasks == 0
+			end, ds.EmptyState {
+				icon = "checklist",
+				size = "sm",
+				title = "Waiting for Navigator plan",
+				body = "Send a goal and Navigator will populate tasks, dispatch workers, track reviews, and land clean work here.",
+			}),
+		},
+		ui.div { h = 1, w_full = true, shrink = 0, bg = "$border.subtle" },
+		-- Footer strip: cost rollup + 1-click Open crew in Split
+		ui.column {
+			w_full = true,
+			shrink = 0,
+			gap = "$space.2",
+			px = "$space.3",
+			py = "$space.2",
+			ui.row {
+				w_full = true,
+				justify = "between",
+				items = "center",
+				ui.text {
+					function(): string
+						local st = snap()
+						if st.cost then
+							return `{st.cost} · {st.active_count} active · {st.total_tasks} tasks`
+						end
+						return `{st.active_count} active · {st.total_tasks} tasks`
+					end,
+					literal = true,
+					text_size = "$font.size.xs",
+					color = "$text.tertiary",
+					tabular = true,
+				},
+			},
+			ds.Button {
+				tone = "secondary",
+				size = "sm",
+				w_full = true,
+				disabled = function(): boolean
+					return #snap().crew_ids < 2
+				end,
+				on_click = function()
+					local ids = snap_peek().crew_ids
+					if #ids < 2 then
+						return
+					end
+					local preset_layout: any = if #ids == 3 then "studio" elseif #ids >= 4 then "grid" else "columns"
+					splits.open_many(ids, preset_layout)
+				end,
+				ui.text {
+					function(): string
+						local n = #snap().crew_ids
+						return if n >= 2 then `Open crew in Split ({n})` else "Open crew in Split"
+					end,
+					literal = true,
+				},
+			},
+		},
+	}
+end)
+
+M.Tab = ui.component(function(_props: { session: any?, key: string?, tab: any? }): Node
+	if navigator.ensure_loaded then
+		navigator.ensure_loaded()
+	elseif navigator.loaded and not navigator.loaded:peek() then
+		navigator.load_settings()
+	end
 
 	return ui.column {
 		id = "mission-board-tab",
@@ -578,76 +1910,9 @@ M.Tab = ui.component(function(_props: { session: any?, key: string?, tab: any? }
 		min_h = 0,
 		ui.presence(function(): string
 			local s = chat.session:get()
-			if not s or not s.id then
-				return ""
-			end
-			local cid = s.id :: string
-			local nav_cfg = s.navigator
-			local board = s.mission
-			local preset = navigator.preset_by_id(nav_cfg and nav_cfg.crewPresetId)
-			local nav_settings = navigator.settings:get()
-			local now = sessions.now:get()
-			local asks = child_asks:get() or {}
-			local details = child_ask_details:get() or {}
-			local children_list, child_by_id = children_index(cid, now)
-
-			local parts: { string } = {
-				cid,
-				s.kind or "",
-				s.access or "",
-				if type(board) == "table" then tostring(board.updatedAt or "1") else "0",
-				if type(board) == "table" then (board.status or "") else "",
-				if type(board) == "table" then tostring(board.wave or 0) else "0",
-				if nav_cfg then (nav_cfg.crewPresetId or "") else "",
-				if nav_cfg then (nav_cfg.avatar or "") else "",
-				if nav_cfg then (nav_cfg.workerAccess or "") else "",
-				if nav_cfg then (nav_cfg.writePolicy or "") else "",
-				if nav_cfg then tostring(nav_cfg.maxConcurrentWorkers or 0) else "0",
-				if navigator.effective_require_reviewer(nav_cfg, preset) then "1" else "0",
-				if preset then tostring(preset.maxConcurrentWorkers or 0) else "0",
-				if preset then (preset.workerAccess or "") else "",
-				if nav_settings then tostring(nav_settings.maxConcurrentWorkers or 0) else "0",
-				if nav_settings then (nav_settings.defaultWorkerAccess or "") else "",
-				if nav_settings then (nav_settings.defaultWritePolicy or "") else "",
-			}
-
-			local tracked: { [string]: boolean } = {}
-			local function push_worker_sig(wid: string?)
-				if type(wid) ~= "string" or wid == "" or tracked[wid] then
-					return
-				end
-				tracked[wid] = true
-				local c = child_by_id[wid]
-				local ask = asks[wid] or ""
-				local det = details[wid]
-				local det_sig = if type(det) == "table"
-					then `{det.request or ""}:{det.kind or ""}:{det.command or ""}:{det.detail or ""}`
-					else ""
-				local child_sig = if type(c) == "table"
-					then `{c.status or ""}:{c.model or ""}:{c.harness or ""}:{c.title or ""}`
-					else ""
-				table.insert(parts, `w[{wid}={child_sig}|{ask}|{det_sig}]`)
-			end
-
-			if type(board) == "table" and type(board.tasks) == "table" then
-				for _, tk in board.tasks do
-					if type(tk) == "table" then
-						table.insert(parts, `t[{tk.id or ""}:{tk.status or ""}:{tk.branch or ""}:{tk.model or ""}]`)
-						push_worker_sig(tk.workerChatId)
-						push_worker_sig(tk.reviewerChatId)
-					end
-				end
-			end
-			for _, c in children_list do
-				if type(c) == "table" then
-					push_worker_sig(c.id)
-				end
-			end
-
-			return table.concat(parts, ";")
-		end, function(): Node
-			local s = chat.session:get()
-			if not s or not s.id then
+			return if type(s) == "table" and type(s.id) == "string" then s.id else ""
+		end, function(cid: string): Node
+			if cid == "" then
 				return ds.EmptyState {
 					icon = "star",
 					size = "sm",
@@ -656,395 +1921,8 @@ M.Tab = ui.component(function(_props: { session: any?, key: string?, tab: any? }
 					body = "Open a Navigator chat to track its live crew, reviews, worktrees, and landed commits.",
 				}
 			end
-			local cid = s.id :: string
-			local nav = s.navigator
-			local board = s.mission
-			local now = sessions.now:peek()
-			local asks = child_asks:peek() or {}
-			local details = child_ask_details:peek() or {}
-			local children_list, child_by_id = children_index(cid, now)
-			local approvals = child_approvals(cid, board, children_list, child_by_id, asks, details)
-			local tasks = if type(board) == "table" and type(board.tasks) == "table" then board.tasks else {}
-			local crew_ids = crew_chat_ids(cid, board, children_list)
-			local cost = format_usd(s.api_usage)
-			local preset_label = navigator.preset_name(nav and nav.crewPresetId)
-			local preset = navigator.preset_by_id(nav and nav.crewPresetId)
-			local nav_settings = navigator.settings:peek()
-			local eff_threads: number? = if nav and type(nav.maxConcurrentWorkers) == "number" and nav.maxConcurrentWorkers > 0
-				then nav.maxConcurrentWorkers
-				elseif preset and type(preset.maxConcurrentWorkers) == "number" and preset.maxConcurrentWorkers > 0
-				then preset.maxConcurrentWorkers
-				elseif nav_settings and type(nav_settings.maxConcurrentWorkers) == "number" and nav_settings.maxConcurrentWorkers > 0
-				then nav_settings.maxConcurrentWorkers
-				else nil
-
-			local eff_policy = navigator.effective_worker_access_policy(nav, preset)
-			local eff_reviewer = navigator.effective_require_reviewer(nav, preset)
-			local access_badge_label = if eff_policy == "inherit"
-				then navigator.resolve_worker_access_label("inherit", s.access)
-				else `Workers: {navigator.access_label(eff_policy)}`
-
-			local title_by_id: { [string]: string } = {}
-			local active_count = 0
-			local live_children_active = 0
-			for _, c in children_list do
-				if type(c) == "table" and (c.status == "working" or c.status == "connecting" or c.status == "input" or c.status == "approval") then
-					live_children_active += 1
-				end
-			end
-			for _, tk in tasks do
-				if type(tk) == "table" then
-					if type(tk.id) == "string" and tk.id ~= "" then
-						title_by_id[tk.id] = if type(tk.title) == "string" and tk.title ~= "" then tk.title else tk.id
-					end
-					local w_ask = if type(tk.workerChatId) == "string" then asks[tk.workerChatId] else nil
-					if tk.status == "running" or tk.status == "reviewing" or tk.status == "awaitingInput" or tk.status == "landing" or w_ask ~= nil then
-						active_count += 1
-					end
-				end
-			end
-			local write_policy = navigator.effective_write_policy(nav)
-			local write_unlocked = navigator.is_quiescent_writable(nav, board, math.max(active_count, live_children_active))
-
-			local guardrail_node: Node? = nil
-			if type(board) == "table" and board.status == "pausedGuardrail" then
-				guardrail_node = ui.column {
-					w_full = true,
-					min_w = 0,
-					gap = "$space.2",
-					p = "$space.3",
-					rounded = "$radius.lg",
-					bg = "$surface.raised",
-					border = 1,
-					border_color = "$warning",
-					ds.Badge { "Guardrail pause", tone = "warning", size = "sm" },
-					ui.text {
-						pause_label(board.pauseReason),
-						literal = true,
-						w_full = true,
-						min_w = 0,
-						wrap = true,
-						text_size = "$font.size.sm",
-						color = "$text.primary",
-					},
-					ui.row {
-						w_full = true,
-						gap = "$space.2",
-						ds.Button {
-							tone = "primary",
-							size = "sm",
-							grow = 1,
-							disabled = continuing,
-							on_click = function()
-								continuing:set(true)
-								navigator.continue_mission(cid, { extraRetries = 2, extraBudgetUsd = 2.0 }):after(function()
-									continuing:set(false)
-								end, function()
-									continuing:set(false)
-								end)
-							end,
-							"Continue (+extend)",
-						},
-						ds.Button {
-							tone = "ghost",
-							size = "sm",
-							on_click = function()
-								chat.interrupt(cid)
-							end,
-							"Stop",
-						},
-					},
-				}
-			end
-
-			return ui.column {
-				w_full = true,
-				h_full = true,
-				min_w = 0,
-				min_h = 0,
-				-- Header strip
-				ui.column {
-					w_full = true,
-					min_w = 0,
-					gap = "$space.2",
-					px = "$space.3",
-					py = "$space.3",
-					ui.row {
-						w_full = true,
-						min_w = 0,
-						justify = "between",
-						items = "center",
-						gap = "$space.2",
-						flex_wrap = true,
-						ui.row {
-							items = "center",
-							gap = "$space.2",
-							ui.div {
-								id = "mission-navigator-logo",
-								cursor = "pointer",
-								p = "$zeron.space.hair",
-								shrink = 0,
-								rounded = "$radius.xl",
-								bg = "$surface.raised",
-								border = 1,
-								border_color = function(): string
-									return if picking_avatar:get() then "$accent" else "$border"
-								end,
-								tooltip = "Change Navigator icon",
-								on_click = function()
-									picking_avatar:set(not picking_avatar:peek())
-									picking_access:set(false)
-								end,
-								ui.image {
-									src = navigator.avatar_src(nav and nav.avatar, cid),
-									w = 44,
-									h = 44,
-									fit = "cover",
-									rounded = "$radius.lg",
-								},
-							},
-							ui.column {
-								gap = "$zeron.space.hair",
-								min_w = 0,
-								ui.text {
-									if type(board) == "table" and board.wave then `Mission · Wave {board.wave}` else "Navigator Mission",
-									literal = true,
-									text_size = "$font.size.sm",
-									weight = "$font.weight.semibold",
-									color = "$text.primary",
-								},
-								ui.text {
-									preset_label,
-									literal = true,
-									text_size = "$font.size.xs",
-									color = "$text.tertiary",
-								},
-							},
-						},
-						ui.div {
-							id = "mission-worker-access",
-							cursor = "pointer",
-							on_click = function()
-								picking_access:set(not picking_access:peek())
-								picking_avatar:set(false)
-							end,
-							ds.Badge {
-								access_badge_label,
-								tone = "accent",
-								size = "sm",
-								tooltip = if write_policy == "readOnly"
-									then "Strict read-only policy: Navigator always delegates edits while workers run with this access policy (scouts and reviewers stay read-only). Click to adjust."
-									else "Navigator delegates edits while workers run with this access policy (scouts and reviewers stay read-only), and unlocks direct write access once all tasks are landed. Click to adjust.",
-							},
-						},
-					},
-					ui.row {
-						w_full = true,
-						items = "center",
-						gap = "$space.1",
-						flex_wrap = true,
-						ds.Badge { preset_label, tone = "neutral", size = "sm" },
-						if write_unlocked
-							then ui.div {
-								id = "mission-write-phase",
-								ds.Badge {
-									"Direct write unlocked",
-									tone = "info",
-									size = "sm",
-									tooltip = "All mission tasks are landed with zero active workers — Navigator can now make direct edits, run tests, and commit/push on this branch (bounded by the Access pill).",
-								},
-							}
-							elseif write_policy == "readOnly"
-							then ui.div {
-								id = "mission-write-phase",
-								ds.Badge {
-									"Always read-only",
-									tone = "neutral",
-									size = "sm",
-									tooltip = "Strict read-only policy is enabled in Navigator settings; all writes are delegated to workers.",
-								},
-							}
-							else nil,
-						if eff_threads
-							then ds.Badge { `Max {eff_threads} threads`, tone = "neutral", size = "sm" }
-							else nil,
-						if eff_reviewer
-							then ds.Badge { "Reviewer gate", tone = "success", size = "sm" }
-							else nil,
-						ds.Button {
-							id = "mission-configure-crew",
-							tone = "ghost",
-							size = "xs",
-							on_click = function()
-								navigator.open_crew_settings(nav and nav.crewPresetId)
-							end,
-							"Configure crew",
-						},
-					},
-					ui.show(picking_access, function()
-						local opt_buttons: { Node } = {}
-						for _, opt in ACCESS_OPTIONS do
-							local val = opt.value
-							local is_active = eff_policy == val
-							table.insert(opt_buttons, ds.Button {
-								size = "xs",
-								tone = if is_active then "primary" else "secondary",
-								on_click = function()
-									local next_nav: { [string]: any } = if type(nav) == "table" then table.clone(nav) else {}
-									next_nav.workerAccess = val
-									picking_access:set(false)
-									navigator.set_chat_navigator(cid, "navigator", next_nav)
-								end,
-								opt.label,
-							})
-						end
-						return ui.column {
-							w_full = true,
-							gap = "$space.2",
-							p = "$space.2",
-							rounded = "$radius.md",
-							bg = "$surface.base",
-							border = 1,
-							border_color = "$border.subtle",
-							ui.text {
-								"Worker access policy for this Navigator (scouts & reviewers always remain read-only):",
-								literal = true,
-								w_full = true,
-								min_w = 0,
-								wrap = true,
-								text_size = "$font.size.xs",
-								color = "$text.tertiary",
-							},
-							ui.row {
-								w_full = true,
-								gap = "$space.1",
-								flex_wrap = true,
-								table.unpack(opt_buttons),
-							},
-						}
-					end),
-					ui.show(picking_avatar, function()
-						return ui.column {
-							w_full = true,
-							p = "$space.2",
-							rounded = "$radius.md",
-							bg = "$surface.base",
-							border = 1,
-							border_color = "$border.subtle",
-							AvatarPicker.Picker {
-								value = function(): string?
-									return nav and nav.avatar or nil
-								end,
-								include_random = false,
-								compact = true,
-								on_select = function(id: string?)
-									if not id then
-										return
-									end
-									local next_nav: { [string]: any } = if type(nav) == "table" then table.clone(nav) else {}
-									next_nav.avatar = id
-									picking_avatar:set(false)
-									navigator.set_chat_navigator(cid, "navigator", next_nav)
-								end,
-							},
-						}
-					end),
-					if type(board) == "table" and type(board.goal) == "string" and board.goal ~= ""
-						then ui.text {
-							id = "mission-board-goal",
-							board.goal,
-							literal = true,
-							w_full = true,
-							min_w = 0,
-							wrap = true,
-							line_height = 18,
-							text_size = "$font.size.xs",
-							color = "$text.secondary",
-						}
-						else nil,
-				},
-				ui.div { h = 1, w_full = true, shrink = 0, bg = "$border.subtle" },
-				-- Scrollable body: Needs approval + Guardrail Pause + Tasks
-				ui.column {
-					w_full = true,
-					min_w = 0,
-					grow = 1,
-					min_h = 0,
-					overflow = "scroll",
-					p = "$space.3",
-					gap = "$space.2",
-					guardrail_node,
-					if #approvals > 0
-						then ui.column {
-							w_full = true,
-							min_w = 0,
-							gap = "$space.2",
-							table.unpack(
-								(function(): { Node }
-									local nodes = {}
-									for _, a in approvals do
-										table.insert(nodes, approval_card(cid, a))
-									end
-									return nodes
-								end)()
-							),
-						}
-						else nil,
-					if #tasks == 0
-						then ds.EmptyState {
-							icon = "checklist",
-							size = "sm",
-							title = "Waiting for Navigator plan",
-							body = "Send a goal and Navigator will populate tasks, dispatch workers, track reviews, and land clean work here.",
-						}
-						else ui.column {
-							w_full = true,
-							min_w = 0,
-							gap = "$space.2",
-							table.unpack(
-								(function(): { Node }
-									local rows = {}
-									for _, tk in tasks do
-										table.insert(rows, task_row(cid, tk, busy_map, child_by_id, asks, title_by_id))
-									end
-									return rows
-								end)()
-							),
-						},
-				},
-				ui.div { h = 1, w_full = true, shrink = 0, bg = "$border.subtle" },
-				-- Footer strip: cost rollup + 1-click Open crew in Split
-				ui.column {
-					w_full = true,
-					gap = "$space.2",
-					px = "$space.3",
-					py = "$space.2",
-					ui.row {
-						w_full = true,
-						justify = "between",
-						items = "center",
-						ui.text {
-							if cost then `{cost} · {active_count} active · {#tasks} tasks` else `{active_count} active · {#tasks} tasks`,
-							literal = true,
-							text_size = "$font.size.xs",
-							color = "$text.tertiary",
-							tabular = true,
-						},
-					},
-					ds.Button {
-						tone = "secondary",
-						size = "sm",
-						w_full = true,
-						disabled = #crew_ids < 2,
-						on_click = function()
-							local preset_layout: any = if #crew_ids == 3 then "studio" elseif #crew_ids >= 4 then "grid" else "columns"
-							splits.open_many(crew_ids, preset_layout)
-						end,
-						if #crew_ids >= 2 then `Open crew in Split ({#crew_ids})` else "Open crew in Split",
-					},
-				},
-			}
-		end, { w_full = true, h_full = true, min_w = 0 }),
+			return ChatMissionView { cid = cid }
+		end, { w_full = true, h_full = true, min_w = 0, min_h = 0 }),
 	}
 end)
 
