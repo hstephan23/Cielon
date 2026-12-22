@@ -1197,6 +1197,223 @@ test("worktree storage defaults to 30 GB / 24h, shows total checkouts, and sweep
 	expect(previews_after).to_be(previews_before + 1)
 end)
 
+test("worktree storage pool settings configure poolEnabled and poolSize, and stay hidden on legacy engines", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 1200)
+	app:frames(30)
+	-- Before settings load from the engine, pool defaults match engine defaults.
+	expect(app:state("storage_pool_enabled")).to_be(true)
+	expect(app:state("storage_pool_size")).to_be("4")
+	expect(app:state("storage_pool_supported")).to_be(false)
+
+	app:command("settings_stub.sign_in")
+	app:command("shell.settings")
+	app:frames(20)
+	app:click(`{PAGE} >> role:tab "Files & Git"`)
+	app:frames(30)
+
+	-- Legacy engine (settings lacks poolEnabled): pool controls stay hidden and configure omits pool fields.
+	expect(app:has(`{PAGE} >> role:switch "Reuse worktree slots"`)).to_be(false)
+	expect(app:has(`{PAGE} >> role:button "Pool size per repo"`)).to_be(false)
+	app:scroll(PAGE, 2400)
+	app:frames(10)
+	app:click(`{PAGE} >> role:switch "Manage new worktrees"`)
+	app:frames(10)
+	local legacy_saved = app:state("storage_saved") :: any
+	expect(legacy_saved.enabled).to_be(true)
+	expect(legacy_saved.poolEnabled).to_be_nil()
+	expect(legacy_saved.poolSize).to_be_nil()
+
+	-- Modern engine with pool support: controls appear even if Manage new worktrees is turned off.
+	app:set_state("storage_pool_supported", true)
+	app:frames(10)
+	expect(app:has(`{PAGE} >> role:switch "Reuse worktree slots"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Pool size per repo"`)).to_be(true)
+
+	app:click(`{PAGE} >> role:switch "Manage new worktrees"`)
+	app:frames(10)
+	expect(app:state("storage_enabled")).to_be(false)
+	expect(app:has(`{PAGE} >> role:switch "Reuse worktree slots"`)).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Pool size per repo"`)).to_be(true)
+
+	-- Picking Pool size per repo sends configure with poolEnabled and poolSize.
+	app:scroll(PAGE, 2400)
+	app:frames(10)
+	app:click(`{PAGE} >> role:button "Pool size per repo"`)
+	app:frames(10)
+	expect(app:has('role:menuitem "1 slot"')).to_be(true)
+	expect(app:has('role:menuitem "4 slots"')).to_be(true)
+	expect(app:has('role:menuitem "8 slots"')).to_be(true)
+	expect(app:has('role:menuitem "16 slots"')).to_be(true)
+	app:click('role:menuitem "8 slots"')
+	app:frames(10)
+	expect(app:state("storage_pool_size")).to_be("8")
+	local modern_saved = app:state("storage_saved") :: any
+	expect(modern_saved.poolEnabled).to_be(true)
+	expect(modern_saved.poolSize).to_be(8)
+
+	-- Toggling Reuse worktree slots off hides Pool size per repo and persists poolEnabled = false.
+	app:click(`{PAGE} >> role:switch "Reuse worktree slots"`)
+	app:frames(10)
+	expect(app:state("storage_pool_enabled")).to_be(false)
+	expect(app:has(`{PAGE} >> role:button "Pool size per repo"`)).to_be(false)
+	local disabled_saved = app:state("storage_saved") :: any
+	expect(disabled_saved.poolEnabled).to_be(false)
+	expect(disabled_saved.poolSize).to_be(8)
+
+	-- Turning Reuse worktree slots back on brings Pool size per repo back.
+	app:click(`{PAGE} >> role:switch "Reuse worktree slots"`)
+	app:frames(10)
+	expect(app:state("storage_pool_enabled")).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Pool size per repo"`)).to_be(true)
+	expect((app:state("storage_saved") :: any).poolEnabled).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("worktree storage preview lists pool slots, trims idle caches, resets quarantined slots, and renders zh-Hans", function()
+	local app = open(nil, "Files & Git")
+	app:resize(1200, 1200)
+	app:frames(10)
+	app:set_state("storage_pool_supported", true)
+	app:frames(10)
+	app:scroll(PAGE, 2400)
+	app:frames(10)
+	app:click(`{PAGE} >> role:switch "Manage new worktrees"`)
+	app:frames(10)
+	app:scroll(PAGE, 2400)
+	app:frames(10)
+	app:click(`{PAGE} >> role:button "Preview cleanup"`)
+	app:frames(10)
+
+	-- Without pool slots, Trim idle slot caches and the slot list stay hidden.
+	expect(app:has("#settings-storage-trim-pool")).to_be(false)
+	expect(app:has("#settings-storage-pool-slots")).to_be(false)
+
+	local now_ms = os.time() * 1000
+	local slots = {
+		{
+			id = "slot-1-id",
+			index = 1,
+			path = "/work/worktrees/cielon/.slots/slot-1",
+			repo = "/work/cielon",
+			phase = "Available",
+			lastUse = now_ms,
+			bytes = 1200000000,
+			checkoutBytes = 420000000,
+		},
+		{
+			id = "slot-2-id",
+			index = 2,
+			path = "/work/worktrees/cielon/.slots/slot-2",
+			repo = "/work/cielon",
+			phase = "Leased",
+			activeBranch = "cielon/feat-pool",
+			lastUse = now_ms,
+			bytes = 800000000,
+			checkoutBytes = 430000000,
+		},
+		{
+			id = "slot-3-id",
+			index = 3,
+			path = "/work/worktrees/cielon/.slots/slot-3",
+			repo = "/work/cielon",
+			phase = "Quarantined",
+			activeBranch = "cielon/dirty-env",
+			lastUse = now_ms,
+			bytes = 0,
+			checkoutBytes = 410000000,
+			quarantineReason = "Ignored non-cache file present: .env.local",
+		},
+	}
+	app:set_state("storage_pool_slots", slots)
+	app:frames(10)
+
+	-- Pool slots list renders Available, Leased, and Quarantined with Reset slot only on Quarantined.
+	expect(app:has("#settings-storage-pool-slots")).to_be(true)
+	expect(shows(app, "#settings-storage-pool-slots", "Worktree pool slots")).to_be(true)
+	expect(shows(app, "#settings-storage-pool-slots", "slot-1  ·  cielon")).to_be(true)
+	expect(shows(app, "#settings-storage-pool-slots", "Checkout 420.0 MB  ·  Builds 1.2 GB")).to_be(true)
+	expect(shows(app, "#settings-storage-pool-slots", "Available")).to_be(true)
+	expect(shows(app, "#settings-storage-pool-slots", "slot-2  ·  cielon  ·  cielon/feat-pool")).to_be(true)
+	expect(shows(app, "#settings-storage-pool-slots", "In use")).to_be(true)
+	expect(shows(app, "#settings-storage-pool-slots", "slot-3  ·  cielon  ·  cielon/dirty-env")).to_be(true)
+	expect(shows(app, "#settings-storage-pool-slots", "Quarantined  ·  Ignored non-cache file present: .env.local")).to_be(true)
+	expect(count(app, "#settings-storage-pool-slots", 'button "Reset slot"')).to_be(1)
+
+	-- Trim idle slot caches row shows count and build cache bytes when Available slots exist.
+	expect(app:has("#settings-storage-trim-pool")).to_be(true)
+	expect(app:has(`{PAGE} >> "Trim idle slot caches"`)).to_be(true)
+	expect(app:has(`{PAGE} >> "1 idle slot (1.2 GB in build caches). Clears disposable caches while keeping the warm slot ready for reuse."`)).to_be(true)
+
+	-- Even with zero regular worktree rows, presence of pool slots prevents the empty message.
+	app:set_state("storage_rows", {})
+	app:frames(10)
+	expect(shows(app, PAGE, "No worktrees found on this computer.")).to_be(false)
+
+	-- Simplified Chinese localization renders pool settings, trim row, and slot states cleanly.
+	app:set_state("settings_language", "zh-Hans")
+	app:frames(10)
+	expect(app:has(`{PAGE} >> "复用工作树槽位"`)).to_be(true)
+	expect(app:has(`{PAGE} >> "每个仓库的槽位数量"`)).to_be(true)
+	expect(app:has(`{PAGE} >> "清理空闲槽位缓存"`)).to_be(true)
+	expect(app:has(`{PAGE} >> "1 个空闲槽位（构建缓存占 1.2 GB）。将清除可重建缓存，同时保留槽位以便继续复用。"`)).to_be(true)
+	expect(app:has(`#settings-storage-pool-slots >> "工作树槽位池"`)).to_be(true)
+	expect(app:has(`#settings-storage-pool-slots >> "可用"`)).to_be(true)
+	expect(app:has(`#settings-storage-pool-slots >> "使用中"`)).to_be(true)
+	expect(app:has(`#settings-storage-pool-slots >> "已隔离  ·  Ignored non-cache file present: .env.local"`)).to_be(true)
+	expect(app:has(`#settings-storage-pool-slots >> role:button "重置槽位"`)).to_be(true)
+	app:set_state("settings_language", "en")
+	app:frames(10)
+
+	-- An Available slot with 0 Cargo cache bytes still shows the idle trim hint (in-slot caches may exist).
+	local zero_cache_slot = table.clone(slots[1])
+	zero_cache_slot.bytes = 0
+	app:set_state("storage_pool_slots", { zero_cache_slot })
+	app:frames(10)
+	expect(app:has("#settings-storage-trim-pool")).to_be(true)
+	expect(app:has(`{PAGE} >> "1 idle slot ready to trim. Clears disposable caches while keeping the warm slot ready for reuse."`)).to_be(true)
+
+	-- With zero Available slots (only Leased + Quarantined), Trim hides while Reset slot stays visible.
+	app:set_state("storage_pool_slots", { slots[2], slots[3] })
+	app:frames(10)
+	expect(app:has("#settings-storage-trim-pool")).to_be(false)
+	expect(count(app, "#settings-storage-pool-slots", 'button "Reset slot"')).to_be(1)
+
+	-- Clicking Trim idle slot caches invokes trimPool, shows toast, and refreshes preview.
+	app:set_state("storage_pool_slots", slots)
+	app:frames(10)
+	local function preview_count(): number
+		local n = 0
+		for _, c in calls(app) do
+			if c == "settings.engine:WorktreeStorage:preview" then
+				n += 1
+			end
+		end
+		return n
+	end
+	local before_trim = preview_count()
+	app:scroll(PAGE, 2400)
+	app:frames(10)
+	app:click("#settings-storage-trim-pool")
+	app:frames(15)
+	expect(asked(app, "settings.engine:WorktreeStorage:trimPool")).to_be(true)
+	expect(app:has('"No idle slot caches were trimmed"')).to_be(true)
+	expect(preview_count()).to_be(before_trim + 1)
+
+	-- Clicking Reset slot on a Quarantined slot invokes resetSlot, shows toast, and refreshes preview.
+	app:set_state("storage_pool_slots", { slots[3] })
+	app:frames(10)
+	local before_reset = preview_count()
+	app:scroll(PAGE, 3200)
+	app:frames(10)
+	app:click('#settings-storage-pool-slots >> role:button "Reset slot"')
+	app:frames(15)
+	expect(asked(app, "settings.engine:WorktreeStorage:resetSlot")).to_be(true)
+	expect(app:has('"Worktree slot reset"')).to_be(true)
+	expect(preview_count()).to_be(before_reset + 1)
+	expect(app:error()).to_be_nil()
+end)
+
 test("notifications sound style defaults to Rangefinder, switches styles, and previews each chime", function()
 	local app = open("Notifications")
 	expect(app:has("#settings-sound-pack")).to_be(true)
