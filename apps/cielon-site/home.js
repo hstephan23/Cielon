@@ -3,10 +3,92 @@
 
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+  // Each canvas owns one clock. Geometry changes independently of animation frames.
+  function animateCanvas(canvas, section, draw, { layout, anchor, onActive } = {}) {
+    const ctx = canvas?.getContext('2d');
+    if (!ctx || !section) return;
+    let w, h;
+    let visible = false;
+    let rafId = null;
+    let lastNow = 0;
+
+    function paint(dt) {
+      ctx.clearRect(0, 0, w, h);
+      draw(ctx, w, h, dt);
+    }
+
+    function refresh() {
+      const bounds = canvas.getBoundingClientRect();
+      w = bounds.width;
+      h = bounds.height;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const width = Math.round(w * dpr);
+      const height = Math.round(h * dpr);
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      layout?.(bounds);
+      if (visible && !document.hidden) paint(0);
+    }
+
+    function frame(now) {
+      const dt = Math.max(0, Math.min(0.05, (now - lastNow) / 1000));
+      lastNow = now;
+      paint(dt);
+      rafId = window.requestAnimationFrame(frame);
+    }
+
+    function start() {
+      if (rafId !== null) return;
+      paint(0);
+      if (reducedMotion || !('IntersectionObserver' in window)) return;
+      lastNow = performance.now();
+      rafId = window.requestAnimationFrame(frame);
+      onActive?.(true);
+    }
+
+    function stop() {
+      if (rafId === null) return;
+      window.cancelAnimationFrame(rafId);
+      rafId = null;
+      onActive?.(false);
+    }
+
+    function syncVisibility() {
+      const active = visible && !document.hidden;
+      section.classList.toggle('is-paused', !active);
+      if (active) start();
+      else stop();
+    }
+
+    refresh();
+    if ('ResizeObserver' in window) {
+      const sizes = new ResizeObserver(refresh);
+      sizes.observe(canvas);
+      sizes.observe(section);
+      if (anchor) sizes.observe(anchor);
+    }
+    window.addEventListener('resize', refresh);
+    document.fonts?.ready.then(refresh);
+    document.addEventListener('visibilitychange', syncVisibility);
+    if ('IntersectionObserver' in window) {
+      // Edge contact alone can count as intersecting with the default threshold.
+      new IntersectionObserver((entries) => {
+        visible = entries[entries.length - 1].intersectionRatio > 0;
+        syncVisibility();
+      }, { threshold: 0.000001 }).observe(canvas);
+    } else {
+      visible = true;
+      syncVisibility();
+    }
+    return refresh;
+  }
+
   // --- ORIGINAL CIELON CELESTIAL COMPASS ASTROLABE & WORKTREE ORBIT HERO ---
   const heroSection = document.getElementById('hero');
   const astrolabeCanvas = document.getElementById('astrolabe-canvas');
   const heroHdg = document.getElementById('hero-hdg');
+  const heroOrbit = document.getElementById('hero-orbit');
   const orbitNodes = Array.from(document.querySelectorAll('.orbit-node'));
 
   const SLOT_ANGLES = {
@@ -52,16 +134,7 @@
   ];
 
   const astroState = {
-    w: 1440,
-    h: 900,
-    cx: 720,
-    cy: 450,
-    R: 380,
-    rx: 520,
-    ry: 270,
-    visible: true,
     time: 2.4,
-    lastNow: performance.now(),
     targetAngle: -0.72,
     angle: -0.72,
     pointerInside: false,
@@ -69,19 +142,16 @@
     pulsePackets: []
   };
 
-  function layoutOrbitNodes() {
-    if (!heroSection) return;
-    const rect = heroSection.getBoundingClientRect();
-    const w = Math.max(320, rect.width);
-    const h = Math.max(580, rect.height);
-    astroState.w = w;
-    astroState.h = h;
+  function layoutOrbitNodes({ width: w, height: h, left, top }) {
+    astroState.left = left + window.scrollX;
+    astroState.top = top + window.scrollY;
+    astroState.showOrbit = heroOrbit && getComputedStyle(heroOrbit).display !== 'none';
     astroState.cx = w * 0.5;
     astroState.cy = h * 0.49;
     astroState.R = w < 720
       ? Math.min(w * 0.64, h * 0.43)
       : Math.min(w * 0.38, h * 0.46, 415);
-    astroState.rx = Math.min(w * 0.425, 585);
+    astroState.rx = Math.min(w * 0.45, 585);
     astroState.ry = Math.min(h * 0.33, 275);
 
     orbitNodes.forEach((node) => {
@@ -93,10 +163,11 @@
       node.style.setProperty('--ox', `${x.toFixed(1)}px`);
       node.style.setProperty('--oy', `${y.toFixed(1)}px`);
     });
+    heroOrbit?.classList.add('is-ready');
   }
 
   function emitWorktreePulse(slot) {
-    if (reducedMotion || !SLOT_ANGLES[slot]) return;
+    if (reducedMotion || SLOT_ANGLES[slot] === undefined) return;
     astroState.pulsePackets.push({
       slot,
       t: 0,
@@ -112,30 +183,20 @@
     };
   }
 
-  function drawAstrolabe(now) {
-    if (!astrolabeCanvas || !heroSection) return;
-    const dt = Math.min(0.05, (now - astroState.lastNow) / 1000);
-    astroState.lastNow = now;
-    if (!reducedMotion && astroState.visible) astroState.time += dt;
+  // Smooth both ends of a repeating path, including the wrap back to zero.
+  function sparkOpacity(u) {
+    const t = Math.min(1, u / 0.1, (1 - u) / 0.1);
+    return t * t * (3 - 2 * t);
+  }
+
+  function drawAstrolabe(ctx, w, h, dt) {
+    astroState.time += dt;
 
     // Smooth shortest-arc angular lerp for compass azimuth needle
     let diff = astroState.targetAngle - astroState.angle;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
-    astroState.angle += diff * (reducedMotion ? 1 : 0.12);
-
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.round(astroState.w);
-    const h = Math.round(astroState.h);
-    if (astrolabeCanvas.width !== Math.round(w * dpr) || astrolabeCanvas.height !== Math.round(h * dpr)) {
-      astrolabeCanvas.width = Math.round(w * dpr);
-      astrolabeCanvas.height = Math.round(h * dpr);
-    }
-
-    const ctx = astrolabeCanvas.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
+    astroState.angle += diff * (1 - Math.exp(-8 * dt));
 
     const { cx, cy, R, rx, ry, time } = astroState;
 
@@ -224,7 +285,7 @@
     }
 
     // Middle elliptical orbital track connecting the 6 Navigator stations (desktop)
-    if (w > 1120) {
+    if (astroState.showOrbit) {
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
       ctx.setLineDash([2, 8]);
       ctx.beginPath();
@@ -284,7 +345,7 @@
     });
 
     // 6. Git Worktree Convergence Curves from the 6 Orbital Stations down to bottom-center `main` meridian
-    if (w > 1120) {
+    if (astroState.showOrbit) {
       const mergeTarget = { x: cx, y: h - 44 };
       Object.entries(SLOT_ANGLES).forEach(([slot, angle], idx) => {
         const sx = cx + Math.cos(angle) * rx;
@@ -306,7 +367,7 @@
         const u = (time * 0.20 + idx * 0.17) % 1;
         const pt = sampleQuad({ x: sx, y: sy }, ctrl, mergeTarget, u);
         ctx.fillStyle = color;
-        ctx.globalAlpha = isSelected ? 0.9 : 0.52;
+        ctx.globalAlpha = sparkOpacity(u) * (isSelected ? 0.9 : 0.52);
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, isSelected ? 2.4 : 1.6, 0, Math.PI * 2);
         ctx.fill();
@@ -362,69 +423,34 @@
 
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
-
-    if (!reducedMotion) {
-      window.requestAnimationFrame(drawAstrolabe);
-    }
   }
 
-  if (heroSection) {
-    layoutOrbitNodes();
-    window.addEventListener('resize', layoutOrbitNodes);
+  animateCanvas(astrolabeCanvas, heroSection, drawAstrolabe, { layout: layoutOrbitNodes });
 
-    if (!reducedMotion) {
-      heroSection.addEventListener('pointermove', (e) => {
-        const r = heroSection.getBoundingClientRect();
-        const mx = e.clientX - r.left;
-        const my = e.clientY - r.top;
-        astroState.pointerInside = true;
-        astroState.targetAngle = Math.atan2(my - astroState.cy, mx - astroState.cx);
-        if (heroHdg) {
-          const deg = Math.round(((astroState.targetAngle * 180 / Math.PI) + 450) % 360);
-          heroHdg.textContent = `HDG ${String(deg).padStart(3, '0')}°`;
-        }
-      });
-      heroSection.addEventListener('pointerleave', () => {
-        astroState.pointerInside = false;
-      });
-    }
-
-    if ('IntersectionObserver' in window) {
-      new IntersectionObserver((entries) => {
-        astroState.visible = Boolean(entries[0]?.isIntersecting);
-      }, { rootMargin: '180px 0px' }).observe(heroSection);
-    }
-
-    window.requestAnimationFrame(drawAstrolabe);
+  if (heroSection && !reducedMotion) {
+    heroSection.addEventListener('pointermove', (e) => {
+      const mx = e.pageX - astroState.left;
+      const my = e.pageY - astroState.top;
+      astroState.pointerInside = true;
+      astroState.targetAngle = Math.atan2(my - astroState.cy, mx - astroState.cx);
+      if (heroHdg) {
+        const deg = Math.round(((astroState.targetAngle * 180 / Math.PI) + 450) % 360);
+        const heading = `HDG ${String(deg).padStart(3, '0')}°`;
+        if (heroHdg.textContent !== heading) heroHdg.textContent = heading;
+      }
+    });
+    heroSection.addEventListener('pointerleave', () => {
+      astroState.pointerInside = false;
+    });
   }
 
   // --- CLOSING SECTION CELESTIAL COMPASS HORIZON CANVAS ---
   const closingSection = document.getElementById('get');
   const closingCanvas = document.getElementById('closing-astrolabe');
-  let closingVisible = true;
   let closingTime = 1.2;
-  let closingLast = performance.now();
 
-  function drawClosingAstrolabe(now) {
-    if (!closingCanvas || !closingSection) return;
-    const dt = Math.min(0.05, (now - closingLast) / 1000);
-    closingLast = now;
-    if (!reducedMotion && closingVisible) closingTime += dt;
-
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const r = closingSection.getBoundingClientRect();
-    const w = Math.max(320, Math.round(r.width));
-    const h = Math.max(320, Math.round(r.height));
-    if (closingCanvas.width !== Math.round(w * dpr) || closingCanvas.height !== Math.round(h * dpr)) {
-      closingCanvas.width = Math.round(w * dpr);
-      closingCanvas.height = Math.round(h * dpr);
-    }
-
-    const ctx = closingCanvas.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
+  function drawClosingAstrolabe(ctx, w, h, dt) {
+    closingTime += dt;
     const cx = w * 0.5;
     const cy = h * 0.92;
     const baseR = Math.min(w * 0.56, 680);
@@ -457,31 +483,23 @@
     ctx.globalCompositeOperation = 'lighter';
     [0, 1].forEach((k) => {
       const rad = baseR * 0.74;
-      const a = -Math.PI * 0.82 + ((closingTime * 0.09 + k * 0.5) % 1) * (Math.PI * 0.64);
+      const u = (closingTime * 0.09 + k * 0.5) % 1;
+      const a = -Math.PI * 0.82 + u * (Math.PI * 0.64);
       const px = cx + Math.cos(a) * rad;
       const py = cy + Math.sin(a) * rad;
       ctx.fillStyle = k === 0 ? '#D49B4B' : '#6DE6F8';
-      ctx.globalAlpha = 0.75;
+      ctx.globalAlpha = 0.75 * sparkOpacity(u);
       ctx.beginPath();
       ctx.arc(px, py, 2.2, 0, Math.PI * 2);
       ctx.fill();
     });
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
-
-    if (!reducedMotion) {
-      window.requestAnimationFrame(drawClosingAstrolabe);
-    }
   }
 
-  if (closingSection && 'IntersectionObserver' in window) {
-    new IntersectionObserver((entries) => {
-      closingVisible = Boolean(entries[0]?.isIntersecting);
-    }, { rootMargin: '180px 0px' }).observe(closingSection);
-  }
-  if (closingCanvas) window.requestAnimationFrame(drawClosingAstrolabe);
+  animateCanvas(closingCanvas, closingSection, drawClosingAstrolabe);
 
-  // --- Fixed Glass Nav + Visibility Pause Observer ---
+  // --- Fixed Nav ---
   const siteNav = document.getElementById('site-nav');
   function syncNav() {
     if (!siteNav) return;
@@ -490,20 +508,11 @@
   syncNav();
   window.addEventListener('scroll', syncNav, { passive: true });
 
-  if ('IntersectionObserver' in window) {
-    const pauseIo = new IntersectionObserver((entries) => {
-      entries.forEach((e) => e.target.classList.toggle('is-paused', !e.isIntersecting));
-    }, { rootMargin: '200px 0px' });
-    document.querySelectorAll('[data-observe-pause]').forEach((el) => pauseIo.observe(el));
-  }
-
   // --- Progressive Scroll-Choreographed Reveals across the Main Page ---
   const revealNodes = Array.from(document.querySelectorAll('[data-reveal]'));
   const deckGrid = document.getElementById('deck-grid');
 
   if (!reducedMotion && 'IntersectionObserver' in window) {
-    document.body.classList.add('has-reveal-io');
-
     const revealIo = new IntersectionObserver((entries, io) => {
       entries.forEach((entry) => {
         if (entry.isIntersecting) {
@@ -513,41 +522,34 @@
       });
     }, { threshold: 0.02, rootMargin: '0px 0px -12px 0px' });
 
-    revealNodes.forEach((el) => {
-      if (el.getBoundingClientRect().top < window.innerHeight * 0.96) {
-        el.classList.add('is-in');
-      } else {
-        revealIo.observe(el);
-      }
-    });
+    revealNodes.forEach((el) => revealIo.observe(el));
     const panelEl = document.getElementById('router-panel');
-    if (panelEl) {
-      if (panelEl.getBoundingClientRect().top < window.innerHeight * 0.96) {
-        panelEl.classList.add('is-in');
-      } else {
-        revealIo.observe(panelEl);
-      }
-    }
+    if (panelEl) revealIo.observe(panelEl);
   }
 
   // Subtle scroll-linked parallax drift on footer wordmark
   const footerWordmark = document.querySelector('.footer__wordmark');
   if (footerWordmark && !reducedMotion) {
-    let wmRaf = 0;
+    let wordmarkTop, wordmarkHeight;
+    function layoutWordmark() {
+      // Measure without the transform, and only when page geometry changes.
+      wordmarkTop = footerWordmark.offsetTop;
+      wordmarkHeight = footerWordmark.offsetHeight;
+      updateWordmark();
+    }
     function updateWordmark() {
-      wmRaf = 0;
-      const r = footerWordmark.getBoundingClientRect();
-      const vh = window.innerHeight || 900;
-      if (r.top < vh && r.bottom > 0) {
-        const progress = Math.max(0, Math.min(1, (vh - r.top) / (vh + r.height)));
-        const shift = (1 - progress) * 18;
-        footerWordmark.style.setProperty('--wm-shift', `${shift.toFixed(1)}px`);
+      const top = wordmarkTop - window.scrollY;
+      const vh = window.innerHeight;
+      if (top < vh) {
+        const progress = Math.min(1, (vh - top) / (vh + wordmarkHeight));
+        footerWordmark.style.setProperty('--wm-shift', `${((1 - progress) * 18).toFixed(1)}px`);
       }
     }
-    window.addEventListener('scroll', () => {
-      if (!wmRaf) wmRaf = window.requestAnimationFrame(updateWordmark);
-    }, { passive: true });
-    updateWordmark();
+    window.addEventListener('scroll', updateWordmark, { passive: true });
+    window.addEventListener('resize', layoutWordmark);
+    if ('ResizeObserver' in window) new ResizeObserver(layoutWordmark).observe(document.body);
+    document.fonts?.ready.then(layoutWordmark);
+    layoutWordmark();
   }
 
   // --- AutoRouter Glowing Colored Fibres + Draggable Spring-Physics Corner Handle ---
@@ -579,6 +581,8 @@
 
   function triggerFiberBurst(hex) {
     if (reducedMotion) return;
+    // Multiple assignments from the deck should leave just one burst for the return.
+    if (routerStage?.classList.contains('is-paused')) burstSparks.length = 0;
     for (let i = 0; i < 12; i++) {
       burstSparks.push({
         strandIdx: Math.floor((i / 12) * STRANDS.length),
@@ -602,6 +606,7 @@
   if (dragChip && routerPanel && !reducedMotion) {
     dragChip.addEventListener('pointerdown', (e) => {
       e.preventDefault();
+      refreshFibres?.();
       spring.dragging = true;
       spring.startX = e.clientX;
       spring.startY = e.clientY;
@@ -628,6 +633,7 @@
       if (e && dragChip.hasPointerCapture(e.pointerId)) {
         dragChip.releasePointerCapture(e.pointerId);
       }
+      refreshFibres?.();
       triggerFiberBurst(activeHueHex);
     }
 
@@ -645,15 +651,16 @@
     };
   }
 
-  let fibresVisible = true;
   let fibresTime = 4.0;
-  let lastFrame = performance.now();
+  const fibreOrigin = {};
 
-  function drawFibres(now) {
-    if (!fibresCanvas || !routerStage) return;
-    const dt = Math.min(0.05, (now - lastFrame) / 1000);
-    lastFrame = now;
+  function layoutFibres({ width, height }) {
+    // Panel offsets exclude the reveal and spring transforms. Add the current pull at draw time.
+    fibreOrigin.x = routerPanel ? routerPanel.offsetLeft - fibresCanvas.offsetLeft + routerPanel.offsetWidth * 0.56 : width * 0.68;
+    fibreOrigin.y = routerPanel ? routerPanel.offsetTop - fibresCanvas.offsetTop + routerPanel.offsetHeight - 12 : height * 0.45;
+  }
 
+  function drawFibres(ctx, w, h, dt) {
     if (!spring.dragging && (Math.abs(spring.x) > 0.05 || Math.abs(spring.y) > 0.05 || Math.abs(spring.vx) > 0.05 || Math.abs(spring.vy) > 0.05)) {
       const k = 220;
       const damping = 18;
@@ -672,27 +679,13 @@
     }
 
     const pullMag = Math.hypot(spring.x, spring.y) / 34;
-    if (!reducedMotion && fibresVisible) fibresTime += dt * (1 + pullMag * 0.9);
+    fibresTime += dt * (1 + pullMag * 0.9);
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const sRect = routerStage.getBoundingClientRect();
-    const w = Math.max(320, Math.round(sRect.width));
-    const h = Math.max(400, Math.round(sRect.height));
-    if (fibresCanvas.width !== Math.round(w * dpr) || fibresCanvas.height !== Math.round(h * dpr)) {
-      fibresCanvas.width = Math.round(w * dpr);
-      fibresCanvas.height = Math.round(h * dpr);
-    }
-
-    const ctx = fibresCanvas.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
-    const pRect = routerPanel ? routerPanel.getBoundingClientRect() : null;
-    const anchorX = pRect ? (pRect.left - sRect.left + pRect.width * 0.56) : w * 0.68;
-    const anchorY = pRect ? (pRect.bottom - sRect.top - 12) : h * 0.45;
+    const anchorX = fibreOrigin.x + spring.x;
+    const anchorY = fibreOrigin.y + spring.y;
+    const reach = Math.min(130, (h - anchorY) * 0.55);
     const pinchX = w * 0.63 + spring.x * 1.45;
-    const pinchY = Math.min(h - 90, anchorY + 130) + spring.y * 1.1;
+    const pinchY = anchorY + reach + spring.y * 1.1;
     const endX = w * 0.78;
     const endY = h + 16;
 
@@ -703,12 +696,12 @@
 
     STRANDS.forEach((s, idx) => {
       const p0 = { x: anchorX + s.spread * 110, y: anchorY - 40 + Math.abs(s.spread) * 28 };
-      const p1 = { x: anchorX + s.spread * (155 + pullMag * 32) + spring.x * 0.7, y: anchorY + 70 + spring.y * 0.6 };
+      const p1 = { x: anchorX + s.spread * (155 + pullMag * 32) + spring.x * 0.7, y: anchorY + reach * 0.54 + spring.y * 0.6 };
       const p2 = { x: pinchX + s.spread * (24 + pullMag * 12), y: pinchY };
       const p3 = { x: endX + s.spread * 130, y: endY };
       curves[idx] = [p0, p1, p2, p3];
 
-      const isActiveMatch = s.color.toLowerCase() === activeHueHex.toLowerCase();
+      const isActiveMatch = s.color === activeHueHex;
       ctx.strokeStyle = s.color;
       ctx.globalAlpha = isActiveMatch ? 0.34 : 0.21;
       ctx.lineWidth = isActiveMatch ? 1.25 : 1.05;
@@ -727,7 +720,7 @@
       grad.addColorStop(1, '#FFFFFF');
 
       ctx.strokeStyle = grad;
-      ctx.globalAlpha = isActiveMatch ? 0.88 : 0.66;
+      ctx.globalAlpha = sparkOpacity(headU) * (isActiveMatch ? 0.88 : 0.66);
       ctx.lineWidth = isActiveMatch ? 1.9 : 1.55;
       ctx.beginPath();
       for (let step = 0; step <= 8; step++) {
@@ -772,18 +765,7 @@
 
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
-
-    if (!reducedMotion) {
-      window.requestAnimationFrame(drawFibres);
-    }
   }
-
-  if (routerStage && 'IntersectionObserver' in window) {
-    new IntersectionObserver((entries) => {
-      fibresVisible = Boolean(entries[0]?.isIntersecting);
-    }, { rootMargin: '160px 0px' }).observe(routerStage);
-  }
-  window.requestAnimationFrame(drawFibres);
 
   // --- Live Role-Routing Demo (clean native Mission Board rows) ---
   const ROUTES = [
@@ -837,7 +819,7 @@
     },
     {
       hue: 'violet',
-      wave: 'Multiplayer · Shared thread',
+      wave: 'Multiplayer · Live',
       prompt: 'Maya (Viewer) whispered: "Reuse the original idempotency key on retry so gateway drops never double-charge."',
       mark: 'assets/marks/claude.svg',
       invertMark: false,
@@ -860,12 +842,13 @@
   const rpMark = document.getElementById('rp-mark');
   const rpModel = document.getElementById('rp-model');
   const rpBranch = document.getElementById('rp-branch');
-  const rpRows = Array.from(document.querySelectorAll('.rp-row'));
   const rpNote = document.getElementById('rp-foot-note');
   const rpCornerState = document.getElementById('rp-corner-state');
 
   let currentRoute = 0;
   let routeTimer = null;
+  let contentTimer = null;
+  let autoRoute = true;
 
   function syncRoleBar(instant) {
     const activeTab = routeTabs[currentRoute];
@@ -889,31 +872,9 @@
     }
   }
 
-  function applyRoute(idx, stopAuto) {
-    currentRoute = ((idx % ROUTES.length) + ROUTES.length) % ROUTES.length;
-    const r = ROUTES[currentRoute];
-    activeHueHex = HUE_HEX[r.hue] || HUE_HEX.blue;
-
-    if (routerPanel) routerPanel.dataset.hue = r.hue;
-    routeTabs.forEach((btn, i) => {
-      const active = i === currentRoute;
-      btn.classList.toggle('is-active', active);
-      btn.setAttribute('aria-selected', active ? 'true' : 'false');
-    });
-    syncRoleBar();
-
+  function updateRouteContent(r) {
     if (rpWave) rpWave.textContent = r.wave;
-    if (rpPrompt) {
-      if (!reducedMotion) {
-        rpPrompt.classList.add('is-fading');
-        window.setTimeout(() => {
-          rpPrompt.textContent = r.prompt;
-          rpPrompt.classList.remove('is-fading');
-        }, 120);
-      } else {
-        rpPrompt.textContent = r.prompt;
-      }
-    }
+    if (rpPrompt) rpPrompt.textContent = r.prompt;
     if (rpMark) {
       rpMark.src = r.mark;
       rpMark.classList.toggle('mark-invert', r.invertMark);
@@ -924,7 +885,6 @@
     if (rpCornerState) rpCornerState.textContent = r.state;
 
     r.rows.forEach((row, i) => {
-      const rowEl = rpRows[i];
       const markEl = document.getElementById(`rp-r${i + 1}-mark`);
       const titleEl = document.getElementById(`rp-v${i + 1}`);
       const statEl = document.getElementById(`rp-s${i + 1}`);
@@ -936,17 +896,38 @@
       if (titleEl) titleEl.textContent = row.title;
       formatStat(statEl, row.stat, row.diff);
       if (stEl) stEl.className = `rp-status is-${row.status}`;
-      if (rowEl && !reducedMotion) {
-        rowEl.classList.add('is-entering');
-        window.setTimeout(() => rowEl.classList.remove('is-entering'), 50 + i * 70);
-      }
     });
-
+    routerPanel?.classList.remove('is-changing');
     triggerFiberBurst(activeHueHex);
+  }
 
-    if (stopAuto && routeTimer) {
-      window.clearInterval(routeTimer);
-      routeTimer = null;
+  function applyRoute(idx, stopAuto) {
+    if (stopAuto) {
+      autoRoute = false;
+      syncRouteTimer(false);
+    }
+
+    const next = idx % ROUTES.length;
+    if (next === currentRoute) return;
+    currentRoute = next;
+    const r = ROUTES[currentRoute];
+    activeHueHex = HUE_HEX[r.hue];
+
+    if (routerPanel) routerPanel.dataset.hue = r.hue;
+    routeTabs.forEach((btn, i) => {
+      const active = i === currentRoute;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    syncRoleBar();
+
+    // Swap the copy only once the outgoing rows are transparent. CSS staggers the return.
+    window.clearTimeout(contentTimer);
+    if (reducedMotion) {
+      updateRouteContent(r);
+    } else {
+      routerPanel?.classList.add('is-changing');
+      contentTimer = window.setTimeout(() => updateRouteContent(r), 140);
     }
   }
 
@@ -955,11 +936,21 @@
   document.fonts?.ready.then(() => syncRoleBar(true));
   window.addEventListener('resize', () => syncRoleBar(true));
 
-  if (!reducedMotion) {
-    routeTimer = window.setInterval(() => {
-      if (fibresVisible && !spring.dragging) applyRoute(currentRoute + 1, false);
-    }, 5200);
+  function syncRouteTimer(active) {
+    window.clearInterval(routeTimer);
+    routeTimer = null;
+    if (active && autoRoute) {
+      routeTimer = window.setInterval(() => {
+        if (!spring.dragging) applyRoute(currentRoute + 1, false);
+      }, 5200);
+    }
   }
+
+  const refreshFibres = animateCanvas(fibresCanvas, routerStage, drawFibres, {
+    layout: layoutFibres,
+    anchor: routerPanel,
+    onActive: syncRouteTimer
+  });
 
   // --- 16 Robot Navigators Precision Flight Deck ---
   const CAPTAINS = [
@@ -995,6 +986,8 @@
   let selectedIdx = 13; // Cosmic Navy default
   let deckCells = [];
   let scrambleTimer = null;
+  let portraitRequest = 0;
+  let assignmentTimer = null;
 
   function moveReticle(cell, instant) {
     if (!deckReticle || !cell) return;
@@ -1042,24 +1035,42 @@
     document.querySelectorAll('.sync-cap-img').forEach((el) => { el.src = src; });
   }
 
+  async function swapPortrait(c, animate) {
+    const request = ++portraitRequest;
+    const src = `assets/navigators/${c.file}`;
+    if (spotImg.getAttribute('src') === src && spotImg.complete && spotImg.naturalWidth) {
+      spotImg.classList.remove('is-swapping');
+      return;
+    }
+
+    const portrait = new Image();
+    spotImg.classList.toggle('is-swapping', animate);
+    try {
+      const ready = new Promise((resolve, reject) => {
+        portrait.onload = resolve;
+        portrait.onerror = reject;
+        portrait.src = src;
+      });
+      await Promise.all([
+        ready.then(() => portrait.decode?.()),
+        animate && new Promise(resolve => window.setTimeout(resolve, 140))
+      ]);
+      if (request !== portraitRequest) return;
+      spotImg.src = src;
+      spotImg.alt = `${c.name} Navigator`;
+    } catch {
+      // Keep the last good portrait if the requested asset couldn't be decoded.
+    } finally {
+      if (request === portraitRequest) spotImg.classList.remove('is-swapping');
+    }
+  }
+
   function selectCaptain(idx, animateSwap) {
     selectedIdx = ((idx % CAPTAINS.length) + CAPTAINS.length) % CAPTAINS.length;
     const c = CAPTAINS[selectedIdx];
-    const src = `assets/navigators/${c.file}`;
     const codeText = `NAVIGATOR ${String(selectedIdx + 1).padStart(2, '0')} / 16`;
 
-    if (animateSwap && spotImg && !reducedMotion) {
-      spotImg.classList.add('is-swapping');
-      window.setTimeout(() => {
-        spotImg.src = src;
-        spotImg.alt = `${c.name} Navigator`;
-        spotImg.classList.remove('is-swapping');
-      }, 130);
-    } else if (spotImg) {
-      spotImg.src = src;
-      spotImg.alt = `${c.name} Navigator`;
-    }
-
+    if (spotImg) swapPortrait(c, animateSwap && !reducedMotion);
     if (animateSwap) decodeCode(codeText);
     else if (spotCode) spotCode.textContent = codeText;
 
@@ -1123,10 +1134,9 @@
       });
 
       btn.addEventListener('pointermove', (e) => {
-        if (reducedMotion) return;
-        const r = btn.getBoundingClientRect();
-        const px = (e.clientX - r.left) / r.width;
-        const py = (e.clientY - r.top) / r.height;
+        if (reducedMotion || e.pointerType === 'touch') return;
+        const px = e.offsetX / btn.clientWidth;
+        const py = e.offsetY / btn.clientHeight;
         btn.style.setProperty('--mx', `${(px * 100).toFixed(1)}%`);
         btn.style.setProperty('--my', `${(py * 100).toFixed(1)}%`);
         btn.style.setProperty('--tilt-y', `${((px - 0.5) * 14).toFixed(2)}deg`);
@@ -1161,36 +1171,6 @@
         deckRevealIo.observe(deckGrid);
       }
     }
-
-    let deckHovering = false;
-    let deckVisible = false;
-    let patrolIdx = 0;
-    deckGrid.addEventListener('pointerenter', () => {
-      deckHovering = true;
-      deckCells.forEach((c) => c.classList.remove('is-patrol'));
-    });
-    deckGrid.addEventListener('pointerleave', () => { deckHovering = false; });
-
-    if ('IntersectionObserver' in window) {
-      new IntersectionObserver((entries) => {
-        deckVisible = Boolean(entries[0]?.isIntersecting);
-      }, { threshold: 0.2 }).observe(deckGrid);
-    }
-
-    if (!reducedMotion) {
-      window.setInterval(() => {
-        if (!deckVisible || deckHovering || !deckCells.length) return;
-        deckCells.forEach((c) => c.classList.remove('is-patrol'));
-        const next = deckCells[patrolIdx % deckCells.length];
-        if (next && next.getAttribute('aria-selected') !== 'true') {
-          next.style.setProperty('--mx', '50%');
-          next.style.setProperty('--my', '42%');
-          next.classList.add('is-patrol');
-          window.setTimeout(() => next.classList.remove('is-patrol'), 1200);
-        }
-        patrolIdx = (patrolIdx + 3) % deckCells.length;
-      }, 2400);
-    }
   }
 
   spotAssign?.addEventListener('click', () => {
@@ -1199,7 +1179,8 @@
     triggerFiberBurst(activeHueHex);
     if (spotBtnLabel) {
       spotBtnLabel.textContent = `${c.name} active on router`;
-      window.setTimeout(() => { spotBtnLabel.textContent = 'Assign captain to router'; }, 2200);
+      window.clearTimeout(assignmentTimer);
+      assignmentTimer = window.setTimeout(() => { spotBtnLabel.textContent = 'Assign captain to router'; }, 2200);
     }
   });
 })();

@@ -17,6 +17,14 @@
   <meta property="og:image:alt" content="Cielon. Build together. Command a fleet.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="assets/cielon-favicon.png" type="image/png">
+  <link rel="preload" href="assets/fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+  <script>
+    if ('IntersectionObserver' in window && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      document.documentElement.classList.add('has-reveal-io');
+    }
+  </script>
   <link rel="stylesheet" href="home.css">
   <script src="home.js" defer></script>
 </head>
@@ -49,7 +57,7 @@
 
   <main id="main">
     <!-- BEAT 1: ORIGINAL CIELON CELESTIAL COMPASS BRIDGE HERO -->
-    <section class="hero" id="hero" data-observe-pause aria-labelledby="hero-title">
+    <section class="hero" id="hero" aria-labelledby="hero-title">
       <div class="hero__stage" aria-hidden="true">
         <canvas id="astrolabe-canvas" class="hero__astrolabe"></canvas>
         <div class="hero__atmosphere"></div>
@@ -129,7 +137,7 @@
           </a>
         </div>
 
-        <p class="hero__fine reveal" style="--d:300ms">Free &amp; open source · Apple silicon · macOS 13+ · Local-first</p>
+        <p class="hero__fine reveal" style="--d:300ms">Free &amp; open source · Apple&nbsp;silicon · macOS 13+ · Local-first</p>
       </div>
 
       <!-- Cielon Bridge Telemetry Horizon Bar -->
@@ -150,7 +158,7 @@
     </section>
 
     <!-- BEAT 2: LIVE FLEET ROUTING PANEL + GLOWING FIBRES + 12-AGENT INTEGRATION STRIP -->
-    <section class="router-band" id="routing" data-observe-pause aria-labelledby="routing-title">
+    <section class="router-band" id="routing" aria-labelledby="routing-title">
       <div class="router-stage">
         <canvas id="fibres-canvas" class="fibres-canvas" aria-hidden="true"></canvas>
 
@@ -359,7 +367,7 @@
     </section>
 
     <!-- BEAT 5: CELESTIAL COMPASS HORIZON CLOSING BAND WITH AB-3 EMBLEM -->
-    <section class="closing-section" id="get" data-observe-pause aria-labelledby="closing-title">
+    <section class="closing-section" id="get" aria-labelledby="closing-title">
       <div class="closing-media" aria-hidden="true">
         <canvas id="closing-astrolabe" class="closing-astrolabe"></canvas>
         <div class="closing-veil"></div>
@@ -367,7 +375,7 @@
 
       <div class="wrap closing-inner" data-reveal>
         <div class="closing-emblem">
-          <img class="closing-logo" src="assets/cielon-logo.png" width="108" height="108" alt="Cielon Compass Navigator Logo">
+          <img class="closing-logo" src="assets/cielon-logo-256.png" width="108" height="108" alt="Cielon Compass Navigator Logo">
         </div>
         <h2 id="closing-title" class="closing-title">Set sail with Cielon.</h2>
         <!-- community-download -->
