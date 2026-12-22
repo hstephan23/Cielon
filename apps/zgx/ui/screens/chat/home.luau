@@ -117,10 +117,11 @@ local BOTTOM_CARDS: { AgentCardSpec } = {
 
 local CARD_W = 94
 local CARD_H = 98
+local RIBBON_H = CARD_H + 34
 local CARD_GAP = 24
 local STEP = CARD_W + CARD_GAP
 local TRACK_W = #TOP_CARDS * STEP -- 944px per seamless cycle
-local COPIES = 2 -- 1888px total strip width, covers desktop viewports cleanly with minimal scene nodes
+local COPIES = 4 -- 3752px total strip width, covers ultrawide desktop viewports cleanly without wrap gaps
 
 local function agent_card(spec: AgentCardSpec, tilt_deg: number): Node
 	local glyph: Node = if spec.image
@@ -185,7 +186,7 @@ local function horizon_ribbon(props: {
 		left = 0,
 		right = 0,
 		top = props.top,
-		h = CARD_H + 34,
+		h = RIBBON_H,
 		pointer_events = "none",
 		y = props.part_y,
 		opacity = props.opacity,
@@ -382,6 +383,9 @@ local HomeKindSwitcher = ui.component(function(props: { value: State<any> }): No
 			return if material.see_through() then "$zeron.composer.tint" else "$zeron.composer.solid"
 		end,
 		backdrop_blur = function(): number
+			if finish and finish.clear() then
+				return 0
+			end
 			return if material.see_through() then 16 else 0
 		end,
 		shadow = function(): string
@@ -425,6 +429,7 @@ local Home = ui.component(function(): Node
 	local pane_h = home_pane_h
 	local headline_entered = home_headline_entered
 	local picking_avatar = ui.use_state(false)
+	local nav_controls_h = ui.use_state(24)
 	local threads_state = ui.use_state(tostring(navigator.new_max_concurrent:peek() or 0))
 	local worker_access_state = ui.use_state(navigator.new_worker_access:peek() or "")
 
@@ -468,6 +473,10 @@ local Home = ui.component(function(): Node
 		return if drafting:get() then 1 else 0
 	end)
 
+	local part_bot = ui.computed(function(): number
+		return if drafting:get() or picking_avatar:get() then 1 else 0
+	end)
+
 	local show_ribbons = ui.computed(function(): boolean
 		if not on_home:get() or route.needs_project:get() then
 			return false
@@ -486,7 +495,10 @@ local Home = ui.component(function(): Node
 		if tall <= 0 then
 			tall = 148
 		end
-		local rest = math.min(tall, 160)
+		local rest = shared.dock_rest:get()
+		if rest <= 0 then
+			rest = math.min(tall, 160)
+		end
 		local offset = Placement.new_offset(h, rest, tall, Dock.GAP, Dock.hero_offset())
 		return h / 2 + offset
 	end
@@ -499,25 +511,13 @@ local Home = ui.component(function(): Node
 		return composer_top() + math.max(tall, 96)
 	end
 
-	local top_ribbon_y = ui.computed(function(): number
-		local ctop = composer_top()
-		return math.max(40, math.floor(ctop - 252))
-	end)
-
-	local bot_ribbon_y = ui.computed(function(): number
-		local h = pane_h:get()
-		local cbot = composer_bottom()
-		local extra = if navigator.new_kind:get() == "navigator" then 96 else 72
-		return math.min(h - (CARD_H + 34), math.floor(cbot + extra))
-	end)
-
 	local headline_top = ui.computed(function(): number
 		local lift = if navigator.new_kind:get() == "navigator" then 112 else 98
 		return math.max(36, math.floor(composer_top() - lift))
 	end)
 
 	local switcher_top = ui.computed(function(): number
-		local min_top = if drafting:get() then 48 else 82
+		local min_top = if drafting:get() then 48 elseif navigator.new_kind:get() == "navigator" then 90 else 82
 		return math.max(min_top, math.floor(composer_top() - 48))
 	end)
 
@@ -525,9 +525,29 @@ local Home = ui.component(function(): Node
 		return math.floor(composer_bottom() + 14)
 	end)
 
+	local top_ribbon_y = ui.computed(function(): number
+		return math.floor(headline_top:get() - RIBBON_H - 14)
+	end)
+
+	local bot_ribbon_y = ui.computed(function(): number
+		if navigator.new_kind:get() == "navigator" then
+			return math.floor(nav_controls_top:get() + nav_controls_h:get() + 28)
+		end
+		return math.floor(composer_bottom() + 72)
+	end)
+
+	local show_top_ribbon = ui.computed(function(): boolean
+		return show_ribbons:get() and top_ribbon_y:get() >= 0
+	end)
+
+	local show_bot_ribbon = ui.computed(function(): boolean
+		return show_ribbons:get() and bot_ribbon_y:get() + CARD_H + 8 <= pane_h:get()
+	end)
+
 	local ribbon_opacity = motion.tween(part, { from = 0.94, to = 0.14, duration = 360, ease = "outQuad" })
+	local bot_ribbon_opacity = motion.tween(part_bot, { from = 0.94, to = 0.14, duration = 360, ease = "outQuad" })
 	local top_part_y = motion.spring(part, { from = 0, to = -74, stiffness = 210, damping = 28 })
-	local bot_part_y = motion.spring(part, { from = 0, to = 74, stiffness = 210, damping = 28 })
+	local bot_part_y = motion.spring(part_bot, { from = 0, to = 74, stiffness = 210, damping = 28 })
 	local headline_opacity = motion.tween(part, { from = 1, to = 0, duration = 260, ease = "outQuad" })
 	local headline_y = motion.spring(part, { from = 0, to = -16, stiffness = 240, damping = 28 })
 
@@ -557,7 +577,9 @@ local Home = ui.component(function(): Node
 		on_hover = zone.on_hover,
 		on_drop = zone.on_drop,
 		-- Twin opposing horizontal Cielon Agent ribbons (03 · Ribbon Horizon)
-		ui.show(show_ribbons, function()
+		ui.show(function(): boolean
+			return show_top_ribbon:get() or show_bot_ribbon:get()
+		end, function()
 			return ui.overlay {
 				id = "home-ribbon-horizon",
 				absolute = true,
@@ -566,28 +588,32 @@ local Home = ui.component(function(): Node
 				top = 0,
 				bottom = 0,
 				pointer_events = "none",
-				horizon_ribbon {
-					id = "home-ribbon-top",
-					cards = TOP_CARDS,
-					dir = -1,
-					duration = 32000,
-					top = function()
-						return top_ribbon_y:get()
-					end,
-					part_y = top_part_y,
-					opacity = ribbon_opacity,
-				},
-				horizon_ribbon {
-					id = "home-ribbon-bottom",
-					cards = BOTTOM_CARDS,
-					dir = 1,
-					duration = 35000,
-					top = function()
-						return bot_ribbon_y:get()
-					end,
-					part_y = bot_part_y,
-					opacity = ribbon_opacity,
-				},
+				ui.show(show_top_ribbon, function()
+					return horizon_ribbon {
+						id = "home-ribbon-top",
+						cards = TOP_CARDS,
+						dir = -1,
+						duration = 32000,
+						top = function()
+							return top_ribbon_y:get()
+						end,
+						part_y = top_part_y,
+						opacity = ribbon_opacity,
+					}
+				end),
+				ui.show(show_bot_ribbon, function()
+					return horizon_ribbon {
+						id = "home-ribbon-bottom",
+						cards = BOTTOM_CARDS,
+						dir = 1,
+						duration = 35000,
+						top = function()
+							return bot_ribbon_y:get()
+						end,
+						part_y = bot_part_y,
+						opacity = bot_ribbon_opacity,
+					}
+				end),
 			}
 		end),
 		-- Centered New Chat headline above the floating Composer
@@ -722,6 +748,11 @@ local Home = ui.component(function(): Node
 						justify = "center",
 						flex_wrap = true,
 						gap = "$space.2",
+						on_resize = function(size: { w: number, h: number })
+							if size.h >= 1 and math.abs(nav_controls_h:peek() - size.h) >= 1 then
+								nav_controls_h:set(size.h)
+							end
+						end,
 						ds.Dropdown {
 							value = navigator.new_crew :: any,
 							label = "Crew preset",

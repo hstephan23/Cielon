@@ -1278,6 +1278,14 @@ M.Panel = ui.component(function(props: Props): Node
 		local k = key:peek()
 		if k then
 			finish(k)
+			if kind == "mission" then
+				for _, t in state.of(k).tabs do
+					if t.kind == "mission" then
+						state.activate(k, t.id)
+						return
+					end
+				end
+			end
 			state.open(k, kind)
 		end
 	end

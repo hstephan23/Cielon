@@ -57,6 +57,9 @@ export type Session = {
 	todos: { any }?,
 	tasks: { any }?,
 	notice: any?,
+	kind: string?,
+	navigator: any?,
+	mission: any?,
 }
 export type Catalog = { state: string, harnesses: { ds.Harness }, models: { ds.Model } }
 export type Request = {

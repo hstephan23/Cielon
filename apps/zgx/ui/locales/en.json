@@ -3544,6 +3544,7 @@
       "actions": "Actions",
       "new_project": "New project",
       "toggle_sidebar": "Toggle sidebar",
+      "open_mission": "Open Mission Board",
       "archive_session": "Archive session",
       "settings": "Settings",
       "settings_page": "Settings: {title}",
@@ -4160,6 +4161,7 @@
       "collapse": "Collapse panel"
     },
     "empty": {
+      "mission": "Mission",
       "browser": "Browser",
       "files": "File viewer",
       "terminal": "Terminal",

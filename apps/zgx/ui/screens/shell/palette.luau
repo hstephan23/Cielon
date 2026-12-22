@@ -445,23 +445,51 @@ local function root(): { Item }
 	local open = route.current:get()
 	if open.name == "session" and open.session then
 		local id = open.session :: string
+		local is_navigator = false
 		for _, c in sessions.now:get().chats do
-			if c.id == id and c.status ~= "working" then
-				table.insert(out, {
-					id = "a-archive",
-					label = locale.s("shell.palette.archive_session"),
-					section = locale.s("shell.palette.actions"),
-					icon = "archive-minimalistic",
-					shortcut = "cmd+shift+a",
-					keywords = "thread",
-					run = function()
-						local sidebar: any = boundary.load("@app/screens/shell/sidebar")
-						if sidebar then
-							sidebar.archive(id)
-						end
-					end,
-				})
+			if c.id == id then
+				if c.kind == "navigator" then
+					is_navigator = true
+				end
+				if c.status ~= "working" then
+					table.insert(out, {
+						id = "a-archive",
+						label = locale.s("shell.palette.archive_session"),
+						section = locale.s("shell.palette.actions"),
+						icon = "archive-minimalistic",
+						shortcut = "cmd+shift+a",
+						keywords = "thread",
+						run = function()
+							local sidebar: any = boundary.load("@app/screens/shell/sidebar")
+							if sidebar then
+								sidebar.archive(id)
+							end
+						end,
+					})
+				end
 			end
+		end
+		if not is_navigator then
+			local chat_store: any = boundary.load("@app/screens/chat/store")
+			local s = if chat_store and chat_store.session then chat_store.session:get() else nil
+			if s and s.id == id and s.kind == "navigator" then
+				is_navigator = true
+			end
+		end
+		if is_navigator then
+			table.insert(out, {
+				id = "a-mission",
+				label = locale.s("shell.palette.open_mission"),
+				section = locale.s("shell.palette.actions"),
+				icon = "star",
+				keywords = "navigator mission board crew workers",
+				run = function()
+					local panel: any = boundary.load("@app/screens/panel")
+					if panel and panel.show_mission then
+						panel.show_mission()
+					end
+				end,
+			})
 		end
 	end
 	local function key_of(id: string): string?

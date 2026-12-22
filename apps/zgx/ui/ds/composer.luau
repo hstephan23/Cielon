@@ -11,6 +11,7 @@ local IconButton = require("@self/icon_button").IconButton
 local status = require("@self/status")
 local markdown = require("@self/markdown_edit")
 local material = require("@self/material")
+local finish = require("@self/decoration").glass
 local DropOverlay = require("@self/drop_overlay")
 local cargo = require("@self/composer_cargo")
 local Lightbox = require("@self/lightbox")
@@ -2800,6 +2801,9 @@ return ui.component(function(props: Props): Node
 					return if material.see_through() then "$zeron.composer.tint" else "$zeron.composer.solid"
 				end,
 				backdrop_blur = function(): number
+					if finish and finish.clear() then
+						return 0
+					end
 					return if material.see_through() then 16 else 0
 				end,
 			}
@@ -2831,6 +2835,9 @@ return ui.component(function(props: Props): Node
 					return if material.see_through() then "$zeron.composer.tint" else "$zeron.composer.solid"
 				end,
 				backdrop_blur = function()
+					if finish and finish.clear() then
+						return 0
+					end
 					return if material.see_through() then 16 else 0
 				end,
 				shadow = function()

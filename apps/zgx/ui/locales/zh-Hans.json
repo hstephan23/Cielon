@@ -3544,6 +3544,7 @@
       "actions": "操作",
       "new_project": "新建项目",
       "toggle_sidebar": "切换侧边栏",
+      "open_mission": "打开任务面板",
       "archive_session": "归档会话",
       "settings": "设置",
       "settings_page": "设置：{title}",
@@ -4160,6 +4161,7 @@
       "collapse": "收起面板"
     },
     "empty": {
+      "mission": "任务面板",
       "browser": "浏览器",
       "files": "文件查看器",
       "terminal": "终端",

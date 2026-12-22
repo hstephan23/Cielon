@@ -1088,6 +1088,20 @@ type Choice = { id: string, icon: Icon.Name, label: string, key: string, run: ()
 
 M.Page = ui.component(function(props: Props): Node
 	local sid = props.session
+	local is_navigator = ui.computed(function(): boolean
+		if not sid then
+			return false
+		end
+		local c = chat_of(sid)
+		if c and c.kind == "navigator" then
+			return true
+		end
+		local s = store.session:get()
+		return s ~= nil and s.id == sid and s.kind == "navigator"
+	end)
+	local function open_mission()
+		props.open_kind("mission")
+	end
 	local choices: { Choice } = {
 		{ id = "panel-open-browser", icon = "global", label = "panel.empty.browser", key = "B", run = function()
 			props.open_kind("browser")
@@ -1112,7 +1126,23 @@ M.Page = ui.component(function(props: Props): Node
 		end })
 	end
 	local letters: { [string]: () -> () } = {}
-	local rows: { Node } = {}
+	local rows: { Node } = {
+		ui.show(is_navigator, function(): Node
+			return PanelHome.Choice {
+				id = "panel-open-mission",
+				icon = "star",
+				label = locale.t("panel.empty.mission"),
+				key = "M",
+				on_click = open_mission,
+			}
+		end),
+	}
+	if is_navigator:peek() then
+		letters["M"] = open_mission
+	end
+	ui.effect(function()
+		letters["M"] = if is_navigator:get() then open_mission else nil
+	end)
 	for _, c in choices do
 		letters[c.key] = c.run
 		table.insert(rows, PanelHome.Choice { id = c.id, icon = c.icon, label = locale.t(c.label), key = c.key, on_click = c.run })

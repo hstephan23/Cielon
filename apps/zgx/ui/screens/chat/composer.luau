@@ -1481,6 +1481,9 @@ local function Composer(): Node
 				if math.abs(shared.dock_target:peek() - sizes.target) > 0.01 then
 					shared.dock_target:set(sizes.target)
 				end
+				if math.abs(shared.dock_rest:peek() - sizes.rest) > 0.01 then
+					shared.dock_rest:set(sizes.rest)
+				end
 			end,
 			keep = "chat",
 			toolbar_id = "composer-toolbar",

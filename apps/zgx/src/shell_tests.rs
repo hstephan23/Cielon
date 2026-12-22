@@ -2592,3 +2592,232 @@ fn navigator_mission_board_activity_shelves_and_guardrails() {
     );
     assert_navigator_clean(&app);
 }
+
+#[test]
+fn navigator_home_ribbons_never_overlap_or_flicker_across_sizes() {
+    use zgx_gpu::GpuRenderer;
+
+    for (label, w, h) in [
+        ("desktop-1240x820", 1240., 820.),
+        ("laptop-1200x760", 1200., 760.),
+        ("compact-1020x660", 1020., 660.),
+        ("narrow-820x640", 820., 640.),
+        ("wide-1500x900", 1500., 900.),
+    ] {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/shell_fixture.luau");
+        let mut app = TestApp::new(|runtime| {
+            let host = crate::plugins::lend_design_system(ScriptHost::new(runtime, path.clone()), &path);
+            host.shared("zgx.window.size", zgx_script::window_size_value(w, h));
+            host
+        });
+        app.ui.scene.borrow_mut().resize(w, h);
+        let pw = w as u32;
+        let ph = h as u32;
+        let mut gpu = GpuRenderer::new(pw, ph).expect("gpu");
+        for font in crate::fonts() {
+            font.unwrap().install(&mut gpu.text_system().borrow_mut());
+        }
+        gpu.install_text(&mut app.ui.scene.borrow_mut());
+        app.ui.refresh_text_geometry();
+        app.frames(25);
+
+        app.click("#home-kind-switch >> \"Navigator\"");
+        app.frames(25);
+
+        let headline = app.bounds("#home-headline-row");
+        let logo = app.bounds("#home-navigator-logo");
+        let switcher = app.bounds("#home-kind-segmented");
+        let composer = app.bounds("#chat-composer");
+        let controls = app.bounds("#home-navigator-controls");
+
+        assert!(
+            headline.y + headline.height <= switcher.y,
+            "{label}: headline ({headline:?}) overlapped switcher ({switcher:?})"
+        );
+        assert!(
+            switcher.y + switcher.height <= composer.y - 8.,
+            "{label}: switcher ({switcher:?}) overlapped composer ({composer:?})"
+        );
+        assert!(
+            controls.y >= composer.y + composer.height + 8.,
+            "{label}: controls ({controls:?}) overlapped composer ({composer:?})"
+        );
+        if app.find("#home-ribbon-top").is_some() {
+            let top_r = app.bounds("#home-ribbon-top");
+            assert!(
+                top_r.y + top_r.height <= headline.y,
+                "{label}: top ribbon ({top_r:?}) overlapped Navigator headline ({headline:?}) / logo ({logo:?})"
+            );
+        }
+        if app.find("#home-ribbon-bottom").is_some() {
+            let bot_r = app.bounds("#home-ribbon-bottom");
+            assert!(
+                bot_r.y >= controls.y + controls.height + 16.,
+                "{label}: bottom ribbon ({bot_r:?}) overlapped Navigator controls ({controls:?})"
+            );
+        }
+
+        // Incremental GPU render over consecutive animation frames must keep headline, switcher,
+        // composer, and navigator controls completely free of stray pixel flicker.
+        let all = [Rect { x: 0., y: 0., width: w, height: h }];
+        for _ in 0..3 {
+            app.frame();
+            let _ = app.ui.scene.borrow_mut().flush();
+            gpu.render(&app.ui.scene.borrow(), &all).expect("warmup render");
+        }
+        let mut prev_rgba = gpu.readback().expect("readback");
+        for frame_idx in 0..8 {
+            app.frame();
+            let report = app.ui.scene.borrow_mut().flush();
+            gpu.render(&app.ui.scene.borrow(), &report.damage).expect("incr render");
+            let rgba = gpu.readback().expect("readback");
+
+            let count_diff = |r: Rect| -> usize {
+                let x0 = (r.x.max(0.) as u32).min(pw);
+                let y0 = (r.y.max(0.) as u32).min(ph);
+                let x1 = ((r.x + r.width).ceil().max(0.) as u32).min(pw);
+                let y1 = ((r.y + r.height).ceil().max(0.) as u32).min(ph);
+                let mut n = 0;
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let i = ((y * pw + x) * 4) as usize;
+                        let d = rgba[i].abs_diff(prev_rgba[i])
+                            .max(rgba[i + 1].abs_diff(prev_rgba[i + 1]))
+                            .max(rgba[i + 2].abs_diff(prev_rgba[i + 2]));
+                        if d > 2 {
+                            n += 1;
+                        }
+                    }
+                }
+                n
+            };
+            assert_eq!(count_diff(headline), 0, "{label} frame {frame_idx}: headline pixels flickered");
+            assert_eq!(count_diff(switcher), 0, "{label} frame {frame_idx}: switcher pixels flickered");
+            assert_eq!(count_diff(controls), 0, "{label} frame {frame_idx}: navigator controls pixels flickered");
+            prev_rgba = rgba;
+        }
+
+        // Typing multiline text in Navigator mode must not jump the switcher above the anchored composer
+        let sw_y_before = app.bounds("#home-kind-segmented").y;
+        let comp_y_before = app.bounds("#chat-composer").y;
+        app.type_text("role:textbox \"Message\"", "Line one\nLine two\nLine three");
+        app.frames(25);
+        let sw_y_after = app.bounds("#home-kind-segmented").y;
+        let comp_y_after = app.bounds("#chat-composer").y;
+        assert!(
+            ((sw_y_after - comp_y_after) - (sw_y_before - comp_y_before)).abs() <= 1.5,
+            "{label}: switcher jumped relative to composer while typing: before=({sw_y_before}, {comp_y_before}), after=({sw_y_after}, {comp_y_after})"
+        );
+        assert_navigator_clean(&app);
+    }
+}
+
+#[test]
+fn navigator_mission_accessible_from_cmd_r_panel_home() {
+    let mut app = mount();
+
+    // Standard (non-Navigator) chat: Cmd+R opens Panel Home without a Mission choice
+    app.click("#shell-sidebar >> role:button \"Fix the build\"");
+    app.frames(20);
+    assert!(app.host.run_command("shell.toggle_files"));
+    app.frames(30);
+    assert!(app.find("#panel-open-files").is_some(), "Panel Home should show standard choices");
+    assert!(
+        app.find("#panel-open-mission").is_none(),
+        "Standard chat Panel Home must not show Mission choice"
+    );
+
+    // Close panel, then turn this session into a Navigator chat
+    assert!(app.host.run_command("shell.toggle_files"));
+    app.frames(30);
+    app.host
+        .shared("chat.session", zgx_script::Value::Nil)
+        .set(
+            zgx_script::Value::from_json(
+                r#"{
+                    "id": "a1",
+                    "state": "ready",
+                    "title": "Fix the build",
+                    "kind": "navigator",
+                    "access": "full-access",
+                    "navigator": {
+                        "crewPresetId": "auto-crew",
+                        "avatar": "navigator_agent_07_volcanic_ruby"
+                    },
+                    "mission": {
+                        "missionId": "m-cmd-r",
+                        "goal": "Verify Cmd+R Mission access",
+                        "wave": 1,
+                        "status": "active",
+                        "updatedAt": "2026-12-21T19:00:00Z",
+                        "tasks": []
+                    }
+                }"#,
+            )
+            .expect("valid navigator session json"),
+        );
+    app.frames(25);
+    assert!(app.find("#mission-board-tab").is_some(), "Mission Board auto-opens for Navigator");
+
+    // Close the Mission tab (Cmd+W / close) so the panel returns to Panel Home (or closes)
+    assert!(app.host.run_command("shell.close"));
+    app.frames(25);
+    assert!(app.find("#mission-board-tab").is_none(), "Mission tab should close");
+
+    // If panel closed with last tab, press Cmd+R (shell.toggle_files) to reopen Panel Home
+    if app.find("#panel-open-files").is_none() {
+        assert!(app.host.run_command("shell.toggle_files"));
+        app.frames(30);
+    }
+    assert!(
+        app.find("#panel-open-mission").is_some(),
+        "Navigator Panel Home opened via Cmd+R must expose Mission choice"
+    );
+    assert!(
+        app.find("#panel-open-mission >> \"Mission\"").is_some(),
+        "Mission choice should display label"
+    );
+    assert!(
+        app.find("#panel-open-mission >> \"M\"").is_some(),
+        "Mission choice should show M keyboard shortcut"
+    );
+
+    // Clicking Mission opens the Mission Board tab
+    app.click("#panel-open-mission");
+    app.frames(25);
+    assert!(
+        app.find("#mission-board-tab").is_some(),
+        "Clicking Mission on Navigator Panel Home should open Mission Board"
+    );
+
+    // Opening '+' (New Tab) and pressing 'm' activates the existing Mission tab without duplicating it
+    app.click("role:button \"New Tab\"");
+    app.frames(20);
+    assert!(app.find("#panel-open-mission").is_some(), "Mission choice should show on + New Tab page");
+    app.keys("m");
+    app.frames(25);
+    assert!(app.find("#mission-board-tab").is_some(), "Pressing M on Navigator Panel Home should focus Mission Board");
+    let panel_json = state_json(&app, "panel_sessions");
+    let mission_tabs = panel_json["chat:a1"]["tabs"]
+        .as_array()
+        .expect("chat:a1 tabs")
+        .iter()
+        .filter(|t| t["kind"].as_str() == Some("mission"))
+        .count();
+    assert_eq!(mission_tabs, 1, "Mission choice must reuse existing Mission tab instead of duplicating");
+    assert_navigator_clean(&app);
+
+    // Command palette (Cmd+K) also exposes Open Mission Board for Navigator chats
+    assert!(app.host.run_command("shell.palette"));
+    app.frames(20);
+    app.type_text("role:textbox \"Search\"", "Mission");
+    app.frames(15);
+    assert!(
+        app.find("role:option >> \"Open Mission Board\"").is_some()
+            || app.find("\"Open Mission Board\"").is_some(),
+        "Command palette should expose Open Mission Board when in a Navigator chat"
+    );
+    app.keys("Escape");
+    app.frames(15);
+    assert_eq!(app.error(), None);
+}
