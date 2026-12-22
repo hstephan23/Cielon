@@ -18,59 +18,59 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
-import uniffi.zeron_core.ConnectivityState
-import uniffi.zeron_core.ProjectView
-import uniffi.zeron_core.SendState
+import uniffi.cielon_core.ConnectivityState
+import uniffi.cielon_core.ProjectView
+import uniffi.cielon_core.SendState
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import uniffi.zeron_core.AuthCallback
-import uniffi.zeron_core.AuthOrg
-import uniffi.zeron_core.ChatConfig
-import uniffi.zeron_core.ClientEvent
-import uniffi.zeron_core.ClientListener
-import uniffi.zeron_core.Connectivity
-import uniffi.zeron_core.CoreClient
-import uniffi.zeron_core.CoreConfig
-import uniffi.zeron_core.CoreException
-import uniffi.zeron_core.Credentials
-import uniffi.zeron_core.DemoFixture
-import uniffi.zeron_core.DemoOptions
-import uniffi.zeron_core.ForkChatResult
-import uniffi.zeron_core.ForkTarget
-import uniffi.zeron_core.NewSession
-import uniffi.zeron_core.OrgFeatures
-import uniffi.zeron_core.OrgPolicies
-import uniffi.zeron_core.PresenceState
-import uniffi.zeron_core.SandboxLevel
-import uniffi.zeron_core.SendRequest
-import uniffi.zeron_core.BusyPolicy
-import uniffi.zeron_core.SessionHandle
-import uniffi.zeron_core.SessionHostKind
-import uniffi.zeron_core.SessionRow
-import uniffi.zeron_core.SessionTarget
-import uniffi.zeron_core.SharedChatItem
-import uniffi.zeron_core.StreamSpeed
-import uniffi.zeron_core.SubscriptionState
-import uniffi.zeron_core.TranscriptScale
-import uniffi.zeron_core.WorkspaceSnapshot
-import uniffi.zeron_core.WorktreeSpec
-import uniffi.zeron_core.NativeTeamInfo
-import uniffi.zeron_core.authExchangeCode
-import uniffi.zeron_core.authListOrgs
-import uniffi.zeron_core.authProductionEdgeUrl
-import uniffi.zeron_core.authRefresh
-import uniffi.zeron_core.nativeIdentityLoadOrCreate
-import uniffi.zeron_core.nativePairComplete
-import uniffi.zeron_core.nativePairRequest
-import uniffi.zeron_core.nativeTeamCreate
-import uniffi.zeron_core.nativeTeamRedeemInvite
-import uniffi.zeron_core.nativeTeamsList
-import uniffi.zeron_core.parseAuthCallback
-import uniffi.zeron_core.workosAuthorizeUrl
+import uniffi.cielon_core.AuthCallback
+import uniffi.cielon_core.AuthOrg
+import uniffi.cielon_core.ChatConfig
+import uniffi.cielon_core.ClientEvent
+import uniffi.cielon_core.ClientListener
+import uniffi.cielon_core.Connectivity
+import uniffi.cielon_core.CoreClient
+import uniffi.cielon_core.CoreConfig
+import uniffi.cielon_core.CoreException
+import uniffi.cielon_core.Credentials
+import uniffi.cielon_core.DemoFixture
+import uniffi.cielon_core.DemoOptions
+import uniffi.cielon_core.ForkChatResult
+import uniffi.cielon_core.ForkTarget
+import uniffi.cielon_core.NewSession
+import uniffi.cielon_core.OrgFeatures
+import uniffi.cielon_core.OrgPolicies
+import uniffi.cielon_core.PresenceState
+import uniffi.cielon_core.SandboxLevel
+import uniffi.cielon_core.SendRequest
+import uniffi.cielon_core.BusyPolicy
+import uniffi.cielon_core.SessionHandle
+import uniffi.cielon_core.SessionHostKind
+import uniffi.cielon_core.SessionRow
+import uniffi.cielon_core.SessionTarget
+import uniffi.cielon_core.SharedChatItem
+import uniffi.cielon_core.StreamSpeed
+import uniffi.cielon_core.SubscriptionState
+import uniffi.cielon_core.TranscriptScale
+import uniffi.cielon_core.WorkspaceSnapshot
+import uniffi.cielon_core.WorktreeSpec
+import uniffi.cielon_core.NativeTeamInfo
+import uniffi.cielon_core.authExchangeCode
+import uniffi.cielon_core.authListOrgs
+import uniffi.cielon_core.authProductionEdgeUrl
+import uniffi.cielon_core.authRefresh
+import uniffi.cielon_core.nativeIdentityLoadOrCreate
+import uniffi.cielon_core.nativePairComplete
+import uniffi.cielon_core.nativePairRequest
+import uniffi.cielon_core.nativeTeamCreate
+import uniffi.cielon_core.nativeTeamRedeemInvite
+import uniffi.cielon_core.nativeTeamsList
+import uniffi.cielon_core.parseAuthCallback
+import uniffi.cielon_core.workosAuthorizeUrl
 import java.io.File
 import java.util.UUID
 
@@ -319,7 +319,7 @@ class AppModel(private val app: Application) {
             backfillProfile()
             true
         } catch (e: Exception) {
-            Log.e("Zeron", "core start failed", e)
+            Log.e("Cielon", "core start failed", e)
             false
         }
     }
@@ -647,11 +647,11 @@ class AppModel(private val app: Application) {
 
     private val networkPath = NetworkPathTracker(
         setOnline = {
-            Log.i("Zeron", "network: ${if (it) "online" else "no path"}")
+            Log.i("Cielon", "network: ${if (it) "online" else "no path"}")
             _client.value?.setNetworkOnline(it)
         },
         pathChanged = {
-            Log.i("Zeron", "network: path changed")
+            Log.i("Cielon", "network: path changed")
             _client.value?.networkPathChanged()
         },
     )
@@ -679,7 +679,7 @@ class AppModel(private val app: Application) {
         try {
             body()
         } catch (e: Exception) {
-            Log.w("Zeron", "$what failed", e)
+            Log.w("Cielon", "$what failed", e)
         }
     }
 
@@ -702,7 +702,7 @@ class AppModel(private val app: Application) {
     fun createSection(name: String): String? = try {
         _client.value?.createSection(name)
     } catch (e: Exception) {
-        Log.w("Zeron", "section failed", e)
+        Log.w("Cielon", "section failed", e)
         null
     }
     fun renameSection(id: String, name: String) = attempt("rename section") { _client.value?.renameSection(id, name) }
@@ -738,7 +738,7 @@ class AppModel(private val app: Application) {
     fun setPresenceBestEffort(handle: SessionHandle, state: PresenceState) {
         scope.launch {
             runCatching { handle.setPresence(state) }
-                .onFailure { Log.d("Zeron", "presence update failed ($state): ${it.message}") }
+                .onFailure { Log.d("Cielon", "presence update failed ($state): ${it.message}") }
         }
     }
 
@@ -774,12 +774,12 @@ class AppModel(private val app: Application) {
                 handle.close()
             }
         } catch (e: Exception) {
-            Log.w("Zeron", "interrupt failed", e)
+            Log.w("Cielon", "interrupt failed", e)
             toast("Couldn't stop it")
         }
     }
 
-    fun sessionSubagents(chatId: String): List<uniffi.zeron_core.SubagentRow> {
+    fun sessionSubagents(chatId: String): List<uniffi.cielon_core.SubagentRow> {
         val client = _client.value ?: return emptyList()
         if ("--sub--" in chatId) return emptyList()
         val handle = client.session(chatId) ?: runCatching { client.openSession(chatId) }.getOrNull()
@@ -817,7 +817,7 @@ class AppModel(private val app: Application) {
             refreshWorkspace()
         }
     } catch (e: Exception) {
-        Log.w("Zeron", "side chat failed", e)
+        Log.w("Cielon", "side chat failed", e)
         null
     }
 
@@ -839,7 +839,7 @@ class AppModel(private val app: Application) {
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("Zeron", "fork chat failed", e)
+            Log.w("Cielon", "fork chat failed", e)
             Result.failure(e)
         }
     }
@@ -864,9 +864,9 @@ class AppModel(private val app: Application) {
 
     private var unsentCloudChat: Pair<String, String>? = null
 
-    suspend fun createCloudSession(draft: NewSessionDraft, text: String, attachments: List<uniffi.zeron_core.OutgoingAttachment>): String {
-        val client = _client.value ?: throw uniffi.zeron_core.CoreException.Closed()
-        val spaceId = draft.projectId ?: throw uniffi.zeron_core.CoreException.InvalidArgument("Choose a project")
+    suspend fun createCloudSession(draft: NewSessionDraft, text: String, attachments: List<uniffi.cielon_core.OutgoingAttachment>): String {
+        val client = _client.value ?: throw uniffi.cielon_core.CoreException.Closed()
+        val spaceId = draft.projectId ?: throw uniffi.cielon_core.CoreException.InvalidArgument("Choose a project")
         val config = ChatConfig(draft.harness, draft.model, draft.effort, emptyMap(), SandboxLevel.WORKSPACE_WRITE)
         val key = "$spaceId|${draft.branch.orEmpty()}|${draft.harness}|${draft.model.orEmpty()}"
         val chatId = unsentCloudChat?.takeIf { it.first == key && client.sessionRow(it.second) != null }?.second
@@ -878,7 +878,7 @@ class AppModel(private val app: Application) {
         return chatId
     }
 
-    fun createSession(draft: NewSessionDraft, text: String, attachments: List<uniffi.zeron_core.OutgoingAttachment> = emptyList()): String? {
+    fun createSession(draft: NewSessionDraft, text: String, attachments: List<uniffi.cielon_core.OutgoingAttachment> = emptyList()): String? {
         val client = _client.value ?: return null
         val target = when {
             draft.projectId != null -> SessionTarget.Project(draft.projectId)
@@ -896,7 +896,7 @@ class AppModel(private val app: Application) {
             refreshWorkspace()
             chatId
         } catch (e: Exception) {
-            Log.w("Zeron", "create session failed", e)
+            Log.w("Cielon", "create session failed", e)
             null
         }
     }

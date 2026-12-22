@@ -11,12 +11,12 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import org.json.JSONArray
 import org.json.JSONObject
-import uniffi.zeron_core.CoreClient
-import uniffi.zeron_core.CoreException
-import uniffi.zeron_core.TerminalListener
-import uniffi.zeron_core.TerminalPhase
-import uniffi.zeron_core.TerminalRef
-import uniffi.zeron_core.TerminalSession
+import uniffi.cielon_core.CoreClient
+import uniffi.cielon_core.CoreException
+import uniffi.cielon_core.TerminalListener
+import uniffi.cielon_core.TerminalPhase
+import uniffi.cielon_core.TerminalRef
+import uniffi.cielon_core.TerminalSession
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 

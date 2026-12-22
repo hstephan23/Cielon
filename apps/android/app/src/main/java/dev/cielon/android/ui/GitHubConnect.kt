@@ -54,7 +54,7 @@ import dev.cielon.android.core.CloudStore
 import dev.cielon.android.design.GeistMono
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
-import uniffi.zeron_core.GithubDeviceFlowInfo
+import uniffi.cielon_core.GithubDeviceFlowInfo
 
 private sealed interface Connect {
     data object Starting : Connect

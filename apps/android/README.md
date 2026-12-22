@@ -23,8 +23,8 @@ cd apps/android
 
 The `buildCore` task runs `scripts/android/build-core.sh`, which builds
 `crates/mobile` for Android (`jniLibs`) and generates its Kotlin bindings into
-`target/android-core/`. `-PzeronSkipCore` reuses the last build while
-iterating on Kotlin; `ZERON_ANDROID_ABIS=arm64-v8a` builds one ABI.
+`target/android-core/`. `-PcielonSkipCore` reuses the last build while
+iterating on Kotlin; `CIELON_ANDROID_ABIS=arm64-v8a` builds one ABI.
 `scripts/android/gen-icons.sh` rasterizes the shared tool/file SVG icons
 (needs `rsvg-convert`). The Geist fonts are read straight from the iOS app's
 `Fonts/` folder, so both platforms measure and draw the same bytes.
@@ -37,7 +37,7 @@ The version is the workspace's (`Cargo.toml`); the build number grows with each
 run. Publishing needs the upload key in repository secrets
 (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
 `ANDROID_KEY_PASSWORD`) so each build installs over the last; without them the
-APK is debug-signed and not published. Locally, `ZERON_ANDROID_KEYSTORE` (and
+APK is debug-signed and not published. Locally, `CIELON_ANDROID_KEYSTORE` (and
 the three variables beside it) signs `assembleRelease` the same way.
 
 ### Google Play testing
@@ -79,7 +79,7 @@ debug-signed Play upload.
 core/        AppModel (owns CoreClient, republishes snapshots as flows),
              CredentialStore, Fonts + AndroidMeasurer (Minikin fallback
              measurement for glyphs Geist lacks)
-design/      ZeronTheme (Material 3 Expressive), transcript palette
+design/      CielonTheme (Material 3 Expressive), transcript palette
 transcript/  TranscriptState (layout engine + viewport: anchoring, follow the
              tail), Transcript (virtualized rows over LayoutFrame), RowModel
              (canvas painter for Rust display lists, streaming veil, fades),

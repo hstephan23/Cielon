@@ -110,24 +110,24 @@ import dev.cielon.android.design.ZIcons
 import dev.cielon.android.transcript.Transcript
 import dev.cielon.android.transcript.TranscriptActions
 import dev.cielon.android.transcript.TranscriptState
-import uniffi.zeron_core.CloudScope
-import uniffi.zeron_core.ComposerState
-import uniffi.zeron_core.ConnectivityState
-import uniffi.zeron_core.ForkTarget
-import uniffi.zeron_core.OrgFeatures
-import uniffi.zeron_core.OrgPolicies
-import uniffi.zeron_core.PresenceMember
-import uniffi.zeron_core.PresenceState
-import uniffi.zeron_core.ProjectView
-import uniffi.zeron_core.SendState
-import uniffi.zeron_core.SessionComment
-import uniffi.zeron_core.SessionHandle
-import uniffi.zeron_core.SessionHostKind
-import uniffi.zeron_core.SessionRow
-import uniffi.zeron_core.ShareRole
-import uniffi.zeron_core.SharedChatItem
-import uniffi.zeron_core.SubscriptionState
-import uniffi.zeron_core.TranscriptLoad
+import uniffi.cielon_core.CloudScope
+import uniffi.cielon_core.ComposerState
+import uniffi.cielon_core.ConnectivityState
+import uniffi.cielon_core.ForkTarget
+import uniffi.cielon_core.OrgFeatures
+import uniffi.cielon_core.OrgPolicies
+import uniffi.cielon_core.PresenceMember
+import uniffi.cielon_core.PresenceState
+import uniffi.cielon_core.ProjectView
+import uniffi.cielon_core.SendState
+import uniffi.cielon_core.SessionComment
+import uniffi.cielon_core.SessionHandle
+import uniffi.cielon_core.SessionHostKind
+import uniffi.cielon_core.SessionRow
+import uniffi.cielon_core.ShareRole
+import uniffi.cielon_core.SharedChatItem
+import uniffi.cielon_core.SubscriptionState
+import uniffi.cielon_core.TranscriptLoad
 
 private data class TextSheet(val title: String, val text: String, val mono: Boolean)
 
@@ -274,7 +274,7 @@ fun SessionScreen(
     LaunchedEffect(chatId, readOnlySession) {
         val text = sendOnOpen ?: return@LaunchedEffect
         if (readOnlySession) return@LaunchedEffect
-        runCatching { handle.send(uniffi.zeron_core.SendRequest(text, emptyList(), null, uniffi.zeron_core.BusyPolicy.QUEUE)) }
+        runCatching { handle.send(uniffi.cielon_core.SendRequest(text, emptyList(), null, uniffi.cielon_core.BusyPolicy.QUEUE)) }
         model.noteDeliveryActivity()
     }
     LaunchedEffect(composer.transferProgress) { transcript.uploadProgress = composer.transferProgress }
@@ -297,8 +297,8 @@ fun SessionScreen(
                 val uri = Uri.parse(url)
                 when (uri.scheme) {
                     "http", "https" -> CustomTabsIntent.Builder().build().launchUrl(context, uri)
-                    "zeron-preview" -> uri.getQueryParameter("ref")?.let(open)
-                    "zeron-chat" -> uri.getQueryParameter("id")?.takeIf { it != chatId }?.let(onOpenChat)
+                    "cielon-preview", "zeron-preview" -> uri.getQueryParameter("ref")?.let(open)
+                    "cielon-chat", "zeron-chat" -> uri.getQueryParameter("id")?.takeIf { it != chatId }?.let(onOpenChat)
                     else -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                 }
             },
@@ -387,7 +387,7 @@ fun SessionScreen(
             which.startsWith("subagent:") -> {
                 val tool = which.removePrefix("subagent:")
                 model.sessionSubagents(chatId).firstOrNull { it.id == tool || it.docId?.endsWith(tool) == true }?.let { a ->
-                    a.chatId?.let(onOpenSideChat) ?: a.docId?.let { onOpenSubagent(chatId, it, a.title, a.state == uniffi.zeron_core.SubagentState.RUNNING) }
+                    a.chatId?.let(onOpenSideChat) ?: a.docId?.let { onOpenSubagent(chatId, it, a.title, a.state == uniffi.cielon_core.SubagentState.RUNNING) }
                 }
             }
         }
@@ -643,7 +643,7 @@ fun SessionScreen(
                 showCompanions = false
                 companionsSheet = null
             },
-            onOpenSubagent = { a -> a.docId?.let { onOpenSubagent(chatId, it, a.title, a.state == uniffi.zeron_core.SubagentState.RUNNING) } },
+            onOpenSubagent = { a -> a.docId?.let { onOpenSubagent(chatId, it, a.title, a.state == uniffi.cielon_core.SubagentState.RUNNING) } },
             onOpenSideChat = onOpenSideChat,
             onOpenTerminal = { tab -> onOpenTerminal(chatId, tab?.ref?.id) },
             onOpenTeamNotes = { showTeamNotes = true },
@@ -751,7 +751,7 @@ fun SessionScreen(
     }
 }
 
-internal fun childHeading(row: uniffi.zeron_core.SessionRow?): String = if (row?.delegated == true) "Subagent" else "Side chat"
+internal fun childHeading(row: uniffi.cielon_core.SessionRow?): String = if (row?.delegated == true) "Subagent" else "Side chat"
 
 private val FADE = 44.dp
 
@@ -845,7 +845,7 @@ fun signInTarget(model: AppModel, chatId: String): AccountsTarget? {
     val row = model.row(chatId) ?: return null
     val harness = row.harness ?: "claude-code"
     if (row.isCloud) return dev.cielon.android.core.CloudStore.agents.firstOrNull { it.harness == harness }?.let { AccountsTarget.Cloud(it) }
-    val label = row.harnessLabel ?: uniffi.zeron_core.agentLoginRules(harness).name.ifEmpty { harness }
+    val label = row.harnessLabel ?: uniffi.cielon_core.agentLoginRules(harness).name.ifEmpty { harness }
     return AccountsTarget.Device(row.deviceId, model.deviceName(row.deviceId), harness, label)
 }
 

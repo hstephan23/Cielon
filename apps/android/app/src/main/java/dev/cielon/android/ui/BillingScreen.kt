@@ -54,9 +54,9 @@ import dev.cielon.android.core.AppModel
 import dev.cielon.android.core.CloudStore
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
-import uniffi.zeron_core.BillingInfo
-import uniffi.zeron_core.BillingPlanInfo
-import uniffi.zeron_core.CoreClient
+import uniffi.cielon_core.BillingInfo
+import uniffi.cielon_core.BillingPlanInfo
+import uniffi.cielon_core.CoreClient
 import kotlin.math.max
 import kotlin.math.roundToLong
 

@@ -3,7 +3,7 @@ package dev.cielon.android.design
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import uniffi.zeron_core.ColorRole
+import uniffi.cielon_core.ColorRole
 
 class TranscriptPalette(dark: Boolean, scheme: ColorScheme) {
     private val colors = IntArray(ColorRole.entries.size)

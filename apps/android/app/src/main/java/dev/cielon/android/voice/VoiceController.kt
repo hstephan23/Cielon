@@ -37,19 +37,19 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import dev.cielon.android.R
-import uniffi.zeron_core.CoreClient
-import uniffi.zeron_core.DeviceView
-import uniffi.zeron_core.VoiceCall
-import uniffi.zeron_core.VoiceCallPhase
-import uniffi.zeron_core.VoiceCallState
-import uniffi.zeron_core.VoiceCallWork
-import uniffi.zeron_core.VoiceEndReason
-import uniffi.zeron_core.VoiceOrb
-import uniffi.zeron_core.VoiceSessionListener
-import uniffi.zeron_core.VoiceSpeaker
-import uniffi.zeron_core.WorkspaceSnapshot
-import uniffi.zeron_core.defaultVoiceStyles
-import uniffi.zeron_core.voiceHostCapability
+import uniffi.cielon_core.CoreClient
+import uniffi.cielon_core.DeviceView
+import uniffi.cielon_core.VoiceCall
+import uniffi.cielon_core.VoiceCallPhase
+import uniffi.cielon_core.VoiceCallState
+import uniffi.cielon_core.VoiceCallWork
+import uniffi.cielon_core.VoiceEndReason
+import uniffi.cielon_core.VoiceOrb
+import uniffi.cielon_core.VoiceSessionListener
+import uniffi.cielon_core.VoiceSpeaker
+import uniffi.cielon_core.WorkspaceSnapshot
+import uniffi.cielon_core.defaultVoiceStyles
+import uniffi.cielon_core.voiceHostCapability
 import java.lang.ref.WeakReference
 import java.util.Locale
 import kotlin.math.abs
@@ -113,7 +113,7 @@ class VoiceController(
     workspace: StateFlow<WorkspaceSnapshot?>,
 ) {
     companion object {
-        private const val TAG = "ZeronVoice"
+        private const val TAG = "CielonVoice"
         val capability: String by lazy { voiceHostCapability() }
 
         const val ACTION_OPEN_STAGE = "dev.cielon.android.voice.OPEN_STAGE"
@@ -556,7 +556,7 @@ private class Proximity(context: Context, private val onChange: (Boolean) -> Uni
     private val sensor = sensors?.getDefaultSensor(Sensor.TYPE_PROXIMITY)
     private val lock: PowerManager.WakeLock? = context.getSystemService(PowerManager::class.java)?.let { power ->
         if (power.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
-            power.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "zeron:voice-proximity")
+            power.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "cielon:voice-proximity")
         } else {
             null
         }

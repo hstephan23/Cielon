@@ -34,9 +34,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.focus.FocusRequester
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import uniffi.zeron_core.QueueEditAction
-import uniffi.zeron_core.QueueEditLease
-import uniffi.zeron_core.QueueEditStart
+import uniffi.cielon_core.QueueEditAction
+import uniffi.cielon_core.QueueEditLease
+import uniffi.cielon_core.QueueEditStart
 import java.util.UUID
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
@@ -74,21 +74,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import dev.cielon.android.core.AppModel
-import uniffi.zeron_core.BusyPolicy
-import uniffi.zeron_core.ChatConfig
-import uniffi.zeron_core.ComposerState
-import uniffi.zeron_core.CoreClient
-import uniffi.zeron_core.InputRequest
-import uniffi.zeron_core.ModelInfo
-import uniffi.zeron_core.QueueGate
-import uniffi.zeron_core.QueueItem
-import uniffi.zeron_core.SandboxLevel
-import uniffi.zeron_core.SendRequest
-import uniffi.zeron_core.SessionHandle
-import uniffi.zeron_core.SessionRow
-import uniffi.zeron_core.UserInputAnswer
-import uniffi.zeron_core.fallbackModels
-import uniffi.zeron_core.reasoningLabel
+import uniffi.cielon_core.BusyPolicy
+import uniffi.cielon_core.ChatConfig
+import uniffi.cielon_core.ComposerState
+import uniffi.cielon_core.CoreClient
+import uniffi.cielon_core.InputRequest
+import uniffi.cielon_core.ModelInfo
+import uniffi.cielon_core.QueueGate
+import uniffi.cielon_core.QueueItem
+import uniffi.cielon_core.SandboxLevel
+import uniffi.cielon_core.SendRequest
+import uniffi.cielon_core.SessionHandle
+import uniffi.cielon_core.SessionRow
+import uniffi.cielon_core.UserInputAnswer
+import uniffi.cielon_core.fallbackModels
+import uniffi.cielon_core.reasoningLabel
 
 private enum class Delivery(val label: String) { Queue("Queue"), Steer("Steer"), Interrupt("Stop & send") }
 
@@ -466,11 +466,11 @@ private fun SessionModelPicker(client: CoreClient, c: ComposerState, row: Sessio
         val current = client.sessionConfig(c.chatId) ?: ChatConfig(harness, row?.model, row?.reasoning, emptyMap(), SandboxLevel.WORKSPACE_WRITE)
         runCatching { client.setSessionConfig(c.chatId, change(current)) }
     }
-    val sendPending = c.sendState == uniffi.zeron_core.SendState.SENDING || c.sendState == uniffi.zeron_core.SendState.QUEUED
+    val sendPending = c.sendState == uniffi.cielon_core.SendState.SENDING || c.sendState == uniffi.cielon_core.SendState.QUEUED
     val hostSwitches = c.host.capabilities.providerSwitch
     val canSwitch = hostSwitches && !c.live.turnRunning && !sendPending
     val cloud = row?.isCloud == true
-    var hostHarnesses by remember { mutableStateOf<List<uniffi.zeron_core.HarnessInfo>>(emptyList()) }
+    var hostHarnesses by remember { mutableStateOf<List<uniffi.cielon_core.HarnessInfo>>(emptyList()) }
     LaunchedEffect(c.host.deviceId, canSwitch, cloud) {
         if (canSwitch && !cloud && hostHarnesses.isEmpty()) hostHarnesses = runCatching { client.listHarnesses(c.host.deviceId) }.getOrNull().orEmpty()
     }
@@ -483,7 +483,7 @@ private fun SessionModelPicker(client: CoreClient, c: ComposerState, row: Sessio
             }
             return (listed?.takeIf { it.isNotEmpty() } ?: fallbackModels(h)).map { ModelPickerRow(it.id, it.label, it.description) }
         }
-        val label = row?.harnessLabel ?: uniffi.zeron_core.agentLoginRules(harness).name.ifEmpty { harness }
+        val label = row?.harnessLabel ?: uniffi.cielon_core.agentLoginRules(harness).name.ifEmpty { harness }
         val others = if (!canSwitch) emptyList() else if (cloud) {
             dev.cielon.android.core.CloudStore.agents.map { it.harness to it.name }
         } else {

@@ -70,8 +70,8 @@ BROAD: dict[str, list[str]] = {
                         ".github/workflows/windows.yml"],
     "macos": CARGO + ["crates/**", "apps/cielon/**", "dist/macos/Info.plist", ".github/workflows/macos.yml"],
     "ios": CARGO + MOBILE_CORE + ["apps/ios/**", "scripts/ios/**", ".github/workflows/macos.yml"],
-    "android": CARGO + ["apps/android/**", "crates/**", "scripts/android/**", "apps/ios/Zeron/Fonts/**",
-                        "apps/ios/Zeron/Assets.xcassets/**", ".github/workflows/android.yml"],
+    "android": CARGO + ["apps/android/**", "crates/**", "scripts/android/**", "apps/ios/Cielon/Fonts/**",
+                        "apps/ios/Cielon/Assets.xcassets/**", ".github/workflows/android.yml"],
     "zgx": CARGO + ZGX_PATHS + ZGX_CORE,
 }
 
@@ -85,7 +85,7 @@ FAST_PATHS: dict[str, list[str]] = {
                       "crates/preview/**", "crates/text/**",
                       "dist/macos/Info.plist", ".github/workflows/macos.yml"],
     "android": CARGO + ["apps/android/**", "scripts/android/**", "crates/mobile/**", "crates/mobile-bindgen/**",
-                        "apps/ios/Zeron/Fonts/**", "apps/ios/Zeron/Assets.xcassets/**",
+                        "apps/ios/Cielon/Fonts/**", "apps/ios/Cielon/Assets.xcassets/**",
                         ".github/workflows/android.yml"],
 }
 

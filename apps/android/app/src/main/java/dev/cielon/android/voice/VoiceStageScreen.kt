@@ -79,12 +79,12 @@ import dev.cielon.android.design.WallpaperHero
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.ui.TonalCircleButton
 import dev.cielon.android.ui.successColor
-import uniffi.zeron_core.CaptionFader
-import uniffi.zeron_core.CaptionFrame
-import uniffi.zeron_core.OrbPreset
-import uniffi.zeron_core.VoiceEndReason
-import uniffi.zeron_core.VoiceOrb
-import uniffi.zeron_core.VoiceSpeaker
+import uniffi.cielon_core.CaptionFader
+import uniffi.cielon_core.CaptionFrame
+import uniffi.cielon_core.OrbPreset
+import uniffi.cielon_core.VoiceEndReason
+import uniffi.cielon_core.VoiceOrb
+import uniffi.cielon_core.VoiceSpeaker
 import kotlin.math.min
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

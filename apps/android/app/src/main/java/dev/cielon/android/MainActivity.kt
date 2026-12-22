@@ -10,10 +10,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import dev.cielon.android.core.LaunchOptions
-import dev.cielon.android.ui.ZeronRoot
+import dev.cielon.android.ui.CielonRoot
 
 class MainActivity : ComponentActivity() {
-    private val model get() = (application as ZeronApplication).model
+    private val model get() = (application as CielonApplication).model
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -48,7 +48,7 @@ class MainActivity : ComponentActivity() {
             ),
         )
         handleCallback(intent)
-        setContent { ZeronRoot(model) }
+        setContent { CielonRoot(model) }
     }
 
     private val fastestModeId by lazy { fastestDisplayModeId() }

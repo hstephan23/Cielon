@@ -9,11 +9,11 @@ import android.graphics.RectF
 import android.graphics.Shader
 import dev.cielon.android.core.Fonts
 import dev.cielon.android.design.TranscriptPalette
-import uniffi.zeron_core.BoxStyle
-import uniffi.zeron_core.Decoration
-import uniffi.zeron_core.FadeEdge
-import uniffi.zeron_core.RowDisplay
-import uniffi.zeron_core.StyleDesc
+import uniffi.cielon_core.BoxStyle
+import uniffi.cielon_core.Decoration
+import uniffi.cielon_core.FadeEdge
+import uniffi.cielon_core.RowDisplay
+import uniffi.cielon_core.StyleDesc
 
 class StyleFonts {
     private val paints = HashMap<Int, Paint>()

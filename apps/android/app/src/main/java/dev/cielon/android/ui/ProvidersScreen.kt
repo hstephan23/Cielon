@@ -39,9 +39,9 @@ import dev.cielon.android.core.AppModel
 import dev.cielon.android.core.CloudStore
 import dev.cielon.android.core.signInToCloud
 import dev.cielon.android.design.ZIcons
-import uniffi.zeron_core.DeviceAccountInfo
-import uniffi.zeron_core.HarnessInfo
-import uniffi.zeron_core.agentLoginRules
+import uniffi.cielon_core.DeviceAccountInfo
+import uniffi.cielon_core.HarnessInfo
+import uniffi.cielon_core.agentLoginRules
 import kotlin.coroutines.cancellation.CancellationException
 
 private const val CLOUD = "cloud"

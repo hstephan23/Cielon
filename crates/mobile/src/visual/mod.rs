@@ -341,7 +341,7 @@ impl VisualSession {
         let title = slot.title.clone();
         let text = text.clone();
         std::thread::Builder::new()
-            .name("zeron-visual".into())
+            .name("cielon-visual".into())
             .spawn(move || Worker::new(&text, rx, slot, row_key, source, changed).run())
             .expect("spawn visual thread");
         Arc::new(Self {

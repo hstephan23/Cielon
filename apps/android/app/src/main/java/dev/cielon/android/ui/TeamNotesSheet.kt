@@ -58,11 +58,11 @@ import dev.cielon.android.core.CloudStore
 import dev.cielon.android.design.GeistMono
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
-import uniffi.zeron_core.SessionComment
-import uniffi.zeron_core.SessionHandle
-import uniffi.zeron_core.ShareRole
-import uniffi.zeron_core.SharedChatItem
-import uniffi.zeron_core.SubscriptionState
+import uniffi.cielon_core.SessionComment
+import uniffi.cielon_core.SessionHandle
+import uniffi.cielon_core.ShareRole
+import uniffi.cielon_core.SharedChatItem
+import uniffi.cielon_core.SubscriptionState
 
 internal const val TEAM_NOTES_BANNER =
     "Team Notes — Human-only discussion. Not visible to the coding agent."

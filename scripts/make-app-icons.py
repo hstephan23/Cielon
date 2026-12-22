@@ -137,7 +137,7 @@ def main():
         "</svg>\n"
     )
 
-    ios = ROOT / "apps/ios/Zeron/Assets.xcassets/AppIcon.appiconset"
+    ios = ROOT / "apps/ios/Cielon/Assets.xcassets/AppIcon.appiconset"
     full_bleed.save(ios / "AppIcon1024.png")
     dark_bleed.save(ios / "AppIcon1024-dark.png")
     tinted = rsvg(
@@ -154,8 +154,8 @@ def main():
     (ROOT / "assets/icons/zeron-logo.svg").write_text(logo_svg("currentColor"))
     (ROOT / "apps/zgx/ui/assets/icons/ui/zeron-logo.svg").write_text(logo_svg("currentColor"))
     (ROOT / "apps/zgx/ui/assets/icons/zeron-mark.svg").write_text((ART / "cielon-mark-solid-ink.svg").read_text())
-    (ROOT / "apps/ios/Zeron/Assets.xcassets/zeron-logo.imageset/zeron-logo.svg").write_text(logo_svg("#000000"))
-    (ROOT / "apps/android/icons/zeron.svg").write_text(logo_svg("#000000"))
+    (ROOT / "apps/ios/Cielon/Assets.xcassets/cielon-logo.imageset/cielon-logo.svg").write_text(logo_svg("#000000"))
+    (ROOT / "apps/android/icons/cielon.svg").write_text(logo_svg("#000000"))
 
     favicons = ROOT / "apps/zgx/ui/assets/favicons"
     inset(tile, 64, 60).save(favicons / "zeron.png")

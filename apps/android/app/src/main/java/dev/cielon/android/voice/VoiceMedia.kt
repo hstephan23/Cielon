@@ -9,11 +9,11 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import uniffi.zeron_core.VoiceCall
-import uniffi.zeron_core.VoiceMediaFailure
-import uniffi.zeron_core.VoiceMediaListener
-import uniffi.zeron_core.VoiceMediaOperation
-import uniffi.zeron_core.VoiceMediaRequest
+import uniffi.cielon_core.VoiceCall
+import uniffi.cielon_core.VoiceMediaFailure
+import uniffi.cielon_core.VoiceMediaListener
+import uniffi.cielon_core.VoiceMediaOperation
+import uniffi.cielon_core.VoiceMediaRequest
 import java.lang.ref.WeakReference
 
 internal class VoiceMedia(

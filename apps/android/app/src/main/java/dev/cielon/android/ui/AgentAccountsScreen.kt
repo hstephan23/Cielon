@@ -54,11 +54,11 @@ import dev.cielon.android.core.CloudStore
 import dev.cielon.android.core.signInToCloud
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
-import uniffi.zeron_core.CoreException
-import uniffi.zeron_core.DeviceAccountInfo
-import uniffi.zeron_core.LoginOptionInfo
-import uniffi.zeron_core.UsageWindowInfo
-import uniffi.zeron_core.agentLoginRules
+import uniffi.cielon_core.CoreException
+import uniffi.cielon_core.DeviceAccountInfo
+import uniffi.cielon_core.LoginOptionInfo
+import uniffi.cielon_core.UsageWindowInfo
+import uniffi.cielon_core.agentLoginRules
 import kotlin.coroutines.cancellation.CancellationException
 
 private data class Account(

@@ -5,9 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import uniffi.zeron_core.ConnectivityState
-import uniffi.zeron_core.SendState
-import uniffi.zeron_core.TranscriptLoad
+import uniffi.cielon_core.ConnectivityState
+import uniffi.cielon_core.SendState
+import uniffi.cielon_core.TranscriptLoad
 
 class SessionNoticesTest {
     @Test

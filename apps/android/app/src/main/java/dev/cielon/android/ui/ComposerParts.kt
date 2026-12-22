@@ -73,7 +73,7 @@ import kotlinx.coroutines.launch
 import dev.cielon.android.design.GeistMono
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
-import uniffi.zeron_core.FileMatch
+import uniffi.cielon_core.FileMatch
 
 @Composable
 fun ComposerSurface(

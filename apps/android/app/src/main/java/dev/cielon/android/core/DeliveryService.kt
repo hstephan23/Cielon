@@ -27,7 +27,7 @@ class DeliveryService : Service() {
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(), type)
         } catch (e: Exception) {
-            Log.w("Zeron", "delivery hold refused", e)
+            Log.w("Cielon", "delivery hold refused", e)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -77,7 +77,7 @@ class DeliveryService : Service() {
             try {
                 context.startForegroundService(intent)
             } catch (e: Exception) {
-                Log.w("Zeron", "delivery hold refused", e)
+                Log.w("Cielon", "delivery hold refused", e)
             }
         }
 

@@ -39,7 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.cielon.android.core.AppModel
-import uniffi.zeron_core.SubagentState
+import uniffi.cielon_core.SubagentState
 
 sealed interface InspectorPage {
     data class Companions(val section: CompanionSection?) : InspectorPage

@@ -47,8 +47,8 @@ import dev.cielon.android.core.AppModel
 import dev.cielon.android.design.GeistMono
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
-import uniffi.zeron_core.DeviceView
-import uniffi.zeron_core.FolderListing
+import uniffi.cielon_core.DeviceView
+import uniffi.cielon_core.FolderListing
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable

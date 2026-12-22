@@ -8,17 +8,18 @@ cd "$ROOT"
 
 LIB=""
 if command -v cargo-ndk >/dev/null && [[ -n "${ANDROID_NDK_HOME:-}" ]]; then
+  ANDROID_ABIS="${CIELON_ANDROID_ABIS:-${ZERON_ANDROID_ABIS:-arm64-v8a x86_64}}"
   ABIS=()
-  for abi in ${ZERON_ANDROID_ABIS:-arm64-v8a x86_64}; do ABIS+=(-t "$abi"); done
-  PROFILE="${ZERON_ANDROID_PROFILE:-mobile}"
+  for abi in $ANDROID_ABIS; do ABIS+=(-t "$abi"); done
+  PROFILE="${CIELON_ANDROID_PROFILE:-${ZERON_ANDROID_PROFILE:-mobile}}"
   LUAU=()
   if [[ "$PROFILE" == "mobile-dist" ]]; then LUAU=(LUAU_CXXFLAGS=-DNDEBUG); fi
   env ${LUAU[@]+"${LUAU[@]}"} cargo ndk "${ABIS[@]}" --link-libcxx-shared -o "$OUT/jniLibs" \
     build --locked -p cielon-mobile --lib --profile "$PROFILE"
   echo "jniLibs: $OUT/jniLibs"
   if [[ "$PROFILE" == "mobile-dist" ]]; then
-    for abi in ${ZERON_ANDROID_ABIS:-arm64-v8a x86_64}; do
-      so="$OUT/jniLibs/$abi/libzeron_mobile.so"
+    for abi in $ANDROID_ABIS; do
+      so="$OUT/jniLibs/$abi/libcielon_mobile.so"
       [[ -f "$so" ]] || { echo "error: no $so after the build" >&2; exit 1; }
       if LC_ALL=C grep -aqE 'VM[\\/]src[\\/]l[a-z]+\.cpp' "$so"; then
         echo "error: $so was built with Luau's asserts: build it with LUAU_CXXFLAGS=-DNDEBUG" >&2
@@ -26,12 +27,12 @@ if command -v cargo-ndk >/dev/null && [[ -n "${ANDROID_NDK_HOME:-}" ]]; then
       fi
     done
   fi
-  first="$(set -- ${ZERON_ANDROID_ABIS:-arm64-v8a x86_64}; echo "$1")"
-  LIB="$OUT/jniLibs/$first/libzeron_mobile.so"
+  first="$(set -- $ANDROID_ABIS; echo "$1")"
+  LIB="$OUT/jniLibs/$first/libcielon_mobile.so"
 else
   echo "note: cargo-ndk / ANDROID_NDK_HOME not found — skipped the .so build"
   cargo build --locked -p cielon-mobile --lib --profile mobile
-  LIB="$ROOT/target/mobile/libzeron_mobile.$([[ "$(uname)" == Darwin ]] && echo dylib || echo so)"
+  LIB="$ROOT/target/mobile/libcielon_mobile.$([[ "$(uname)" == Darwin ]] && echo dylib || echo so)"
 fi
 
 cargo build --locked -p cielon-mobile-bindgen --profile mobile

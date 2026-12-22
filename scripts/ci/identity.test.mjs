@@ -28,7 +28,7 @@ test('shipping links, service defaults and automation exclude upstream destinati
     'edge/wrangler.jsonc', 'edge/vault/wrangler.jsonc', 'edge/src/install.sh',
     'crates/cli/src/env.rs', 'crates/cli/src/update_cli.rs', 'crates/client/src/auth.rs',
     'crates/engine/src/hosted_models.rs', 'crates/update/src/windows.rs',
-    'apps/ios/Zeron/Shell/SignInViewController.swift', 'apps/zgx/src/auth.rs',
+    'apps/ios/Cielon/Shell/SignInViewController.swift', 'apps/zgx/src/auth.rs',
     'apps/zgx/ui/screens/shell/sidebar.luau', 'apps/zgx/ui/screens/settings/about.luau',
     'apps/zgx/ui/screens/settings/profile.luau', 'apps/zgx/ui/account/api.luau',
     'apps/zgx/ui/screens/onboarding/org.luau', 'apps/zgx/ui/screens/onboarding/username.luau',
@@ -42,7 +42,7 @@ test('shipping links, service defaults and automation exclude upstream destinati
 })
 
 test('only Cielon owns the registered URL handlers', () => {
-  for (const file of ['dist/macos/Info.plist', 'apps/ios/Zeron/Info.plist']) {
+  for (const file of ['dist/macos/Info.plist', 'apps/ios/Cielon/Info.plist']) {
     const schemes = read(file).match(/<key>CFBundleURLSchemes<\/key>\s*<array>([\s\S]*?)<\/array>/)?.[1]
     assert.equal(schemes?.trim(), '<string>cielon</string>', file)
   }
@@ -82,7 +82,7 @@ test('Cielon installers and updaters agree on which installation to change', () 
 
 test('mobile packages, push topics and publishing jobs use Cielon app IDs', () => {
   for (const [id, files] of [
-    ['dev.cielon.ios', ['apps/ios/Zeron.xcodeproj/project.pbxproj', '.github/workflows/testflight.yml', 'edge/src/env.ts']],
+    ['dev.cielon.ios', ['apps/ios/Cielon.xcodeproj/project.pbxproj', '.github/workflows/testflight.yml', 'edge/src/env.ts']],
     ['dev.cielon.android', ['apps/android/app/build.gradle.kts', '.github/workflows/android.yml']],
   ]) {
     for (const file of files) {
