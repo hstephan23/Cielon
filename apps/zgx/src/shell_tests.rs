@@ -1088,10 +1088,10 @@ fn navigator_home_and_settings_render_cleanly() {
     app.click(crew_access_sel);
     app.frames(10);
     assert!(
-        app.find("\"Match Navigator (live Access pill)\"").is_some(),
-        "Crew Worker Access dropdown should offer Match Navigator"
+        app.find("role:menuitem \"Match Navigator (live Access pill)\"").is_some(),
+        "Crew Worker Access select should offer Match Navigator"
     );
-    app.click("\"Match Navigator (live Access pill)\"");
+    app.click("role:menuitem \"Match Navigator (live Access pill)\"");
     app.frames(10);
 
     assert!(app.find("#crew-editor-roles").is_some(), "Subagent Roles & Threads section should render");
@@ -1176,7 +1176,7 @@ fn navigator_home_and_settings_render_cleanly() {
     // Switching Default Crew Preset in Settings to Cloud Parallel Crew clears the stale Reviewer: On override
     app.click("#settings >> role:button \"Choose default crew\"");
     app.frames(15);
-    app.click("role:listbox >> \"Cloud Parallel Crew\"");
+    app.click("role:menuitem \"Cloud Parallel Crew\"");
     app.frames(15);
 
     app.click("#settings-navigator-tabs >> \"Guardrails & Landing\"");
@@ -1391,4 +1391,735 @@ fn navigator_home_and_settings_render_cleanly() {
         app.find("#mission-write-phase >> \"Direct write unlocked\"").is_some(),
         "Quiescent Navigator with all tasks landed should display Direct write unlocked badge"
     );
+}
+
+fn open_navigator_settings(app: &mut TestApp) {
+    app.click("#shell-sidebar >> role:button \"Local\"");
+    app.frames(25);
+    assert!(app.find("#settings").is_some(), "settings opened");
+    app.click("#settings >> \"Navigator\"");
+    app.frames(20);
+    assert!(
+        app.find("#settings-navigator-tabs").is_some(),
+        "Settings -> Navigator overview should render:\n{}",
+        app.tree()
+    );
+}
+
+fn scroll_into_view(app: &mut TestApp, _scroll_anchor: &str, target: &str) {
+    for _ in 0..4 {
+        let b = app.bounds(target);
+        if b.y >= 90. && b.y + b.height <= 740. {
+            return;
+        }
+        let delta = if b.y > 700. {
+            (b.y - 340.).max(120.)
+        } else {
+            -((340. - b.y).max(120.))
+        };
+        app.scroll("#settings", delta);
+        app.frames(12);
+    }
+}
+
+fn stub_calls_json(app: &TestApp) -> Vec<String> {
+    let own = "::settings_stub_calls";
+    app.host
+        .states()
+        .into_iter()
+        .find(|(n, _)| n == "settings_stub_calls" || n.ends_with(own))
+        .map(|(_, v)| {
+            v.list()
+                .iter()
+                .filter_map(|item| match item {
+                    zgx_script::Value::Str(s) => Some(s.to_string()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn navigator_crew_editor_fallback_chain_and_transactional_flows() {
+    let mut app = mount();
+    open_navigator_settings(&mut app);
+
+    // Open Auto Crew in dedicated Crew Editor sub-view
+    app.click("#settings >> role:button \"Configure\"[1]");
+    app.frames(20);
+    assert!(app.find("#navigator-crew-editor").is_some(), "Crew Editor sub-view should open");
+    assert!(app.find("#crew-role-implementer").is_some(), "implementer role card should render");
+    assert!(app.find("#crew-role-scout").is_some(), "scout role card should render");
+
+    // Verify collapsed role cards can expand cleanly
+    assert!(
+        app.find("#crew-role-scout >> \"+ Pin harness & model\"").is_none(),
+        "scout role card should start collapsed on Auto Crew"
+    );
+    scroll_into_view(&mut app, "#settings-navigator-tabs", "#crew-role-scout >> role:button \"Expand scout\"");
+    app.click("#crew-role-scout >> role:button \"Expand scout\"");
+    app.frames(15);
+    assert!(
+        app.find("#crew-role-scout >> \"+ Pin harness & model\"").is_some(),
+        "Expanding scout role card should reveal its routing chain"
+    );
+    app.click("#crew-role-scout >> role:button \"Collapse scout\"");
+    app.frames(15);
+
+    // Pin #1 Primary, then click + Add fallback twice to add #2 Fallback and #3 Fallback.
+    // Verifies the table.unpack fix so ALL 3 fallback targets render visibly at once.
+    scroll_into_view(&mut app, "#settings-navigator-tabs", "#crew-role-implementer >> \"+ Pin harness & model\"");
+    app.click("#crew-role-implementer >> \"+ Pin harness & model\"");
+    app.frames(15);
+    assert!(app.find("#crew-role-implementer >> \"#1 Primary\"").is_some(), "#1 Primary should render");
+    assert!(app.find("#crew-role-implementer >> \"+ Add fallback\"").is_some(), "+ Add fallback should render");
+
+    // Verify ListCrew modelDetails & reasoningLevels populate Model and Reasoning pickers
+    scroll_into_view(&mut app, "#crew-role-implementer", "#crew-role-implementer >> role:button \"Model\"");
+    app.click("#crew-role-implementer >> role:button \"Model\"");
+    app.frames(15);
+    assert!(
+        app.find("\"Claude Sonnet 4.6\"").is_some(),
+        "Model picker should populate from ListCrew modelDetails (search={:?})",
+        app.find("role:textbox \"Search models\"")
+    );
+    app.click("\"Claude Sonnet 4.6\"");
+    app.frames(15);
+    app.click("#crew-role-implementer >> role:button \"Reasoning\"");
+    app.frames(15);
+    assert!(
+        app.find("role:listbox >> \"High\"").is_some(),
+        "Reasoning picker should populate from ListCrew modelDetails.reasoningLevels"
+    );
+    app.click("role:listbox >> \"High\"");
+    app.frames(15);
+
+    scroll_into_view(&mut app, "#crew-role-implementer", "#crew-role-implementer >> \"+ Add fallback\"");
+    app.click("#crew-role-implementer >> \"+ Add fallback\"");
+    app.frames(15);
+    assert!(app.find("#crew-role-implementer >> \"#2 Fallback\"").is_some(), "#2 Fallback should render");
+
+    scroll_into_view(&mut app, "#crew-role-implementer", "#crew-role-implementer >> \"+ Add fallback\"");
+    app.click("#crew-role-implementer >> \"+ Add fallback\"");
+    app.frames(15);
+
+    assert!(app.find("#crew-role-implementer >> \"#1 Primary\"").is_some(), "#1 Primary must remain visible");
+    assert!(app.find("#crew-role-implementer >> \"#2 Fallback\"").is_some(), "#2 Fallback must remain visible");
+    assert!(app.find("#crew-role-implementer >> \"#3 Fallback\"").is_some(), "#3 Fallback must render visibly");
+    assert!(
+        app.find("#crew-role-implementer >> \"2 fallbacks\"").is_some(),
+        "Role header should summarize 2 fallbacks"
+    );
+
+    let b1 = app.bounds("#crew-role-implementer >> \"#1 Primary\"");
+    let b2 = app.bounds("#crew-role-implementer >> \"#2 Fallback\"");
+    let b3 = app.bounds("#crew-role-implementer >> \"#3 Fallback\"");
+    assert!(
+        b1.height > 10. && b2.height > 10. && b3.height > 10. && b1.y < b2.y && b2.y < b3.y,
+        "All 3 targets must lay out vertically with real height: b1={b1:?}, b2={b2:?}, b3={b3:?}"
+    );
+
+    // Reorder: move #2 Fallback (Codex) up to #1 Primary
+    scroll_into_view(&mut app, "#crew-role-implementer", "#crew-role-implementer >> role:button \"Move target up\"[2]");
+    app.click("#crew-role-implementer >> role:button \"Move target up\"[2]");
+    app.frames(15);
+    assert!(
+        app.find("#crew-role-implementer >> \"Codex\"[1]").is_some()
+            && app.find("#crew-role-implementer >> \"Codex\"[2]").is_some(),
+        "Moving #2 (Codex) up should show Codex in BOTH role summary header and #1 Primary select:\n{}",
+        app.tree()
+    );
+    let summary_y = app.bounds("#crew-role-implementer >> \"Codex\"[1]").y;
+    let primary_y = app.bounds("#crew-role-implementer >> \"#1 Primary\"").y;
+    assert!(
+        summary_y < primary_y,
+        "Role summary header (y={summary_y}) should display Codex above #1 Primary (y={primary_y})"
+    );
+
+    // Remove #3 Fallback, verify only #1 and #2 remain, then add #3 back so all 3 persist on save
+    scroll_into_view(&mut app, "#crew-role-implementer", "#crew-role-implementer >> role:button \"Remove target\"[3]");
+    app.click("#crew-role-implementer >> role:button \"Remove target\"[3]");
+    app.frames(15);
+    assert!(app.find("#crew-role-implementer >> \"#3 Fallback\"").is_none(), "Removed #3 Fallback should disappear");
+    assert!(app.find("#crew-role-implementer >> \"1 fallback\"").is_some(), "Header should update to 1 fallback");
+
+    scroll_into_view(&mut app, "#crew-role-implementer", "#crew-role-implementer >> \"+ Add fallback\"");
+    app.click("#crew-role-implementer >> \"+ Add fallback\"");
+    app.frames(15);
+    assert!(app.find("#crew-role-implementer >> \"#3 Fallback\"").is_some(), "#3 Fallback re-added");
+
+    // Save Crew and verify persistence after reopening Crew Editor
+    scroll_into_view(&mut app, "#crew-role-implementer", "#navigator-crew-editor >> \"Save Crew\"");
+    app.click("#navigator-crew-editor >> \"Save Crew\"");
+    app.frames(20);
+    assert!(app.find("#navigator-crew-editor").is_none(), "Crew Editor should close after Save Crew");
+    assert!(app.find("#settings >> \"Customized\"").is_some(), "Auto Crew should show Customized badge after save");
+
+    // Reopen Auto Crew and verify all 3 targets persisted
+    app.click("#settings >> role:button \"Configure\"[1]");
+    app.frames(20);
+    assert!(app.find("#crew-role-implementer >> \"#1 Primary\"").is_some(), "#1 Primary persisted");
+    assert!(app.find("#crew-role-implementer >> \"#2 Fallback\"").is_some(), "#2 Fallback persisted");
+    assert!(app.find("#crew-role-implementer >> \"#3 Fallback\"").is_some(), "#3 Fallback persisted");
+    assert!(app.find("#crew-role-implementer >> \"2 fallbacks\"").is_some(), "2 fallbacks badge persisted");
+    app.click("#settings-navigator-tabs >> role:button \"Back to Navigator\"");
+    app.frames(15);
+    assert!(app.find("#navigator-crew-editor").is_none(), "Clean Back closes editor without discard prompt");
+
+    // Transactional Create: + New crew -> Cancel without saving persists nothing
+    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> \"+ New crew\"");
+    app.click("#settings >> \"+ New crew\"");
+    app.frames(20);
+    assert!(app.find("#navigator-crew-editor >> \"New crew\"").is_some(), "New crew editor should open");
+    app.fill("#navigator-crew-editor >> role:textbox \"Crew name\"", "Ghost Crew");
+    app.frames(10);
+    scroll_into_view(&mut app, "#navigator-crew-editor", "#navigator-crew-editor >> role:button \"Cancel\"");
+    app.click("#navigator-crew-editor >> role:button \"Cancel\"");
+    app.frames(15);
+    assert!(
+        app.find("role:dialog \"Discard unsaved changes?\"").is_some(),
+        "Canceling dirty New crew should show discard confirmation dialog"
+    );
+    app.click("role:dialog \"Discard unsaved changes?\" >> role:button \"Discard changes\"");
+    app.frames(20);
+    assert!(app.find("#navigator-crew-editor").is_none(), "Discard closes New crew editor");
+    assert!(app.find("#settings >> \"Ghost Crew\"").is_none(), "Canceled New crew must NOT persist");
+
+    // Transactional Duplicate: Duplicate Auto Crew -> Cancel does NOT persist Auto Crew Copy
+    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> role:button \"More actions for Auto Crew\"");
+    app.click("#settings >> role:button \"More actions for Auto Crew\"");
+    app.frames(15);
+    app.click("\"Duplicate\"");
+    app.frames(20);
+    assert!(app.find("#navigator-crew-editor >> \"Duplicate crew\"").is_some(), "Duplicate crew editor should open");
+    assert_eq!(
+        app.text("#navigator-crew-editor >> role:textbox \"Crew name\""),
+        "Auto Crew Copy",
+        "Duplicate draft should prefill Auto Crew Copy"
+    );
+    scroll_into_view(&mut app, "#navigator-crew-editor", "#navigator-crew-editor >> role:button \"Cancel\"");
+    app.click("#navigator-crew-editor >> role:button \"Cancel\"");
+    app.frames(20);
+    assert!(
+        app.find("#navigator-crew-editor").is_none(),
+        "Cancel on untouched Duplicate closes immediately (cancel bounds={:?}):\n{}",
+        app.bounds("#navigator-crew-editor >> role:button \"Cancel\""),
+        app.tree()
+    );
+    assert!(app.find("#settings >> \"Auto Crew Copy\"").is_none(), "Canceled Duplicate must NOT persist");
+
+    // Confirmed Reset to default for customized Auto Crew
+    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> role:button \"More actions for Auto Crew\"");
+    app.click("#settings >> role:button \"More actions for Auto Crew\"");
+    app.frames(15);
+    app.click("\"Reset to default\"");
+    app.frames(15);
+    let reset_dialog = "role:dialog \"Reset Auto Crew to default?\"";
+    assert!(app.find(reset_dialog).is_some(), "Reset to default should show confirmation dialog");
+    app.click(&format!("{reset_dialog} >> role:button \"Cancel\""));
+    app.frames(15);
+    assert!(app.find("#settings >> \"Customized\"").is_some(), "Cancel on Reset keeps Auto Crew customized");
+
+    app.click("#settings >> role:button \"More actions for Auto Crew\"");
+    app.frames(15);
+    app.click("\"Reset to default\"");
+    app.frames(15);
+    app.click(&format!("{reset_dialog} >> role:button \"Reset to default\""));
+    app.frames(20);
+    assert!(app.find("#settings >> \"Customized\"").is_none(), "Confirmed Reset clears Customized badge");
+
+    // Create custom crew QA Squad, save it, then test confirmed Remove dialog
+    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> \"+ New crew\"");
+    app.click("#settings >> \"+ New crew\"");
+    app.frames(20);
+    app.fill("#navigator-crew-editor >> role:textbox \"Crew name\"", "QA Squad");
+    app.frames(10);
+    scroll_into_view(&mut app, "#navigator-crew-editor", "#navigator-crew-editor >> \"Save Crew\"");
+    app.click("#navigator-crew-editor >> \"Save Crew\"");
+    app.frames(20);
+    assert!(app.find("#settings >> \"QA Squad\"").is_some(), "Saved custom crew should appear in Crew Presets");
+
+    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> role:button \"More actions for QA Squad\"");
+    app.click("#settings >> role:button \"More actions for QA Squad\"");
+    app.frames(15);
+    app.click("\"Remove\"");
+    app.frames(15);
+    let remove_dialog = "role:dialog \"Remove QA Squad?\"";
+    assert!(app.find(remove_dialog).is_some(), "Remove should show confirmation dialog");
+    app.click(&format!("{remove_dialog} >> role:button \"Cancel\""));
+    app.frames(15);
+    assert!(app.find("#settings >> \"QA Squad\"").is_some(), "Cancel on Remove keeps custom crew");
+
+    app.click("#settings >> role:button \"More actions for QA Squad\"");
+    app.frames(15);
+    app.click("\"Remove\"");
+    app.frames(15);
+    app.click(&format!("{remove_dialog} >> role:button \"Remove\""));
+    app.frames(20);
+    assert!(app.find("#settings >> \"QA Squad\"").is_none(), "Confirmed Remove deletes custom crew");
+    let lint: Vec<_> = app
+        .host
+        .warnings()
+        .into_iter()
+        .filter(|w| w.contains("design lint"))
+        .collect();
+    assert!(lint.is_empty(), "Crew Editor emitted design lint warnings:\n{}", lint.join("\n"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn navigator_settings_overview_avatar_and_guardrails() {
+    let mut app = mount();
+    open_navigator_settings(&mut app);
+
+    // Compact avatar row + popover on Crew & Presets tab
+    assert!(app.find("#settings >> \"Default Navigator Icon\"").is_some());
+    assert!(app.find("#settings >> \"Random (default)\"").is_some());
+    app.click("#settings >> role:button \"Change Navigator icon\"");
+    app.frames(15);
+    assert!(
+        app.find("#settings-navigator-avatar-picker").is_some(),
+        "Avatar picker popover should open from Change button"
+    );
+    app.click("#settings-navigator-avatar-picker >> role:radio \"Glacier Blue\"");
+    app.frames(20);
+    assert!(
+        !app.tree()
+            .lines()
+            .any(|l| l.contains("#settings-navigator-avatar-picker") && !l.contains(" hidden")),
+        "Popover hides after picking an avatar"
+    );
+    assert!(app.find("#settings >> \"Glacier Blue\"").is_some(), "Compact avatar row updates to Glacier Blue");
+
+    // Reopen popover and restore Random (default)
+    app.click("#settings >> role:button \"Change Navigator icon\"");
+    app.frames(15);
+    app.click("#settings-navigator-avatar-picker >> role:radio \"Random (default)\"");
+    app.frames(15);
+    assert!(app.find("#settings >> \"Random (default)\"").is_some(), "Compact avatar row restores Random (default)");
+
+    // Switch to Guardrails & Landing tab and test NumberStepper, Select, and Budget field
+    app.click("#settings-navigator-tabs >> \"Guardrails & Landing\"");
+    app.frames(20);
+    assert!(app.find("#settings >> \"Max concurrent workers\"").is_some());
+    assert!(app.find("#settings >> \"Max fix waves per task\"").is_some());
+    assert!(app.find("#settings >> \"Max delegation depth\"").is_some());
+    assert!(app.find("#settings >> \"Stall watchdog timeout\"").is_some());
+    assert!(app.find("#settings >> \"Soft mission budget (USD)\"").is_some());
+    assert!(app.find("#settings >> \"Navigator write access\"").is_some());
+    assert!(app.find("#settings >> \"Git landing commit style\"").is_some());
+
+    // NumberStepper: increment Concurrent worker limit (default 4 -> 5) and Fix wave limit (default 3 -> 4)
+    let workers_spin = "#settings >> role:spinbutton \"Concurrent worker limit\"";
+    assert_eq!(app.text(workers_spin), "4", "Default concurrent workers should be 4");
+    app.click(workers_spin);
+    app.key(zgx::input::Key::ArrowUp);
+    app.frames(15);
+    assert_eq!(app.text(workers_spin), "5", "NumberStepper ArrowUp should save 5");
+
+    let retries_spin = "#settings >> role:spinbutton \"Fix wave limit per task\"";
+    assert_eq!(app.text(retries_spin), "3", "Default fix waves should be 3");
+    app.click(retries_spin);
+    app.key(zgx::input::Key::ArrowUp);
+    app.frames(15);
+    assert_eq!(app.text(retries_spin), "4", "NumberStepper ArrowUp should save 4");
+
+    // ds.Select controls on Guardrails & Landing
+    app.click("#settings >> role:button \"Delegation depth\"");
+    app.frames(15);
+    app.click("role:menuitem \"2 · Nested crews\"");
+    app.frames(15);
+    assert!(app.find("#settings >> \"2 · Nested crews\"").is_some());
+
+    app.click("#settings >> role:button \"Time without progress\"");
+    app.frames(15);
+    app.click("role:menuitem \"10 minutes\"");
+    app.frames(15);
+    assert!(app.find("#settings >> \"10 minutes\"").is_some());
+
+    // Budget field validation + valid commit
+    let budget = "#settings >> role:textbox \"Soft mission budget in USD\"";
+    scroll_into_view(&mut app, "#settings-navigator-tabs", budget);
+    app.fill(budget, "abc");
+    app.key(zgx::input::Key::Enter);
+    app.frames(15);
+    assert!(
+        app.find("#settings >> \"Enter a positive amount or leave blank.\"").is_some(),
+        "Invalid budget input should display inline error"
+    );
+    app.fill(budget, "12.5");
+    app.key(zgx::input::Key::Enter);
+    app.frames(15);
+    assert!(
+        app.find("#settings >> \"Enter a positive amount or leave blank.\"").is_none(),
+        "Valid budget input should clear error"
+    );
+
+    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> role:button \"Write access policy\"");
+    app.click("#settings >> role:button \"Write access policy\"");
+    app.frames(15);
+    app.click("role:menuitem \"Always read-only\"");
+    app.frames(15);
+    assert!(app.find("#settings >> \"Always read-only\"").is_some());
+
+    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> role:button \"Landing style\"");
+    app.click("#settings >> role:button \"Landing style\"");
+    app.frames(15);
+    app.click("role:menuitem \"Squash per task\"");
+    app.frames(15);
+    assert!(app.find("#settings >> \"Squash per task\"").is_some());
+
+    // Round-trip tabs and verify saved settings persist
+    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings-navigator-tabs >> \"Crew & Presets\"");
+    app.click("#settings-navigator-tabs >> \"Crew & Presets\"");
+    app.frames(15);
+    app.click("#settings-navigator-tabs >> \"Guardrails & Landing\"");
+    app.frames(20);
+    assert_eq!(app.text(workers_spin), "5", "Concurrent worker limit persisted across tab switch");
+    assert_eq!(app.text(retries_spin), "4", "Fix wave limit persisted across tab switch");
+    assert_eq!(app.text(budget), "12.5", "Soft mission budget persisted across tab switch");
+    assert!(app.find("#settings >> \"2 · Nested crews\"").is_some());
+    assert!(app.find("#settings >> \"Always read-only\"").is_some());
+    assert!(app.find("#settings >> \"Squash per task\"").is_some());
+    let lint: Vec<_> = app
+        .host
+        .warnings()
+        .into_iter()
+        .filter(|w| w.contains("design lint"))
+        .collect();
+    assert!(lint.is_empty(), "Settings -> Navigator emitted design lint warnings:\n{}", lint.join("\n"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn navigator_mission_board_activity_shelves_and_guardrails() {
+    let mut app = mount();
+    app.click("#shell-sidebar >> role:button \"Fix the build\"");
+    app.frames(15);
+
+    let set_board = |app: &mut TestApp, pause_reason_json: &str| {
+        let json = format!(
+            r#"{{
+                "id": "a1",
+                "state": "idle",
+                "title": "Fix the build",
+                "kind": "navigator",
+                "access": "full-access",
+                "navigator": {{
+                    "crewPresetId": "cross-review",
+                    "avatar": "navigator_agent_04_cyberpunk_violet",
+                    "maxConcurrentWorkers": 6,
+                    "writePolicy": "whenQuiescent"
+                }},
+                "mission": {{
+                    "missionId": "m-activity",
+                    "goal": "Redesign the Mission Board with calm Activity shelves, enforce custom role names, and wire reason-specific guardrail recovery without leaking budget params.",
+                    "wave": 2,
+                    "status": "pausedGuardrail",
+                    "pauseReason": {pause_reason_json},
+                    "updatedAt": "2026-12-21T18:00:00Z",
+                    "tasks": [
+                        {{
+                            "id": "t1",
+                            "title": "Implement parser cleanup",
+                            "role": "implementer",
+                            "status": "reviewing",
+                            "isolation": "worktree",
+                            "harness": "claude-code",
+                            "model": "claude-sonnet-4-6",
+                            "branch": "cielon/nav-t1",
+                            "workerChatId": "w1",
+                            "diffAdded": 42,
+                            "diffRemoved": 11,
+                            "review": {{ "verdict": "approved", "harness": "codex" }}
+                        }},
+                        {{
+                            "id": "t2",
+                            "title": "Polish mission shelf hierarchy",
+                            "role": "custom",
+                            "roleName": "ui-and-visual-specialist",
+                            "status": "running",
+                            "isolation": "shared",
+                            "harness": "codex",
+                            "model": "gpt-5.3-codex",
+                            "workerChatId": "w2"
+                        }},
+                        {{
+                            "id": "t3",
+                            "title": "Run final integration suite",
+                            "role": "tester",
+                            "status": "planned",
+                            "isolation": "auto",
+                            "dependsOn": ["t1", "t2"]
+                        }},
+                        {{
+                            "id": "t4",
+                            "title": "Migrate legacy config",
+                            "role": "implementer",
+                            "status": "failed",
+                            "isolation": "worktree",
+                            "harness": "antigravity",
+                            "branch": "cielon/nav-t4",
+                            "lastError": "cargo test failed with 1 error"
+                        }},
+                        {{
+                            "id": "t5",
+                            "title": "Audit existing routes",
+                            "role": "scout",
+                            "status": "landed",
+                            "isolation": "shared",
+                            "harness": "claude-code"
+                        }}
+                    ]
+                }}
+            }}"#
+        );
+        app.host
+            .shared("chat.session", zgx_script::Value::Nil)
+            .set(zgx_script::Value::from_json(&json).expect("valid session json"));
+        app.frames(25);
+    };
+
+    // Start with retryLimit guardrail pause
+    set_board(&mut app, r#"{ "kind": "retryLimit", "taskId": "t1", "attempts": 3 }"#);
+
+    // 1. De-duplicated header + #mission-crew-switcher + #mission-worker-access (with Crew default)
+    assert!(app.find("#mission-board-tab").is_some(), "Mission Board should auto-open");
+    assert!(app.find("#mission-navigator-logo").is_some());
+    assert!(app.find("#mission-crew-switcher >> \"Cross-Review Crew\"").is_some());
+    app.click("#mission-crew-switcher");
+    app.frames(15);
+    assert!(app.find("#mission-crew-popover").is_some(), "Crew switcher popover should open");
+    assert!(app.find("#mission-crew-popover >> \"Auto Crew\"").is_some());
+    assert!(app.find("#mission-crew-popover >> \"Configure crews…\"").is_some());
+    app.click("#mission-crew-switcher");
+    app.frames(15);
+
+    assert!(app.find("#mission-worker-access >> \"Match Navigator (Full access)\"").is_some());
+    app.click("#mission-worker-access");
+    app.frames(15);
+    assert!(app.find("#mission-access-popover").is_some(), "Worker access popover should open");
+    assert!(
+        app.find("#mission-access-popover >> \"Crew default\"").is_some(),
+        "Worker access popover must offer Crew default option"
+    );
+    assert!(app.find("#mission-access-popover >> \"Supervised\"").is_some());
+    assert!(app.find("#mission-access-popover >> \"Full access\"").is_some());
+    app.click("#mission-worker-access");
+    app.frames(15);
+
+    // 2. Scrollable #mission-board-goal wraps cleanly inside panel width
+    let tab_bounds = app.bounds("#mission-board-tab");
+    let goal_bounds = app.bounds("#mission-board-goal");
+    assert!(
+        goal_bounds.width > 100. && goal_bounds.width <= tab_bounds.width + 1. && goal_bounds.height >= 30.,
+        "Scrollable mission goal should wrap cleanly inside panel: goal={goal_bounds:?}, tab={tab_bounds:?}"
+    );
+
+    // 3. All 4 collapsible Activity shelves render and collapse/expand cleanly
+    for shelf in [
+        "#mission-shelf-needs",
+        "#mission-shelf-working",
+        "#mission-shelf-planned",
+        "#mission-shelf-completed",
+    ] {
+        assert!(app.find(shelf).is_some(), "Expected Activity shelf {shelf}");
+    }
+    assert!(app.find("#mission-shelf-needs-head >> \"Needs you\"").is_some());
+    assert!(
+        app.find("#mission-shelf-working-head >> \"Working\"[1]").is_some(),
+        "Working shelf head should display Working:\n{}",
+        app.tree()
+    );
+    assert!(app.find("#mission-shelf-planned-head >> \"Planned\"").is_some());
+    assert!(app.find("#mission-shelf-completed-head >> \"Completed\"[1]").is_some());
+
+    // Collapse & expand Working shelf
+    assert!(app.find("#mission-task-t1").is_some());
+    app.click("#mission-shelf-working-head");
+    app.frames(15);
+    assert!(app.find("#mission-task-t1").is_none(), "Collapsing Working shelf should hide working tasks");
+    app.click("#mission-shelf-working-head");
+    app.frames(15);
+    assert!(app.find("#mission-task-t1").is_some(), "Expanding Working shelf should show working tasks");
+
+    // 4. Custom roleName displays on task row (NOT generic "custom")
+    assert!(
+        app.find("#mission-task-t2 >> \"ui-and-visual-specialist · gpt-5.3-codex · shared\"").is_some(),
+        "Custom role task must display its roleName on the task row:\n{}",
+        app.tree()
+    );
+
+    // 5. Land eligibility: reviewing worktree task DOES show Land; failed worktree task does NOT show Land
+    assert!(
+        app.find("#mission-task-t1 >> \"Land\"").is_some(),
+        "Reviewing worktree task MUST render Land button"
+    );
+    assert!(
+        app.find("#mission-task-t2 >> \"Land\"").is_none(),
+        "Running shared task must NOT render Land button"
+    );
+    assert!(
+        app.find("#mission-task-t4 >> \"Failed\"").is_some(),
+        "Failed task should render Failed badge in Completed shelf"
+    );
+    assert!(
+        app.find("#mission-task-t4 >> \"Land\"").is_none(),
+        "Failed task must NOT render Land button"
+    );
+
+    // 6. Reason-specific Guardrail pause buttons & exact ContinueNavigator RPC payloads
+    // 6a. retryLimit -> "Add 2 retries" (MUST send extraRetries:2 and MUST NOT send extraBudgetUsd!)
+    assert!(
+        app.find("#mission-shelf-needs >> \"Add 2 retries\"").is_some(),
+        "retryLimit pause must show Add 2 retries button"
+    );
+    app.click("#mission-shelf-needs >> \"Add 2 retries\"");
+    app.frames(15);
+    let retry_call = stub_calls_json(&app)
+        .into_iter()
+        .rev()
+        .find(|c| c.starts_with("settings.engine:ContinueNavigator:"))
+        .expect("ContinueNavigator RPC should be recorded for retryLimit");
+    assert!(
+        retry_call.contains("\"extraRetries\":2"),
+        "retryLimit ContinueNavigator must send extraRetries:2, got: {retry_call}"
+    );
+    assert!(
+        !retry_call.contains("extraBudgetUsd"),
+        "retryLimit ContinueNavigator must NOT send extraBudgetUsd, got: {retry_call}"
+    );
+
+    // 6b. softBudget -> "Raise budget (+$2)" (sends extraBudgetUsd:2)
+    set_board(&mut app, r#"{ "kind": "softBudget", "spentUsd": 5.10, "capUsd": 5.00 }"#);
+    assert!(
+        app.find("#mission-shelf-needs >> \"Raise budget (+$2)\"").is_some(),
+        "softBudget pause must show Raise budget (+$2) button"
+    );
+    app.click("#mission-shelf-needs >> \"Raise budget (+$2)\"");
+    app.frames(15);
+    let budget_call = stub_calls_json(&app)
+        .into_iter()
+        .rev()
+        .find(|c| c.starts_with("settings.engine:ContinueNavigator:"))
+        .expect("ContinueNavigator RPC should be recorded for softBudget");
+    assert!(
+        budget_call.contains("\"extraBudgetUsd\":2"),
+        "softBudget ContinueNavigator must send extraBudgetUsd:2, got: {budget_call}"
+    );
+
+    // 6c. concurrencyCap -> "Allow +2 workers" (sends extraConcurrency:2)
+    set_board(&mut app, r#"{ "kind": "concurrencyCap", "limit": 4 }"#);
+    assert!(
+        app.find("#mission-shelf-needs >> \"Allow +2 workers\"").is_some(),
+        "concurrencyCap pause must show Allow +2 workers button"
+    );
+    app.click("#mission-shelf-needs >> \"Allow +2 workers\"");
+    app.frames(15);
+    let conc_call = stub_calls_json(&app)
+        .into_iter()
+        .rev()
+        .find(|c| c.starts_with("settings.engine:ContinueNavigator:"))
+        .expect("ContinueNavigator RPC should be recorded for concurrencyCap");
+    assert!(
+        conc_call.contains("\"extraConcurrency\":2"),
+        "concurrencyCap ContinueNavigator must send extraConcurrency:2, got: {conc_call}"
+    );
+
+    // 6d. depthLimit -> "Allow deeper nesting" (sends extraDepth:1)
+    set_board(&mut app, r#"{ "kind": "depthLimit", "maxDepth": 1 }"#);
+    assert!(
+        app.find("#mission-shelf-needs >> \"Allow deeper nesting\"").is_some(),
+        "depthLimit pause must show Allow deeper nesting button"
+    );
+    app.click("#mission-shelf-needs >> \"Allow deeper nesting\"");
+    app.frames(15);
+    let depth_call = stub_calls_json(&app)
+        .into_iter()
+        .rev()
+        .find(|c| c.starts_with("settings.engine:ContinueNavigator:"))
+        .expect("ContinueNavigator RPC should be recorded for depthLimit");
+    assert!(
+        depth_call.contains("\"extraDepth\":1"),
+        "depthLimit ContinueNavigator must send extraDepth:1, got: {depth_call}"
+    );
+
+    // 7. Live #mission-approval-* card renders reactively in Needs you shelf
+    app.host
+        .shared("chat.ask_details", zgx_script::Value::Nil)
+        .set(
+            zgx_script::Value::from_json(
+                r#"{ "w2": { "request": "req-99", "kind": "approval", "command": "cargo test --manifest-path apps/zgx/Cargo.toml" } }"#,
+            )
+            .expect("json"),
+        );
+    app.host
+        .shared("chat.asks", zgx_script::Value::Nil)
+        .set(zgx_script::Value::from_json(r#"{ "w2": "approval" }"#).expect("json"));
+    app.frames(20);
+    assert!(app.find("#mission-approval-w2").is_some(), "Live approval card should render");
+    assert!(app.find("#mission-approval-w2 >> \"Needs approval\"").is_some());
+    assert!(app.find("#mission-approval-w2 >> \"Allow once\"").is_some());
+    assert!(app.find("#mission-approval-w2 >> \"Deny\"").is_some());
+    assert!(app.find("#mission-task-t2 >> \"Needs approval\"").is_some());
+
+    // 8. Direct write unlocked when quiescent
+    app.host
+        .shared("chat.asks", zgx_script::Value::Nil)
+        .set(zgx_script::Value::from_json(r#"{}"#).expect("json"));
+    app.host
+        .shared("chat.ask_details", zgx_script::Value::Nil)
+        .set(zgx_script::Value::from_json(r#"{}"#).expect("json"));
+    app.host
+        .shared("chat.session", zgx_script::Value::Nil)
+        .set(
+            zgx_script::Value::from_json(
+                r#"{
+                    "id": "a1",
+                    "state": "idle",
+                    "title": "Fix the build",
+                    "kind": "navigator",
+                    "access": "full-access",
+                    "navigator": {
+                        "crewPresetId": "cross-review",
+                        "avatar": "navigator_agent_04_cyberpunk_violet",
+                        "writePolicy": "whenQuiescent"
+                    },
+                    "mission": {
+                        "missionId": "m-activity",
+                        "goal": "All tasks landed.",
+                        "wave": 2,
+                        "status": "active",
+                        "updatedAt": "2026-12-21T18:10:00Z",
+                        "tasks": [
+                            { "id": "t1", "title": "Implement parser cleanup", "role": "implementer", "status": "landed", "isolation": "worktree" }
+                        ]
+                    }
+                }"#,
+            )
+            .expect("json"),
+        );
+    app.frames(25);
+    assert!(
+        app.find("#mission-write-phase >> \"Direct write unlocked\"").is_some(),
+        "Quiescent Navigator with all tasks landed must display Direct write unlocked"
+    );
+
+    // 9. Clicking Configure crew on Mission Board navigates into Crew Editor for Cross-Review Crew
+    app.click("#mission-configure-crew");
+    app.frames(25);
+    assert!(app.find("#settings").is_some(), "Mission Configure crew opens Settings");
+    assert!(
+        app.find("#navigator-crew-editor >> \"Cross-Review Crew\"").is_some(),
+        "Mission Configure crew opens Crew Editor for Cross-Review Crew"
+    );
+    let lint: Vec<_> = app
+        .host
+        .warnings()
+        .into_iter()
+        .filter(|w| w.contains("design lint"))
+        .collect();
+    assert!(lint.is_empty(), "Mission Board emitted design lint warnings:\n{}", lint.join("\n"));
+    assert_eq!(app.error(), None);
 }
