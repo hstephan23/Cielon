@@ -736,10 +736,40 @@ local TargetRow = ui.component(function(props: TargetRowProps): Node
 	}
 end)
 
+local function isolation_warning(role: DraftRole?, default_target: State<string>): string?
+	if not role or not role.enabled then
+		return nil
+	end
+	local mode = role.defaultIsolation
+	if mode ~= "cloud" and mode ~= "remote" then
+		return nil
+	end
+	local label = if mode == "cloud" then "Cloud sandbox" else "Remote"
+	local required = if mode == "cloud" then "Cloud" else "another computer"
+	local function conflicts_with(target: navigator.ExecutionTarget): boolean
+		return if mode == "cloud" then target.kind ~= "cloud"
+			else target.kind ~= "device" or remote_devices:get().by_id[trim(target.deviceId)] == nil
+	end
+	if #role.preferred == 0 then
+		if conflicts_with(execution_target(default_target:get())) then
+			return `{label} isolation requires {required}. Change the crew default or pin a target.`
+		end
+		return nil
+	end
+	local conflicts = {}
+	for i, t in role.preferred do
+		if conflicts_with(t.target) then
+			table.insert(conflicts, `#{i}`)
+		end
+	end
+	return if #conflicts > 0 then `Set {table.concat(conflicts, ", ")} to {required} for {label} isolation.` else nil
+end
+
 type RoleCardProps = {
 	role_state: State<DraftRole>,
 	roles: State<{ DraftRole }>,
 	open: boolean,
+	invalid_role: State<number?>,
 	pool: Pool,
 	default_target: State<string>,
 }
@@ -754,6 +784,16 @@ local RoleCard = ui.component(function(props: RoleCardProps): Node
 	local isolation = ui.use_state(initial.defaultIsolation :: string)
 	local access = ui.use_state(initial.workerAccess or "")
 	local description = ui.use_state(initial.description)
+	local card = ui.ref()
+	ui.effect(function()
+		if props.invalid_role:get() == uid then
+			expanded:set(true)
+			local el = card:peek()
+			if el then
+				el:scroll_into_view({ animate = false })
+			end
+		end
+	end)
 
 	local function index(): number?
 		return roles:index_of("_uid", uid)
@@ -937,32 +977,6 @@ local RoleCard = ui.component(function(props: RoleCardProps): Node
 		local role = props.role_state:get()
 		return if role then role.preferred else {}
 	end
-	local function isolation_warning(): string?
-		local mode = isolation:get()
-		if mode ~= "cloud" and mode ~= "remote" then
-			return nil
-		end
-		local label = if mode == "cloud" then "Cloud sandbox" else "Remote"
-		local required = if mode == "cloud" then "Cloud" else "another computer"
-		local function conflicts_with(target: navigator.ExecutionTarget): boolean
-			return if mode == "cloud" then target.kind ~= "cloud"
-				else target.kind ~= "device" or remote_devices:get().by_id[trim(target.deviceId)] == nil
-		end
-		local targets = chain()
-		if #targets == 0 then
-			if conflicts_with(execution_target(props.default_target:get())) then
-				return `{label} isolation requires {required}. Change the crew default or pin a target.`
-			end
-			return nil
-		end
-		local conflicts = {}
-		for i, t in targets do
-			if conflicts_with(t.target) then
-				table.insert(conflicts, `#{i}`)
-			end
-		end
-		return if #conflicts > 0 then `Set {table.concat(conflicts, ", ")} to {required} for {label} isolation.` else nil
-	end
 	local function summary(): string
 		local primary = chain()[1]
 		if not primary then
@@ -974,6 +988,7 @@ local RoleCard = ui.component(function(props: RoleCardProps): Node
 	local slug = navigator.slug(initial.role)
 	return ui.column {
 		id = `crew-role-{if slug == "" then tostring(uid) else slug}`,
+		ref = card,
 		w_full = true, gap = "$space.3", p = "$space.3",
 		rounded = "$radius.xl", bg = "$zeron.settings.card", border = 1, border_color = "$zeron.settings.edge",
 		ui.row {
@@ -1040,7 +1055,9 @@ local RoleCard = ui.component(function(props: RoleCardProps): Node
 				end,
 			},
 		},
-		ui.presence(isolation_warning, function(message: string): Node
+		ui.presence(function(): string?
+			return isolation_warning(props.role_state:get(), props.default_target)
+		end, function(message: string): Node
 			return ui.row {
 				w_full = true, items = "center", gap = "$space.2",
 				ds.Icon { name = "danger-triangle", size = 14, color = "$zeron.tone.warning.ink" },
@@ -1186,6 +1203,18 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 	}
 	local roles = ui.use_state(to_draft_roles(initial))
 	local problem = ui.use_state(nil :: string?)
+	local invalid_role = ui.use_state(nil :: number?)
+	-- Follow the rejected role through edits so fixing, disabling or removing it clears the banner.
+	local save_error = ui.computed(function(): string?
+		local uid = invalid_role:get()
+		if not uid then
+			return problem:get()
+		end
+		local i = roles:index_of("_uid", uid)
+		local role = if i then roles:at(i) else nil
+		local warning = isolation_warning(role, target)
+		return if role and warning then `Check the {role.role} role. {warning}` else nil
+	end)
 	local pending: PendingSave? = if resume then resume.pending else nil
 	local reset_failed = ui.use_state(false)
 	local discard = ui.use_state(resume ~= nil and not pending)
@@ -1329,13 +1358,22 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 			return
 		end
 		local preset = snapshot()
+		-- A repeated save should reveal the same role again if it was collapsed.
+		invalid_role:set(nil)
+		problem:set(nil)
 		if not restoring then
+			reset_failed:set(false)
+			for _, role in roles:peek() do
+				if isolation_warning(role, target) then
+					invalid_role:set(role._uid)
+					return
+				end
+			end
 			if editing and navigator.preset_by_id(initial.id) and ui.json.encode(preset) == baseline then
 				props.on_close()
 				return
 			end
 			if preset.name == "" then
-				reset_failed:set(false)
 				problem:set("Enter a crew name before saving.")
 				return
 			end
@@ -1343,7 +1381,6 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 				preset.id = navigator.unique_preset_id(if props.mode == "new" then preset.name else initial.id)
 			end
 		end
-		problem:set(nil)
 		local write = { finish = finish, restoring = restoring }
 		pending = write
 		local save = if restoring then navigator.remove_or_reset_preset(initial.id) else navigator.upsert_preset(preset)
@@ -1373,10 +1410,10 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 
 	local function error_banner(at_top: boolean): Node
 		return ui.show(function(): boolean
-			return problem:get() ~= nil and reset_failed:get() == at_top
+			return save_error:get() ~= nil and reset_failed:get() == at_top
 		end, ds.Callout {
 			title = if at_top then "Crew not reset" else "Crew not saved",
-			body = function(): string return problem:get() or "" end,
+			body = function(): string return save_error:get() or "" end,
 			tone = "danger",
 		})
 	end
@@ -1500,6 +1537,7 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 							return RoleCard {
 								role_state = row, roles = roles, pool = pool,
 								open = i == 1 or #r.preferred > 0,
+								invalid_role = invalid_role,
 								default_target = target,
 							}
 						end, {
