@@ -112,7 +112,31 @@ function M.use(opts: Use)
 		if by and secs then
 			local out: { Item } = {}
 			local only = scope:get()
-			for _, sec in secs do
+			local q = string.lower(t.query or "")
+			local ordered_secs = secs
+			if only == "all" and q ~= "" then
+				local qlen = #q
+				local prefixed: { Launcher.Section } = {}
+				local rest: { Launcher.Section } = {}
+				for _, sec in secs do
+					local items = by[sec.id]
+					if items and #items > 0 then
+						local first = items[1]
+						local lbl = if type(first.label) == "string" then string.lower(first.label) else ""
+						local val = if type(first.value) == "string" then string.lower(first.value) else ""
+						if string.sub(lbl, 1, qlen) == q or string.sub(val, 1, qlen) == q then
+							table.insert(prefixed, sec)
+						else
+							table.insert(rest, sec)
+						end
+					end
+				end
+				ordered_secs = prefixed
+				for _, sec in rest do
+					table.insert(ordered_secs, sec)
+				end
+			end
+			for _, sec in ordered_secs do
 				if only == "all" or only == sec.id then
 					for n, item in by[sec.id] or {} do
 						if only == "all" and n > ALL_EACH then

@@ -712,7 +712,7 @@ local function Composer(): Node
 		local out: { any } = {}
 		for _, atom in list do
 			local d = if type(atom) == "table" then atom.data else nil
-			if type(d) == "table" and (d.kind == "person" or d.kind == "agent") then
+			if type(d) == "table" and (d.kind == "person" or d.kind == "agent" or d.kind == "navigator" or d.kind == "role") then
 				table.insert(out, { data = d })
 			end
 		end
@@ -828,6 +828,14 @@ local function Composer(): Node
 		chat = function(): string?
 			return session_id:get()
 		end,
+		session = function(): any
+			local id = session_id:get()
+			if not id then
+				return nil
+			end
+			local s = store.session:get()
+			return if s and s.id == id then s else nil
+		end,
 	}
 
 	local editing = ui.state("chat_editing", nil :: { item: string, aside: string, aside_cargo: { any }?, aside_atoms: { any }? }?)
@@ -915,14 +923,20 @@ local function Composer(): Node
 		end
 		local running_mode = (opts and opts.running_mode) or prefs.send_while_running:peek()
 		local kept_quotes = shared.quotes:peek()
+		local cur_session = if sid then store.session:peek() else nil
+		if cur_session and sid and cur_session.id ~= sid then
+			cur_session = nil
+		end
 		local preview_draft = if shared.text:peek() ~= "" then shared.text:peek() else text
-		local preview_info = SendDestination.classify_mentions(preview_draft, ComposerAtoms.live(shared.atoms), kept_quotes)
+		local preview_info = SendDestination.classify_mentions(preview_draft, ComposerAtoms.live(shared.atoms), kept_quotes, cur_session, sid)
+		local preview_fleet_mode = SendDestination.fleet_route_mode(preview_info, cur_session, sid, sid == nil, false)
+		local bypasses_current_turn = preview_info.human_only or preview_fleet_mode == "route_navigator" or preview_fleet_mode == "dispatch_role"
 		if sid and running:peek() and running_mode == "wait" then
-			if not preview_info.human_only then
+			if not bypasses_current_turn then
 				return false
 			end
 		end
-		if sid and not preview_info.human_only then
+		if sid and not bypasses_current_turn then
 			local guard = Comments.check_staged_proposal_send(sid, store.messages, nil, false)
 			if not guard.ok then
 				own_notice:set { tone = "danger", text = guard.message or locale.s("multiplayer.proposals.error_stale_proposal"), dismissable = true }
@@ -936,14 +950,57 @@ local function Composer(): Node
 		local attachments = pack.attachments
 		local words = Carried.settle(Invocations.encode(if pack.typed ~= "" then pack.typed else text), carried)
 		local text_out = Carried.text(words, pack)
-		local mention_info = SendDestination.classify_mentions(raw_draft, raw_atoms, kept_quotes)
-		local author_uid, author_name = Completions.current_author()
 		local id = session_id:peek()
+		local active_session = if id then store.session:peek() else nil
+		if active_session and id and active_session.id ~= id then
+			active_session = nil
+		end
+		local mention_info = SendDestination.classify_mentions(raw_draft, raw_atoms, kept_quotes, active_session, id)
+		local fleet_mode, parent_nav_id, parent_nav_title = SendDestination.fleet_route_mode(mention_info, active_session, id, id == nil, false)
+		if fleet_mode ~= nil then
+			text_out = SendDestination.canonicalize_fleet_text(text_out, mention_info, active_session, id)
+			words = SendDestination.canonicalize_fleet_text(words, mention_info, active_session, id)
+		end
+		local author_uid, author_name = Completions.current_author()
 		own_notice:set(nil)
 		if id then
 			Typing.stop(id)
+			local send_identity = shared.current_identity()
+			local appshots = Appshots.of_cargo(carried)
+			if fleet_mode == "route_navigator" or fleet_mode == "dispatch_role" then
+				SendDestination.send_fleet {
+					mode = fleet_mode,
+					chat_id = id,
+					text = text_out,
+					attachments = attachments,
+					appshots = appshots,
+					mention_info = mention_info,
+					parent_nav_id = parent_nav_id,
+					parent_nav_title = parent_nav_title,
+					open_child = function(child_id: string, child_title: string)
+						lanes.open(id, { kind = "side_chat", id = child_id, title = child_title })
+					end,
+					on_success = function()
+						if shared.current_identity().key ~= send_identity.key then
+							return
+						end
+						MentionAccess.sent(id, invitation)
+					end,
+					on_error = function(e: any)
+						if shared.current_identity().key ~= send_identity.key then
+							return
+						end
+						own_notice:set(send_error_notice(e))
+						if shared.text:peek() == "" then
+							ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
+						end
+						shared.restore_cargo_of(id, carried)
+					end,
+				}
+				return
+			end
 			local pick = shared.picks:peek()[id]
-			local req: { [string]: any } = { session = id, text = text_out, attachments = attachments, appshots = Appshots.of_cargo(carried) }
+			local req: { [string]: any } = { session = id, text = text_out, attachments = attachments, appshots = appshots }
 			if mention_info.human_only then
 				req.human_only = true
 				req.mentions = mention_info.mentions
@@ -964,7 +1021,6 @@ local function Composer(): Node
 					end
 				end
 			end
-			local send_identity = shared.current_identity()
 			local staged_review: Comments.StagedReview? = nil
 			local function deliver(message_id: string?)
 				local queued = message_id == nil
@@ -1126,6 +1182,33 @@ local function Composer(): Node
 			end
 			shared.restore_cargo_of(chat_id, carried)
 		end
+		local is_nav = navigator.new_kind:peek() == "navigator"
+		local dispatch_roles_after_create = not is_nav and fleet_mode == "dispatch_role"
+		local function deliver_first_after_create(chat_id: string)
+			if dispatch_roles_after_create then
+				SendDestination.send_fleet {
+					mode = "dispatch_role",
+					chat_id = chat_id,
+					text = text_out,
+					attachments = attachments,
+					appshots = req.appshots,
+					mention_info = mention_info,
+					open_child = function(child_id: string, child_title: string)
+						lanes.open(chat_id, { kind = "side_chat", id = child_id, title = child_title })
+					end,
+					on_success = function()
+						MentionAccess.sent(chat_id, invitation)
+					end,
+					on_error = function(e: any)
+						first_send_failed(chat_id, e)
+					end,
+				}
+				return
+			end
+			store.send(req):after(function() MentionAccess.sent(chat_id, invitation) end, function(e: any)
+				first_send_failed(chat_id, e)
+			end)
+		end
 		if plan.cloud then
 			warm.stop()
 			local chat_id = store.new_id()
@@ -1136,14 +1219,15 @@ local function Composer(): Node
 			req.fresh = true
 			req.message_id = store.new_id()
 			req.worktree = plan.worktree
-			T.sent_here(req.message_id :: string)
+			if not dispatch_roles_after_create then
+				T.sent_here(req.message_id :: string)
+				store.creating(req)
+			end
 			own_notice:set(nil)
-			store.creating(req)
 			streamer.mark_created(chat_id, plan.project)
 			store.open(chat_id)
 			slide_to = chat_id
 			route.open_session(chat_id)
-			local is_nav = navigator.new_kind:peek() == "navigator"
 			sessions
 				.create({
 					id = chat_id,
@@ -1159,10 +1243,10 @@ local function Composer(): Node
 					local cwd = if type(made) == "table" then made.cwd else nil
 					req.cwd = if type(cwd) == "string" and cwd ~= "" then cwd else nil
 					reach:set(nil)
-					store.created(chat_id)
-					store.send(req):after(function() MentionAccess.sent(chat_id, invitation) end, function(e: any)
-						first_send_failed(chat_id, e)
-					end)
+					if not dispatch_roles_after_create then
+						store.created(chat_id)
+					end
+					deliver_first_after_create(chat_id)
 				end, function(e: any)
 					local msg = if type(e) == "table" and type(e.message) == "string" then e.message else nil
 					local mapped = if msg then org_cloud.error_text(msg) else nil
@@ -1170,7 +1254,9 @@ local function Composer(): Node
 						then mapped
 						elseif msg and string.find(msg, " ", 1, true) then msg
 						else nil
-					store.create_failed(chat_id)
+					if not dispatch_roles_after_create then
+						store.create_failed(chat_id)
+					end
 					if route.current:peek().name == "session" and route.current:peek().session == chat_id then
 						route.new_chat(plan.project)
 						ui.after(0, function()
@@ -1184,8 +1270,7 @@ local function Composer(): Node
 		req.project = plan.project
 		req.device = plan.device
 		req.branch = plan.branch
-		local is_nav = navigator.new_kind:peek() == "navigator"
-		local warmed = if is_nav then nil else warm.take()
+		local warmed = if is_nav or dispatch_roles_after_create then nil else warm.take()
 		sessions
 			.create({
 				id = warmed,
@@ -1212,7 +1297,9 @@ local function Composer(): Node
 				req.session = id
 				req.fresh = true
 				req.message_id = store.new_id()
-				T.sent_here(req.message_id :: string)
+				if not dispatch_roles_after_create then
+					T.sent_here(req.message_id :: string)
+				end
 				req.cwd = plan.cwd
 				req.worktree = plan.worktree
 				own_notice:set(nil)
@@ -1220,9 +1307,7 @@ local function Composer(): Node
 				store.open(id)
 				slide_to = id
 				route.open_session(id)
-				store.send(req):after(function() MentionAccess.sent(id, invitation) end, function(e: any)
-					first_send_failed(id, e)
-				end)
+				deliver_first_after_create(id)
 			end, function(e: any)
 				if warmed then
 					store.unwarm(warmed)
@@ -1400,7 +1485,7 @@ local function Composer(): Node
 		)
 		return SendDestination.resolve {
 			chat_id = id,
-			session = s or store.session:get(),
+			session = if id then (s or store.session:get()) else nil,
 			text = raw,
 			atoms = mention_atoms:get(),
 			quotes = quotes,
@@ -1413,6 +1498,7 @@ local function Composer(): Node
 			editing = editing:get() ~= nil,
 			local_command = is_slash and completions.command_of(raw) ~= nil,
 			access_plan = access_plan:get(),
+			is_unsent = id == nil,
 		}
 	end)
 
@@ -1606,7 +1692,9 @@ local function Composer(): Node
 				if is_slash and completions.command_of(raw) ~= nil then
 					return true
 				end
-				return SendDestination.is_human_only(raw, atoms, shared.quotes:get())
+				local id = session_id:get()
+				local s = if id then (open() or store.session:get()) else nil
+				return SendDestination.bypasses_running_wait(raw, atoms, shared.quotes:get(), s, id)
 			end,
 			on_escape = store.escape,
 			queue = shown_queue,

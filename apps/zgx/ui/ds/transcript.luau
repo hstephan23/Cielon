@@ -103,7 +103,7 @@ export type Props = {
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
 	open_sender: ((chat: string, title: string) -> ())?,
 	link_menu: ((target: string) -> { Markdown.LinkEntry }?)?,
-	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
+	link_chip: ((target: string) -> { file: boolean?, skill: string?, fleet: string?, icon: string? }?)?,
 	find: TranscriptFind?,
 	on_open_subagent: ((sub: { ref: string, title: string?, status: string? }) -> ())?,
 }

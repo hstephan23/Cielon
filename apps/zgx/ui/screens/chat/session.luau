@@ -94,7 +94,7 @@ end
 local function Session(id: Id?): Node
 	local which = resolve(id :: any)
 	local function open_link(target: string)
-		local chat = string.match(target, "^zeron%-chat:([%w%-_]+)$")
+		local chat = string.match(target, "^zeron%-chat:([%w%-_]+)$") or string.match(target, "^zeron%-navigator:([%w%-_]+)$")
 		if chat then
 			route.open_session(chat)
 			return

@@ -60,8 +60,30 @@ export type Session = {
 	tasks: { any }?,
 	notice: any?,
 	kind: string?,
+	parent_chat_id: string?,
+	child_kind: string?,
+	parent_title: string?,
+	parent_navigator_id: string?,
+	parent_navigator_title: string?,
+	parent_navigator_crew_preset_id: string?,
 	navigator: any?,
 	mission: any?,
+}
+export type RouteToNavigatorRequest = {
+	from_chat_id: string,
+	text: string,
+	attachments: { { kind: string, path: string, name: string } }?,
+	appshots: { any }?,
+	role_mentions: { string }?,
+	record_in_subagent: boolean?,
+}
+export type DispatchFleetRoleRequest = {
+	parent_chat_id: string,
+	role: string,
+	prompt: string,
+	attachments: { { kind: string, path: string, name: string } }?,
+	appshots: { any }?,
+	title: string?,
 }
 export type Catalog = { state: string, harnesses: { ds.Harness }, models: { ds.Model } }
 export type Request = {
@@ -151,6 +173,14 @@ end
 
 function M.send(req: Request): any
 	return ui.call("chat.send", req)
+end
+
+function M.route_to_navigator(req: RouteToNavigatorRequest): any
+	return ui.call("chat.route_to_navigator", req)
+end
+
+function M.dispatch_fleet_role(req: DispatchFleetRoleRequest): any
+	return ui.call("chat.dispatch_fleet_role", req)
 end
 
 function M.warm(id: string, req: Request, typed: boolean): any

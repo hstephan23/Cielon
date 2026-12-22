@@ -1,10 +1,18 @@
 -- What a chat's reply draws a link as (ds/markdown `link_chip`), rather than as a link: one of its agent's skills (a link to its SKILL.md, wherever the agent keep
 
 local FileLinks = require("@app/screens/chat/file_links")
+local FleetLinks = require("@app/screens/chat/fleet_links")
 local Invocations = require("@app/screens/chat/invocations")
 
-return function(session: () -> any?): (target: string) -> { file: boolean?, skill: string? }?
-	return function(target: string): { file: boolean?, skill: string? }?
+return function(session: () -> any?): (target: string) -> { file: boolean?, skill: string?, fleet: string?, icon: string? }?
+	return function(target: string): { file: boolean?, skill: string?, fleet: string?, icon: string? }?
+		if FleetLinks.parse_navigator(target) then
+			return { fleet = "navigator", icon = FleetLinks.NAVIGATOR_ICON }
+		end
+		local role = FleetLinks.parse_role(target)
+		if role then
+			return { fleet = "role", icon = FleetLinks.role_icon(role) }
+		end
 		local s = session()
 		local place: Invocations.Target? = if s and s.id then { chat = s.id, device = s.device } else nil
 		local skill = Invocations.skill_of(target, if s then s.harness else nil, place)

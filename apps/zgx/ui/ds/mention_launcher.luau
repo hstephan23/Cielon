@@ -474,7 +474,7 @@ function M.Panel(props: Props): Node
 							min_w = 0,
 							gap = "$space.2",
 							items = "baseline",
-							ui.row { grow = 1, min_w = 0, title(item.label or "", query(), item.section ~= "chats" and item.section ~= "people") },
+							ui.row { grow = 1, min_w = 0, title(item.label or "", query(), item.section ~= "chats" and item.section ~= "people" and item.section ~= "fleet") },
 							if (type(item.detail) == "string" and item.detail ~= "") or item.side then ui.row(meta) else nil,
 						},
 					},

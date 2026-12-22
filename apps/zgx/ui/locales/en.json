@@ -1161,6 +1161,7 @@
       "loading": "Looking…",
       "empty": {
         "all": "Nothing to mention yet",
+        "fleet": "No Fleet roles",
         "files": "No files",
         "chats": "No other chats",
         "attachments": "Nothing attached to this message",
@@ -1168,6 +1169,7 @@
       },
       "none": {
         "all": "Nothing matches “{q}”",
+        "fleet": "No Fleet roles match “{q}”",
         "files": "No files match “{q}”",
         "chats": "No chats match “{q}”",
         "attachments": "No attachments match “{q}”",
@@ -3987,6 +3989,7 @@
       "drop_to_mention": "Drop to mention",
       "mention_agent_detail": "Call the agent",
       "mention_sections": {
+        "fleet": "Fleet",
         "files": "Files",
         "chats": "Chats",
         "attachments": "Attachments",
@@ -4001,6 +4004,21 @@
         "image": "Image",
         "file": "File"
       }
+    },
+    "fleet": {
+      "parent_navigator": "Parent Navigator",
+      "dest_navigator_badge": "Navigator",
+      "dest_navigator_detail": "Routes directly to {navigator} with this subagent's context",
+      "dest_navigator_role_badge": "Navigator · {role}",
+      "dest_navigator_role_detail": "Routes to {navigator} and directs it to dispatch {role}",
+      "dest_role_navigator_detail": "Directs Navigator to dispatch {role}",
+      "dest_role_spawn_target_detail": "Spawns {role} specialist ({target})",
+      "dest_role_spawn_detail": "Spawns {role} specialist",
+      "toast_sent_to_navigator": "Sent to Navigator",
+      "toast_sent_to_named": "Sent to {title}",
+      "toast_open_navigator": "Open Navigator",
+      "toast_dispatched_role": "Dispatched {role}",
+      "toast_open_specialist": "Open"
     },
     "dictation": {
       "failed": "Dictation stopped",

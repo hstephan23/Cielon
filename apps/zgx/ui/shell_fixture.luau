@@ -375,6 +375,48 @@ for name, f in chat_store do
 end
 chat_store.open = open_store
 local sent = ui.state("fixture_sent", {} :: { any })
+local routed_to_navigator = ui.state("fixture_routed_to_navigator", {} :: { any })
+local dispatched_fleet_role = ui.state("fixture_dispatched_fleet_role", {} :: { any })
+chat_store.route_to_navigator = function(req: any): any
+	local logged = if type(req) == "table" then table.clone(req) else req
+	routed_to_navigator:push(logged)
+	local from_id = if type(req) == "table" then req.from_chat_id else nil
+	local entry = if from_id then fixture_chats:peek()[from_id] else nil
+	local sess = if type(entry) == "table" then entry.session else nil
+	local nav_id = if type(sess) == "table" and type(sess.parent_navigator_id) == "string" then sess.parent_navigator_id else "nav_parent"
+	local nav_title = if type(sess) == "table" and type(sess.parent_navigator_title) == "string" then sess.parent_navigator_title else "Mission Control"
+	return {
+		after = function(_, ok: (any) -> ())
+			ui.after(0, function()
+				ok({
+					navigator_chat_id = nav_id,
+					navigator_title = nav_title,
+					message_id = store.new_id(),
+					delivery = "run",
+				})
+			end)
+		end,
+	}
+end
+chat_store.dispatch_fleet_role = function(req: any): any
+	local logged = if type(req) == "table" then table.clone(req) else req
+	dispatched_fleet_role:push(logged)
+	local role = if type(req) == "table" and type(req.role) == "string" then req.role else "specialist"
+	return {
+		after = function(_, ok: (any) -> ())
+			ui.after(0, function()
+				ok({
+					child_chat_id = `child-{role}-{store.new_id()}`,
+					task_id = `task-{role}`,
+					role = role,
+					harness = "claude-code",
+					model = "claude-opus-4-6",
+					title = `@{role} task`,
+				})
+			end)
+		end,
+	}
+end
 chat_store.send = function(req: any): any
 	local is_queued = type(req) == "table" and (req.message_id == nil or req.message_id == "")
 	local resolved_id = if type(req) == "table" and type(req.message_id) == "string" and req.message_id ~= ""

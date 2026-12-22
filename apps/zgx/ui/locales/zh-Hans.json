@@ -1161,6 +1161,7 @@
       "loading": "正在查找…",
       "empty": {
         "all": "暂无可提及的内容",
+        "fleet": "没有可用的舰队角色",
         "files": "没有文件",
         "chats": "没有其他对话",
         "attachments": "这条消息没有附件",
@@ -1168,6 +1169,7 @@
       },
       "none": {
         "all": "没有与“{q}”匹配的内容",
+        "fleet": "没有与“{q}”匹配的舰队角色",
         "files": "没有与“{q}”匹配的文件",
         "chats": "没有与“{q}”匹配的对话",
         "attachments": "没有与“{q}”匹配的附件",
@@ -3987,6 +3989,7 @@
       "drop_to_mention": "松开以提及",
       "mention_agent_detail": "呼叫智能体",
       "mention_sections": {
+        "fleet": "舰队",
         "files": "文件",
         "chats": "对话",
         "attachments": "附件",
@@ -4001,6 +4004,21 @@
         "image": "图片",
         "file": "文件"
       }
+    },
+    "fleet": {
+      "parent_navigator": "父级导航员",
+      "dest_navigator_badge": "导航员",
+      "dest_navigator_detail": "携此子智能体上下文直接路由至 {navigator}",
+      "dest_navigator_role_badge": "导航员 · {role}",
+      "dest_navigator_role_detail": "路由至 {navigator} 并指示其派发 {role}",
+      "dest_role_navigator_detail": "指示导航员派发 {role}",
+      "dest_role_spawn_target_detail": "启动 {role} 专家（{target}）",
+      "dest_role_spawn_detail": "启动 {role} 专家",
+      "toast_sent_to_navigator": "已发送至导航员",
+      "toast_sent_to_named": "已发送至 {title}",
+      "toast_open_navigator": "打开导航员",
+      "toast_dispatched_role": "已派发 {role}",
+      "toast_open_specialist": "打开"
     },
     "dictation": {
       "failed": "听写已停止",

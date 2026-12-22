@@ -637,18 +637,23 @@ local function request(
 			callback(ok, value)
 		end
 	end
-	engine(method, params):after(function(reply: any)
-		local valid = type(reply) == "table" and (if method == "ListCrew"
-			then type(reply.harnesses) == "table"
-			else type(reply.settings) == "table" and type(reply.settings.presets) == "table")
-		if valid then
-			settle(true, reply)
-		else
-			settle(false, { message = "The engine returned incomplete Navigator data. Please retry." })
-		end
-	end, function(err: any)
-		settle(false, err)
-	end)
+	local ok_call, promise = pcall(engine, method, params)
+	if not ok_call or type(promise) ~= "table" or type(promise.after) ~= "function" then
+		settle(false, { message = if not ok_call then tostring(promise) else "Navigator engine is unavailable." })
+	else
+		promise:after(function(reply: any)
+			local valid = type(reply) == "table" and (if method == "ListCrew"
+				then type(reply.harnesses) == "table"
+				else type(reply.settings) == "table" and type(reply.settings.presets) == "table")
+			if valid then
+				settle(true, reply)
+			else
+				settle(false, { message = "The engine returned incomplete Navigator data. Please retry." })
+			end
+		end, function(err: any)
+			settle(false, err)
+		end)
+	end
 	return {
 		after = function(_self: any, done: ((any) -> ())?, fail: ((any) -> ())?)
 			local function notify(ok: boolean, value: any)
@@ -783,13 +788,120 @@ function M.load_crew(chat_id: string?): any
 	end)
 end
 
-function M.ensure_loaded()
+function M.ensure_settings_loaded()
 	if not settings_request and not M.saving:peek() and (not M.loaded:peek() or settings_error) then
 		M.load_settings()
 	end
+end
+
+function M.ensure_loaded()
+	M.ensure_settings_loaded()
 	if not crew_request and (not M.crew:peek() or crew_error) then
 		M.load_crew(nil)
 	end
+end
+
+local HARNESS_LABELS: { [string]: string } = {
+	["claude-code"] = "Claude Code",
+	codex = "Codex",
+	antigravity = "Antigravity",
+	cursor = "Cursor",
+	grok = "Grok",
+	devin = "Devin",
+	opencode = "OpenCode",
+	pi = "Pi",
+	omp = "OMP",
+	hermes = "Hermes",
+	muse = "Muse",
+}
+
+function M.harness_label(harness_id: string?): string
+	if type(harness_id) ~= "string" or harness_id == "" then
+		return ""
+	end
+	return HARNESS_LABELS[harness_id] or harness_id
+end
+
+function M.preset_for_chat(session: any?): CrewPreset?
+	local preset_id: string? = nil
+	if type(session) == "table" then
+		if type(session.navigator) == "table" and type(session.navigator.crewPresetId) == "string" and session.navigator.crewPresetId ~= "" then
+			preset_id = session.navigator.crewPresetId
+		elseif type(session.parent_navigator_crew_preset_id) == "string" and session.parent_navigator_crew_preset_id ~= "" then
+			preset_id = session.parent_navigator_crew_preset_id
+		end
+	else
+		local picked = M.new_crew:get()
+		if type(picked) == "string" and picked ~= "" then
+			preset_id = picked
+		end
+	end
+	if not preset_id then
+		local s = M.settings:get()
+		if type(s) == "table" and type(s.defaultCrewPresetId) == "string" and s.defaultCrewPresetId ~= "" then
+			preset_id = s.defaultCrewPresetId
+		end
+	end
+	local preset = M.preset_by_id(preset_id)
+	if preset then
+		return preset
+	end
+	local all = M.presets:get()
+	return if type(all) == "table" then all[1] else nil
+end
+
+function M.roles_for_chat(session: any?): { CrewRoleSpec }
+	local preset = M.preset_for_chat(session)
+	local out: { CrewRoleSpec } = {}
+	if not preset or type(preset.roles) ~= "table" then
+		return out
+	end
+	for _, spec in preset.roles do
+		if type(spec) == "table" and spec.enabled ~= false and type(spec.role) == "string" and spec.role ~= "" then
+			table.insert(out, spec)
+		end
+	end
+	return out
+end
+
+function M.role_by_slug(slug: string?, session: any?): CrewRoleSpec?
+	if type(slug) ~= "string" or slug == "" then
+		return nil
+	end
+	local want = string.lower(slug)
+	for _, spec in M.roles_for_chat(session) do
+		if string.lower(spec.role) == want then
+			return spec
+		end
+	end
+	return nil
+end
+
+function M.role_target_label(spec: CrewRoleSpec?): string?
+	if type(spec) ~= "table" or type(spec.preferred) ~= "table" or #spec.preferred == 0 then
+		return nil
+	end
+	local first = spec.preferred[1]
+	if type(first) ~= "table" or type(first.harness) ~= "string" or first.harness == "" then
+		return nil
+	end
+	local h = M.harness_label(first.harness)
+	if type(first.model) == "string" and first.model ~= "" then
+		return `{h} · {first.model}`
+	end
+	return h
+end
+
+function M.role_summary(spec: CrewRoleSpec): string
+	local parts: { string } = {}
+	local target = M.role_target_label(spec)
+	if target then
+		table.insert(parts, target)
+	end
+	if type(spec.description) == "string" and spec.description ~= "" then
+		table.insert(parts, spec.description)
+	end
+	return table.concat(parts, " · ")
 end
 
 -- Each loader advances its request generation, superseding older replies.

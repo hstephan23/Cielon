@@ -9,6 +9,8 @@ export type ChipData = {
 	link: string?,
 	cargo_id: string?,
 	user_id: string?,
+	role_slug: string?,
+	navigator_id: string?,
 	mention: number?,
 	icon: string?,
 	file_icon: string?,
@@ -88,6 +90,10 @@ local function ui_glyph_of(data: ChipData): string
 		return "command"
 	elseif data.kind == "person" then
 		return "user-rounded"
+	elseif data.kind == "navigator" then
+		return "star"
+	elseif data.kind == "role" then
+		return "bot"
 	end
 	return "paperclip"
 end
@@ -96,7 +102,11 @@ local CHIP_PADDING = { 2, 4, 2.4 }
 local CHIP_RADIUS = 5
 
 function M.style_of(data: ChipData): { [string]: any }
-	local is_action = data.kind == "command" or data.kind == "skill" or data.kind == "agent"
+	local is_action = data.kind == "command"
+		or data.kind == "skill"
+		or data.kind == "agent"
+		or data.kind == "navigator"
+		or data.kind == "role"
 	local color = if is_action then "$zeron.composer.token.action" else "$text.primary"
 	local icon: { [string]: any }
 	if data.file_icon or data.kind == "file" then
@@ -147,7 +157,11 @@ end
 
 function M.chip_preview(data: ChipData?): Node
 	local d: ChipData = data or { kind = "attachment", label = "Item" }
-	local is_action = d.kind == "command" or d.kind == "skill"
+	local is_action = d.kind == "command"
+		or d.kind == "skill"
+		or d.kind == "agent"
+		or d.kind == "navigator"
+		or d.kind == "role"
 	local ink = if is_action then "$zeron.composer.token.action" else "$text.primary"
 	local lead: Node
 	if d.file_icon or d.kind == "file" then
@@ -226,6 +240,33 @@ function M.from_mention(item: any, trigger: string, token: string): ChipSpec?
 				trigger = "@",
 				value = item.value,
 			}
+		elseif item.section == "fleet" then
+			if item.fleet_kind == "navigator" then
+				data = {
+					kind = "navigator",
+					label = if type(token) == "string" and token ~= "" then token else "@navigator",
+					link = item.link or "@navigator",
+					navigator_id = item.navigator_id,
+					icon = item.icon or "star",
+					trigger = "@",
+					value = item.value or "navigator",
+				}
+			else
+				local slug = item.role_slug or item.value
+				local label = if type(token) == "string" and token ~= ""
+					then token
+					elseif type(slug) == "string" and slug ~= "" then "@" .. slug
+					else item.label
+				data = {
+					kind = "role",
+					label = label,
+					link = item.link or label,
+					role_slug = slug,
+					icon = item.icon or "bot",
+					trigger = "@",
+					value = slug,
+				}
+			end
 		elseif item.section == "people" then
 			if item.is_agent == true then
 				data = {

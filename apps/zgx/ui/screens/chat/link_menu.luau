@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local Links = require("@ds/links")
 local FileLinks = require("@app/screens/chat/file_links")
+local FleetLinks = require("@app/screens/chat/fleet_links")
 local sessions = require("@account/sessions")
 local files = require("@app/screens/files/api")
 
@@ -12,7 +13,7 @@ end
 
 return function(open: (target: string) -> (), session: () -> any?): (target: string) -> { Links.Entry }?
 	return function(target: string): { Links.Entry }?
-		local chat = string.match(target, "^zeron%-chat:([%w%-_]+)$")
+		local chat = string.match(target, "^zeron%-chat:([%w%-_]+)$") or FleetLinks.parse_navigator(target)
 		if chat then
 			return Links.chat {
 				open = function()
@@ -28,6 +29,9 @@ return function(open: (target: string) -> (), session: () -> any?): (target: str
 					end)
 				end,
 			}
+		end
+		if FleetLinks.parse_role(target) then
+			return {}
 		end
 		if Links.web(target) then
 			return nil
