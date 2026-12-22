@@ -123,6 +123,7 @@ pub(crate) struct Activity {
 }
 type Observe = dyn Fn(&Path, bool) -> Result<Activity> + Send + Sync;
 type Rebind = dyn Fn(&Path, &str) -> Result<()> + Send + Sync;
+type RebindSlot = dyn Fn(&Path, &Path, Option<&str>) -> Result<()> + Send + Sync;
 
 struct Inner {
     root: PathBuf,
@@ -130,6 +131,7 @@ struct Inner {
     owner: OnceLock<String>,
     observe: OnceLock<Box<Observe>>,
     rebind: OnceLock<Box<Rebind>>,
+    rebind_slot: OnceLock<Box<RebindSlot>>,
     plans: std::sync::Mutex<std::collections::HashMap<String, policy::Plan>>,
     changed: tokio::sync::Notify,
 }
@@ -230,6 +232,7 @@ impl Storage {
             owner: OnceLock::new(),
             observe: OnceLock::new(),
             rebind: OnceLock::new(),
+            rebind_slot: OnceLock::new(),
             changed: Default::default(),
             plans: Default::default(),
         }))
@@ -239,6 +242,10 @@ impl Storage {
         let _ = self.0.owner.set(key(profile));
         let _ = self.0.observe.set(observe);
         let _ = self.0.rebind.set(rebind);
+    }
+
+    pub(crate) fn set_slot_rebind(&self, rebind_slot: Box<RebindSlot>) {
+        let _ = self.0.rebind_slot.set(rebind_slot);
     }
 
     fn owner(&self) -> &str {

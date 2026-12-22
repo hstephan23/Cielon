@@ -569,6 +569,50 @@ struct DocHostInner {
     store_looks: Mutex<HashMap<String, attachment_store::StoreLook>>,
 }
 
+fn canonicalize_with_missing_tail(path: &Path) -> std::path::PathBuf {
+    if let Ok(canon) = path.canonicalize() {
+        return canon;
+    }
+    if let Some((ancestor, canonical)) = path
+        .ancestors()
+        .find_map(|dir| dir.canonicalize().ok().map(|p| (dir, p)))
+        && let Ok(remaining) = path.strip_prefix(ancestor)
+    {
+        return if remaining.as_os_str().is_empty() {
+            canonical
+        } else {
+            canonical.join(remaining)
+        };
+    }
+    path.to_path_buf()
+}
+
+/// If `cwd` equals `old_root` or lies inside a subdirectory of `old_root`
+/// (matching either literally or after canonicalizing existing path prefixes),
+/// returns `new_root` with any relative subdirectory preserved.
+pub(crate) fn rebase_worktree_cwd(cwd: &str, old_root: &Path, new_root: &Path) -> Option<String> {
+    let cwd_path = Path::new(cwd);
+    if let Ok(rel) = cwd_path.strip_prefix(old_root) {
+        let target = if rel.as_os_str().is_empty() {
+            new_root.to_path_buf()
+        } else {
+            new_root.join(rel)
+        };
+        return Some(target.to_string_lossy().into_owned());
+    }
+    let canonical_old = canonicalize_with_missing_tail(old_root);
+    let canonical_cwd = canonicalize_with_missing_tail(cwd_path);
+    if let Ok(rel) = canonical_cwd.strip_prefix(&canonical_old) {
+        let target = if rel.as_os_str().is_empty() {
+            new_root.to_path_buf()
+        } else {
+            new_root.join(rel)
+        };
+        return Some(target.to_string_lossy().into_owned());
+    }
+    None
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -2616,6 +2660,7 @@ impl DocHost {
     ) {
         let observer = Arc::downgrade(&self.inner);
         let updater = observer.clone();
+        let slot_updater = observer.clone();
         storage.attach(
             profile,
             Box::new(move |path, probe| {
@@ -2686,6 +2731,43 @@ impl DocHost {
                 Ok(())
             }),
         );
+        storage.set_slot_rebind(Box::new(move |slot_path, sleeping_path, active_branch| {
+            let inner = slot_updater
+                .upgrade()
+                .ok_or_else(|| anyhow::anyhow!("Host stopped"))?;
+            let host = DocHost { inner };
+            let workspace = host
+                .workspace()
+                .ok_or_else(|| anyhow::anyhow!("Workspace unavailable"))?;
+            let expected_branch = active_branch.map(str::trim).filter(|b| !b.is_empty());
+            for chat in workspace.read_chats()? {
+                if chat.device_id != host.device_id() {
+                    continue;
+                }
+                let Some(cwd) = chat.cwd.as_deref() else {
+                    continue;
+                };
+                let Some(rebound) = rebase_worktree_cwd(cwd, slot_path, sleeping_path) else {
+                    continue;
+                };
+                let branch_matches = match expected_branch {
+                    Some(b) => match chat
+                        .branch
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(cb) => cb == b,
+                        None => true,
+                    },
+                    None => true,
+                };
+                if branch_matches && rebound != cwd {
+                    workspace.set_chat_cwd(&chat.id, &rebound)?;
+                }
+            }
+            Ok(())
+        }));
         storage.start(self.inner.shutdown.clone());
     }
 

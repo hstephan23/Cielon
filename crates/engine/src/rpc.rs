@@ -8191,9 +8191,7 @@ impl RpcService for EngineRpc {
                     {
                         self.take_provisioned_worktree(chat_id, wt_id);
                         let _ = self
-                            .repos
-                            .storage()
-                            .reclaim_ephemeral_by_id(
+                            .reclaim_navigator_worktree_by_id(
                                 wt_id,
                                 provisioned_worktree_path.as_deref().map(std::path::Path::new),
                             )

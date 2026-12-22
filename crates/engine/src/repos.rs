@@ -1292,34 +1292,46 @@ impl Repos {
         Ok(out.trim().to_string())
     }
 
-    pub async fn create_worktree(
-        &self,
-        repo_path: &Path,
-        branch: &str,
-    ) -> Result<Worktree, EngineError> {
+    fn validate_worktrees_base(&self, repo_path: &Path) -> Result<(String, PathBuf), EngineError> {
         let repo_name = repo_path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "repo".to_string());
         let base = self.inner.worktrees.root().join(&repo_name);
-        let root = self.inner.worktrees.root();
-        if let (Ok(root), Ok(repo)) = (
-            std::fs::canonicalize(&root),
-            std::fs::canonicalize(repo_path),
-        ) && root.join(&repo_name).starts_with(&repo)
+        let projected_base = base
+            .ancestors()
+            .find_map(|dir| std::fs::canonicalize(dir).ok().map(|p| (dir, p)))
+            .and_then(|(ancestor, canonical)| {
+                base.strip_prefix(ancestor).ok().map(|remaining| {
+                    if remaining.as_os_str().is_empty() {
+                        canonical
+                    } else {
+                        canonical.join(remaining)
+                    }
+                })
+            });
+        if let (Some(projected), Ok(repo)) = (projected_base, std::fs::canonicalize(repo_path))
+            && projected.starts_with(&repo)
         {
             return Err(EngineError::Other(format!(
                 "Worktrees for {repo_name} would be created inside the repository at {}. Choose a different worktree location in Settings.",
                 repo_path.display()
             )));
         }
+        Ok((repo_name, base))
+    }
+
+    async fn allocate_worktree_name(
+        &self,
+        repo_path: &Path,
+        base: &Path,
+    ) -> Result<(String, String), EngineError> {
         let existing: HashSet<String> = self
             .branches(repo_path)
             .await
             .unwrap_or_default()
             .into_iter()
             .collect();
-        let mut name = None;
         for attempt in 0..50u64 {
             let seed = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1338,21 +1350,30 @@ impl Repos {
             } else {
                 format!("{candidate}-{}", &crate::new_id()[..8])
             };
+            let branch_name = format!("{BRANCH_PREFIX}{candidate}");
             if !base.join(&candidate).exists()
-                && !existing.contains(&format!("{BRANCH_PREFIX}{candidate}"))
+                && !existing.contains(&branch_name)
                 && !self.storage().reserved(&base.join(&candidate))?
             {
-                name = Some(candidate);
-                break;
+                return Ok((candidate, branch_name));
             }
         }
-        let name =
-            name.ok_or_else(|| EngineError::Other("Could not allocate a worktree name".into()))?;
+        Err(EngineError::Other(
+            "Could not allocate a worktree name".into(),
+        ))
+    }
+
+    pub async fn create_worktree(
+        &self,
+        repo_path: &Path,
+        branch: &str,
+    ) -> Result<Worktree, EngineError> {
+        let (_, base) = self.validate_worktrees_base(repo_path)?;
+        let (name, branch_name) = self.allocate_worktree_name(repo_path, &base).await?;
         let path = base.join(&name);
         #[cfg(windows)]
         validate_windows_worktree_path(&path.to_string_lossy())?;
         std::fs::create_dir_all(&base)?;
-        let branch_name = format!("{BRANCH_PREFIX}{name}");
         #[cfg(windows)]
         self.add_worktree_in_two_steps(repo_path, &path, &branch_name, branch)
             .await?;
@@ -1526,6 +1547,56 @@ impl Repos {
         repo_path: &Path,
         branch: &str,
     ) -> Result<(Worktree, Option<String>), EngineError> {
+        let (_, base) = self.validate_worktrees_base(repo_path)?;
+        let (name, branch_name) = self.allocate_worktree_name(repo_path, &base).await?;
+        match self
+            .storage()
+            .acquire_pool_slot(
+                repo_path,
+                &self.inner.worktrees.root(),
+                branch,
+                &branch_name,
+                &name,
+            )
+            .await
+        {
+            Ok(Some(acquired)) => {
+                let checkout = match self.checkout_identity(&acquired.path).await {
+                    Ok(checkout) => checkout,
+                    Err(err) => {
+                        let _ = self
+                            .storage()
+                            .reclaim_pool_slot_by_id(&acquired.slot_id, Some(&acquired.path))
+                            .await;
+                        return Err(err);
+                    }
+                };
+                tracing::info!(
+                    slot = acquired.slot_index,
+                    reused = acquired.reused,
+                    branch = %acquired.branch,
+                    path = %acquired.path.display(),
+                    "Acquired pooled navigator worktree slot"
+                );
+                return Ok((
+                    Worktree {
+                        repo_path: repo_path.to_string_lossy().into_owned(),
+                        path: acquired.path.to_string_lossy().into_owned(),
+                        branch: acquired.branch,
+                        name: acquired.name,
+                        checkout_id: Some(checkout.id),
+                    },
+                    Some(acquired.slot_id),
+                ));
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    "Pool slot acquire failed; falling back to overflow worktree"
+                );
+            }
+        }
         let wt = self.create_worktree(repo_path, branch).await?;
         let managed_id = match self
             .storage()
@@ -3684,5 +3755,76 @@ tmpfs /run tmpfs rw 0 0
 
         assert_eq!(alpha.unwrap()[0].path, "alpha.rs");
         assert_eq!(beta.unwrap()[0].path, "beta.rs");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn create_navigator_worktree_uses_pool_slots_reuses_and_falls_back_to_overflow() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let repo = root.join("demo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]).await;
+        git(&repo, &["commit", "--allow-empty", "-m", "initial"]).await;
+
+        // Inside-repo worktree root is rejected before touching the pool.
+        let bad_data = root.join("bad-data");
+        std::fs::create_dir_all(&bad_data).unwrap();
+        let bad_repos = Repos::with_worktrees_root(&bad_data, "dev", root.clone());
+        let err = bad_repos
+            .create_navigator_worktree(&repo, "main")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("inside the repository"), "{err}");
+
+        let data = root.join("data");
+        let worktrees = root.join("worktrees");
+        std::fs::create_dir_all(&data).unwrap();
+        let repos = Repos::with_worktrees_root(&data, "dev", worktrees.clone());
+
+        // Default pool_size is 4: first 4 concurrent acquisitions get .slots/slot-1..slot-4.
+        let mut slots = Vec::new();
+        for idx in 1..=4 {
+            let (wt, id) = repos.create_navigator_worktree(&repo, "main").await.unwrap();
+            let id = id.expect("pooled slot id");
+            assert!(
+                Path::new(&wt.path).ends_with(format!(".slots/slot-{idx}")),
+                "expected slot-{idx}, got {}",
+                wt.path
+            );
+            assert!(wt.checkout_id.is_some());
+            assert!(repos.storage().is_pool_slot(Path::new(&wt.path)).unwrap());
+            slots.push((wt, id));
+        }
+
+        // 5th concurrent acquisition exceeds pool_size and falls back cleanly to an overflow worktree.
+        let (overflow, overflow_id) = repos.create_navigator_worktree(&repo, "main").await.unwrap();
+        assert!(overflow_id.is_some(), "overflow worktree must be registered as ephemeral");
+        assert!(
+            !overflow.path.contains(".slots"),
+            "5th concurrent worktree must overflow outside .slots: {}",
+            overflow.path
+        );
+        assert!(
+            !repos
+                .storage()
+                .is_pool_slot(Path::new(&overflow.path))
+                .unwrap()
+        );
+
+        // Reclaiming slot-1 returns it to Available, and the next acquisition reuses slot-1.
+        let (slot1_wt, slot1_id) = &slots[0];
+        let reclaimed = repos
+            .storage()
+            .reclaim_pool_slot_by_id(slot1_id, Some(Path::new(&slot1_wt.path)))
+            .await
+            .unwrap()
+            .expect("slot-1 exists");
+        assert!(reclaimed.released);
+
+        let (reused, reused_id) = repos.create_navigator_worktree(&repo, "main").await.unwrap();
+        assert_eq!(reused.path, slot1_wt.path);
+        assert_eq!(reused_id.as_deref(), Some(slot1_id.as_str()));
+        assert_ne!(reused.branch, slot1_wt.branch);
     }
 }

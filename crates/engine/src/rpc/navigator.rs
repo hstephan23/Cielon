@@ -1902,19 +1902,203 @@ impl EngineRpc {
         ))
     }
 
+    pub(super) async fn reclaim_navigator_worktree_by_id(
+        &self,
+        id: &str,
+        expected_path: Option<&Path>,
+    ) -> Result<bool, crate::EngineError> {
+        match self
+            .repos
+            .storage()
+            .reclaim_pool_slot_by_id(id, expected_path)
+            .await
+        {
+            Ok(Some(rel)) => Ok(rel.released),
+            Ok(None) => {
+                self.repos
+                    .storage()
+                    .reclaim_ephemeral_by_id(id, expected_path)
+                    .await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn chat_cwd_in_worktree(&self, chat_id: &str, wt: &str) -> bool {
+        self.workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .and_then(|chat| chat.cwd)
+            .is_some_and(|cwd| {
+                crate::doc_host::rebase_worktree_cwd(&cwd, Path::new(wt), Path::new(wt)).is_some()
+            })
+    }
+
+    fn another_active_task_owns_worktree(
+        &self,
+        board: &MissionBoard,
+        task_id: &str,
+        wt: &str,
+    ) -> bool {
+        let wt_path = Path::new(wt);
+        board.tasks.iter().any(|other| {
+            other.id != task_id
+                && !other.worktree_hibernated
+                && !matches!(
+                    other.status,
+                    MissionTaskStatus::Landed | MissionTaskStatus::Cancelled
+                )
+                && other.worktree_path.as_deref().is_some_and(|p| {
+                    p == wt
+                        || crate::doc_host::rebase_worktree_cwd(p, wt_path, wt_path).is_some()
+                })
+        })
+    }
+
+    fn rebind_task_chats_to_sleeping_path(
+        &self,
+        board_chat_id: &str,
+        task: &MissionTask,
+        old_worktree_path: &str,
+        sleeping_path: &str,
+    ) {
+        let Ok(chats) = self.workspace.read_chats() else {
+            return;
+        };
+        let local_device = self.doc_host.device_id();
+        let old_root = Path::new(old_worktree_path);
+        let new_root = Path::new(sleeping_path);
+        let expected_branch = task
+            .branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty());
+
+        let mut direct_ids: HashSet<&str> = HashSet::new();
+        if let Some(cid) = task.worker_chat_id.as_deref() {
+            direct_ids.insert(cid);
+        }
+        if let Some(cid) = task.reviewer_chat_id.as_deref() {
+            direct_ids.insert(cid);
+        }
+
+        let root_id = root_navigator_chat(&chats, board_chat_id)
+            .map(|c| c.id.as_str())
+            .unwrap_or(board_chat_id);
+        let nav_tree_ids: HashSet<&str> = navigator_tree_chat_ids(&chats, root_id)
+            .into_iter()
+            .collect();
+
+        for chat in &chats {
+            if chat.device_id != local_device || chat.is_navigator() {
+                continue;
+            }
+            let Some(cur_cwd) = chat.cwd.as_deref() else {
+                continue;
+            };
+            let Some(rebound) =
+                crate::doc_host::rebase_worktree_cwd(cur_cwd, old_root, new_root)
+            else {
+                continue;
+            };
+            if rebound == cur_cwd {
+                continue;
+            }
+            let is_direct_task_chat = direct_ids.contains(chat.id.as_str());
+            let is_tree_child = chat
+                .parent_chat_id
+                .as_deref()
+                .is_some_and(|pid| pid == board_chat_id || nav_tree_ids.contains(pid))
+                || root_navigator_chat(&chats, &chat.id).is_some_and(|r| r.id == root_id);
+            let branch_matches = match expected_branch {
+                Some(b) => match chat
+                    .branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(cb) => cb == b,
+                    None => true,
+                },
+                None => true,
+            };
+            if is_direct_task_chat || (is_tree_child && branch_matches) {
+                if let Err(err) = self.workspace.set_chat_cwd(&chat.id, &rebound) {
+                    tracing::warn!(
+                        %err,
+                        chat = %chat.id,
+                        from = %cur_cwd,
+                        to = %rebound,
+                        "failed to rebind task chat cwd to sleeping worktree path"
+                    );
+                }
+            }
+        }
+    }
+
     async fn hibernate_navigator_worktree(
         &self,
         wt: &str,
         task_id: &str,
         allow_unmerged: bool,
-    ) -> (bool, Option<String>) {
+    ) -> (bool, Option<String>, Option<String>) {
+        match self
+            .repos
+            .storage()
+            .release_pool_slot(Path::new(wt), allow_unmerged, false)
+            .await
+        {
+            Ok(Some(rel)) if rel.released => {
+                return (
+                    true,
+                    None,
+                    rel.sleeping_path
+                        .map(|p| p.to_string_lossy().into_owned()),
+                );
+            }
+            Ok(Some(rel)) if rel.deferred => {
+                tracing::info!(
+                    path = %wt,
+                    task = %task_id,
+                    "deferred release of pooled navigator worktree slot: lease still active"
+                );
+                return (
+                    false,
+                    Some("pooled worktree slot lease still active (deferred release)".into()),
+                    None,
+                );
+            }
+            Ok(Some(rel)) => {
+                let reason = rel
+                    .quarantine_reason
+                    .unwrap_or_else(|| "pooled worktree slot could not be released".into());
+                tracing::warn!(
+                    path = %wt,
+                    task = %task_id,
+                    reason = %reason,
+                    "pooled navigator worktree slot could not be released"
+                );
+                return (false, Some(reason), None);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    path = %wt,
+                    task = %task_id,
+                    "failed to release pooled navigator worktree slot"
+                );
+                return (false, Some(err.to_string()), None);
+            }
+        }
         match self
             .repos
             .storage()
             .hibernate_ephemeral(Path::new(wt), allow_unmerged)
             .await
         {
-            Ok(true) => (true, None),
+            Ok(true) => (true, None, None),
             Ok(false) => {
                 tracing::info!(
                     path = %wt,
@@ -1924,6 +2108,7 @@ impl EngineRpc {
                 (
                     false,
                     Some("worktree lease still active or not tracked (deferred)".to_string()),
+                    None,
                 )
             }
             Err(err) => {
@@ -1933,7 +2118,7 @@ impl EngineRpc {
                     task = %task_id,
                     "failed to hibernate navigator worktree"
                 );
-                (false, Some(err.to_string()))
+                (false, Some(err.to_string()), None)
             }
         }
     }
@@ -1990,11 +2175,17 @@ impl EngineRpc {
             if !boards_confirm_worktree_unreferenced(board_results, req_id, wt_path) {
                 return;
             }
-            let _ = self
-                .repos
-                .storage()
-                .reclaim_ephemeral_by_id(req_id, Some(Path::new(wt_path)))
-                .await;
+            if let Err(err) = self
+                .reclaim_navigator_worktree_by_id(req_id, Some(Path::new(wt_path)))
+                .await
+            {
+                tracing::warn!(
+                    %err,
+                    worktree_id = %req_id,
+                    path = %wt_path,
+                    "failed to reclaim rejected navigator worktree on archive"
+                );
+            }
             return;
         }
         let Ok(Some(board)) = self.doc_host.mission_board(chat_id) else {
@@ -2008,7 +2199,7 @@ impl EngineRpc {
         else {
             return;
         };
-        let mut hibernated_ids = Vec::new();
+        let mut hibernated_updates: Vec<(String, Option<String>, Option<String>)> = Vec::new();
         for task in &board.tasks {
             if task.worktree_hibernated {
                 continue;
@@ -2022,6 +2213,9 @@ impl EngineRpc {
             let Some(path) = task.worktree_path.as_deref() else {
                 continue;
             };
+            if self.another_active_task_owns_worktree(&board, &task.id, path) {
+                continue;
+            }
             if path_matches_navigator_cwd_with_storage(
                 Path::new(path),
                 &nav_cwds,
@@ -2029,18 +2223,74 @@ impl EngineRpc {
             ) {
                 continue;
             }
+            if let Some(worker_chat_id) = task.worker_chat_id.as_deref()
+                && !self.sessions.turn_in_flight(worker_chat_id)
+                && self.chat_cwd_in_worktree(worker_chat_id, path)
+            {
+                self.sessions.stop_for_worktree_release(worker_chat_id).await;
+            }
+            if let Some(reviewer_chat_id) = task.reviewer_chat_id.as_deref()
+                && task.worker_chat_id.as_deref() != Some(reviewer_chat_id)
+                && !self.sessions.turn_in_flight(reviewer_chat_id)
+                && self.chat_cwd_in_worktree(reviewer_chat_id, path)
+            {
+                self.sessions
+                    .stop_for_worktree_release(reviewer_chat_id)
+                    .await;
+            }
             let allow_unmerged = task.status == MissionTaskStatus::Cancelled;
-            let (hibernated, _) = self
+            let (hibernated, _, mut sleeping_path_override) = self
                 .hibernate_navigator_worktree(path, &task.id, allow_unmerged)
                 .await;
             if hibernated {
-                hibernated_ids.push(task.id.clone());
+                if sleeping_path_override.is_none()
+                    && self
+                        .repos
+                        .storage()
+                        .is_pool_slot(Path::new(path))
+                        .unwrap_or(false)
+                    && let Some(worker_chat_id) = task.worker_chat_id.as_deref()
+                    && let Ok(Some(worker_chat)) = self.workspace.chat(worker_chat_id)
+                    && let Some(worker_cwd) = worker_chat.cwd
+                    && worker_cwd != path
+                    && !self
+                        .repos
+                        .storage()
+                        .is_pool_slot(Path::new(&worker_cwd))
+                        .unwrap_or(true)
+                    && self
+                        .repos
+                        .storage()
+                        .managed_id_for(Path::new(&worker_cwd))
+                        .ok()
+                        .flatten()
+                        .is_some()
+                {
+                    sleeping_path_override = Some(worker_cwd);
+                }
+                let sleeping_id = sleeping_path_override.as_deref().and_then(|sp| {
+                    self.repos
+                        .storage()
+                        .managed_id_for(Path::new(sp))
+                        .ok()
+                        .flatten()
+                });
+                if let Some(sleeping_path) = sleeping_path_override.as_deref() {
+                    self.rebind_task_chats_to_sleeping_path(chat_id, task, path, sleeping_path);
+                }
+                hibernated_updates.push((task.id.clone(), sleeping_path_override, sleeping_id));
             }
         }
-        if !hibernated_ids.is_empty() {
+        if !hibernated_updates.is_empty() {
             let _ = self.update_mission_board_atomic(chat_id, |latest| {
-                for id in &hibernated_ids {
+                for (id, sleeping_path, sleeping_id) in &hibernated_updates {
                     if let Some(task) = latest.task_mut(id) {
+                        if let Some(sp) = sleeping_path {
+                            task.worktree_path = Some(sp.clone());
+                        }
+                        if let Some(sid) = sleeping_id {
+                            task.worktree_id = Some(sid.clone());
+                        }
                         task.worktree_hibernated = true;
                     }
                 }
@@ -2366,7 +2616,7 @@ impl EngineRpc {
                     &p.chat_id,
                     Some(target_cwd.as_str()),
                 );
-                let (hibernated, hibernation_reason) =
+                let (hibernated, hibernation_reason, sleeping_path_override) =
                     match (local_wt_path.as_deref(), nav_cwds.as_deref()) {
                         (Some(wt), Some(protected))
                             if !path_matches_navigator_cwd_with_storage(
@@ -2378,11 +2628,40 @@ impl EngineRpc {
                             if let Some(worker_chat_id) = task_snapshot.worker_chat_id.as_deref() {
                                 self.sessions.stop_for_worktree_release(worker_chat_id).await;
                             }
+                            if let Some(reviewer_chat_id) =
+                                task_snapshot.reviewer_chat_id.as_deref()
+                                && task_snapshot.worker_chat_id.as_deref()
+                                    != Some(reviewer_chat_id)
+                                && !self.sessions.turn_in_flight(reviewer_chat_id)
+                                && self.chat_cwd_in_worktree(reviewer_chat_id, wt)
+                            {
+                                self.sessions
+                                    .stop_for_worktree_release(reviewer_chat_id)
+                                    .await;
+                            }
                             self.hibernate_navigator_worktree(wt, &p.task_id, false)
                                 .await
                         }
-                        _ => (false, None),
+                        _ => (false, None, None),
                     };
+                let sleeping_entry_id = sleeping_path_override.as_deref().and_then(|sp| {
+                    self.repos
+                        .storage()
+                        .managed_id_for(Path::new(sp))
+                        .ok()
+                        .flatten()
+                });
+                if let (Some(wt), Some(sleeping_path)) = (
+                    local_wt_path.as_deref(),
+                    sleeping_path_override.as_deref(),
+                ) {
+                    self.rebind_task_chats_to_sleeping_path(
+                        &p.chat_id,
+                        &task_snapshot,
+                        wt,
+                        sleeping_path,
+                    );
+                }
                 let (board, _) = self.update_mission_board_atomic_clearing_retries(
                     &p.chat_id,
                     &p.task_id,
@@ -2395,6 +2674,12 @@ impl EngineRpc {
                         task.landed_commit = Some(commit_sha.clone());
                         task.diff_added = diff_added;
                         task.diff_removed = diff_removed;
+                        if let Some(sleeping_path) = sleeping_path_override.as_ref() {
+                            task.worktree_path = Some(sleeping_path.clone());
+                        }
+                        if let Some(sleeping_id) = sleeping_entry_id.as_ref() {
+                            task.worktree_id = Some(sleeping_id.clone());
+                        }
                         task.worktree_hibernated = hibernated;
                         task.last_error = None;
                         task.updated_at = Utc::now();
@@ -2468,7 +2753,17 @@ impl EngineRpc {
             crate::delegation::interrupt(&self.doc_host, worker_chat_id);
             self.sessions.stop_for_worktree_release(worker_chat_id).await;
         }
-        let (hibernated, hibernation_reason) =
+        if let Some(wt) = task_snapshot.worktree_path.as_deref()
+            && let Some(reviewer_chat_id) = task_snapshot.reviewer_chat_id.as_deref()
+            && task_snapshot.worker_chat_id.as_deref() != Some(reviewer_chat_id)
+            && self.chat_cwd_in_worktree(reviewer_chat_id, wt)
+        {
+            crate::delegation::interrupt(&self.doc_host, reviewer_chat_id);
+            self.sessions
+                .stop_for_worktree_release(reviewer_chat_id)
+                .await;
+        }
+        let (hibernated, hibernation_reason, sleeping_path_override) =
             match (task_snapshot.worktree_path.as_deref(), nav_cwds.as_deref()) {
                 (Some(wt), Some(protected))
                     if !path_matches_navigator_cwd_with_storage(
@@ -2477,17 +2772,49 @@ impl EngineRpc {
                         Some(self.repos.storage()),
                     ) =>
                 {
-                    self.hibernate_navigator_worktree(wt, &p.task_id, true)
-                        .await
+                    if self.another_active_task_owns_worktree(&board, &task_snapshot.id, wt) {
+                        (
+                            false,
+                            Some("worktree slot already reassigned to another active task".into()),
+                            None,
+                        )
+                    } else {
+                        self.hibernate_navigator_worktree(wt, &p.task_id, true)
+                            .await
+                    }
                 }
-                _ => (false, None),
+                _ => (false, None, None),
             };
+        let sleeping_entry_id = sleeping_path_override.as_deref().and_then(|sp| {
+            self.repos
+                .storage()
+                .managed_id_for(Path::new(sp))
+                .ok()
+                .flatten()
+        });
+        if let (Some(wt), Some(sleeping_path)) = (
+            task_snapshot.worktree_path.as_deref(),
+            sleeping_path_override.as_deref(),
+        ) {
+            self.rebind_task_chats_to_sleeping_path(
+                &p.chat_id,
+                &task_snapshot,
+                wt,
+                sleeping_path,
+            );
+        }
         let reason = p.reason;
         self.update_mission_board_atomic_clearing_retries(&p.chat_id, &p.task_id, |latest| {
             let task = latest
                 .task_mut(&p.task_id)
                 .ok_or_else(|| RpcError::Failed(format!("No mission task '{}'", p.task_id)))?;
             task.status = MissionTaskStatus::Cancelled;
+            if let Some(sleeping_path) = sleeping_path_override.as_ref() {
+                task.worktree_path = Some(sleeping_path.clone());
+            }
+            if let Some(sleeping_id) = sleeping_entry_id.as_ref() {
+                task.worktree_id = Some(sleeping_id.clone());
+            }
             task.worktree_hibernated = hibernated;
             if let Some(reason) = reason {
                 task.last_error = Some(reason);
@@ -2647,11 +2974,36 @@ impl EngineRpc {
             .await
             .map_err(|e| RpcError::Failed(e.to_string()))?;
         let restored_str = restored.to_string_lossy().to_string();
+        let restored_id = self
+            .repos
+            .storage()
+            .managed_id_for(&restored)
+            .ok()
+            .flatten();
+        for cid in [
+            task_snapshot.worker_chat_id.as_deref(),
+            task_snapshot.reviewer_chat_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Ok(Some(chat)) = self.workspace.chat(cid)
+                && let Some(cur_cwd) = chat.cwd.as_deref()
+                && let Some(rebound) =
+                    crate::doc_host::rebase_worktree_cwd(cur_cwd, Path::new(wt_path), &restored)
+                && rebound != cur_cwd
+            {
+                let _ = self.workspace.set_chat_cwd(cid, &rebound);
+            }
+        }
         self.update_mission_board_atomic(&p.chat_id, |latest| {
             let task = latest
                 .task_mut(&p.task_id)
                 .ok_or_else(|| RpcError::Failed(format!("No mission task '{}'", p.task_id)))?;
             task.worktree_path = Some(restored_str.clone());
+            if let Some(id) = restored_id.as_ref() {
+                task.worktree_id = Some(id.clone());
+            }
             task.worktree_hibernated = false;
             task.updated_at = Utc::now();
             Ok(())
@@ -3073,9 +3425,7 @@ impl EngineRpc {
             if let Some(wt_id) = provisioned_worktree_id.as_deref() {
                 self.take_provisioned_worktree(&child_chat_id, wt_id);
                 let _ = self
-                    .repos
-                    .storage()
-                    .reclaim_ephemeral_by_id(
+                    .reclaim_navigator_worktree_by_id(
                         wt_id,
                         provisioned_worktree_path.as_deref().map(Path::new),
                     )
@@ -6550,10 +6900,863 @@ mod registration_tests {
             .as_str()
             .expect("dirty worktree must report hibernationReason");
         assert!(
-            err_reason.contains("Modified, untracked or ignored files"),
+            err_reason.contains("Modified or untracked files")
+                || err_reason.contains("Modified, untracked or ignored files"),
             "unexpected hibernationReason: {err_reason}"
         );
         assert!(wt_dirty.exists(), "dirty worktree must never be force-deleted");
+
+        core.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pooled_worktree_multi_wave_land_reuse_restore_and_rollback_reclaim() {
+        use cielon_proto::{AgentEvent, DoneStatus, SessionStatus};
+        use cielon_rpc::RpcService;
+        use std::collections::VecDeque;
+
+        struct QueueParkedHarness {
+            feeds: Mutex<
+                std::collections::HashMap<
+                    String,
+                    VecDeque<tokio::sync::mpsc::UnboundedReceiver<AgentEvent>>,
+                >,
+            >,
+        }
+
+        #[async_trait::async_trait]
+        impl cielon_harness::Harness for QueueParkedHarness {
+            fn id(&self) -> HarnessId {
+                HarnessId::Mock
+            }
+            fn display_name(&self) -> &str {
+                "QueueParked"
+            }
+            fn supports_steering(&self) -> bool {
+                true
+            }
+            fn steering_mode(&self) -> cielon_proto::SteeringMode {
+                cielon_proto::SteeringMode::StepBoundary
+            }
+            fn reasoning_levels(&self) -> &[cielon_proto::ReasoningLevel] {
+                &[cielon_proto::ReasoningLevel::Medium]
+            }
+            async fn models(
+                &self,
+            ) -> Result<Vec<cielon_proto::Model>, cielon_harness::HarnessError> {
+                Ok(vec![])
+            }
+            async fn run(
+                &self,
+                request: cielon_proto::RunRequest,
+                controls: cielon_harness::RunControls,
+            ) -> Result<
+                futures::stream::BoxStream<
+                    'static,
+                    Result<AgentEvent, cielon_harness::HarnessError>,
+                >,
+                cielon_harness::HarnessError,
+            > {
+                let feed = self
+                    .feeds
+                    .lock()
+                    .unwrap()
+                    .get_mut(&request.cwd)
+                    .and_then(VecDeque::pop_front)
+                    .expect("QueueParkedHarness expects a queued feed for cwd");
+                let interrupt = controls.interrupt;
+                Ok(futures::stream::unfold(
+                    (feed, interrupt),
+                    |(mut feed, interrupt)| async move {
+                        tokio::select! {
+                            biased;
+                            _ = interrupt.cancelled() => None,
+                            event = feed.recv() => event.map(|e| (Ok(e), (feed, interrupt))),
+                        }
+                    },
+                )
+                .boxed())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let repo_dir = root.join("repo");
+        let engine_dir = root.join("engine");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&engine_dir).unwrap();
+
+        git_run_test(&repo_dir, &["init", "-b", "main"]);
+        std::fs::write(repo_dir.join(".gitignore"), "target/\n").unwrap();
+        std::fs::write(repo_dir.join("README.md"), "# Pool E2E\n").unwrap();
+        std::fs::create_dir_all(repo_dir.join("crates/demo")).unwrap();
+        std::fs::write(repo_dir.join("crates/demo/lib.rs"), "// demo\n").unwrap();
+        git_run_test(&repo_dir, &["add", "."]);
+        git_run_test(&repo_dir, &["commit", "-m", "init"]);
+        let base_sha = git_run_test(&repo_dir, &["rev-parse", "HEAD"]);
+
+        let (tx_worker, rx_worker) = tokio::sync::mpsc::unbounded_channel();
+        let (tx_reviewer, rx_reviewer) = tokio::sync::mpsc::unbounded_channel();
+        let feeds = Arc::new(QueueParkedHarness {
+            feeds: Mutex::new(std::collections::HashMap::new()),
+        });
+        let registry = Arc::new(crate::registry::HarnessRegistry::new());
+        registry.register(feeds.clone());
+
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(&engine_dir).unwrap(),
+            registry,
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+
+        // (a) Task 1 provisions a pooled worktree (slot-1), edits a file, commits,
+        // and creates a warm `target/` cache artifact.
+        let (wt1, slot1_id) = core
+            .repos
+            .create_navigator_worktree(&repo_dir, "main")
+            .await
+            .unwrap();
+        let slot1_id = slot1_id.expect("pooled slot must return slot_id");
+        let slot1_path = PathBuf::from(&wt1.path);
+        assert!(
+            slot1_path.ends_with(".slots/slot-1"),
+            "expected slot-1 path, got {}",
+            slot1_path.display()
+        );
+        assert!(core.repos.storage().is_pool_slot(&slot1_path).unwrap());
+        assert!(
+            !checkout_overlaps_for_protection(&slot1_path, &repo_dir, Some(core.repos.storage())),
+            "pooled slot must be distinct from Navigator target checkout"
+        );
+        assert!(
+            checkout_overlaps_for_protection(
+                &slot1_path,
+                &slot1_path.join("crates/demo"),
+                Some(core.repos.storage()),
+            ),
+            "pooled slot must overlap its own subdirectory for protection"
+        );
+
+        std::fs::write(slot1_path.join("feature_one.txt"), "wave-1\n").unwrap();
+        git_run_test(&slot1_path, &["add", "feature_one.txt"]);
+        git_run_test(&slot1_path, &["commit", "-m", "wave 1 feature"]);
+        let head1 = git_run_test(&slot1_path, &["rev-parse", "HEAD"]);
+
+        let cache_file = slot1_path.join("target/debug/warm.cache");
+        std::fs::create_dir_all(cache_file.parent().unwrap()).unwrap();
+        std::fs::write(&cache_file, "warm-artifacts").unwrap();
+
+        {
+            let mut map = feeds.feeds.lock().unwrap();
+            let q = map.entry(wt1.path.clone()).or_default();
+            q.push_back(rx_worker);
+            q.push_back(rx_reviewer);
+        }
+
+        let cfg = config(SandboxLevel::WorkspaceWrite);
+        core.workspace
+            .create_chat_hosted_with_kind(
+                "nav-pool",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg.clone()),
+                Some(repo_dir.to_string_lossy().into_owned()),
+                None,
+                None,
+                ChatKind::Navigator,
+                Some(NavigatorConfig::default()),
+            )
+            .unwrap();
+        core.workspace
+            .create_chat_hosted(
+                "worker-1",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg.clone()),
+                Some(wt1.path.clone()),
+                Some("nav-pool".into()),
+                Some(cielon_proto::ChildKind::Subagent),
+            )
+            .unwrap();
+        core.workspace
+            .set_chat_branch("worker-1", &wt1.branch)
+            .unwrap();
+        // Child chat inside a subdirectory of slot-1 with branch=None to verify subdir preservation.
+        core.workspace
+            .create_chat_hosted(
+                "worker-1-sub",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg.clone()),
+                Some(slot1_path.join("crates/demo").to_string_lossy().into_owned()),
+                Some("worker-1".into()),
+                Some(cielon_proto::ChildKind::Subagent),
+            )
+            .unwrap();
+
+        let board = MissionBoard {
+            mission_id: "m-pool".into(),
+            status: MissionStatus::Active,
+            tasks: vec![MissionTask {
+                id: "t1".into(),
+                title: "Wave 1 task".into(),
+                role: MissionRole::Implementer,
+                isolation: TaskIsolation::Worktree,
+                status: MissionTaskStatus::Running,
+                worker_chat_id: Some("worker-1".into()),
+                reviewer_chat_id: Some("reviewer-1".into()),
+                worktree_id: Some(slot1_id.clone()),
+                worktree_path: Some(wt1.path.clone()),
+                branch: Some(wt1.branch.clone()),
+                base_commit: Some(base_sha.clone()),
+                head_commit: Some(head1.clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        core.doc_host.set_mission_board("nav-pool", &board).unwrap();
+
+        // (b) A Reviewer reusing Task 1's worktree (`reuse_worktree_of`) sees the exact same slot-1 path.
+        let board_for_reviewer = core.doc_host.mission_board("nav-pool").unwrap().unwrap();
+        let t1_for_reviewer = board_for_reviewer.task("t1").unwrap();
+        assert!(!t1_for_reviewer.worktree_hibernated);
+        let reused_path = t1_for_reviewer.worktree_path.clone().unwrap();
+        assert_eq!(reused_path, wt1.path);
+        assert!(Path::new(&reused_path).join("feature_one.txt").exists());
+        assert!(Path::new(&reused_path).join("target/debug/warm.cache").exists());
+
+        core.workspace
+            .create_chat_hosted(
+                "reviewer-1",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg.clone()),
+                Some(reused_path.clone()),
+                Some("nav-pool".into()),
+                Some(cielon_proto::ChildKind::Subagent),
+            )
+            .unwrap();
+        core.workspace
+            .set_chat_branch("reviewer-1", &wt1.branch)
+            .unwrap();
+
+        // Park BOTH worker-1 and reviewer-1 in Idle while holding shared flock leases on slot-1.
+        for (cid, tx) in [("worker-1", &tx_worker), ("reviewer-1", &tx_reviewer)] {
+            core.sessions
+                .dispatch(cid, HarnessId::Mock, test_worker_request(&slot1_path), None)
+                .await
+                .unwrap();
+            tx.send(AgentEvent::SessionStarted {
+                harness: HarnessId::Mock,
+                model: "mock".into(),
+                tools: vec![],
+                cwd: wt1.path.clone(),
+                session_id: format!("sess-{cid}"),
+                assistant_message_id: format!("a-{cid}"),
+            })
+            .unwrap();
+            tx.send(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: Some("ok".into()),
+                error: None,
+                session_id: None,
+            })
+            .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                loop {
+                    if core
+                        .sessions
+                        .session_status(cid)
+                        .is_some_and(|s| s.status == SessionStatus::Idle)
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("chat parked in Idle");
+            assert!(core.sessions.has_run(cid));
+        }
+
+        // (c) land_mission_task stops parked worker & reviewer, merges into target checkout,
+        // releases slot-1 cleanly (keeping target/ warm!), updates Task 1's worktree_path +
+        // chat cwds to the sleeping virtual path, and marks worktree_hibernated = true.
+        let RpcReply::Value(land_reply) = rpc
+            .handle(
+                methods::LAND_MISSION_TASK,
+                json!({
+                    "chatId": "nav-pool",
+                    "taskId": "t1",
+                    "skipReviewCheck": true,
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        assert_eq!(land_reply["status"], "landed", "{land_reply}");
+        assert_eq!(land_reply["hibernated"], true, "{land_reply}");
+        assert!(land_reply.get("hibernationReason").is_none(), "{land_reply}");
+        assert!(!core.sessions.has_run("worker-1"));
+        assert!(!core.sessions.has_run("reviewer-1"));
+        assert_eq!(
+            std::fs::read_to_string(repo_dir.join("feature_one.txt")).unwrap(),
+            "wave-1\n"
+        );
+        assert!(slot1_path.exists(), "pooled slot-1 directory stays warm on disk");
+        assert!(cache_file.exists(), "warm target/ cache must survive slot release");
+
+        let board_after_land = core.doc_host.mission_board("nav-pool").unwrap().unwrap();
+        let t1_after = board_after_land.task("t1").unwrap();
+        assert!(t1_after.worktree_hibernated);
+        let sleeping_path_1 = t1_after
+            .worktree_path
+            .clone()
+            .expect("t1 must retain virtual sleeping path");
+        assert_ne!(
+            sleeping_path_1, wt1.path,
+            "t1 worktree_path must rebind away from recycled slot-1"
+        );
+        assert!(
+            !sleeping_path_1.contains(".slots"),
+            "sleeping virtual path must live outside .slots: {sleeping_path_1}"
+        );
+        assert_ne!(
+            t1_after.worktree_id.as_deref(),
+            Some(slot1_id.as_str()),
+            "t1 worktree_id must switch from pool slot id to sleeping entry id"
+        );
+        assert!(
+            !Path::new(&sleeping_path_1).exists(),
+            "virtual sleeping path should not exist until restored"
+        );
+
+        assert_eq!(
+            core.workspace.chat("worker-1").unwrap().unwrap().cwd.as_deref(),
+            Some(sleeping_path_1.as_str())
+        );
+        assert_eq!(
+            core.workspace.chat("reviewer-1").unwrap().unwrap().cwd.as_deref(),
+            Some(sleeping_path_1.as_str())
+        );
+        let expected_sub = Path::new(&sleeping_path_1)
+            .join("crates/demo")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            core.workspace
+                .chat("worker-1-sub")
+                .unwrap()
+                .unwrap()
+                .cwd
+                .as_deref(),
+            Some(expected_sub.as_str())
+        );
+
+        // (d) Task 2 immediately acquires and reuses slot-1 at the EXACT same canonical path
+        // with target/ still present!
+        let (wt2, slot2_id) = core
+            .repos
+            .create_navigator_worktree(&repo_dir, "main")
+            .await
+            .unwrap();
+        assert_eq!(wt2.path, wt1.path, "Task 2 must reuse slot-1 at exact canonical path");
+        assert_eq!(slot2_id.as_deref(), Some(slot1_id.as_str()));
+        assert_ne!(wt2.branch, wt1.branch);
+        assert!(
+            Path::new(&wt2.path).join("target/debug/warm.cache").exists(),
+            "warm target/ cache must still be present for Task 2"
+        );
+        std::fs::write(Path::new(&wt2.path).join("feature_two.txt"), "wave-2-wip\n").unwrap();
+
+        // (e) Calling restore_mission_worktree on Task 1 restores Task 1's exact commit at its
+        // virtual sleeping path WITHOUT disturbing Task 2 running in slot-1!
+        let RpcReply::Value(restore_reply) = rpc
+            .handle(
+                methods::RESTORE_MISSION_WORKTREE,
+                json!({
+                    "chatId": "nav-pool",
+                    "taskId": "t1",
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        assert_eq!(restore_reply["ok"], true, "{restore_reply}");
+        let restored_path = restore_reply["path"].as_str().unwrap().to_owned();
+        assert_eq!(restored_path, sleeping_path_1);
+        assert_ne!(restored_path, wt2.path);
+        assert_eq!(
+            git_run_test(Path::new(&restored_path), &["rev-parse", "HEAD"]),
+            head1
+        );
+        assert!(Path::new(&restored_path).join("feature_one.txt").exists());
+        assert!(!Path::new(&restored_path).join("feature_two.txt").exists());
+        // Task 2 in slot-1 is completely undisturbed.
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&wt2.path).join("feature_two.txt")).unwrap(),
+            "wave-2-wip\n"
+        );
+        assert!(Path::new(&wt2.path).join("target/debug/warm.cache").exists());
+        let board_after_restore = core.doc_host.mission_board("nav-pool").unwrap().unwrap();
+        let t1_restored = board_after_restore.task("t1").unwrap();
+        assert!(!t1_restored.worktree_hibernated);
+        assert_eq!(
+            t1_restored.worktree_path.as_deref(),
+            Some(restored_path.as_str())
+        );
+        assert_eq!(
+            core.workspace.chat("worker-1").unwrap().unwrap().cwd.as_deref(),
+            Some(restored_path.as_str())
+        );
+
+        // (f) Guardrail rollback (`reclaim_pool_slot_by_id`) via rejected-chat archive cleanly
+        // returns an unused slot (slot-2) to Available so the next task reuses it immediately.
+        let (wt3, slot3_id) = core
+            .repos
+            .create_navigator_worktree(&repo_dir, "main")
+            .await
+            .unwrap();
+        let slot3_id = slot3_id.expect("slot-2 id");
+        assert!(
+            Path::new(&wt3.path).ends_with(".slots/slot-2"),
+            "while slot-1 is leased to Task 2, Task 3 should acquire slot-2: {}",
+            wt3.path
+        );
+        core.workspace
+            .create_chat_hosted(
+                "worker-3-rejected",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg),
+                Some(wt3.path.clone()),
+                Some("nav-pool".into()),
+                Some(cielon_proto::ChildKind::Subagent),
+            )
+            .unwrap();
+        rpc.record_provisioned_worktree("worker-3-rejected", &slot3_id);
+        let RpcReply::Value(_) = rpc
+            .handle(
+                methods::MUTATE,
+                json!({
+                    "op": "setChatArchived",
+                    "chatId": "worker-3-rejected",
+                    "archived": true,
+                    "reclaimWorktreeId": slot3_id,
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+
+        let (wt4, slot4_id) = core
+            .repos
+            .create_navigator_worktree(&repo_dir, "main")
+            .await
+            .unwrap();
+        assert_eq!(
+            wt4.path, wt3.path,
+            "reclaimed unused slot-2 must be immediately reused by the next dispatch"
+        );
+        assert_eq!(slot4_id.as_deref(), Some(slot3_id.as_str()));
+
+        core.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pooled_worktree_deferred_release_rebinds_cwds_and_discard_restore_archive_work() {
+        use cielon_rpc::RpcService;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let repo_dir = root.join("repo");
+        let engine_dir = root.join("engine");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&engine_dir).unwrap();
+
+        git_run_test(&repo_dir, &["init", "-b", "main"]);
+        std::fs::write(repo_dir.join(".gitignore"), "target/\n").unwrap();
+        std::fs::create_dir_all(repo_dir.join("sub")).unwrap();
+        std::fs::write(repo_dir.join("sub/file.txt"), "base\n").unwrap();
+        git_run_test(&repo_dir, &["add", "."]);
+        git_run_test(&repo_dir, &["commit", "-m", "init"]);
+
+        let registry = Arc::new(crate::registry::HarnessRegistry::new());
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(&engine_dir).unwrap(),
+            registry,
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+        let cfg = config(SandboxLevel::WorkspaceWrite);
+
+        core.workspace
+            .create_chat_hosted_with_kind(
+                "nav-def",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg.clone()),
+                Some(repo_dir.to_string_lossy().into_owned()),
+                None,
+                None,
+                ChatKind::Navigator,
+                Some(NavigatorConfig::default()),
+            )
+            .unwrap();
+
+        // 1. Deferred PendingRelease on slot-1 -> background maintenance releases slot-1 and
+        // DocHost::track_worktrees `rebind_slot` callback rebinds matching chats (preserving subdirs)
+        // while leaving chats with a mismatched branch untouched.
+        let (wt_def, slot_def_id) = core
+            .repos
+            .create_navigator_worktree(&repo_dir, "main")
+            .await
+            .unwrap();
+        let slot_def_id = slot_def_id.unwrap();
+        std::fs::write(Path::new(&wt_def.path).join("deferred.txt"), "wip\n").unwrap();
+        git_run_test(Path::new(&wt_def.path), &["add", "deferred.txt"]);
+        git_run_test(Path::new(&wt_def.path), &["commit", "-m", "deferred work"]);
+
+        core.workspace
+            .create_chat_hosted(
+                "worker-def",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg.clone()),
+                Some(wt_def.path.clone()),
+                Some("nav-def".into()),
+                Some(cielon_proto::ChildKind::Subagent),
+            )
+            .unwrap();
+        core.workspace
+            .set_chat_branch("worker-def", &wt_def.branch)
+            .unwrap();
+        core.workspace
+            .create_chat_hosted(
+                "subdir-def",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg.clone()),
+                Some(Path::new(&wt_def.path).join("sub").to_string_lossy().into_owned()),
+                Some("worker-def".into()),
+                Some(cielon_proto::ChildKind::Subagent),
+            )
+            .unwrap();
+        core.workspace
+            .create_chat_hosted(
+                "other-branch-chat",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg.clone()),
+                Some(wt_def.path.clone()),
+                Some("nav-def".into()),
+                Some(cielon_proto::ChildKind::Subagent),
+            )
+            .unwrap();
+        core.workspace
+            .set_chat_branch("other-branch-chat", "cielon/unrelated-branch")
+            .unwrap();
+
+        // 2. Clean discard on slot-2 (immediate release + rebind) + recovery-copy restore rebind.
+        let (wt_clean, slot_clean_id) = core
+            .repos
+            .create_navigator_worktree(&repo_dir, "main")
+            .await
+            .unwrap();
+        let slot_clean_id = slot_clean_id.unwrap();
+        std::fs::write(Path::new(&wt_clean.path).join("discarded.txt"), "discarded\n").unwrap();
+        git_run_test(Path::new(&wt_clean.path), &["add", "discarded.txt"]);
+        git_run_test(Path::new(&wt_clean.path), &["commit", "-m", "discarded commit"]);
+        core.workspace
+            .create_chat_hosted(
+                "worker-clean",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg.clone()),
+                Some(wt_clean.path.clone()),
+                Some("nav-def".into()),
+                Some(cielon_proto::ChildKind::Subagent),
+            )
+            .unwrap();
+        core.workspace
+            .set_chat_branch("worker-clean", &wt_clean.branch)
+            .unwrap();
+
+        // 3. Dirty slot-3 -> discard quarantines slot without deleting untracked file.
+        let (wt_dirty, slot_dirty_id) = core
+            .repos
+            .create_navigator_worktree(&repo_dir, "main")
+            .await
+            .unwrap();
+        let slot_dirty_id = slot_dirty_id.unwrap();
+        std::fs::write(Path::new(&wt_dirty.path).join("untracked.txt"), "keep me\n").unwrap();
+
+        // 4. Landed task on slot-4 swept during Navigator archive.
+        let (wt_sweep, slot_sweep_id) = core
+            .repos
+            .create_navigator_worktree(&repo_dir, "main")
+            .await
+            .unwrap();
+        let slot_sweep_id = slot_sweep_id.unwrap();
+        std::fs::write(Path::new(&wt_sweep.path).join("swept.txt"), "swept\n").unwrap();
+        git_run_test(Path::new(&wt_sweep.path), &["add", "swept.txt"]);
+        git_run_test(Path::new(&wt_sweep.path), &["commit", "-m", "swept commit"]);
+        git_run_test(&repo_dir, &["merge", "--ff-only", &wt_sweep.branch]);
+        core.workspace
+            .create_chat_hosted(
+                "worker-sweep",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg),
+                Some(wt_sweep.path.clone()),
+                Some("nav-def".into()),
+                Some(cielon_proto::ChildKind::Subagent),
+            )
+            .unwrap();
+        core.workspace
+            .set_chat_branch("worker-sweep", &wt_sweep.branch)
+            .unwrap();
+
+        let board = MissionBoard {
+            mission_id: "m-def".into(),
+            status: MissionStatus::Active,
+            tasks: vec![
+                MissionTask {
+                    id: "t-def".into(),
+                    title: "Deferred slot".into(),
+                    role: MissionRole::Implementer,
+                    isolation: TaskIsolation::Worktree,
+                    status: MissionTaskStatus::Running,
+                    worker_chat_id: Some("worker-def".into()),
+                    worktree_id: Some(slot_def_id),
+                    worktree_path: Some(wt_def.path.clone()),
+                    branch: Some(wt_def.branch.clone()),
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "t-clean".into(),
+                    title: "Clean slot".into(),
+                    role: MissionRole::Implementer,
+                    isolation: TaskIsolation::Worktree,
+                    status: MissionTaskStatus::Running,
+                    worker_chat_id: Some("worker-clean".into()),
+                    worktree_id: Some(slot_clean_id),
+                    worktree_path: Some(wt_clean.path.clone()),
+                    branch: Some(wt_clean.branch.clone()),
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "t-dirty".into(),
+                    title: "Dirty slot".into(),
+                    role: MissionRole::Implementer,
+                    isolation: TaskIsolation::Worktree,
+                    status: MissionTaskStatus::Running,
+                    worktree_id: Some(slot_dirty_id),
+                    worktree_path: Some(wt_dirty.path.clone()),
+                    branch: Some(wt_dirty.branch.clone()),
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "t-sweep".into(),
+                    title: "Archive swept slot".into(),
+                    role: MissionRole::Implementer,
+                    isolation: TaskIsolation::Worktree,
+                    status: MissionTaskStatus::Landed,
+                    worker_chat_id: Some("worker-sweep".into()),
+                    worktree_id: Some(slot_sweep_id),
+                    worktree_path: Some(wt_sweep.path.clone()),
+                    branch: Some(wt_sweep.branch.clone()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        core.doc_host.set_mission_board("nav-def", &board).unwrap();
+
+        // Hold an external shared lease on slot-1 so discard defers to PendingRelease.
+        let external_lease = core
+            .repos
+            .storage()
+            .for_path(Path::new(&wt_def.path), false)
+            .await
+            .unwrap();
+        let RpcReply::Value(def_reply) = rpc
+            .handle(
+                methods::DISCARD_MISSION_TASK,
+                json!({ "chatId": "nav-def", "taskId": "t-def" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        assert_eq!(def_reply["ok"], true, "{def_reply}");
+        assert_eq!(def_reply["hibernated"], false, "{def_reply}");
+        assert_eq!(
+            def_reply["hibernationReason"],
+            "pooled worktree slot lease still active (deferred release)",
+            "{def_reply}"
+        );
+        // Drop external lease -> Lease::drop wakes background maintenance (5s pending debounce).
+        drop(external_lease);
+
+        // Meanwhile test clean discard on slot-2.
+        let RpcReply::Value(clean_reply) = rpc
+            .handle(
+                methods::DISCARD_MISSION_TASK,
+                json!({ "chatId": "nav-def", "taskId": "t-clean" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        assert_eq!(clean_reply["hibernated"], true, "{clean_reply}");
+        let clean_sleeping = core
+            .doc_host
+            .mission_board("nav-def")
+            .unwrap()
+            .unwrap()
+            .task("t-clean")
+            .unwrap()
+            .worktree_path
+            .clone()
+            .unwrap();
+        assert_ne!(clean_sleeping, wt_clean.path);
+        assert_eq!(
+            core.workspace.chat("worker-clean").unwrap().unwrap().cwd.as_deref(),
+            Some(clean_sleeping.as_str())
+        );
+
+        // Occupy `clean_sleeping` on disk so restore_mission_worktree must create a recovery copy
+        // at a distinct path and update worker-clean's cwd to that new path!
+        std::fs::create_dir_all(&clean_sleeping).unwrap();
+        std::fs::write(Path::new(&clean_sleeping).join("blocker.txt"), "occupied").unwrap();
+        let RpcReply::Value(rec_reply) = rpc
+            .handle(
+                methods::RESTORE_MISSION_WORKTREE,
+                json!({ "chatId": "nav-def", "taskId": "t-clean" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        let recovered_path = rec_reply["path"].as_str().unwrap().to_owned();
+        assert_ne!(recovered_path, clean_sleeping);
+        assert!(Path::new(&recovered_path).join("discarded.txt").exists());
+        assert_eq!(
+            core.workspace.chat("worker-clean").unwrap().unwrap().cwd.as_deref(),
+            Some(recovered_path.as_str()),
+            "restore_mission_worktree must update worker_chat_id cwd when recovery moves path"
+        );
+
+        // Test dirty slot-3 quarantine on discard.
+        let RpcReply::Value(dirty_reply) = rpc
+            .handle(
+                methods::DISCARD_MISSION_TASK,
+                json!({ "chatId": "nav-def", "taskId": "t-dirty" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        assert_eq!(dirty_reply["hibernated"], false, "{dirty_reply}");
+        assert!(
+            dirty_reply["hibernationReason"]
+                .as_str()
+                .is_some_and(|s| s.contains("Modified or untracked files")),
+            "{dirty_reply}"
+        );
+        assert!(Path::new(&wt_dirty.path).join("untracked.txt").exists());
+
+        // Wait for background PendingRelease on slot-1 to complete and invoke rebind_slot!
+        let rebound_def_cwd = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                if let Some(cwd) = core.workspace.chat("worker-def").unwrap().unwrap().cwd
+                    && cwd != wt_def.path
+                {
+                    return cwd;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("background PendingRelease must invoke DocHost rebind_slot callback");
+        assert!(
+            !rebound_def_cwd.contains(".slots"),
+            "deferred release should rebind worker-def to sleeping path: {rebound_def_cwd}"
+        );
+        let expected_def_sub = Path::new(&rebound_def_cwd)
+            .join("sub")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            core.workspace.chat("subdir-def").unwrap().unwrap().cwd.as_deref(),
+            Some(expected_def_sub.as_str()),
+            "deferred release must preserve relative subdirectories"
+        );
+        assert_eq!(
+            core.workspace
+                .chat("other-branch-chat")
+                .unwrap()
+                .unwrap()
+                .cwd
+                .as_deref(),
+            Some(wt_def.path.as_str()),
+            "deferred release must not rebind chats on a different branch"
+        );
+
+        // Archive Navigator -> sweeps Landed pooled slot-4, rebinding board + worker-sweep.
+        let RpcReply::Value(_) = rpc
+            .handle(
+                methods::MUTATE,
+                json!({
+                    "op": "setChatArchived",
+                    "chatId": "nav-def",
+                    "archived": true,
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        let board_after_archive = core.doc_host.mission_board("nav-def").unwrap().unwrap();
+        let t_sweep = board_after_archive.task("t-sweep").unwrap();
+        assert!(t_sweep.worktree_hibernated);
+        let sweep_sleeping = t_sweep.worktree_path.as_deref().unwrap();
+        assert_ne!(sweep_sleeping, wt_sweep.path.as_str());
+        assert!(!sweep_sleeping.contains(".slots"));
+        assert_eq!(
+            core.workspace.chat("worker-sweep").unwrap().unwrap().cwd.as_deref(),
+            Some(sweep_sleeping)
+        );
 
         core.shutdown().await;
     }
