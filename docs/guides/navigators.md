@@ -1,0 +1,240 @@
+# Navigators & Crews
+
+**Navigators** are dedicated autonomous orchestrator sessions in Cielon. Instead of driving a single coding agent yourself, you hand a goal to a Navigator and it investigates the repository, plans structured tasks on a live **Mission Board**, dispatches a **Crew** of specialized worker chats across your connected [AI Coding Agents](agents.md), local devices, and Cloud sandboxes, oversees execution with engine anomaly watchdogs, runs optional cross-harness code review, lands verified work cleanly into your target checkout, and hibernates temporary worktrees automatically.
+
+---
+
+## Overview & core concepts
+
+A Navigator runs as a role overlay on top of **any connected Cielon harness and model** (Claude Code, Codex, Antigravity, OpenCode, Pi, ACP agents, etc.) — reusing your existing OAuth logins, API keys, and subscriptions with zero extra sign-in. Cielon automatically sets `disable_native_subagents` for Navigator turns so every worker is a real, inspectable Cielon chat tracked on the Mission Board rather than hidden inside harness-internal subagents.
+
+### Navigator vs. standard Chat
+
+| Aspect | Standard Chat | Navigator |
+| --- | --- | --- |
+| **Primary role** | Interactive coding session with one agent at a time | Autonomous orchestrator managing a multi-agent Crew |
+| **Execution boundary** | Edits workspace directly (bounded by Access & Sandbox) | Read-only while planning or delegating; unlocks direct writes only when quiescent *(or strictly read-only)* |
+| **Task tracking** | Free-form transcript & optional agent todos | Engine-owned **Mission Board** synced to Desktop, Mobile, and CLI |
+| **Parallelism & Git** | One checkout per chat unless you manually create worktrees | Adaptive worktree isolation, engine-owned `mission_land`, and automatic reversible worktree hibernation |
+| **Companion Panel** | Files / Git / Terminals / Browser | Opens the **Mission Board** tab alongside Files, Git, Terminals, and Browser |
+
+### Core vocabulary
+
+| Term | Meaning in Cielon |
+| --- | --- |
+| **Navigator** | A dedicated session kind (`ChatKind::Navigator`) with its own circular avatar, sidebar worker rollup, and Mission Board that coordinates work across a Crew. |
+| **Crew** | A reusable preset mapping roles (*Implementer*, *Reviewer*, *Scout*, *Tester*, *Integrator*, or custom roles) to ordered harness/model/reasoning failover chains, isolation hints, and local or Cloud targets. |
+| **Mission Board** | Engine-owned structured state (`MissionBoard`) tracking the goal, current wave, task dependencies, linked worker/reviewer chats, worktrees/branches, diff stats, review verdicts, and landing status. |
+| **Wave** | One round of dispatched tasks (for example, initial parallel fan-out, independent review pass, or fix iteration). Workers stay alive in their worktrees across waves so follow-up feedback keeps context. |
+| **Land** | Engine-owned Git merge, squash, or remote/Cloud `git bundle` integration (`mission_land`) of verified worker work back into your target checkout, followed by immediate reversible worktree hibernation. |
+
+### Execution boundary (`whenQuiescent` vs. `readOnly`)
+
+You control when a Navigator is allowed to touch the target checkout directly in **Settings → Navigator → Guardrails & Landing → Navigator write access**:
+
+- **Writable when quiescent (`whenQuiescent`, default):** The Navigator stays strictly read-only while planning or while any worker or unlanded task is active — it reads files, searches code, and inspects diffs while delegating all edits and mutating builds/tests to workers. Once all mission tasks are landed on the target branch (or the mission is marked completed) with zero active workers and no guardrail pause, direct write access unlocks automatically on the next turn (bounded by the chat's live **Access** pill) so the Navigator can make small final tweaks, run verification checks, or commit and push. Starting a new wave or dispatching workers re-engages read-only delegation protection automatically.
+- **Always read-only (`readOnly`):** The Navigator never edits files directly, even after all mission tasks are landed. Every edit and mutating command is delegated to Crew workers.
+
+> [!NOTE]
+> Because authoritative mission state lives in the engine-owned Mission Board rather than prompt history alone, you can switch a Navigator's underlying harness or model mid-thread (`⌘/` or `Ctrl+/`) without losing track of open tasks, worktrees, or review verdicts.
+
+---
+
+## Starting a Navigator
+
+On the desktop **Ribbon Horizon** New Chat screen, switch the glass capsule above the floating composer from **Chat** to **Navigator**. Selecting **Navigator** reveals dedicated controls directly beneath the composer:
+
+1. **Crew Preset:** Pick a built-in crew (**Auto Crew**, **Cross-Review Crew**, **Cloud Parallel Crew**) or any custom crew, or click **Configure** to jump straight into the inline Crew Editor.
+2. **Threads:** Leave on **Threads: Auto** (inherits the crew/global concurrency cap) or override for this mission (`2`, `4`, `6`, `8`, or `12` concurrent threads).
+3. **Worker Access ceiling:** Decouples worker permissions from the Navigator's own read-only delegation phase:
+   - **Crew default** — Follows the selected Crew Preset and global Navigator setting.
+   - **Match Navigator** *(default)* — Workers follow the Navigator chat's live **Access** pill dynamically.
+   - **Supervised** — Workers ask before commands and file changes.
+   - **Auto-accept edits** — Workers apply file edits and ask before commands/other actions.
+   - **Auto** — Uses the worker harness's built-in auto-review mode where supported.
+   - **Full access** — Workers execute without tool confirmation prompts.
+4. **Reviewer gate (`Reviewer: Off` / `Reviewer: On`):** Overrides whether this Navigator requires an independent read-only Reviewer verdict on each worker's exact `HEAD` commit before landing.
+5. **Navigator Icon (`Icon: Random`):** Defaults to **Random**, deterministically assigning one of Cielon's **16 bundled Navigator portraits** (`navigator_agents/`) per chat ID, or lets you pin any favorite portrait. You can also change a Navigator's portrait live at any time by clicking its avatar in the Mission Board header.
+
+> [!IMPORTANT]
+> Read-only worker roles (`scout` and `reviewer`) are always clamped to a read-only sandbox by the engine — even when **Worker Access** is set to **Auto-accept edits**, **Auto**, or **Full access**.
+
+---
+
+## Built-in & custom Crew Presets
+
+Cielon ships with three ready-to-use built-in Crew Presets so you can start a Navigator with zero setup:
+
+| Built-in Crew | Preset ID | Default target & review | Default role routing |
+| --- | --- | --- | --- |
+| **Auto Crew** *(default)* | `auto-crew` | Local host (`sameHost`), Reviewer optional, cross-harness review on | Dynamically picks from all connected harnesses with healthy rate-limit headroom across `implementer` (`auto`), `scout` (`shared`), `reviewer` (`shared`), and `integrator` (`shared`). |
+| **Cross-Review Crew** | `cross-review` | Local host (`sameHost`), **Reviewer gate required**, cross-harness review on | `implementer` prefers `codex` → `claude-code` (`auto`); `reviewer` prefers `claude-code` → `antigravity` → `codex` (`shared`); `scout` prefers `antigravity` → `claude-code` (`shared`). |
+| **Cloud Parallel Crew** | `cloud-parallel` | **Cloud** (`cloud`), Reviewer optional, cross-harness review on | Dispatches `implementer` and `tester` onto isolated Cloud sandboxes (`cloud`) with verified git-bundle landing; keeps `reviewer` local (`shared`). |
+
+### Customizing & building Crews
+
+Open **Settings → Navigator → Crew & Presets** (or click **Configure crew** from the New Chat bar or Mission Board header):
+
+- **Customize built-in crews:** Click **Configure** on **Auto Crew**, **Cross-Review Crew**, or **Cloud Parallel Crew** to adjust their defaults in place (marked **Customized**; click **Reset** any time to restore factory defaults).
+- **Duplicate or create custom crews:** Click **Duplicate** on any existing crew to clone it under a new name, or use **+ New Custom Crew** to start from a clean template pre-populated with `implementer`, `scout`, and `reviewer` roles.
+- **Inside the inline Crew Editor:**
+  - **Identity & Crew Defaults:** Set description, **Default Execution Target** (`Local host`, `Cloud`, or pinned device), **Crew Max Threads** (`Inherit global` or `1–12`), **Max Delegation Depth** (`Inherit global` or `1–3`), **Worker Access**, **Require Reviewer gate**, and **Cross-harness review**.
+  - **Allowed Harnesses (Crew Pool):** Keep **All connected (Auto)** for dynamic headroom balancing, or toggle specific harnesses to restrict automatic routing. When both allow and deny lists are configured, `denyHarnesses` takes priority over `allowHarnesses`.
+  - **Subagent Roles & Threads:** For each standard role (`implementer`, `scout`, `reviewer`, `tester`, `integrator`) or any custom role (such as `docs`, `security`, or `benchmark`), toggle **Enabled**, set a per-role **Max Threads** cap, pick a default isolation mode (**Auto**, **Shared checkout**, **Isolated worktree**, **Cloud sandbox**), optionally override **Worker Access**, and build an ordered **#1 Primary / #2 Fallback** failover chain specifying harness, model, reasoning effort, and execution target.
+
+---
+
+## Mission Board, watchdogs & live oversight
+
+When you open a Navigator chat, its **Mission Board** appears in the right Companion Panel (toggle with `⌘R` / `Ctrl+R`, alongside Files, Git, Terminals, and Browser — see [Workspace & Shortcuts](workspace.md#companion-panel)).
+
+### Mission Board controls
+
+- **Header strip:** Displays the clickable Navigator portrait, current wave (`Mission · Wave N`), active Crew Preset with a **Configure crew** shortcut, a clickable **Worker Access** badge to adjust the live policy for this chat, write-phase indicator (**Direct write unlocked** when quiescent, or **Always read-only**), thread cap, **Reviewer gate** badge, and mission goal.
+- **Pinned priority slot (Needs You):** Any worker tool approval (**Allow once** / **Deny**), worker question (**Open worker to answer** in a side Lane), or **Guardrail pause** (**Continue (+extend)** / **Stop**) pins directly to the top of the Mission Board so you never have to hunt across tabs.
+- **Task cards:** Each task shows its live status (`Planned`, `Running`, `Needs approval`, `Question`, `Reviewing`, `Fix wave`, `Landing`, `Landed`, `Failed`, `Discarded`), role, harness and model, branch or isolation mode (`shared`, `worktree`, `Cloud`, `remote`, `hibernated`), diff stats (`+N -M`), dependency hints (`Waiting on: ...`), Reviewer verdict badge (`Reviewer approved` / `Changes requested`), and error details. Quick actions let you **Inspect** the worker in a side Lane, trigger **Land** on isolated tasks, **Restore worktree** on hibernated tasks, or **Cancel** a task.
+- **Footer & 1-click Live Studio Split:** Shows cumulative crew API cost (rolled up across the Navigator and all child workers; see [Cloud & API Usage](cloud-and-usage.md)), active/total task counts, and **Open crew in Split**. Clicking **Open crew in Split** arranges the Navigator and active workers into Cielon's split workspace (`columns` for 2 chats, `studio` for 3, `grid` for 4+) on demand — Cielon never auto-hijacks your window layout.
+
+### Event-driven wakes & anomaly watchdogs
+
+After dispatching workers, the Navigator ends its turn and sleeps with **zero idle token burn**. The engine wakes the Navigator with a compact `<mission-board>` snapshot whenever a worker finishes, asks a technical question, or triggers a deterministic anomaly watchdog:
+
+| Anomaly watchdog | Detection signal | Navigator recovery |
+| --- | --- | --- |
+| **Rate-limit / quota / auth failure** | Worker fails with 429, quota, usage-limit, or credit-exhausted error | Navigator fails the task over to the next healthy harness in the Crew's failover chain, reusing the same worktree (`reuse_worktree_of`). |
+| **Stall / silence watchdog** | Running worker shows zero progress for **Stall watchdog timeout** (default **5 minutes**; excludes workers running active background test/build commands or awaiting user input) | Navigator inspects recent output via `read_chat`, steers the worker at the next step boundary, or cancels and reassigns. |
+| **Tool-error loop** | Consecutive tool failures hit the engine threshold (default `4`, range `2–12`) | Navigator wakes to diagnose the root cause, refine instructions, or escalate to you. |
+| **Context pressure** | Worker hits context window limits before settling | Navigator hands off to a fresh worker reusing the same worktree with a concise summary. |
+
+---
+
+## Adaptive worktree isolation, landing & cleanup
+
+### How `isolation: "auto"` works
+
+When a Navigator dispatches workers without forcing a specific mode, `isolation: "auto"` avoids unnecessary worktree overhead while keeping parallel edits conflict-free:
+
+| Worker role & concurrency | `isolation: "auto"` behavior |
+| --- | --- |
+| **`scout` or `reviewer`** | Runs on the **shared** checkout in a strictly read-only sandbox (zero worktree overhead). To review an isolated worker's unlanded branch, Navigator passes `reuse_worktree_of` to inspect that worker's worktree read-only. |
+| **Single active writer on host** | Runs in the target checkout directly (preserving warm build caches and local context) unless `isolation: "worktree"` is requested or **Settings → General → Git → Create a worktree for each new chat** is enabled. |
+| **2+ concurrent writers on host** | Engine automatically allocates an isolated Cielon managed Git worktree per concurrent writer based on clean `HEAD`, keeping uncommitted local edits untouched. |
+| **Remote device or Cloud worker** | Provisions on the remote host or Cloud sandbox (`isolation: "cloud"` / `"remote"`) and records `base_commit` and `target_device_id` on the task. |
+
+### Engine-owned landing (`mission_land`)
+
+Landing is executed deterministically by the Cielon engine under a host Git lock rather than by ad-hoc shell commands from the Navigator:
+
+1. **Pre-land verification:** On isolated worktrees, the engine commits any unstaged worker edits onto the task branch if needed. When the **Reviewer gate** is enabled, `mission_land` requires an `approved` Reviewer verdict matching the worker's exact `HEAD` commit SHA — stale approvals from older commits are automatically rejected.
+2. **Remote & Cloud transfer:** For workers on another device or a Cloud sandbox, the host engine requests an exported `git bundle` over peer relay, imports it into a temporary local ref (`refs/cielon/nav-import/<task-id>`), and runs the exact same host landing pipeline.
+3. **Landing commit style:** Configured in **Settings → Navigator → Guardrails & Landing → Git landing commit style**:
+   - **Merge commit (`merge`, default):** Preserves the worker branch's commit history.
+   - **Squash per task (`squash`):** Integrates the worker's changes as a single clean commit.
+   - *(Single-writer tasks that edited the target checkout in place verify any required Reviewer verdict against `HEAD` and mark the task `Landed` directly.)*
+4. **Conflict detection & Integrator fallback:** If a merge conflicts, the engine aborts cleanly (`git merge --abort`) so your target checkout is never left dirty, marks the task `FixRequested`, and returns the conflicting files and details. The Navigator then spawns a short-lived **Integrator** worker scoped to resolving those conflicts and re-running verification tests before calling `mission_land` again.
+
+### Immediate reversible worktree hibernation
+
+Standard archived chats wait 7 days before worktree hibernation (see [Managed Worktree Storage](../reference/worktree-storage.md)). Navigator worker worktrees use an ephemeral hibernation path as soon as a task is **Landed** or explicitly **Discarded** (`mission_discard`):
+
+- Provided no active terminal/run lease or manual **Pin** holds the checkout, the engine writes a Git recovery ref (`refs/cielon/sleep/<managed-id>`) pointing to the worktree's exact `HEAD`, verifies the ref, and removes the working directory immediately to keep disk usage lean.
+- Need to inspect or continue work from a hibernated task? Click **Restore worktree** on the task card in the Mission Board to reconstruct the checkout on demand from its saved ref.
+
+---
+
+## Guardrails, delegation depth & human-only approvals
+
+### Engine-enforced soft-pause guardrails
+
+Configure global defaults in **Settings → Navigator → Guardrails & Landing** (with per-crew and per-chat overrides where supported):
+
+| Setting | Default | Range / options | Behavior when hit |
+| --- | --- | --- | --- |
+| **Max concurrent workers** | `4` | `1–12` (`2`, `4`, `6`, `8`, `12` in dropdown) | Caps simultaneous active workers across the Navigator tree; pauses new dispatches on cap. |
+| **Max fix waves per task** | `3` | `2`, `3`, `5`, `8` waves | Blocks further retry attempts on the same task and pauses for confirmation. |
+| **Max delegation depth** | `1` | `1` (flat star) · `2` (sub-Navigators) · `3` (deep nested) | Depth `1` keeps a flat crew. Depth `2–3` allows workers created with `sub_navigator: true` to spawn their own sub-workers — **sharing the root concurrency cap, USD budget, and Stop cascade**. |
+| **Stall watchdog timeout** | `5 minutes` | `2`, `5`, `10`, `15` minutes (`60–3600s`) | Wakes Navigator when a running worker shows no progress (excluding active background builds/tests). |
+| **Soft mission budget (USD)** | `Off` | Optional USD amount (e.g. `5.00`) | Sums live API usage across Navigator + all descendant workers; pauses *new* dispatches without killing running workers. |
+| **Navigator write access** | `Writable when quiescent` | `whenQuiescent` \| `readOnly` | Controls whether direct writes unlock once all tasks are landed and zero workers are active. |
+| **Git landing commit style** | `Merge commit` | `merge` \| `squash` | Controls how `mission_land` integrates verified worker branches. |
+
+When any guardrail triggers, the Mission Board transitions to `PausedGuardrail` without discarding any work. Click **Continue (+extend)** on the Mission Board (or run `cielon navigator continue`) to extend limits and resume, or click **Stop**.
+
+### Split-triage permissions & human-only approvals
+
+Cielon enforces a strict trust boundary between orchestration and execution permissions:
+
+| Event | Handled by | Rule |
+| --- | --- | --- |
+| **Worker technical / spec question** | **Navigator** | Navigator answers via `respond_to_input` grounded in repo and mission context (after a short grace window if you do not answer first). |
+| **Genuine product / UX ambiguity** | **You** | Navigator escalates to you with clear options and pauses dependent tasks. |
+| **Worker tool / command / sandbox approval** | **You ONLY** | **Navigator can never self-approve a worker's permission prompt.** Approval cards bubble immediately to the pinned **Needs approval** card on the Mission Board, sidebar badge, and mobile notifications. |
+| **Stop / Cancel on Navigator** | **Engine cascade** | Interrupts the Navigator and the entire active worker descendant tree across local, remote, and Cloud devices. |
+
+---
+
+## CLI & Navigator tools reference
+
+### `cielon navigator` CLI
+
+Drive Navigators from scripts, SSH terminals, or `cielon headless` (see [CLI, MCP & Headless](cli-and-mcp.md) for daemon setup):
+
+```sh
+# Start a new Navigator mission
+cielon navigator start \
+  --crew cross-review \
+  --worker-access auto-accept-edits \
+  --reviewer \
+  "Refactor OAuth token refresh and add regression tests"
+
+# Check live Mission Board progress
+cielon navigator status <chat_id> [--json]
+
+# Inspect active Crew Preset, connected harnesses, and rate-limit headroom
+cielon navigator crew [--chat <chat_id>] [--json]
+
+# Resume a guardrail-paused Navigator with extended limits
+cielon navigator continue <chat_id> \
+  --extra-retries 2 \
+  --extra-budget 2.00 \
+  --note "Prioritize fixing the integration test failure"
+
+# Stop a Navigator and cascade-interrupt its active worker crew
+cielon navigator stop <chat_id>
+```
+
+| Subcommand | Flags & arguments |
+| --- | --- |
+| `cielon navigator start` | `[--project <id>] [--cwd <dir>] [--crew <preset>] [--worker-access <supervised\|auto-accept-edits\|auto\|full-access>] [--reviewer] [--harness <id>] [--model <id>] [--json] <goal>` |
+| `cielon navigator status` | `<chat> [--json]` |
+| `cielon navigator continue` | `<chat> [--extra-retries <n>] [--extra-budget <usd>] [--note <text>]` |
+| `cielon navigator stop` | `<chat>` |
+| `cielon navigator crew` | `[--chat <id>] [--json]` |
+
+### Navigator `cielon tool` / MCP tools
+
+Inside a Navigator session, the orchestrating agent manages its Crew and Mission Board through Cielon's built-in tools (invoked via MCP or fast-path `cielon tool call`):
+
+| Tool | Key parameters | Purpose |
+| --- | --- | --- |
+| `list_crew` | *(none)* | Returns the active Crew Preset, role failover preferences, connected harnesses with live rate-limit headroom, Cloud availability, and active guardrail limits. |
+| `mission_plan` | `goal`, `tasks[]` (`id`, `title`, `role?`, `dependsOn?`, `isolation?`, `maxAttempts?`), `wave?` | Creates or updates the structured Mission Board idempotently by task `id`, preserving existing worker links, worktrees, commits, and review records. |
+| `mission_update` | `task_id`, `status?`, `worker_chat_id?`, `reviewer_chat_id?`, `branch?`, `worktree_path?`, `head_commit?`, `summary?`, `last_error?`, `review?` (`reviewer_chat_id`, `harness`, `commit_sha`, `verdict`, `summary?`) | Updates task state, metadata, errors, or Reviewer verdict (`approved` / `changesRequested`). |
+| `mission_land` | `task_id`, `commit_message?` | Engine-owned merge/squash or remote/Cloud bundle landing with Reviewer SHA verification, conflict reporting, and automatic reversible worktree hibernation. |
+| `mission_discard` | `task_id`, `reason?` | Interrupts the task's worker if running, marks the task cancelled, and immediately hibernates its worktree with a Git recovery ref. |
+| `mission_complete` | `summary` | Marks the active Mission Board completed with a final summary of landed commits, verification checks, and follow-ups. |
+
+#### Navigator fields on `create_chat` & `create_chats`
+
+When dispatching workers via `create_chat` or parallel `create_chats`, Navigators use these Navigator-specific parameters alongside standard `harness`, `model`, `reasoning`, `access`, `cloud`, `device`, `prompt`, and `wait`:
+
+| Field | Values / type | Purpose |
+| --- | --- | --- |
+| `task_id` | `string` | Automatically binds the spawned worker (or Reviewer) to the matching Mission Board task. |
+| `role` | `implementer \| reviewer \| scout \| tester \| integrator \| custom` | Selects the Crew role's failover chain, concurrency cap, and isolation defaults (`scout` and `reviewer` clamp to read-only sandbox). |
+| `isolation` | `auto \| shared \| worktree \| cloud \| remote` | Controls workspace provisioning (`auto` shares for read-only/single writer and allocates managed worktrees for 2+ concurrent writers). |
+| `reuse_worktree_of` | `string` | Reuses another Mission Board task's worktree path and branch — ideal for Reviewers, Integrators, or rate-limit failover workers. |
+| `sub_navigator` | `boolean` *(default `false`)* | Spawns the worker as a nested sub-Navigator when `max_depth >= 2` is enabled in Navigator settings. |
+
+> [!TIP]
+> For the full protocol schema, CRDT persistence model, and multi-phase architecture notes, see the [Navigator Design Specification](../design/navigator.md).

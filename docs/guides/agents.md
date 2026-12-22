@@ -2,6 +2,9 @@
 
 Cielon gives you one unified workspace for **12 built-in coding agents** plus dynamic **ACP Registry** and custom local ACP agents. You keep your existing agent accounts, CLI configurations, and subscriptions — and you can switch agents mid-thread while carrying earlier conversation context forward.
 
+> [!TIP]
+> Want autonomous multi-agent orchestration across these harnesses — with Crew Presets, parallel Git worktrees, cross-harness Reviewer gates, and a live Mission Board? See [Navigators & Crews](navigators.md).
+
 ## Supported built-in agents
 
 Cielon drives each agent through a dedicated native driver or its shared Agent Client Protocol (ACP) driver.
