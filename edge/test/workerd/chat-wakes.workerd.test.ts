@@ -1,5 +1,6 @@
 import { env, SELF, runInDurableObject, runDurableObjectAlarm } from "cloudflare:test";
 import { expect, it } from "vitest";
+import { AUTH_USER_HEADER } from "../../src/env";
 import { decodeFrame, encodeFrame, FRAME } from "../../src/chat-frames";
 import { decodeDeviceFrame } from "../../src/device-room";
 import { enqueueNudge, NUDGE_CAP, pendingNudges } from "../../src/device-nudges";
@@ -16,7 +17,7 @@ const post = (chat: string, host: string, batch = "prompt") => SELF.fetch(
 );
 async function hostSocket(host: string, user = owner) {
   const response = await deviceRoom(host).fetch("https://device/ws?role=host&nudgeAck=1", {
-    headers: { "x-zeron-auth-user": user, upgrade: "websocket" }
+    headers: { [AUTH_USER_HEADER]: user, upgrade: "websocket" }
   });
   expect(response.status).toBe(101);
   const socket = response.webSocket!;

@@ -35,15 +35,15 @@ const stub = (bin: string, name: string, body: string) => {
 };
 
 const setup = (options: { leanEngineTarball?: boolean } = {}) => {
-  root = mkdtempSync(join(tmpdir(), "zeron-cloud-install-"));
+  root = mkdtempSync(join(tmpdir(), "cielon-cloud-install-"));
   const bin = join(root, "bin");
   const home = join(root, "home");
   const units = join(root, "units");
   const release = join(root, "release");
   for (const dir of [bin, home, units, join(release, "cielon-1.2.3-linux-x86_64")]) mkdirSync(dir, { recursive: true });
-  const fakeZeron = join(release, "cielon-1.2.3-linux-x86_64", "cielon");
-  writeFileSync(fakeZeron, "#!/bin/sh\necho cielon 1.2.3\n");
-  chmodSync(fakeZeron, 0o755);
+  const fakeCielon = join(release, "cielon-1.2.3-linux-x86_64", "cielon");
+  writeFileSync(fakeCielon, "#!/bin/sh\necho cielon 1.2.3\n");
+  chmodSync(fakeCielon, 0o755);
   const fakeEngine = join(release, "cielon-1.2.3-linux-x86_64", "cielon-engine");
   writeFileSync(fakeEngine, "#!/bin/sh\necho cielon-engine 1.2.3\n");
   chmodSync(fakeEngine, 0o755);

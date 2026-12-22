@@ -31,7 +31,7 @@ import {
   SettingsIcon,
   UsersIcon,
   UserXIcon,
-  ZeronMark,
+  CielonMark,
 } from "../icons";
 import { navGroupsFor, type AdminPageId } from "../nav";
 import type { AdminUser } from "../types";
@@ -64,13 +64,18 @@ interface AppShellProps {
   children: JSX.Element;
 }
 
-const COLLAPSE_STORAGE_KEY = "zeron-admin-sidebar-collapsed";
-const EXPANDED_STORAGE_KEY = "zeron-admin-tree-expanded-v1";
+const COLLAPSE_STORAGE_KEY = "cielon-admin-sidebar-collapsed";
+const LEGACY_COLLAPSE_STORAGE_KEY = "zeron-admin-sidebar-collapsed";
+const EXPANDED_STORAGE_KEY = "cielon-admin-tree-expanded-v1";
+const LEGACY_EXPANDED_STORAGE_KEY = "zeron-admin-tree-expanded-v1";
 const DEFAULT_EXPANDED: string[] = ["errors", "prs", "pages"];
 
 function readInitialCollapsed(): boolean {
   try {
-    return window.localStorage.getItem(COLLAPSE_STORAGE_KEY) === "1";
+    const raw =
+      window.localStorage.getItem(COLLAPSE_STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_COLLAPSE_STORAGE_KEY);
+    return raw === "1";
   } catch {
     return false;
   }
@@ -78,7 +83,9 @@ function readInitialCollapsed(): boolean {
 
 function readInitialExpanded(): string[] {
   try {
-    const raw = window.localStorage.getItem(EXPANDED_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(EXPANDED_STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_EXPANDED_STORAGE_KEY);
     if (!raw) return [...DEFAULT_EXPANDED];
     const parsed = JSON.parse(raw) as unknown;
     if (Array.isArray(parsed) && parsed.every((x) => typeof x === "string")) {
@@ -145,7 +152,7 @@ export function AppShell(props: AppShellProps) {
   };
 
   const initials = createMemo(() => {
-    const raw = (props.user.name || props.user.email || "Z").trim();
+    const raw = (props.user.name || props.user.email || "C").trim();
     const parts = raw.split(/\s+/).filter(Boolean);
     if (parts.length >= 2) {
       return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
@@ -228,7 +235,7 @@ export function AppShell(props: AppShellProps) {
             }}
             aria-label="Cielon Admin home"
           >
-            <ZeronMark height={15} class="rail-brand-mark" />
+            <CielonMark height={15} class="rail-brand-mark" />
             <Show when={!collapsed()}>
               <span class="rail-brand-wordmark">Cielon</span>
               <Show

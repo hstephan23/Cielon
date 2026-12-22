@@ -36,6 +36,8 @@ import {
   fetchRepoFileContent,
   fetchSinglePullRequest,
   findGitHubPullReviewByMarker,
+  formatReviewIdMarker,
+  reviewIdMarkerPattern,
   getBotTokenForRepo,
   listCommitChecks,
   listRepoDirectory,
@@ -3183,9 +3185,9 @@ export class PrReviewer extends DurableObject<Env> {
           machine: payload.boatMachine,
           ttlSeconds: 900,
           env: {
-            ZERON_REVIEW_ID: payload.reviewId,
-            ZERON_REVIEW_REPO: payload.repo,
-            ZERON_SANDBOX_ROLE: "pr_exec",
+            CIELON_REVIEW_ID: payload.reviewId,
+            CIELON_REVIEW_REPO: payload.repo,
+            CIELON_SANDBOX_ROLE: "pr_exec",
             CI: "true"
           },
           idempotencyKey
@@ -3243,8 +3245,8 @@ export class PrReviewer extends DurableObject<Env> {
           machine: payload.boatMachine,
           ttlSeconds: 900,
           env: {
-            ZERON_REVIEW_ID: payload.reviewId,
-            ZERON_SANDBOX_ROLE: "model_egress"
+            CIELON_REVIEW_ID: payload.reviewId,
+            CIELON_SANDBOX_ROLE: "model_egress"
           },
           idempotencyKey: `prrev-egress-${payload.reviewId}`
         });
@@ -3277,7 +3279,7 @@ export class PrReviewer extends DurableObject<Env> {
         await this.addStep(state, "boat_vm_testing", `Checking out ${payload.repo} @ ${headSha.slice(0, 8)} inside Boat.dev VM`);
         const t0 = Date.now();
         const fetchBaseStep = baseSha
-          ? `(git fetch --depth=50 origin ${shellQuote(baseSha)} && git update-ref refs/zeron/base FETCH_HEAD || true)`
+          ? `(git fetch --depth=50 origin ${shellQuote(baseSha)} && git update-ref refs/cielon/base FETCH_HEAD || true)`
           : "true";
         // Bootstrap inside a clean staging directory on every attempt and swap into /tmp/pr-review/repo
         // only after all required refs are fetched so interrupted checkouts retry cleanly.
@@ -3293,7 +3295,7 @@ export class PrReviewer extends DurableObject<Env> {
           "git config credential.helper 'store --file=/tmp/.gh_cred'",
           `git remote add origin ${shellQuote(`https://github.com/${payload.repo}.git`)}`,
           `git fetch --depth=50 origin ${shellQuote(headSha)}`,
-          "git update-ref refs/zeron/head FETCH_HEAD",
+          "git update-ref refs/cielon/head FETCH_HEAD",
           "git checkout -q FETCH_HEAD",
           fetchBaseStep,
           "git config --unset credential.helper || true",
@@ -3450,7 +3452,7 @@ export class PrReviewer extends DurableObject<Env> {
       type: "function",
       name: "run_in_boat_vm",
       description:
-        "Boot an isolated Boat.dev VM with this PR checked out (`refs/zeron/head` and `refs/zeron/base` fetched when available) and execute a shell command (e.g., benchmarks/ratchets, A/B perf comparisons, typecheck, targeted unit/stress tests, or a reproduction script). Use this whenever verifying quantitative performance claims or when static inspection via read_file/search_code/get_pr_checks is insufficient to prove or disprove a runtime/threading/build hypothesis.",
+        "Boot an isolated Boat.dev VM with this PR checked out (`refs/cielon/head` and `refs/cielon/base` fetched when available) and execute a shell command (e.g., benchmarks/ratchets, A/B perf comparisons, typecheck, targeted unit/stress tests, or a reproduction script). Use this whenever verifying quantitative performance claims or when static inspection via read_file/search_code/get_pr_checks is insufficient to prove or disprove a runtime/threading/build hypothesis.",
       parameters: {
         type: "object",
         properties: {
@@ -4668,7 +4670,8 @@ export class PrReviewer extends DurableObject<Env> {
 
     if (payload.autoPostReviews && !state.postedReviewId) {
       await this.addStep(state, "posting", "Posting formatted review with the configured GitHub App");
-      const reviewMarker = `<!-- zeron-review-id:${payload.reviewId} -->`;
+      const reviewMarker = formatReviewIdMarker(payload.reviewId);
+      const reviewMarkerPattern = reviewIdMarkerPattern(payload.reviewId);
       const md = `${formatGitHubReviewMarkdown({
         grade: graded.grade,
         score: graded.score,
@@ -4733,7 +4736,7 @@ export class PrReviewer extends DurableObject<Env> {
             freshWriteTok.token,
             payload.repo,
             payload.prNumber,
-            reviewMarker,
+            reviewMarkerPattern,
             {
               expectedCommitId: reviewedHeadShaForLookup || undefined,
               expectedAuthorId: botIdentity.id,

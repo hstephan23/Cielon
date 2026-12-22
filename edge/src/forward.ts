@@ -8,12 +8,11 @@ import {
   CALLER_DEVICE_HEADER,
   ORG_FEATURES_HEADER,
   PEER_GRANT_HEADER,
-  PREVIEW_CHAT_ID_HEADER,
   ROOM_KIND_HEADER,
   RUNNER_ACCOUNT_HEADER,
   RUNNER_DEVICE_HEADER,
   RUNNER_EPOCH_HEADER,
-  USER_ID_HEADER
+  stripInternalHeaders
 } from "./env";
 import type { SharedPeerGrant } from "./share-types";
 import {
@@ -186,19 +185,7 @@ export const forward = async (
   url.pathname = path;
   if (search !== undefined) url.search = search;
   const headers = new Headers(request.headers);
-  headers.delete(AUTH_ORG_HEADER);
-  headers.delete(AUTH_ORG_ADMIN_HEADER);
-  headers.delete(ROOM_KIND_HEADER);
-  headers.delete(RUNNER_DEVICE_HEADER);
-  headers.delete(RUNNER_ACCOUNT_HEADER);
-  headers.delete(RUNNER_EPOCH_HEADER);
-  headers.delete(CALLER_DEVICE_HEADER);
-  headers.delete(ORG_FEATURES_HEADER);
-  headers.delete(PEER_GRANT_HEADER);
-  headers.delete(PREVIEW_CHAT_ID_HEADER);
-  headers.delete(USER_ID_HEADER);
-  headers.delete("x-zeron-preview-publisher");
-  headers.delete("x-zeron-preview-sign-in");
+  stripInternalHeaders(headers);
   headers.set(AUTH_USER_HEADER, auth.userId);
   if (options?.orgId) headers.set(AUTH_ORG_HEADER, options.orgId);
   if (options?.isOrgAdmin !== undefined) headers.set(AUTH_ORG_ADMIN_HEADER, options.isOrgAdmin ? "1" : "0");

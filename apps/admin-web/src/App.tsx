@@ -201,7 +201,7 @@ export function App() {
   const [detailLoading, setDetailLoading] = createSignal(false);
   const [detailError, setDetailError] = createSignal<string | null>(null);
 
-  // Zeron Pages state (sidebar recent 5 + directory + active page detail)
+  // Cielon Pages state (sidebar recent 5 + directory + active page detail)
   const [recentPages, setRecentPages] = createSignal<AdminPageSummary[]>([]);
   const [recentPagesTotal, setRecentPagesTotal] = createSignal(0);
   const [pagesFilters, setPagesFilters] = createSignal<PageFilters>({
@@ -1486,7 +1486,7 @@ export function App() {
                               <div class="empty-title">Superadmins only</div>
                               <p class="empty-desc">
                                 Managing user accounts is limited to members of{" "}
-                                <code>ZERON_SUPERADMIN</code>.
+                                <code>CIELON_SUPERADMIN</code>.
                               </p>
                             </div>
                           }

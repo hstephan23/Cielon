@@ -583,7 +583,7 @@ export function SettingsPage(props: SettingsPageProps) {
     return JSON.stringify(
       {
         mcpServers: {
-          zeron_admin: {
+          cielon_admin: {
             url,
           },
         },

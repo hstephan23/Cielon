@@ -1,3 +1,4 @@
+import { AUTH_USER_HEADER } from "../../src/env";
 import { handleAuthRoute } from "../../src/auth-routes";
 import { orgRoomName } from "../../src/org-policies";
 import { seedDriverHost } from "./cloud-helpers";
@@ -739,7 +740,7 @@ describe("Multiplayer Session Core (Milestone 2)", () => {
     const rawUnshared = newId("unsharedraw");
     const rawRoom = env.CHAT_ROOMS.get(env.CHAT_ROOMS.idFromName(`chat2/${rawUnshared}`));
     const rawUpgrade = await rawRoom.fetch(`https://chat/ws?device=dev-owner&chatId=${rawUnshared}`, {
-      headers: { "x-zeron-auth-user": ownerId, upgrade: "websocket" }
+      headers: { [AUTH_USER_HEADER]: ownerId, upgrade: "websocket" }
     });
     expect(rawUpgrade.status).toBe(101);
     const rawWs = rawUpgrade.webSocket!;

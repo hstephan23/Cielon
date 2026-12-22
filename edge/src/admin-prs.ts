@@ -20,6 +20,8 @@ import {
   comparePullRequestFilesChecked,
   fetchSinglePullRequest,
   findGitHubPullReviewByMarker,
+  formatReviewIdMarker,
+  reviewIdMarkerPattern,
   getAdminGithubConnectionStatus,
   getBotTokenForRepo,
   isValidRepoName,
@@ -1733,7 +1735,8 @@ export const tryCarryReviewAcrossRebaseService = async (
     `carry:v2:${options.repo.toLowerCase()}:${options.prNumber}:${currentHeadSha}:${currentBaseSha}`
   );
   const reviewId = `rev_carry_${carryKeyHash.replace(/[^A-Za-z0-9]/g, "").slice(0, 20)}`;
-  const reviewMarker = `<!-- zeron-review-id:${reviewId} -->`;
+  const reviewMarker = formatReviewIdMarker(reviewId);
+  const reviewMarkerPattern = reviewIdMarkerPattern(reviewId);
 
   const carriedCoverage: ReviewCoverage = {
     requestedMode: priorCoverage?.requestedMode ?? priorMode,
@@ -1991,7 +1994,7 @@ export const tryCarryReviewAcrossRebaseService = async (
             writeTok.token,
             options.repo,
             options.prNumber,
-            reviewMarker,
+            reviewMarkerPattern,
             {
               expectedCommitId: currentHeadSha,
               expectedAuthorId: botIdentity.id,

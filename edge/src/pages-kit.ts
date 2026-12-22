@@ -1,5 +1,5 @@
 /**
- * Zeron Pages Kit — standardized editorial stylesheets, lightweight
+ * Cielon Pages Kit — standardized editorial stylesheets, lightweight
  * interactive enhancers, starter HTML templates, authoring guides, and
  * advisory HTML linting.
  *
@@ -15,7 +15,7 @@
 
 export const PAGES_KIT_VERSION = "v2";
 
-export const ZERON_PAGE_V1_CSS = `/* Cielon Pages Kit v1 — Editorial Design System */
+export const CIELON_PAGE_V1_CSS = `/* Cielon Pages Kit v1 — Editorial Design System */
 :root {
   --bg: #09090b;
   --surface: #111114;
@@ -813,11 +813,11 @@ details.agent-context .agent-context-body {
 }
 `;
 
-export const ZERON_PAGE_V1_JS = `/* Cielon Pages Kit v1 — Lightweight Runtime */
+export const CIELON_PAGE_V1_JS = `/* Cielon Pages Kit v1 — Lightweight Runtime */
 (() => {
   const root = document.documentElement;
   const savedTheme = (() => {
-    try { return localStorage.getItem("zeron-page-theme"); } catch { return null; }
+    try { return localStorage.getItem("cielon-page-theme") || localStorage.getItem("zeron-page-theme"); } catch { return null; }
   })();
   if (savedTheme === "light" || savedTheme === "dark") {
     root.dataset.theme = savedTheme;
@@ -828,7 +828,7 @@ export const ZERON_PAGE_V1_JS = `/* Cielon Pages Kit v1 — Lightweight Runtime 
     if (toggle) {
       const next = root.dataset.theme === "light" ? "dark" : "light";
       root.dataset.theme = next;
-      try { localStorage.setItem("zeron-page-theme", next); } catch {}
+      try { localStorage.setItem("cielon-page-theme", next); } catch {}
       toggle.textContent = next === "light" ? "Dark mode" : "Light mode";
       return;
     }
@@ -889,7 +889,7 @@ export const ZERON_PAGE_V1_JS = `/* Cielon Pages Kit v1 — Lightweight Runtime 
 })();
 `;
 
-export const ZERON_PAGE_V1_BASE_HTML = `<!doctype html>
+export const CIELON_PAGE_V1_BASE_HTML = `<!doctype html>
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
@@ -898,7 +898,7 @@ export const ZERON_PAGE_V1_BASE_HTML = `<!doctype html>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300..650&family=JetBrains+Mono:wght@400;500&display=swap">
-  <link rel="stylesheet" href="https://pages.cielon.dev/kit/v1/zeron-page.css">
+  <link rel="stylesheet" href="https://pages.cielon.dev/kit/v1/cielon-page.css">
 </head>
 <body>
   <div class="layout has-ticks">
@@ -940,12 +940,12 @@ export const ZERON_PAGE_V1_BASE_HTML = `<!doctype html>
       </section>
     </article>
   </div>
-  <script src="https://pages.cielon.dev/kit/v1/zeron-page.js"></script>
+  <script src="https://pages.cielon.dev/kit/v1/cielon-page.js"></script>
 </body>
 </html>
 `;
 
-export const ZERON_PAGE_V1_GUIDE_MD = `# Cielon Pages — Authoring & Design Guide
+export const CIELON_PAGE_V1_GUIDE_MD = `# Cielon Pages — Authoring & Design Guide
 
 Cielon Pages are self-contained HTML artifacts published through the Cielon Admin MCP (\`publish_page\`) and viewed inside \`admin.cielon.dev/pages/<slug>\` — or shared publicly on \`pages.cielon.dev/<slug>\` when visibility is switched to \`public\`.
 
@@ -953,8 +953,8 @@ Cielon Pages are self-contained HTML artifacts published through the Cielon Admi
 1. Call \`get_pages_guide\` once per session (you have it now).
 2. If embedding screenshots, diagrams, or videos, upload them first with \`upload_page_asset\` — it returns a \`https://pages.cielon.dev/a/<assetId>\` URL that inherits the referencing page's visibility (private on \`admin.cielon.dev\` and publicly served on \`pages.cielon.dev\` only while referenced by an active public page).
 3. Build a clean, editorial HTML document using the hosted Cielon Pages Kit:
-   - CSS: \`https://pages.cielon.dev/kit/v1/zeron-page.css\`
-   - JS: \`https://pages.cielon.dev/kit/v1/zeron-page.js\`
+   - CSS: \`https://pages.cielon.dev/kit/v1/cielon-page.css\`
+   - JS: \`https://pages.cielon.dev/kit/v1/cielon-page.js\`
 4. Call \`publish_page\` with \`title\`, \`html\`, optional \`slug\`, \`description\`, \`note\` (revision changelog), and \`visibility\` (defaults to \`"private"\`).
 5. To update an existing page, pass \`pageId\` (or its \`slug\`) to \`publish_page\` — every distinct HTML revision is automatically versioned with attribution and full rollback support.
 
@@ -964,7 +964,7 @@ Cielon Pages are self-contained HTML artifacts published through the Cielon Admi
 - **No duplicate chrome or branding hairlines**: **never** add a \`"Cielon Admin"\` or \`"Cielon"\` eyebrow/kicker/top-bar hairline, and **never** add an in-page light/dark mode toggle button. Both the admin and public viewer headers already provide shell chrome and a light/dark mode switch that automatically syncs \`html[data-theme="dark" | "light"]\` into your page.
 - **Typography**: Inter variable font (\`opsz,wght@14..32,300..650\`) + JetBrains Mono. Never put \`tabular-nums\` on \`body\` — keep it on \`.tabular\`, tables, stats, and dates.
 - **Structure**: use \`.layout.has-ticks\` + \`<nav class="tick-nav">\` + \`<section id="..." data-nav="...">\` for automatic precision scroll-spy navigation.
-- **Primitives included in \`zeron-page.css\`**: \`.hero\`, \`.eyebrow\`, \`.lede\`, \`.meta\`, \`.verdict\` (\`.ok\`/\`.warn\`/\`.bad\`), \`.stats\`/\`.stat\`, \`.delta\` (\`.up\`/\`.down\`/\`.warn\`), \`.figure-out\`, \`.compare\`/\`.compare-card\`, \`.table-wrap\`, \`.bars\`/\`.bar-row\`, \`.flow\`/\`.flow-step\`, \`.diff\`/\`.diff-line\`, \`.checks\`, \`.aside\`, \`.quote\`, and \`details.agent-context\`.
+- **Primitives included in \`cielon-page.css\`**: \`.hero\`, \`.eyebrow\`, \`.lede\`, \`.meta\`, \`.verdict\` (\`.ok\`/\`.warn\`/\`.bad\`), \`.stats\`/\`.stat\`, \`.delta\` (\`.up\`/\`.down\`/\`.warn\`), \`.figure-out\`, \`.compare\`/\`.compare-card\`, \`.table-wrap\`, \`.bars\`/\`.bar-row\`, \`.flow\`/\`.flow-step\`, \`.diff\`/\`.diff-line\`, \`.checks\`, \`.aside\`, \`.quote\`, and \`details.agent-context\`.
 - **Zero fluff**: no decorative emojis in headings, no em-dash overuse, no generic hero gradients or glowing cards, and never embed \`admin.cielon.dev\` URLs inside a page that might later be shared publicly.
 
 ## Sandbox & CSP Constraints
@@ -974,7 +974,7 @@ Pages render inside a strictly sandboxed iframe (\`sandbox="allow-scripts allow-
 - External links automatically open in a new tab with \`noopener noreferrer\`.
 `;
 
-export const ZERON_PAGE_CSS = `/* Cielon Pages Kit v2 - Air x Metal Editorial System */
+export const CIELON_PAGE_CSS = `/* Cielon Pages Kit v2 - Air x Metal Editorial System */
 :root,
 [data-theme="light"] {
   color-scheme: light;
@@ -1481,10 +1481,10 @@ table,
 }
 
 .redo-btn.spinning svg {
-  animation: zeronSpinOnce 420ms var(--metal-ease-out);
+  animation: cielonSpinOnce 420ms var(--metal-ease-out);
 }
 
-@keyframes zeronSpinOnce {
+@keyframes cielonSpinOnce {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
@@ -1755,7 +1755,7 @@ details.agent-box summary::-webkit-details-marker {
 }
 `;
 
-export const ZERON_PAGE_JS = `/* Cielon Pages Kit v2 - Air x Metal Runtime */
+export const CIELON_PAGE_JS = `/* Cielon Pages Kit v2 - Air x Metal Runtime */
 (() => {
   const root = document.documentElement;
   const reducedMotion = Boolean(
@@ -1807,7 +1807,11 @@ export const ZERON_PAGE_JS = `/* Cielon Pages Kit v2 - Air x Metal Runtime */
 
   window.addEventListener("message", (event) => {
     const msg = event && event.data;
-    if (msg && msg.type === "zeron-page-theme" && (msg.theme === "light" || msg.theme === "dark")) {
+    if (
+      msg &&
+      (msg.type === "cielon-page-theme" || msg.type === "zeron-page-theme") &&
+      (msg.theme === "light" || msg.theme === "dark")
+    ) {
       if (msg.hostToggle) root.dataset.hostTheme = "1";
       applyTheme(msg.theme);
     }
@@ -1888,7 +1892,7 @@ export const ZERON_PAGE_JS = `/* Cielon Pages Kit v2 - Air x Metal Runtime */
     }
   }
 
-  window.ZeronPage = {
+  const pageApi = {
     reducedMotion,
     onThemeChange(fn) {
       themeListeners.add(fn);
@@ -1914,10 +1918,12 @@ export const ZERON_PAGE_JS = `/* Cielon Pages Kit v2 - Air x Metal Runtime */
       obs.observe(el);
     }
   };
+  window.CielonPage = pageApi;
+  window.ZeronPage = pageApi;
 })();
 `;
 
-export const ZERON_PAGE_BASE_HTML = `<!doctype html>
+export const CIELON_PAGE_BASE_HTML = `<!doctype html>
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
@@ -1926,7 +1932,7 @@ export const ZERON_PAGE_BASE_HTML = `<!doctype html>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300..650&display=swap">
-  <link rel="stylesheet" href="https://pages.cielon.dev/kit/v2/zeron-page.css">
+  <link rel="stylesheet" href="https://pages.cielon.dev/kit/v2/cielon-page.css">
 </head>
 <body>
   <nav class="tick-nav" aria-label="Page sections"></nav>
@@ -2004,20 +2010,20 @@ export const ZERON_PAGE_BASE_HTML = `<!doctype html>
     </details>
   </footer>
 
-  <script src="https://pages.cielon.dev/kit/v2/zeron-page.js"></script>
+  <script src="https://pages.cielon.dev/kit/v2/cielon-page.js"></script>
 </body>
 </html>
 `;
 
-export const ZERON_PAGE_GUIDE_MD = `# Cielon Pages Authoring and Design Guide (Kit v2)
+export const CIELON_PAGE_GUIDE_MD = `# Cielon Pages Authoring and Design Guide (Kit v2)
 
 Build Cielon Admin Pages (\`publish_page\`) a teammate can understand in **5 seconds on glance** and finish in **under 30 seconds**. Pages view inside \`admin.cielon.dev/pages/<slug>\` (private by default) and can be shared on \`pages.cielon.dev/<slug>\` when switched to \`public\`.
 
 ## Workflow
 1. Call \`get_pages_guide\` once per session (you have it now).
 2. Load the hosted Kit v2 assets:
-   - CSS: \`https://pages.cielon.dev/kit/v2/zeron-page.css\`
-   - JS: \`https://pages.cielon.dev/kit/v2/zeron-page.js\`
+   - CSS: \`https://pages.cielon.dev/kit/v2/cielon-page.css\`
+   - JS: \`https://pages.cielon.dev/kit/v2/cielon-page.js\`
 3. For real product screenshots or clips, capture at **2x to 3x Retina lossless PNG** (never blurry 1x screenshots or lossy JPEG/WebP), upload both dark and light variants via \`upload_page_asset\`, and embed flush in \`.figure-out.product-stage\` with \`data-theme-src-dark\` and \`data-theme-src-light\`.
 4. Before publishing, run the QA checklist below (JS syntax, hygiene, and dark/light rendered screenshots).
 5. Call \`publish_page\` with \`title\`, \`html\`, optional \`slug\`, \`description\`, \`note\`, and \`visibility\` (defaults to \`"private"\`). Check the returned \`warnings\` array and fix any reported issues.
@@ -2038,14 +2044,14 @@ Build Cielon Admin Pages (\`publish_page\`) a teammate can understand in **5 sec
 - **Single font everywhere:** Load \`Inter\` variable (\`opsz,wght@14..32,300..650\`) once and use it across prose, headings, controls, SVG \`<text>\`, code, and footer. **Never put \`tabular-nums\` on \`body\` or prose** (it spaces out hyphens in Inter); restrict it to \`.tabular\`, tables, counters, and dates.
 - **True Metal neutral surfaces:** Light mode uses \`#fcfcfc / #ffffff / #f5f5f5\` with \`#1c1c1c\` ink; dark mode uses \`#0e0e0e / #141414 / #181818 / #1f1f1f\` with \`#f5f5f5\` ink and **zero drop shadows**.
 - **Color restraint:** Neutral borders/fills on every resting node. Highlight **at most one active or final outcome node** with \`--metal-blue-0\` or \`--metal-green-1\`. Never light up a chain of 3+ boxes in green at rest, and never use resting red borders.
-- **No duplicate chrome or theme toggle:** Both \`admin.cielon.dev\` and \`pages.cielon.dev\` provide shell chrome and a theme switch that syncs \`html[data-theme]\` via \`zeron-page-theme\` postMessage (handled automatically by \`kit/v2/zeron-page.js\`). Never add a "Cielon Admin" header or an in-page light/dark toggle button.
+- **No duplicate chrome or theme toggle:** Both \`admin.cielon.dev\` and \`pages.cielon.dev\` provide shell chrome and a theme switch that syncs \`html[data-theme]\` via \`cielon-page-theme\` postMessage (handled automatically by \`kit/v2/cielon-page.js\`). Never add a "Cielon Admin" header or an in-page light/dark toggle button.
 - **Far-left precision tick nav:** Include \`<nav class="tick-nav" aria-label="Page sections"></nav>\`; Kit v2 JS populates ticks with \`5px\` minor hairlines from \`header[id], section[id]\` and reveals labels on hover only.
 
 ## 3. Hard anti-slop rules
 - **Max 1 container depth (no card-in-card):** \`.figure-out\` is the only outer stage. Inside it, separate areas with space, tonal contrast, and single hairlines (\`1px solid var(--metal-border-tertiary)\`). Use direct child selectors (\`>\`) for column dividers (\`.scope-strip > .scope-col + .scope-col\`).
 - **Spatial state machines over dead diagrams:** Explain systems, caching, protocols, and handoffs with animated packets travelling strictly along orthogonal wire tracks (never colliding with text labels). Explain metrics with proportional or explicitly log-scaled bars where every bar in a chart shares one unit.
 - **Animation and Stageshow annotations:**
-  - Trigger stage animations once on scroll via \`window.ZeronPage.observeStage(el, fn)\` (\`IntersectionObserver\`, \`threshold: 0.45\`).
+  - Trigger stage animations once on scroll via \`window.CielonPage.observeStage(el, fn)\` (\`IntersectionObserver\`, \`threshold: 0.45\`).
   - Include an icon-only Replay button (\`.redo-btn\` with \`15x15\` clockwise arrow SVG) on every animated figure, and cancel in-flight timers when the user toggles a \`.metal-switcher\`.
   - Stageshow callouts use a \`1px\` \`--anno-line\` hairline + \`r="2.5"\` endpoint dot with >=12px clearance from surrounding elements and zero glow.
   - Honor \`prefers-reduced-motion: reduce\` by landing immediately in the final readable state.
@@ -2129,10 +2135,10 @@ export const lintPageHtml = (html: string): PageLintWarning[] => {
   }
 
   // 6. Legacy kit/v1 reference
-  if (/\/kit\/v1\/zeron-page\.(?:css|js)/i.test(html)) {
+  if (/\/kit\/v1\/(?:cielon|zeron)-page\.(?:css|js)/i.test(html)) {
     warnings.push({
       code: "legacy-kit-v1",
-      message: "Page references /kit/v1/. Prefer /kit/v2/zeron-page.css and /kit/v2/zeron-page.js for Air x Metal styling and host theme sync."
+      message: "Page references /kit/v1/. Prefer /kit/v2/cielon-page.css and /kit/v2/cielon-page.js for Air x Metal styling and host theme sync."
     });
   }
 
@@ -2148,40 +2154,58 @@ export const lintPageHtml = (html: string): PageLintWarning[] => {
 };
 
 const KIT_V1_FILES: Record<string, { contentType: string; body: string }> = {
+  "cielon-page.css": {
+    contentType: "text/css; charset=utf-8",
+    body: CIELON_PAGE_V1_CSS
+  },
+  "cielon-page.js": {
+    contentType: "application/javascript; charset=utf-8",
+    body: CIELON_PAGE_V1_JS
+  },
+  // Legacy v1 asset aliases kept for already-published pages.
   "zeron-page.css": {
     contentType: "text/css; charset=utf-8",
-    body: ZERON_PAGE_V1_CSS
+    body: CIELON_PAGE_V1_CSS
   },
   "zeron-page.js": {
     contentType: "application/javascript; charset=utf-8",
-    body: ZERON_PAGE_V1_JS
+    body: CIELON_PAGE_V1_JS
   },
   "base.html": {
     contentType: "text/html; charset=utf-8",
-    body: ZERON_PAGE_V1_BASE_HTML
+    body: CIELON_PAGE_V1_BASE_HTML
   },
   "guide.md": {
     contentType: "text/markdown; charset=utf-8",
-    body: ZERON_PAGE_V1_GUIDE_MD
+    body: CIELON_PAGE_V1_GUIDE_MD
   }
 };
 
 const KIT_V2_FILES: Record<string, { contentType: string; body: string }> = {
+  "cielon-page.css": {
+    contentType: "text/css; charset=utf-8",
+    body: CIELON_PAGE_CSS
+  },
+  "cielon-page.js": {
+    contentType: "application/javascript; charset=utf-8",
+    body: CIELON_PAGE_JS
+  },
+  // Legacy v2 asset aliases kept for already-published pages.
   "zeron-page.css": {
     contentType: "text/css; charset=utf-8",
-    body: ZERON_PAGE_CSS
+    body: CIELON_PAGE_CSS
   },
   "zeron-page.js": {
     contentType: "application/javascript; charset=utf-8",
-    body: ZERON_PAGE_JS
+    body: CIELON_PAGE_JS
   },
   "base.html": {
     contentType: "text/html; charset=utf-8",
-    body: ZERON_PAGE_BASE_HTML
+    body: CIELON_PAGE_BASE_HTML
   },
   "guide.md": {
     contentType: "text/markdown; charset=utf-8",
-    body: ZERON_PAGE_GUIDE_MD
+    body: CIELON_PAGE_GUIDE_MD
   }
 };
 

@@ -224,8 +224,10 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
     );
     expect(trivial.tier).toBe("low");
 
-    const manifest = parseIntentManifest("<!-- zeron-intent\n- Verify tokens with constant-time compare\n-->\nDetails");
+    const manifest = parseIntentManifest("<!-- cielon-intent\n- Verify tokens with constant-time compare\n-->\nDetails");
     expect(manifest?.claims).toContain("Verify tokens with constant-time compare");
+    const legacyManifest = parseIntentManifest("<!-- zeron-intent\n- Verify legacy intent tag compatibility\n-->\nDetails");
+    expect(legacyManifest?.claims).toContain("Verify legacy intent tag compatibility");
 
     const trimmed = trimDiffForPrompt(
       [{ filename: "a.ts", status: "modified", additions: 1, deletions: 0, changes: 1, patch: "+hello" }],
@@ -454,8 +456,10 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
     );
     expect(connRes.status).toBe(200);
     const connBody = (await connRes.json()) as {
+      cielonBot: { installations: { target: string; repos: { fullName: string }[] }[] };
       zeronBot: { installations: { target: string; repos: { fullName: string }[] }[] };
     };
+    expect(connBody.cielonBot.installations.map((i) => i.target)).toEqual(["hstephan23"]);
     expect(connBody.zeronBot.installations.map((i) => i.target)).toEqual(["hstephan23"]);
 
     // 2. ChatGPT OAuth PKCE start + API key save + encryption at rest + live test ping
@@ -926,7 +930,7 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
     const boatAfter = (await (await fetch("https://boat.test/__state")).json()) as {
       sandboxes: { id: string; env?: Record<string, string> }[];
     };
-    expect(boatAfter.sandboxes.filter((s) => s.env?.ZERON_REVIEW_ID === reviewId)).toHaveLength(0);
+    expect(boatAfter.sandboxes.filter((s) => s.env?.CIELON_REVIEW_ID === reviewId)).toHaveLength(0);
   });
 
   it("extracts Responses API usage and calculates Codex model costs accurately", () => {
@@ -1391,7 +1395,7 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
     const createdVm = await boatClient.create({
       machine: "default",
       ttlSeconds: 900,
-      env: { ZERON_REVIEW_ID: "rev_retry_cap" }
+      env: { CIELON_REVIEW_ID: "rev_retry_cap" }
     });
     const orphanVmId = createdVm.sandboxId;
 
@@ -3020,11 +3024,11 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
       sandboxes: { id: string; deleted: boolean; env: Record<string, string> }[];
       calls: { method: string; path: string; sandboxId?: string; body?: { command?: string } }[];
     };
-    const reviewSandboxes = boatState.sandboxes.filter((s) => s.env?.ZERON_REVIEW_ID === started.id);
+    const reviewSandboxes = boatState.sandboxes.filter((s) => s.env?.CIELON_REVIEW_ID === started.id);
     expect(reviewSandboxes).toHaveLength(2);
 
-    const prExecVm = reviewSandboxes.find((s) => s.env?.ZERON_SANDBOX_ROLE === "pr_exec");
-    const egressVm = reviewSandboxes.find((s) => s.env?.ZERON_SANDBOX_ROLE === "model_egress");
+    const prExecVm = reviewSandboxes.find((s) => s.env?.CIELON_SANDBOX_ROLE === "pr_exec");
+    const egressVm = reviewSandboxes.find((s) => s.env?.CIELON_SANDBOX_ROLE === "model_egress");
     expect(prExecVm).toBeTruthy();
     expect(egressVm).toBeTruthy();
     expect(prExecVm!.id).not.toBe(egressVm!.id);
@@ -4240,7 +4244,7 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
       "ghs_bot_write_token",
       "hstephan23/cielon",
       42,
-      "<!-- zeron-review-id:rev_beyond_page_10 -->"
+      "<!-- cielon-review-id:rev_beyond_page_10 -->"
     );
     expect(cappedRes.ok).toBe(true);
     if (cappedRes.ok) {
@@ -5853,7 +5857,7 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
     // [f_12] findGitHubPullReviewByMarker MUST reject contributor-authored reviews and PENDING reviews even
     // when they contain our marker, and only accept verified bot-authored submitted reviews on the exact commit!
     await fetch("https://api.github.com/__reset", { method: "POST" });
-    const spoofMarker = "<!-- zeron-review-id:rev_spoof_check -->";
+    const spoofMarker = "<!-- cielon-review-id:rev_spoof_check -->";
     // 1. Contributor @alice posts a review embedding our marker on the right commit
     await fetch("https://api.github.com/repos/hstephan23/cielon/pulls/42/reviews", {
       method: "POST",

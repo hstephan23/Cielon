@@ -124,7 +124,7 @@ describe("admin.cielon.dev MCP server + WorkOS OAuth 2.1", () => {
       const res = await callAdmin("https://admin.cielon.dev/mcp", { method }, prodEnv);
       expect(res.status).toBe(401);
       const wwwAuth = res.headers.get("www-authenticate") ?? "";
-      expect(wwwAuth).toContain('Bearer realm="zeron-admin"');
+      expect(wwwAuth).toContain('Bearer realm="cielon-admin"');
       expect(wwwAuth).toContain('resource_metadata="https://admin.cielon.dev/.well-known/oauth-protected-resource/mcp"');
     }
 
@@ -590,7 +590,7 @@ describe("admin.cielon.dev MCP server + WorkOS OAuth 2.1", () => {
     expect(initRes.status).toBe(200);
     const initJson = (await initRes.json()) as { result: { protocolVersion: string; serverInfo: { name: string } } };
     expect(initJson.result.protocolVersion).toBe("2025-06-18");
-    expect(initJson.result.serverInfo.name).toBe("zeron-admin");
+    expect(initJson.result.serverInfo.name).toBe("cielon-admin");
 
     const notifRes = await mcpRpc(prodEnv, tokens.access_token, {
       jsonrpc: "2.0",

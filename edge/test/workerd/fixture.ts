@@ -385,7 +385,7 @@ export class VaultStub extends WorkerEntrypoint {
       return {
         ok: false,
         error: "forbidden",
-        message: `Zeron Admin bot access is restricted to first-party Zeron organizations (blocked '${owner}').`,
+        message: `Cielon Admin bot access is restricted to first-party Cielon organizations (blocked '${owner}').`,
         status: 403
       };
     }

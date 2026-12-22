@@ -763,7 +763,7 @@ export class Vault implements VaultRpc {
     const ghHeaders = {
       accept: "application/vnd.github+json",
       authorization: `Bearer ${ownerProofToken}`,
-      "user-agent": "zeron-vault",
+      "user-agent": "cielon-vault",
       "x-github-api-version": "2022-11-28"
     };
     const resp = await fetch(`https://api.github.com/repos/${repo}`, {
@@ -1036,7 +1036,7 @@ const fetchGithubUserProfile = async (
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${accessToken}`,
-        "user-agent": "zeron-vault",
+        "user-agent": "cielon-vault",
         "x-github-api-version": "2022-11-28"
       }
     });

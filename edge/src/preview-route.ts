@@ -1,23 +1,16 @@
 import type { Verified } from "./auth";
 import {
-  AUTH_ORG_ADMIN_HEADER,
-  AUTH_ORG_HEADER,
   AUTH_USER_HEADER,
-  CALLER_DEVICE_HEADER,
-  ORG_FEATURES_HEADER,
-  PEER_GRANT_HEADER,
   PREVIEW_CHAT_ID_HEADER,
-  ROOM_KIND_HEADER,
-  RUNNER_ACCOUNT_HEADER,
-  RUNNER_DEVICE_HEADER,
-  RUNNER_EPOCH_HEADER,
+  PREVIEW_PUBLISHER_HEADER,
+  PREVIEW_SIGN_IN_HEADER,
+  stripInternalHeaders,
   USER_ID_HEADER,
   type Env
 } from "./env";
 import { fetchDurableObject } from "./forward";
 import { json } from "./http";
 import { callOrgRoom } from "./org-room";
-import { PREVIEW_PUBLISHER_HEADER, PREVIEW_SIGN_IN_HEADER } from "./preview-room";
 import { runnerChatGate } from "./runner-access";
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -28,20 +21,7 @@ const sha256Hex = async (input: string): Promise<string> => {
 };
 
 const stripPreviewInternalHeaders = (headers: Headers): void => {
-  headers.delete(AUTH_USER_HEADER);
-  headers.delete(USER_ID_HEADER);
-  headers.delete(AUTH_ORG_HEADER);
-  headers.delete(AUTH_ORG_ADMIN_HEADER);
-  headers.delete(ROOM_KIND_HEADER);
-  headers.delete(PEER_GRANT_HEADER);
-  headers.delete(PREVIEW_PUBLISHER_HEADER);
-  headers.delete(PREVIEW_SIGN_IN_HEADER);
-  headers.delete(PREVIEW_CHAT_ID_HEADER);
-  headers.delete(RUNNER_DEVICE_HEADER);
-  headers.delete(RUNNER_ACCOUNT_HEADER);
-  headers.delete(RUNNER_EPOCH_HEADER);
-  headers.delete(CALLER_DEVICE_HEADER);
-  headers.delete(ORG_FEATURES_HEADER);
+  stripInternalHeaders(headers);
 };
 
 export async function previewRoute(

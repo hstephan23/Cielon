@@ -92,7 +92,7 @@ const mcpCall = async (
   return body;
 };
 
-describe("Zeron Pages (MCP + Admin API + isolated pages.cielon.dev)", () => {
+describe("Cielon Pages (MCP + Admin API + isolated pages.cielon.dev)", () => {
   beforeAll(async () => {
     await applySql(env.ERRORS_DB, errorsMigrationSql);
     await applySql(env.ERRORS_DB, pagesMigrationSql);
@@ -112,7 +112,7 @@ describe("Zeron Pages (MCP + Admin API + isolated pages.cielon.dev)", () => {
     expect(isPublicPagesHost(new URL("https://edge.cielon.dev/health"))).toBe(false);
   });
 
-  it("exposes all Zeron Pages tools on /mcp and returns standardized kit in get_pages_guide", async () => {
+  it("exposes all Cielon Pages tools on /mcp and returns standardized kit in get_pages_guide", async () => {
     const customEnv = makeEnv();
     const listRes = await callAdmin(
       "https://admin.cielon.dev/mcp",
@@ -144,11 +144,11 @@ describe("Zeron Pages (MCP + Admin API + isolated pages.cielon.dev)", () => {
     const guide = await mcpCall(customEnv, "get_pages_guide");
     expect(guide.result?.isError).toBeUndefined();
     expect(guide.result?.structuredContent?.kitVersion).toBe("v2");
-    expect(guide.result?.structuredContent?.cssUrl).toBe("https://pages.cielon.dev/kit/v2/zeron-page.css");
-    expect(guide.result?.structuredContent?.jsUrl).toBe("https://pages.cielon.dev/kit/v2/zeron-page.js");
+    expect(guide.result?.structuredContent?.cssUrl).toBe("https://pages.cielon.dev/kit/v2/cielon-page.css");
+    expect(guide.result?.structuredContent?.jsUrl).toBe("https://pages.cielon.dev/kit/v2/cielon-page.js");
     expect(guide.result?.structuredContent?.guideUrl).toBe("https://pages.cielon.dev/kit/v2/guide.md");
-    expect(String(guide.result?.structuredContent?.baseHtml)).toContain("kit/v2/zeron-page.css");
-    expect(String(guide.result?.structuredContent?.baseHtml)).toContain("kit/v2/zeron-page.js");
+    expect(String(guide.result?.structuredContent?.baseHtml)).toContain("kit/v2/cielon-page.css");
+    expect(String(guide.result?.structuredContent?.baseHtml)).toContain("kit/v2/cielon-page.js");
     expect(String(guide.result?.structuredContent?.guide)).toContain("Kit v2");
   });
 
@@ -981,7 +981,7 @@ describe("Zeron Pages (MCP + Admin API + isolated pages.cielon.dev)", () => {
     );
     expect(okPreviewRes.status).toBe(200);
     const okPreviewHtml = await okPreviewRes.text();
-    expect(okPreviewHtml).toContain('"type":"zeron-page-ready"');
+    expect(okPreviewHtml).toContain('"type":"cielon-page-ready"');
     expect(okPreviewHtml).toContain(`"pageId":"${pageId}"`);
     expect(okPreviewHtml).toContain('"version":4');
     expect(okPreviewHtml).toContain(`"nonce":"${nonce}"`);
@@ -992,7 +992,7 @@ describe("Zeron Pages (MCP + Admin API + isolated pages.cielon.dev)", () => {
       customEnv
     );
     expect(missingVerPreview.status).toBe(404);
-    expect(await missingVerPreview.text()).not.toContain("zeron-page-ready");
+    expect(await missingVerPreview.text()).not.toContain("cielon-page-ready");
 
     // [f_8] Rollback MUST reject with 409 visibility_conflict when the page was made public after rollback began!
     let injectedRollbackShare = false;
@@ -1871,23 +1871,35 @@ describe("Zeron Pages (MCP + Admin API + isolated pages.cielon.dev)", () => {
   it("serves both frozen kit/v1 and Air x Metal kit/v2 assets and returns advisory lint warnings on publish_page", async () => {
     const customEnv = makeEnv();
 
-    // Kit v1 remains frozen and reachable for existing pages
-    const v1Css = await callPublic("https://pages.cielon.dev/kit/v1/zeron-page.css", { method: "GET" }, customEnv);
+    // Kit v1 remains frozen and reachable for existing pages (both cielon-page and legacy zeron-page paths)
+    const v1Css = await callPublic("https://pages.cielon.dev/kit/v1/cielon-page.css", { method: "GET" }, customEnv);
     expect(v1Css.status).toBe(200);
     expect(await v1Css.text()).toContain("Cielon Pages Kit v1");
+    const v1LegacyCss = await callPublic("https://pages.cielon.dev/kit/v1/zeron-page.css", { method: "GET" }, customEnv);
+    expect(v1LegacyCss.status).toBe(200);
+    expect(await v1LegacyCss.text()).toContain("Cielon Pages Kit v1");
 
-    // Kit v2 serves Air x Metal CSS, JS runtime, base HTML, and guide on both hosts
-    const v2Css = await callPublic("https://pages.cielon.dev/kit/v2/zeron-page.css", { method: "GET" }, customEnv);
+    // Kit v2 serves Air x Metal CSS, JS runtime, base HTML, and guide on both hosts (plus legacy zeron-page aliases)
+    const v2Css = await callPublic("https://pages.cielon.dev/kit/v2/cielon-page.css", { method: "GET" }, customEnv);
     expect(v2Css.status).toBe(200);
     expect(await v2Css.text()).toContain("Cielon Pages Kit v2");
+    const v2LegacyCss = await callPublic("https://pages.cielon.dev/kit/v2/zeron-page.css", { method: "GET" }, customEnv);
+    expect(v2LegacyCss.status).toBe(200);
+    expect(await v2LegacyCss.text()).toContain("Cielon Pages Kit v2");
 
-    const v2Js = await callPublic("https://pages.cielon.dev/kit/v2/zeron-page.js", { method: "GET" }, customEnv);
+    const v2Js = await callPublic("https://pages.cielon.dev/kit/v2/cielon-page.js", { method: "GET" }, customEnv);
     expect(v2Js.status).toBe(200);
     const v2JsText = await v2Js.text();
+    expect(v2JsText).toContain("cielon-page-theme");
     expect(v2JsText).toContain("zeron-page-theme");
+    expect(v2JsText).toContain("window.CielonPage");
     expect(v2JsText).toContain("window.ZeronPage");
 
-    const adminV2Css = await callAdmin("https://admin.cielon.dev/pages-kit/v2/zeron-page.css", { method: "GET" }, customEnv);
+    const v2LegacyJs = await callPublic("https://pages.cielon.dev/kit/v2/zeron-page.js", { method: "GET" }, customEnv);
+    expect(v2LegacyJs.status).toBe(200);
+    expect(await v2LegacyJs.text()).toBe(v2JsText);
+
+    const adminV2Css = await callAdmin("https://admin.cielon.dev/pages-kit/v2/cielon-page.css", { method: "GET" }, customEnv);
     expect(adminV2Css.status).toBe(200);
     expect(await adminV2Css.text()).toContain("--metal-hero-wash");
 

@@ -1089,7 +1089,7 @@ describe("error telemetry D1 + FTS5 + admin.cielon.dev", () => {
       expect(await res.json()).toEqual({ error: "unavailable" });
     }
 
-    // 14b. Genuine Zeron application Error inside a DO (not Cloudflare's opaque reference format)
+    // 14b. Genuine Cielon application Error inside a DO (not Cloudflare's opaque reference format)
     //      is NOT retried, returns 500 internal_error, and is captured as severity=error.
     {
       const { ctx, flush } = makeCtx();
@@ -1369,7 +1369,7 @@ describe("error telemetry D1 + FTS5 + admin.cielon.dev", () => {
     );
     expect(chatRowsInternal?.severity).toBe("warning");
     expect(chatRowsInternal?.eventCount).toBe(2);
-    // Genuine Zeron DO application bug on GET /chat2/:id/stats stays severity=error (eventCount 1):
+    // Genuine Cielon DO application bug on GET /chat2/:id/stats stays severity=error (eventCount 1):
     const chatStatsBug = byFp.get("worker_error|edge|GET /chat2/:id/stats|Error: unexpected chat room bug");
     expect(chatStatsBug?.severity).toBe("error");
     expect(chatStatsBug?.eventCount).toBe(1);

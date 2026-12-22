@@ -1,5 +1,5 @@
 /**
- * GitHub integration for Zeron Admin:
+ * GitHub integration for Cielon Admin:
  * 1. Cielon GitHub App (via the `VAULT` service binding) — syncs PRs,
  *    reads diffs/files, mints short-lived checkout tokens for Boat.dev VMs, and
  *    can optionally post bot reviews.
@@ -120,7 +120,7 @@ const aadForGithubRow = (userId: string, rowId: string, accountLabel: string | n
 const ghHeaders = (token: string, extra: Record<string, string> = {}): Record<string, string> => ({
   accept: "application/vnd.github+json",
   authorization: `Bearer ${token}`,
-  "user-agent": "zeron-admin",
+  "user-agent": "cielon-admin",
   "x-github-api-version": "2022-11-28",
   ...extra
 });
@@ -1911,11 +1911,19 @@ export interface FindGitHubPullReviewOptions {
   readonly requireBotAuthor?: boolean;
 }
 
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+export const formatReviewIdMarker = (reviewId: string): string => `<!-- cielon-review-id:${reviewId} -->`;
+
+/** Match both current `cielon-review-id` and legacy `zeron-review-id` HTML comment markers. */
+export const reviewIdMarkerPattern = (reviewId: string): RegExp =>
+  new RegExp(`<!--\\s*(?:cielon|zeron)-review-id:${escapeRegExp(reviewId)}\\s*-->`);
+
 export const findGitHubPullReviewByMarker = async (
   token: string,
   repo: string,
   prNumber: number,
-  marker: string,
+  marker: string | RegExp,
   maxPagesOrOptions: number | FindGitHubPullReviewOptions = 10
 ): Promise<
   | {
@@ -1968,7 +1976,8 @@ export const findGitHubPullReviewByMarker = async (
       if (typeof raw !== "object" || raw === null) continue;
       const r = raw as Record<string, unknown>;
       const body = typeof r.body === "string" ? r.body : "";
-      if (!body.includes(marker) || typeof r.id !== "number") continue;
+      const markerMatches = marker instanceof RegExp ? marker.test(body) : body.includes(marker);
+      if (!markerMatches || typeof r.id !== "number") continue;
 
       const state = typeof r.state === "string" ? r.state.toUpperCase() : "";
       // Never treat an unsubmitted PENDING draft review as a posted review.

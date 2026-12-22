@@ -88,11 +88,14 @@ function formatAuditSummary(entry: AdminPageAuditEntry): string {
   }
 }
 
-const PAGE_THEME_STORAGE_KEY = "zeron-admin-page-theme";
+const PAGE_THEME_STORAGE_KEY = "cielon-admin-page-theme";
+const LEGACY_PAGE_THEME_STORAGE_KEY = "zeron-admin-page-theme";
 
 function loadSavedPageTheme(): "dark" | "light" {
   try {
-    const v = localStorage.getItem(PAGE_THEME_STORAGE_KEY);
+    const v =
+      localStorage.getItem(PAGE_THEME_STORAGE_KEY) ??
+      localStorage.getItem(LEGACY_PAGE_THEME_STORAGE_KEY);
     return v === "light" ? "light" : "dark";
   } catch {
     return "dark";
@@ -113,7 +116,7 @@ export function PageDetailView(props: PageDetailViewProps) {
   const postThemeToFrame = (theme: "dark" | "light") => {
     try {
       iframeRef?.contentWindow?.postMessage(
-        { type: "zeron-page-theme", theme, hostToggle: true },
+        { type: "cielon-page-theme", theme, hostToggle: true },
         "*",
       );
     } catch {
@@ -135,7 +138,8 @@ export function PageDetailView(props: PageDetailViewProps) {
   onSettled(() => {
     const onMessage = (e: MessageEvent) => {
       if (!iframeRef || e.source !== iframeRef.contentWindow) return;
-      if (e.data && typeof e.data === "object" && (e.data as { type?: string }).type === "zeron-page-ready") {
+      const msgType = e.data && typeof e.data === "object" ? (e.data as { type?: string }).type : undefined;
+      if (msgType === "cielon-page-ready" || msgType === "zeron-page-ready") {
         const msg = e.data as { pageId?: unknown; version?: unknown; nonce?: unknown };
         const spec = targetPreviewSpec();
         // Only mark the preview loaded when an HTTP 200 sandboxed page preview confirms

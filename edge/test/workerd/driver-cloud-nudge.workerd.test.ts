@@ -1,5 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { AUTH_USER_HEADER } from "../../src/env";
 import { signWorkOsPayload } from "../../src/user-directory";
 import { call, readySession, runnerToken, seedDriverHost, userBearer, waitForSession } from "./cloud-helpers";
 
@@ -82,7 +83,7 @@ describe("Cloud Driver nudge, status, and Personal Cloud wake", () => {
     // Owner claims d3 device room.
     const claimRes = await env.DEVICE_ROOMS.get(env.DEVICE_ROOMS.idFromName(`d3/${orgId}/${deviceId}`)).fetch(
       "https://device/claim",
-      { method: "POST", headers: { "x-zeron-auth-user": owner.userId } }
+      { method: "POST", headers: { [AUTH_USER_HEADER]: owner.userId } }
     );
     expect(claimRes.status).toBe(200);
 
@@ -157,7 +158,7 @@ describe("Cloud Driver nudge, status, and Personal Cloud wake", () => {
     const localDeviceId = newId("mac");
     await env.DEVICE_ROOMS.get(env.DEVICE_ROOMS.idFromName(`d3/${orgId}/${localDeviceId}`)).fetch(
       "https://device/claim",
-      { method: "POST", headers: { "x-zeron-auth-user": owner.userId } }
+      { method: "POST", headers: { [AUTH_USER_HEADER]: owner.userId } }
     );
     const localShare = await call("PUT", `/org/${orgId}/shares/${localChatId}`, userBearer(owner), {
       title: "Local Thread",

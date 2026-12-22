@@ -1193,7 +1193,7 @@ export const createAdminReviewFake = () => {
                 call_id: "call_bench_vm_1",
                 name: "run_in_boat_vm",
                 arguments: JSON.stringify({
-                  command: "python3 tools/bench.py --compare refs/zeron/base refs/zeron/head",
+                  command: "python3 tools/bench.py --compare refs/cielon/base refs/cielon/head",
                   reason: "Re-run textContent A/B benchmark in Boat.dev VM to verify claimed 69 to 4.7 µs speedup"
                 })
               }
@@ -1214,7 +1214,7 @@ export const createAdminReviewFake = () => {
                     findings: [],
                     benchmarkVerification: {
                       status: "verified",
-                      command: "python3 tools/bench.py --compare refs/zeron/base refs/zeron/head",
+                      command: "python3 tools/bench.py --compare refs/cielon/base refs/cielon/head",
                       summary: "A/B Boat VM run measured 14.0x speedup and 2 -> 0 allocs/frame, matching PR claims."
                     }
                   })
