@@ -6099,7 +6099,7 @@ impl EngineRpc {
                 let _reg_guard = reg_lock
                     .as_ref()
                     .map(|l| l.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-                let steered_active_turn =
+                let reg_outcome =
                     self.check_navigator_guardrails_on_register(&p.chat_id, &child.id, p.steer)?;
                 let sessions = self.workspace.merged_sessions(&self.sessions.watch_sessions());
                 let title = [p.title.as_deref(), child.title.as_deref()]
@@ -6128,6 +6128,14 @@ impl EngineRpc {
                         child_chat_id: child.id.clone(),
                     })
                     .map_err(RpcError::Failed)?;
+                if let Some((board_owner_id, mission_task_id)) = reg_outcome.pending_retry_target {
+                    self.navigator_store().reserve_pending_retry(
+                        &task.task_id,
+                        &board_owner_id,
+                        &mission_task_id,
+                        &child.id,
+                    );
+                }
                 drop(_reg_guard);
                 self.org_sync
                     .register_share_child(&child.id, &task.parent_chat_id, None);
@@ -6136,7 +6144,7 @@ impl EngineRpc {
                 if let Some(obj) = reply.as_object_mut() {
                     obj.insert(
                         "steeredActiveTurn".to_string(),
-                        serde_json::Value::Bool(steered_active_turn),
+                        serde_json::Value::Bool(reg_outcome.steered_active_turn),
                     );
                 }
                 RpcReply::value(&reply)
@@ -6145,18 +6153,26 @@ impl EngineRpc {
                 let p: UpdateDelegatedParams = parse_params(params)?;
                 let tasks = self.sessions.delegations();
                 let ok = match p.action.as_str() {
-                    "cancel" => match tasks.cancel(&p.chat_id, &p.task_id) {
-                        Some(task) => {
-                            if task.is_open() {
-                                crate::delegation::interrupt(&self.doc_host, &task.child_chat_id);
+                    "cancel" => {
+                        self.navigator_store()
+                            .release_pending_retry_by_delegation(&p.task_id);
+                        match tasks.cancel(&p.chat_id, &p.task_id) {
+                            Some(task) => {
+                                if task.is_open() {
+                                    crate::delegation::interrupt(&self.doc_host, &task.child_chat_id);
+                                }
+                                true
                             }
-                            true
+                            None => false,
                         }
-                        None => false,
-                    },
+                    }
                     "acknowledge" => tasks.acknowledge(&p.chat_id, &p.task_id, p.status),
                     "async" => tasks.make_async(&p.chat_id, &p.task_id),
-                    "discard" => tasks.discard(&p.chat_id, &p.task_id),
+                    "discard" => {
+                        self.navigator_store()
+                            .release_pending_retry_by_delegation(&p.task_id);
+                        tasks.discard(&p.chat_id, &p.task_id)
+                    }
                     other => return Err(RpcError::BadParams(format!("unknown action {other:?}"))),
                 };
                 RpcReply::value(&serde_json::json!({ "ok": ok }))

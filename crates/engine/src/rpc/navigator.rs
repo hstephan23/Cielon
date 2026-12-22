@@ -4,7 +4,9 @@
 //! - Landing, Discard & Restore (`LandMissionTask`, `DiscardMissionTask`, `RestoreMissionWorktree`, `ExportGitBundle`)
 //! - Guardrail Pause Recovery (`ContinueNavigator`)
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
@@ -22,8 +24,9 @@ use super::EngineRpc;
 use crate::navigator::{
     CrewHarnessDetails, CrewHarnessStatus, CrewModelInfo, CrewSnapshot, EffectiveNavigatorConfig,
     HeadroomTier, NavigatorStore, NavigatorWritePhase, apply_guardrail_pause, chat_depth,
-    check_dispatch_guardrails, navigator_tree_chat_ids, navigator_write_phase,
-    next_board_timestamp, root_navigator_chat, tree_spent_usd,
+    check_dispatch_guardrails_with_pending, evaluate_crew_harness_connected,
+    navigator_tree_chat_ids, navigator_write_phase, next_board_timestamp, root_navigator_chat,
+    tree_spent_usd,
 };
 use crate::repos::LandOutcome;
 
@@ -33,57 +36,141 @@ struct RegisteredBinding {
     role: MissionRole,
 }
 
-/// Returns true when two paths point to the same checkout (exact or canonicalized match).
-fn paths_refer_to_same_checkout(a: &Path, b: &Path) -> bool {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RegisterGuardrailOutcome {
+    pub(super) steered_active_turn: bool,
+    pub(super) pending_retry_target: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GitToplevel {
+    Found(PathBuf),
+    NotARepo,
+    Indeterminate,
+}
+
+fn git_worktree_toplevel(dir: &Path) -> GitToplevel {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(dir)
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "rev-parse",
+            "--show-toplevel",
+        ])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null());
+    crate::repos::hide_console_window(&mut cmd);
+    let Ok(output) = cmd.output() else {
+        return GitToplevel::Indeterminate;
+    };
+    if output.status.success() {
+        let Ok(raw) = String::from_utf8(output.stdout) else {
+            return GitToplevel::Indeterminate;
+        };
+        let trimmed = raw.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed.is_empty() {
+            return GitToplevel::Indeterminate;
+        }
+        return match Path::new(trimmed).canonicalize() {
+            Ok(canon) => GitToplevel::Found(canon),
+            Err(_) => GitToplevel::Indeterminate,
+        };
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    if stderr.contains("not a git repository") {
+        GitToplevel::NotARepo
+    } else {
+        GitToplevel::Indeterminate
+    }
+}
+
+/// Returns true when two paths refer to the same checkout (exact, canonicalized
+/// containment, or shared Git worktree top-level). When `fail_closed` is true,
+/// any inability to canonicalize or determine checkout identity conservatively
+/// returns `true` so hibernation/reclaim guards refuse to touch uncertain paths.
+fn checkouts_overlap(
+    a: &Path,
+    b: &Path,
+    storage: Option<&crate::worktree_storage::Storage>,
+    fail_closed: bool,
+) -> bool {
     if a == b {
         return true;
     }
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(ca), Ok(cb)) => ca == cb,
-        _ => false,
+    let (ca, cb) = match (a.canonicalize(), b.canonicalize()) {
+        (Ok(ca), Ok(cb)) => (ca, cb),
+        _ => return fail_closed,
+    };
+    if ca == cb || ca.starts_with(&cb) || cb.starts_with(&ca) {
+        return true;
+    }
+    if let Some(storage) = storage {
+        match (storage.managed_id_for(&ca), storage.managed_id_for(&cb)) {
+            (Ok(Some(id_a)), Ok(Some(id_b))) if id_a == id_b => return true,
+            (Err(_), _) | (_, Err(_)) if fail_closed => return true,
+            _ => {}
+        }
+    }
+    match (git_worktree_toplevel(&ca), git_worktree_toplevel(&cb)) {
+        (GitToplevel::Found(ta), GitToplevel::Found(tb)) => {
+            ta == tb || ta.starts_with(&tb) || tb.starts_with(&ta)
+        }
+        (GitToplevel::Indeterminate, _) | (_, GitToplevel::Indeterminate) => fail_closed,
+        (GitToplevel::Found(ta), GitToplevel::NotARepo) => {
+            ta.starts_with(&cb) || cb.starts_with(&ta)
+        }
+        (GitToplevel::NotARepo, GitToplevel::Found(tb)) => {
+            ca.starts_with(&tb) || tb.starts_with(&ca)
+        }
+        (GitToplevel::NotARepo, GitToplevel::NotARepo) => false,
     }
 }
 
-/// Returns true if `candidate` matches any Navigator checkout `cwd`.
-fn path_matches_navigator_cwd(candidate: &Path, nav_cwds: &[&str]) -> bool {
-    nav_cwds
+/// Returns true when two existing paths refer to the same checkout (for landing
+/// in-place detection, where missing worktrees must NOT be treated as in-place).
+fn paths_refer_to_same_checkout(a: &Path, b: &Path) -> bool {
+    checkouts_overlap(a, b, None, false)
+}
+
+/// Fail-closed guard for hibernation/reclaim: returns true if `candidate` matches
+/// or overlaps any Navigator checkout `cwd` (including enclosing checkouts,
+/// subdirectories, symlinks, shared Git worktree top-levels, or shared managed
+/// worktree storage IDs), OR if checkout identity cannot be established.
+fn path_matches_navigator_cwd_with_storage(
+    candidate: &Path,
+    nav_cwds: &[&str],
+    storage: Option<&crate::worktree_storage::Storage>,
+) -> bool {
+    let trimmed: Vec<&str> = nav_cwds
         .iter()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .any(|cwd| paths_refer_to_same_checkout(candidate, Path::new(cwd)))
-}
-
-/// Evaluates whether a harness is genuinely connected for Crew routing and
-/// cross-harness review enforcement. Account-backed harnesses MUST have an
-/// active discovered account, and if account discovery fails (`accounts = None`)
-/// account-backed harnesses are conservatively marked `false`.
-fn evaluate_crew_harness_connected(
-    harness: HarnessId,
-    installed: bool,
-    enabled: bool,
-    accounts: Option<&zeron_proto::AgentAccountsSnapshot>,
-) -> bool {
-    if harness == HarnessId::Mock || !installed || !enabled {
+        .collect();
+    if trimmed.is_empty() {
         return false;
     }
-    match accounts {
-        Some(snapshot) => {
-            if harness.uses_agent_accounts() {
-                snapshot
-                    .accounts
-                    .iter()
-                    .any(|a| a.harness == harness && a.active)
-            } else {
-                let has_any = snapshot.accounts.iter().any(|a| a.harness == harness);
-                !has_any
-                    || snapshot
-                        .accounts
-                        .iter()
-                        .any(|a| a.harness == harness && a.active)
-            }
-        }
-        None => !harness.uses_agent_accounts(),
+    if candidate.canonicalize().is_err() {
+        return true;
     }
+    trimmed
+        .into_iter()
+        .any(|cwd| checkouts_overlap(candidate, Path::new(cwd), storage, true))
+}
+
+#[cfg(test)]
+fn path_matches_navigator_cwd(candidate: &Path, nav_cwds: &[&str]) -> bool {
+    path_matches_navigator_cwd_with_storage(candidate, nav_cwds, None)
 }
 
 /// Checks optimistic concurrency preconditions for `UpsertMissionBoard`.
@@ -668,6 +755,26 @@ impl EngineRpc {
                 self.doc_host
                     .set_mission_board(&p.chat_id, &board)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
+                for task in &board.tasks {
+                    let prev_attempts = existing
+                        .as_ref()
+                        .and_then(|b| b.task(&task.id))
+                        .map_or(0, |t| t.attempts);
+                    if task.attempts > prev_attempts {
+                        let delta = (task.attempts - prev_attempts) as usize;
+                        store.release_pending_retries_for_task(&p.chat_id, &task.id, delta);
+                    }
+                    if task.status.is_terminal() {
+                        store.clear_pending_retries_for_task(&p.chat_id, &task.id);
+                    }
+                }
+                if let Some(prev_board) = existing.as_ref() {
+                    for prev_task in &prev_board.tasks {
+                        if board.task(&prev_task.id).is_none() {
+                            store.clear_pending_retries_for_task(&p.chat_id, &prev_task.id);
+                        }
+                    }
+                }
                 drop(_guard);
                 store.notify_mission_changed(&p.chat_id);
                 Ok(Some(RpcReply::value(&json!({
@@ -724,25 +831,35 @@ impl EngineRpc {
     }
 
     /// Checks Navigator guardrails and crew caps before registering a delegated task.
-    /// Returns `Ok(true)` only when this registration is a genuine retry-exempt steer
-    /// into an already-running, steerable active turn.
+    /// Returns `steered_active_turn = true` only when this registration is a genuine
+    /// retry-exempt steer into an already-running, steerable active turn, and returns
+    /// `pending_retry_target` when the caller (still holding `registration_lock`) must
+    /// reserve a pending retry slot for this non-steer worker attempt.
     pub(super) fn check_navigator_guardrails_on_register(
         &self,
         parent_chat_id: &str,
         child_chat_id: &str,
         is_steer: bool,
-    ) -> Result<bool, RpcError> {
+    ) -> Result<RegisterGuardrailOutcome, RpcError> {
         let chats = self
             .workspace
             .read_chats()
             .map_err(|e| RpcError::Failed(e.to_string()))?;
         let Some(root_nav) = root_navigator_chat(&chats, parent_chat_id) else {
-            return Ok(is_steer && self.sessions.can_steer_active_turn(child_chat_id));
+            return Ok(RegisterGuardrailOutcome {
+                steered_active_turn: is_steer && self.sessions.can_steer_active_turn(child_chat_id),
+                pending_retry_target: None,
+            });
         };
         let store = self.navigator_store();
         let eff = store.effective(root_nav.navigator.as_deref());
         let caller_depth = chat_depth(&chats, parent_chat_id);
         let held = self.sessions.delegations().held();
+        let open_delegation_ids: HashSet<String> = held
+            .iter()
+            .filter(|t| t.is_open())
+            .map(|t| t.task_id.clone())
+            .collect();
         let already_in_flight = held.iter().any(|t| {
             t.is_open()
                 && t.parent_chat_id == parent_chat_id
@@ -769,28 +886,25 @@ impl EngineRpc {
             .collect();
         let active_workers = open_children.len() as u32;
         let spent_usd = tree_spent_usd(&chats, &root_nav.id);
-        let (board_owner_id, board) = if parent_chat_id != root_nav.id {
-            match self
+        let board_owner_id = if parent_chat_id != root_nav.id
+            && self
                 .doc_host
                 .mission_board(parent_chat_id)
                 .map_err(|e| RpcError::Failed(e.to_string()))?
-            {
-                Some(b) => (parent_chat_id.to_string(), Some(b)),
-                None => (
-                    root_nav.id.clone(),
-                    self.doc_host
-                        .mission_board(&root_nav.id)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?,
-                ),
-            }
+                .is_some()
+        {
+            parent_chat_id.to_string()
         } else {
-            (
-                root_nav.id.clone(),
-                self.doc_host
-                    .mission_board(&root_nav.id)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?,
-            )
+            root_nav.id.clone()
         };
+        let owner_lock = store.board_lock(&board_owner_id);
+        let owner_guard = owner_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let board = self
+            .doc_host
+            .mission_board(&board_owner_id)
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
         // Collect tasks across ALL Navigator boards in the tree so sibling sub-Navigators'
         // open workers are resolved to their real roles (including custom roles & reviewers)
         // when enforcing per-role `maxThreads`.
@@ -824,43 +938,42 @@ impl EngineRpc {
         .map_err(RpcError::Failed)?;
         let retry_task_id =
             should_check_retry_limit(matching.as_ref(), is_steer, active_steerable_turn);
-        if let Err(reason) = check_dispatch_guardrails(
+        let pending_task_attempts = retry_task_id
+            .map(|tid| store.pending_retry_count(&board_owner_id, tid, Some(&open_delegation_ids)))
+            .unwrap_or(0);
+        if let Err(reason) = check_dispatch_guardrails_with_pending(
             &eff,
             board.as_ref(),
             active_workers,
             caller_depth,
             spent_usd,
             retry_task_id,
+            pending_task_attempts,
         ) {
-            if board.is_some() {
-                let lock = store.board_lock(&board_owner_id);
-                let _guard = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(mut latest) =
-                    self.doc_host.mission_board(&board_owner_id).map_err(|e| {
+            if let Some(mut latest) = board {
+                apply_guardrail_pause(&mut latest, reason.clone());
+                self.doc_host
+                    .set_mission_board(&board_owner_id, &latest)
+                    .map_err(|e| {
                         RpcError::Failed(format!(
-                            "Navigator paused by guardrail ({reason:?}), and failed to load Mission Board to persist pause state: {e}"
+                            "Navigator paused by guardrail ({reason:?}), and failed to persist Mission Board pause state: {e}"
                         ))
-                    })?
-                {
-                    apply_guardrail_pause(&mut latest, reason.clone());
-                    self.doc_host
-                        .set_mission_board(&board_owner_id, &latest)
-                        .map_err(|e| {
-                            RpcError::Failed(format!(
-                                "Navigator paused by guardrail ({reason:?}), and failed to persist Mission Board pause state: {e}"
-                            ))
-                        })?;
-                    drop(_guard);
-                    store.notify_mission_changed(&board_owner_id);
-                }
+                    })?;
+                drop(owner_guard);
+                store.notify_mission_changed(&board_owner_id);
             }
             return Err(RpcError::Failed(format!(
                 "Navigator paused by guardrail ({reason:?}). Ask the user to Continue or adjust guardrails before dispatching more work."
             )));
         }
-        Ok(is_steer && active_steerable_turn)
+        drop(owner_guard);
+        let pending_retry_target = retry_task_id
+            .filter(|tid| board.as_ref().is_some_and(|b| b.task(tid).is_some()))
+            .map(|tid| (board_owner_id, tid.to_owned()));
+        Ok(RegisterGuardrailOutcome {
+            steered_active_turn: is_steer && active_steerable_turn,
+            pending_retry_target,
+        })
     }
 
     pub(super) async fn sweep_navigator_worktrees_on_archive(
@@ -900,7 +1013,11 @@ impl EngineRpc {
                 {
                     protected_cwds.push(parent_cwd);
                 }
-                if path_matches_navigator_cwd(Path::new(wt_path), &protected_cwds) {
+                if path_matches_navigator_cwd_with_storage(
+                    Path::new(wt_path),
+                    &protected_cwds,
+                    Some(self.repos.storage()),
+                ) {
                     return;
                 }
                 let mut board_ids = navigator_tree_chat_ids(&chats, &root_nav.id);
@@ -951,7 +1068,11 @@ impl EngineRpc {
             let Some(path) = task.worktree_path.as_deref() else {
                 continue;
             };
-            if path_matches_navigator_cwd(Path::new(path), &nav_cwds) {
+            if path_matches_navigator_cwd_with_storage(
+                Path::new(path),
+                &nav_cwds,
+                Some(self.repos.storage()),
+            ) {
                 continue;
             }
             let allow_unmerged = task.status == MissionTaskStatus::Cancelled;
@@ -1277,14 +1398,27 @@ impl EngineRpc {
                 diff_added,
                 diff_removed,
             } => {
+                let mut nav_cwds: Vec<&str> = vec![target_cwd.as_str()];
+                if let Some(root_cwd) =
+                    root_navigator_chat(&chats, &p.chat_id).and_then(|root| root.cwd.as_deref())
+                {
+                    nav_cwds.push(root_cwd);
+                }
                 let hibernated = match local_wt_path.as_deref() {
-                    Some(wt) => self
-                        .repos
-                        .storage()
-                        .hibernate_ephemeral(Path::new(wt), false)
-                        .await
-                        .unwrap_or(false),
-                    None => false,
+                    Some(wt)
+                        if !path_matches_navigator_cwd_with_storage(
+                            Path::new(wt),
+                            &nav_cwds,
+                            Some(self.repos.storage()),
+                        ) =>
+                    {
+                        self.repos
+                            .storage()
+                            .hibernate_ephemeral(Path::new(wt), false)
+                            .await
+                            .unwrap_or(false)
+                    }
+                    _ => false,
                 };
                 let (board, _) = self.update_mission_board_atomic(&p.chat_id, |latest| {
                     let task = latest.task_mut(&p.task_id).ok_or_else(|| {
@@ -1300,6 +1434,7 @@ impl EngineRpc {
                     task.updated_at = Utc::now();
                     Ok(())
                 })?;
+                store.clear_pending_retries_for_task(&p.chat_id, &p.task_id);
                 let write_unlocked =
                     self.navigator_write_unlocked(&p.chat_id, eff.write_policy, &board);
                 let mut reply = json!({
@@ -1371,12 +1506,19 @@ impl EngineRpc {
             crate::delegation::interrupt(&self.doc_host, worker_chat_id);
         }
         let hibernated = match task_snapshot.worktree_path.as_deref() {
-            Some(wt) if !path_matches_navigator_cwd(Path::new(wt), &nav_cwds) => self
-                .repos
-                .storage()
-                .hibernate_ephemeral(Path::new(wt), true)
-                .await
-                .unwrap_or(false),
+            Some(wt)
+                if !path_matches_navigator_cwd_with_storage(
+                    Path::new(wt),
+                    &nav_cwds,
+                    Some(self.repos.storage()),
+                ) =>
+            {
+                self.repos
+                    .storage()
+                    .hibernate_ephemeral(Path::new(wt), true)
+                    .await
+                    .unwrap_or(false)
+            }
             _ => false,
         };
         let reason = p.reason;
@@ -1392,6 +1534,8 @@ impl EngineRpc {
             task.updated_at = Utc::now();
             Ok(())
         })?;
+        self.navigator_store()
+            .clear_pending_retries_for_task(&p.chat_id, &p.task_id);
         Ok(json!({
             "ok": true,
             "hibernated": hibernated,
@@ -2281,6 +2425,103 @@ mod registration_tests {
             &wt_dir,
             &[main_dir.to_str().unwrap()]
         ));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn navigator_cwd_guard_blocks_enclosing_checkout_subdirs_git_toplevel_storage_and_fails_closed() {
+        let base_raw = std::env::temp_dir().join(format!(
+            "cielon-cwd-containment-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&base_raw).unwrap();
+        let base = base_raw.canonicalize().unwrap();
+        let repo_dir = base.join("repo");
+        let repo_sub_a = repo_dir.join("src");
+        let repo_sub_b = repo_dir.join("tests");
+        let wt_dir = base.join("wt-1");
+        let wt_sub = wt_dir.join("src/nested");
+        let storage_root = base.join("data");
+        std::fs::create_dir_all(&repo_sub_a).unwrap();
+        std::fs::create_dir_all(&repo_sub_b).unwrap();
+        std::fs::create_dir_all(&storage_root).unwrap();
+
+        let run_git = |dir: &Path, args: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("git runs");
+            assert!(
+                status.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&status.stderr)
+            );
+        };
+        run_git(&repo_dir, &["init", "-b", "main"]);
+        std::fs::write(repo_sub_a.join("lib.rs"), "pub fn a() {}\n").unwrap();
+        run_git(&repo_dir, &["add", "."]);
+        run_git(&repo_dir, &["commit", "-m", "init"]);
+        run_git(
+            &repo_dir,
+            &["worktree", "add", "-b", "wt-branch", wt_dir.to_str().unwrap()],
+        );
+        std::fs::create_dir_all(&wt_sub).unwrap();
+
+        let storage = crate::worktree_storage::Storage::new(&storage_root, "dev-test");
+        let wt_id = storage
+            .register_ephemeral(&repo_dir, &wt_dir, "wt-branch", "refs/heads/main")
+            .await
+            .unwrap();
+        assert!(!wt_id.is_empty());
+
+        // 1. Navigator running in `/wt/src/nested` MUST protect its enclosing managed checkout `/wt`!
+        assert!(path_matches_navigator_cwd_with_storage(
+            &wt_dir,
+            &[wt_sub.to_str().unwrap()],
+            Some(&storage),
+        ));
+        // Reverse containment: Navigator in `/wt` protects `/wt/src/nested`.
+        assert!(path_matches_navigator_cwd_with_storage(
+            &wt_sub,
+            &[wt_dir.to_str().unwrap()],
+            Some(&storage),
+        ));
+        // 2. Sibling subdirectories of the SAME Git checkout share the same toplevel -> blocked!
+        assert!(path_matches_navigator_cwd_with_storage(
+            &repo_sub_b,
+            &[repo_sub_a.to_str().unwrap()],
+            Some(&storage),
+        ));
+        // 3. Separate linked Git worktree (`wt_dir`) vs main repo subdir (`repo_sub_a`) -> allowed!
+        assert!(!path_matches_navigator_cwd_with_storage(
+            &wt_dir,
+            &[repo_sub_a.to_str().unwrap()],
+            Some(&storage),
+        ));
+        // 4. Fail-closed: non-existent nav_cwd or candidate MUST return `true` (refuse to hibernate).
+        let missing = base.join("does-not-exist");
+        assert!(path_matches_navigator_cwd_with_storage(
+            &wt_dir,
+            &[missing.to_str().unwrap()],
+            Some(&storage),
+        ));
+        assert!(path_matches_navigator_cwd_with_storage(
+            &missing,
+            &[repo_dir.to_str().unwrap()],
+            Some(&storage),
+        ));
+        // 5. In-place landing check (`paths_refer_to_same_checkout`) recognizes subdirs as same
+        //    checkout, distinct worktrees as different, and missing worktree paths as NOT in-place.
+        assert!(paths_refer_to_same_checkout(&repo_sub_a, &repo_dir));
+        assert!(!paths_refer_to_same_checkout(&wt_dir, &repo_dir));
+        assert!(!paths_refer_to_same_checkout(&missing, &repo_dir));
+
         let _ = std::fs::remove_dir_all(&base);
     }
 

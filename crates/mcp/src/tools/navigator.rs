@@ -23,6 +23,118 @@ pub(super) struct BoundWorkerRollback {
     pub(super) previous: MissionTask,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ReusedWorktree {
+    pub(super) path: String,
+    pub(super) worktree_id: Option<String>,
+    pub(super) branch: Option<String>,
+}
+
+/// Validates and extracts the worktree metadata referenced by `reuse_worktree_of`
+/// BEFORE dispatch configuration so missing tasks, hibernated checkouts, or tasks
+/// without a recorded worktree path fail fast instead of falling back to the
+/// parent checkout.
+pub(super) fn resolve_reused_worktree(
+    board: Option<&MissionBoard>,
+    reuse_task_id: &str,
+) -> anyhow::Result<ReusedWorktree> {
+    let reuse_id = reuse_task_id.trim();
+    anyhow::ensure!(
+        !reuse_id.is_empty(),
+        "reuse_worktree_of must specify a non-empty mission task id"
+    );
+    let board = board.ok_or_else(|| {
+        anyhow::anyhow!(
+            "Cannot reuse worktree of task '{reuse_id}': no Mission Board exists for this chat"
+        )
+    })?;
+    let prev = board.task(reuse_id).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Cannot reuse worktree of task '{reuse_id}': task not found on the Mission Board"
+        )
+    })?;
+    anyhow::ensure!(
+        !prev.worktree_hibernated,
+        "Cannot reuse worktree of task '{reuse_id}': its worktree is hibernated (restore it before reusing)"
+    );
+    let path = prev
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Cannot reuse worktree of task '{reuse_id}': task has no valid worktree path"
+            )
+        })?;
+    Ok(ReusedWorktree {
+        path: path.to_owned(),
+        worktree_id: prev.worktree_id.clone(),
+        branch: prev.branch.clone(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_bind_worker_to_mission(
+    board: &mut MissionBoard,
+    task_id: &str,
+    role: Option<(MissionRole, Option<String>)>,
+    worker_chat_id: &str,
+    target_device_id: &str,
+    harness: HarnessId,
+    model: Option<String>,
+    isolation: TaskIsolation,
+    worktree_id: Option<String>,
+    worktree_path: Option<String>,
+    branch: Option<String>,
+    base_commit: Option<String>,
+    now: DateTime<Utc>,
+) -> Option<BoundWorkerRollback> {
+    let is_reviewer = role
+        .as_ref()
+        .is_some_and(|(r, _)| *r == MissionRole::Reviewer);
+    let task = board.task_mut(task_id)?;
+    let previous = task.clone();
+    if is_reviewer {
+        task.reviewer_chat_id = Some(worker_chat_id.to_string());
+    } else {
+        if let Some((role, role_name)) = role {
+            task.role = role;
+            task.role_name = role_name;
+        }
+        task.worker_chat_id = Some(worker_chat_id.to_string());
+        task.target_device_id = Some(target_device_id.to_string());
+        task.harness = Some(harness);
+        task.model = model;
+        task.isolation = isolation;
+        if worktree_path.is_some() {
+            task.worktree_id = worktree_id;
+            task.worktree_path = worktree_path;
+            task.branch = branch;
+            task.base_commit = base_commit;
+        } else {
+            task.worktree_id = None;
+            task.worktree_path = None;
+            if matches!(isolation, TaskIsolation::Cloud | TaskIsolation::Remote) {
+                task.branch = branch;
+                task.base_commit = base_commit;
+            } else {
+                task.branch = None;
+                task.base_commit = None;
+            }
+        }
+        task.worktree_hibernated = false;
+    }
+    task.updated_at = now;
+    board.updated_at = now;
+    Some(BoundWorkerRollback {
+        task_id: task_id.to_string(),
+        child_chat_id: worker_chat_id.to_string(),
+        is_reviewer,
+        previous,
+    })
+}
+
 fn apply_commit_worker_dispatch(
     board: &mut MissionBoard,
     task_id: &str,
@@ -610,56 +722,29 @@ impl Tools {
         branch: Option<String>,
         base_commit: Option<String>,
     ) -> anyhow::Result<Option<BoundWorkerRollback>> {
-        let is_reviewer = role
-            .as_ref()
-            .is_some_and(|(r, _)| *r == MissionRole::Reviewer);
         let res = self
             .mutate_mission_board(parent_chat_id, |existing| {
                 let Some(mut board) = existing else {
                     return Ok(None);
                 };
-                let Some(task) = board.task_mut(task_id) else {
+                let Some(rollback) = apply_bind_worker_to_mission(
+                    &mut board,
+                    task_id,
+                    role.clone(),
+                    worker_chat_id,
+                    target_device_id,
+                    harness,
+                    model.clone(),
+                    isolation,
+                    worktree_id.clone(),
+                    worktree_path.clone(),
+                    branch.clone(),
+                    base_commit.clone(),
+                    Utc::now(),
+                ) else {
                     return Ok(None);
                 };
-                let previous = task.clone();
-                let now = Utc::now();
-                if is_reviewer {
-                    task.reviewer_chat_id = Some(worker_chat_id.to_string());
-                } else {
-                    if let Some((role, role_name)) = role.clone() {
-                        task.role = role;
-                        task.role_name = role_name;
-                    }
-                    task.worker_chat_id = Some(worker_chat_id.to_string());
-                    task.target_device_id = Some(target_device_id.to_string());
-                    task.harness = Some(harness);
-                    task.model = model.clone();
-                    task.isolation = isolation;
-                    if let Some(id) = worktree_id.clone() {
-                        task.worktree_id = Some(id);
-                    }
-                    if let Some(path) = worktree_path.clone() {
-                        task.worktree_path = Some(path);
-                    }
-                    if let Some(br) = branch.clone() {
-                        task.branch = Some(br);
-                    }
-                    if let Some(base) = base_commit.clone() {
-                        task.base_commit = Some(base);
-                    }
-                    task.worktree_hibernated = false;
-                }
-                task.updated_at = now;
-                board.updated_at = now;
-                Ok(Some((
-                    board,
-                    BoundWorkerRollback {
-                        task_id: task_id.to_string(),
-                        child_chat_id: worker_chat_id.to_string(),
-                        is_reviewer,
-                        previous,
-                    },
-                )))
+                Ok(Some((board, rollback)))
             })
             .await?;
         Ok(res.map(|(_, rb)| rb))
@@ -877,6 +962,32 @@ impl DispatchCrew {
             anyhow::ensure!(
                 self.preset.allows_harness(id),
                 "Harness {raw} is disallowed by {}. Choose an allowed harness from list_crew.",
+                self.preset.name
+            );
+            let status = self
+                .harnesses
+                .iter()
+                .find(|h| h.harness == id)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Harness {raw} is unavailable on this host. Choose a connected harness from list_crew."
+                    )
+                })?;
+            anyhow::ensure!(
+                status.installed,
+                "Harness {raw} is not installed on this host. Choose an installed, connected harness from list_crew."
+            );
+            anyhow::ensure!(
+                status.enabled,
+                "Harness {raw} is disabled in settings. Choose an enabled, connected harness from list_crew."
+            );
+            anyhow::ensure!(
+                status.connected,
+                "Harness {raw} is not connected (signed out). Sign in or choose a connected harness from list_crew."
+            );
+            anyhow::ensure!(
+                self.preset.is_eligible_crew_harness(status.eligibility()),
+                "Harness {raw} is not eligible for crew {}. Choose a connected harness from list_crew.",
                 self.preset.name
             );
             id
@@ -1361,5 +1472,153 @@ mod routing_tests {
         let mut ro_wt_args = serde_json::from_value(json!({"role":"reviewer"})).unwrap();
         ro_wt_crew.configure(&mut ro_wt_args, None).unwrap();
         assert_eq!(ro_wt_args.isolation, None);
+    }
+
+    #[test]
+    fn reuse_worktree_fails_fast_for_missing_hibernated_or_pathless_tasks() {
+        let board = MissionBoard {
+            mission_id: "m-reuse".into(),
+            tasks: vec![
+                MissionTask {
+                    id: "ok".into(),
+                    worktree_id: Some("wt-1".into()),
+                    worktree_path: Some("/tmp/wt-1".into()),
+                    branch: Some("cielon/ok".into()),
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "shared".into(),
+                    worktree_path: None,
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "blank".into(),
+                    worktree_path: Some("   ".into()),
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "sleeping".into(),
+                    worktree_id: Some("wt-2".into()),
+                    worktree_path: Some("/tmp/wt-2".into()),
+                    worktree_hibernated: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert!(resolve_reused_worktree(None, "ok").is_err());
+        assert!(resolve_reused_worktree(Some(&board), "  ").is_err());
+        assert!(resolve_reused_worktree(Some(&board), "missing").is_err());
+        assert!(resolve_reused_worktree(Some(&board), "shared").is_err());
+        assert!(resolve_reused_worktree(Some(&board), "blank").is_err());
+        let hib_err = resolve_reused_worktree(Some(&board), "sleeping")
+            .unwrap_err()
+            .to_string();
+        assert!(hib_err.contains("hibernated"), "{hib_err}");
+
+        let resolved = resolve_reused_worktree(Some(&board), "ok").unwrap();
+        assert_eq!(
+            resolved,
+            ReusedWorktree {
+                path: "/tmp/wt-1".into(),
+                worktree_id: Some("wt-1".into()),
+                branch: Some("cielon/ok".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn bind_worker_to_mission_clears_stale_worktree_metadata_on_shared_rebind() {
+        let now = Utc::now();
+        let mut board = MissionBoard {
+            mission_id: "m-bind".into(),
+            tasks: vec![MissionTask {
+                id: "t1".into(),
+                title: "Task 1".into(),
+                worker_chat_id: Some("worker-1".into()),
+                isolation: TaskIsolation::Worktree,
+                worktree_id: Some("wt-old".into()),
+                worktree_path: Some("/tmp/wt-old".into()),
+                branch: Some("cielon/old".into()),
+                base_commit: Some("deadbeef".into()),
+                worktree_hibernated: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        // Rebind to a shared worker (no distinct worktree): stale worktree fields MUST be cleared.
+        let rollback = apply_bind_worker_to_mission(
+            &mut board,
+            "t1",
+            Some((MissionRole::Implementer, None)),
+            "worker-2",
+            "dev-1",
+            HarnessId::Codex,
+            Some("gpt-5".into()),
+            TaskIsolation::Shared,
+            None,
+            None,
+            Some("main".into()),
+            Some("cafebabe".into()),
+            now,
+        )
+        .expect("rebind succeeds");
+        let task = board.task("t1").unwrap();
+        assert_eq!(task.worker_chat_id.as_deref(), Some("worker-2"));
+        assert_eq!(task.isolation, TaskIsolation::Shared);
+        assert_eq!(task.worktree_id, None);
+        assert_eq!(task.worktree_path, None);
+        assert_eq!(task.branch, None);
+        assert_eq!(task.base_commit, None);
+        assert!(!task.worktree_hibernated);
+
+        // Conditional rollback restores the previous worktree metadata cleanly.
+        assert!(apply_rollback_worker_binding(&mut board, &rollback, now));
+        let restored = board.task("t1").unwrap();
+        assert_eq!(restored.worker_chat_id.as_deref(), Some("worker-1"));
+        assert_eq!(restored.worktree_id.as_deref(), Some("wt-old"));
+        assert_eq!(restored.worktree_path.as_deref(), Some("/tmp/wt-old"));
+        assert_eq!(restored.branch.as_deref(), Some("cielon/old"));
+        assert_eq!(restored.base_commit.as_deref(), Some("deadbeef"));
+        assert!(restored.worktree_hibernated);
+    }
+
+    #[test]
+    fn explicit_harness_dispatch_rejects_uninstalled_disabled_disconnected_and_missing() {
+        let crew: DispatchCrew = serde_json::from_value(json!({
+            "preset":{"id":"auto-crew","name":"Auto","roles":[{"role":"implementer"}]},
+            "maxDepth":1,"workerAccess":"inherit","harnesses":[
+                {"harness":"codex","installed":true,"enabled":true,"connected":true,"headroom":"healthy"},
+                {"harness":"claude-code","installed":true,"enabled":true,"connected":false,"headroom":"unknown"},
+                {"harness":"cursor","installed":false,"enabled":true,"connected":true,"headroom":"unknown"},
+                {"harness":"grok","installed":true,"enabled":false,"connected":true,"headroom":"unknown"},
+                {"harness":"mock","installed":true,"enabled":true,"connected":true,"headroom":"healthy"}
+            ]
+        }))
+        .unwrap();
+
+        let mut connected = serde_json::from_value(json!({"harness":"codex"})).unwrap();
+        crew.configure(&mut connected, None).unwrap();
+        assert_eq!(connected.harness.as_deref(), Some("codex"));
+
+        for (raw, needle) in [
+            ("claude-code", "not connected"),
+            ("cursor", "not installed"),
+            ("grok", "disabled"),
+            ("mock", "not eligible"),
+            ("opencode", "unavailable"),
+        ] {
+            let mut args = serde_json::from_value(json!({"harness": raw})).unwrap();
+            let err = crew
+                .configure(&mut args, None)
+                .expect_err(&format!("explicit harness {raw} must be rejected"))
+                .to_string();
+            assert!(
+                err.contains(needle),
+                "expected '{needle}' in error for {raw}, got: {err}"
+            );
+        }
     }
 }

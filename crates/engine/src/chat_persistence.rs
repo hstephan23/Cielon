@@ -190,7 +190,7 @@ impl ChatPersistence {
     }
 
     fn flush_unless_saving(&self) {
-        self.flush_with(false, false);
+        let _ = self.flush_with(false, false);
     }
 
     async fn run(weak: Weak<Self>, mut rx: mpsc::Receiver<()>) {
@@ -260,26 +260,30 @@ impl ChatPersistence {
     }
 
     pub(crate) fn flush_sync(&self) {
-        self.flush(false);
+        let _ = self.flush_with(false, true);
     }
 
     pub(crate) fn compact_sync(&self) {
-        self.flush(true);
+        let _ = self.flush_with(true, true);
     }
 
-    fn flush(&self, compact: bool) {
-        self.flush_with(compact, true);
+    pub(crate) fn try_flush_sync(&self) -> Result<(), crate::EngineError> {
+        self.flush_with(false, true)
     }
 
-    fn flush_with(&self, compact: bool, wait: bool) {
-        let flush = || {
+    pub(crate) fn try_compact_sync(&self) -> Result<(), crate::EngineError> {
+        self.flush_with(true, true)
+    }
+
+    fn flush_with(&self, compact: bool, wait: bool) -> Result<(), crate::EngineError> {
+        let flush = || -> Result<(), crate::EngineError> {
             let _write = if wait {
                 self.write.lock().unwrap_or_else(|e| e.into_inner())
             } else {
                 match self.write.try_lock() {
                     Ok(write) => write,
                     Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-                    Err(std::sync::TryLockError::WouldBlock) => return,
+                    Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
                 }
             };
             let mut delta = self.delta.lock().unwrap_or_else(|e| e.into_inner());
@@ -290,10 +294,13 @@ impl ChatPersistence {
                     None => self.inherited_deltas.load(Ordering::Acquire),
                 };
             if generation == self.saved.load(Ordering::Acquire) && !folds_deltas {
-                return;
+                return Ok(());
             }
             let Some(doc) = self.doc.upgrade() else {
-                return;
+                return Err(crate::EngineError::Other(format!(
+                    "chat {} document closed before flush",
+                    self.chat_id
+                )));
             };
             let cursor = self.cursor.load(Ordering::Acquire);
             #[cfg(test)]
@@ -343,12 +350,14 @@ impl ChatPersistence {
                         }
                         self.cursor_verified.store(true, Ordering::Release);
                         self.saved.store(generation, Ordering::Release);
-                        return;
+                        return Ok(());
                     }
                     Ok(None) => {}
                     Err(error) => {
                         tracing::warn!(chat = %self.chat_id, %error, "chat snapshot delta failed; retrying");
-                        return;
+                        return Err(crate::EngineError::Other(format!(
+                            "chat snapshot delta failed: {error}"
+                        )));
                     }
                 }
             }
@@ -387,18 +396,22 @@ impl ChatPersistence {
                     });
                     self.cursor_verified.store(true, Ordering::Release);
                     self.saved.store(generation, Ordering::Release);
+                    Ok(())
                 }
                 Err(error) => {
-                    tracing::warn!(chat = %self.chat_id, %error, "chat snapshot failed; retrying")
+                    tracing::warn!(chat = %self.chat_id, %error, "chat snapshot failed; retrying");
+                    Err(crate::EngineError::Other(format!(
+                        "chat snapshot save failed: {error}"
+                    )))
                 }
             }
         };
         if tokio::runtime::Handle::try_current()
             .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
         {
-            tokio::task::block_in_place(flush);
+            tokio::task::block_in_place(flush)
         } else {
-            flush();
+            flush()
         }
     }
 }

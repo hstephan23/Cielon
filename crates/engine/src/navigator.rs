@@ -18,6 +18,104 @@ use crate::EngineError;
 
 const FILE_NAME: &str = "navigator-settings.json";
 const MAX_STORED_PRESETS: usize = 64;
+const PENDING_RETRY_STALE_SECS: i64 = 120;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingRetryReservation {
+    delegation_task_id: String,
+    board_owner_id: String,
+    task_id: String,
+    child_chat_id: String,
+    created_at: chrono::DateTime<Utc>,
+}
+
+/// Evaluates whether a harness is genuinely connected for Crew routing,
+/// prompt advertisement, and cross-harness review enforcement. Account-backed
+/// harnesses MUST have an active discovered account, and if account discovery
+/// fails or is unavailable (`accounts = None`), account-backed harnesses are
+/// conservatively marked `false`.
+pub fn evaluate_crew_harness_connected(
+    harness: HarnessId,
+    installed: bool,
+    enabled: bool,
+    accounts: Option<&zeron_proto::AgentAccountsSnapshot>,
+) -> bool {
+    if harness == HarnessId::Mock || !installed || !enabled {
+        return false;
+    }
+    match accounts {
+        Some(snapshot) => {
+            if harness.uses_agent_accounts() {
+                snapshot
+                    .accounts
+                    .iter()
+                    .any(|a| a.harness == harness && a.active)
+            } else {
+                let has_any = snapshot.accounts.iter().any(|a| a.harness == harness);
+                !has_any
+                    || snapshot
+                        .accounts
+                        .iter()
+                        .any(|a| a.harness == harness && a.active)
+            }
+        }
+        None => !harness.uses_agent_accounts(),
+    }
+}
+
+/// Builds Crew harness statuses for `<navigator-role>` prompt injection using
+/// the same account-backed connectivity evaluation as `ListCrew`.
+pub fn build_prompt_crew_harnesses(
+    descriptors: &[crate::registry::HarnessDescriptor],
+    accounts: Option<&zeron_proto::AgentAccountsSnapshot>,
+) -> Vec<CrewHarnessStatus> {
+    let mut out = Vec::with_capacity(descriptors.len());
+    for info in descriptors {
+        let enabled = info.enabled.unwrap_or(info.installed) && info.id != HarnessId::Mock;
+        let connected =
+            evaluate_crew_harness_connected(info.id, info.installed, enabled, accounts);
+        let mut max_used: Option<(f32, String)> = None;
+        if let Some(snapshot) = accounts {
+            for acc in snapshot
+                .accounts
+                .iter()
+                .filter(|a| a.harness == info.id && a.active)
+            {
+                for w in &acc.usage_windows {
+                    if max_used.as_ref().is_none_or(|(u, _)| w.used_fraction > *u) {
+                        max_used = Some((w.used_fraction, w.label.clone()));
+                    }
+                }
+            }
+        }
+        let (headroom, headroom_note) = match max_used {
+            Some((u, label)) if u >= 0.95 => (
+                HeadroomTier::Exhausted,
+                Some(format!("{label}: {:.0}% used", u * 100.0)),
+            ),
+            Some((u, label)) if u >= 0.80 => (
+                HeadroomTier::Low,
+                Some(format!("{label}: {:.0}% used", u * 100.0)),
+            ),
+            Some((u, label)) => (
+                HeadroomTier::Healthy,
+                Some(format!("{label}: {:.0}% used", u * 100.0)),
+            ),
+            None => (HeadroomTier::Unknown, None),
+        };
+        out.push(CrewHarnessStatus {
+            harness: info.id,
+            display_name: info.name.clone(),
+            installed: info.installed,
+            enabled,
+            connected,
+            headroom,
+            headroom_note,
+            models: Vec::new(),
+        });
+    }
+    out
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavigatorWritePhase {
@@ -196,6 +294,7 @@ struct Inner {
     mission_changed: broadcast::Sender<String>,
     board_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     registration_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    pending_retries: Mutex<Vec<PendingRetryReservation>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -239,6 +338,7 @@ impl NavigatorStore {
                 mission_changed,
                 board_locks: Mutex::new(HashMap::new()),
                 registration_locks: Mutex::new(HashMap::new()),
+                pending_retries: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -290,6 +390,94 @@ impl NavigatorStore {
             .entry(root_nav_id.to_owned())
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone()
+    }
+
+    /// Reserves a pending retry slot atomically under `registration_lock` for a
+    /// non-steer worker attempt whose `task.attempts` increment has not yet been
+    /// persisted to the Mission Board.
+    pub fn reserve_pending_retry(
+        &self,
+        delegation_task_id: &str,
+        board_owner_id: &str,
+        task_id: &str,
+        child_chat_id: &str,
+    ) {
+        let mut pending = lock(&self.inner.pending_retries);
+        if pending
+            .iter()
+            .any(|r| r.delegation_task_id == delegation_task_id)
+        {
+            return;
+        }
+        pending.push(PendingRetryReservation {
+            delegation_task_id: delegation_task_id.to_owned(),
+            board_owner_id: board_owner_id.to_owned(),
+            task_id: task_id.to_owned(),
+            child_chat_id: child_chat_id.to_owned(),
+            created_at: Utc::now(),
+        });
+    }
+
+    /// Counts currently reserved (uncommitted) retry attempts for `(board_owner_id, task_id)`,
+    /// pruning reservations that have expired past the safety TTL while no longer open.
+    pub fn pending_retry_count(
+        &self,
+        board_owner_id: &str,
+        task_id: &str,
+        open_delegation_ids: Option<&HashSet<String>>,
+    ) -> u32 {
+        let now = Utc::now();
+        let mut pending = lock(&self.inner.pending_retries);
+        if let Some(open_ids) = open_delegation_ids {
+            pending.retain(|r| {
+                open_ids.contains(&r.delegation_task_id)
+                    || now.signed_duration_since(r.created_at).num_seconds()
+                        < PENDING_RETRY_STALE_SECS
+            });
+        }
+        pending
+            .iter()
+            .filter(|r| r.board_owner_id == board_owner_id && r.task_id == task_id)
+            .count() as u32
+    }
+
+    /// Releases a pending retry reservation when its delegation is discarded or cancelled.
+    pub fn release_pending_retry_by_delegation(&self, delegation_task_id: &str) -> bool {
+        let mut pending = lock(&self.inner.pending_retries);
+        let before = pending.len();
+        pending.retain(|r| r.delegation_task_id != delegation_task_id);
+        pending.len() != before
+    }
+
+    /// Releases up to `count` oldest pending retry reservations for `(board_owner_id, task_id)`
+    /// once `task.attempts` has been durably incremented on the Mission Board.
+    pub fn release_pending_retries_for_task(
+        &self,
+        board_owner_id: &str,
+        task_id: &str,
+        mut count: usize,
+    ) -> usize {
+        if count == 0 {
+            return 0;
+        }
+        let mut pending = lock(&self.inner.pending_retries);
+        let mut released = 0;
+        pending.retain(|r| {
+            if count > 0 && r.board_owner_id == board_owner_id && r.task_id == task_id {
+                count -= 1;
+                released += 1;
+                false
+            } else {
+                true
+            }
+        });
+        released
+    }
+
+    /// Clears all pending retry reservations for a task (e.g. when removed or terminal).
+    pub fn clear_pending_retries_for_task(&self, board_owner_id: &str, task_id: &str) {
+        let mut pending = lock(&self.inner.pending_retries);
+        pending.retain(|r| !(r.board_owner_id == board_owner_id && r.task_id == task_id));
     }
 
     pub fn effective(&self, chat_nav: Option<&NavigatorConfig>) -> EffectiveNavigatorConfig {
@@ -503,6 +691,30 @@ pub fn check_dispatch_guardrails(
     spent_usd: f64,
     task_id: Option<&str>,
 ) -> Result<(), MissionPauseReason> {
+    check_dispatch_guardrails_with_pending(
+        cfg,
+        board,
+        active_workers,
+        caller_depth,
+        spent_usd,
+        task_id,
+        0,
+    )
+}
+
+/// Deterministic engine guardrail check before launching a new worker task,
+/// accounting for in-flight reserved retry attempts (`pending_task_attempts`)
+/// that have passed registration under `registration_lock` but not yet committed
+/// their `task.attempts` increment on the Mission Board.
+pub fn check_dispatch_guardrails_with_pending(
+    cfg: &EffectiveNavigatorConfig,
+    board: Option<&MissionBoard>,
+    active_workers: u32,
+    caller_depth: u8,
+    spent_usd: f64,
+    task_id: Option<&str>,
+    pending_task_attempts: u32,
+) -> Result<(), MissionPauseReason> {
     if caller_depth >= cfg.max_depth {
         return Err(MissionPauseReason::DepthLimit {
             max_depth: cfg.max_depth,
@@ -521,10 +733,11 @@ pub fn check_dispatch_guardrails(
         } else {
             cfg.max_retries_per_task
         };
-        if task.attempts >= limit {
+        let effective_attempts = task.attempts.saturating_add(pending_task_attempts);
+        if effective_attempts >= limit {
             return Err(MissionPauseReason::RetryLimit {
                 task_id: tid.to_string(),
-                attempts: task.attempts,
+                attempts: effective_attempts,
             });
         }
     }
@@ -777,6 +990,17 @@ pub fn apply_steer_fallback_accounting(
     child_chat_id: &str,
     max_retries_per_task: u32,
 ) -> Result<bool, MissionPauseReason> {
+    apply_steer_fallback_accounting_with_pending(board, child_chat_id, max_retries_per_task, |_| 0)
+}
+
+/// Same as `apply_steer_fallback_accounting`, additionally accounting for any
+/// pending uncommitted retry reservations for the bound task.
+pub fn apply_steer_fallback_accounting_with_pending(
+    board: &mut MissionBoard,
+    child_chat_id: &str,
+    max_retries_per_task: u32,
+    pending_for_task: impl FnOnce(&str) -> u32,
+) -> Result<bool, MissionPauseReason> {
     let Some(task_idx) = board.tasks.iter().position(|t| {
         t.worker_chat_id.as_deref() == Some(child_chat_id)
             || t.reviewer_chat_id.as_deref() == Some(child_chat_id)
@@ -796,10 +1020,13 @@ pub fn apply_steer_fallback_accounting(
     } else {
         max_retries_per_task
     };
-    if board.tasks[task_idx].attempts >= max_attempts {
+    let effective_attempts = board.tasks[task_idx]
+        .attempts
+        .saturating_add(pending_for_task(&board.tasks[task_idx].id));
+    if effective_attempts >= max_attempts {
         let reason = MissionPauseReason::RetryLimit {
             task_id: board.tasks[task_idx].id.clone(),
-            attempts: board.tasks[task_idx].attempts,
+            attempts: effective_attempts,
         };
         apply_guardrail_pause(board, reason.clone());
         return Err(reason);
@@ -1388,5 +1615,172 @@ mod tests {
         assert_eq!(board.status, MissionStatus::PausedGuardrail);
         assert_eq!(board.pause_reason, Some(err));
         assert_eq!(board.task("t1").unwrap().attempts, 2);
+    }
+
+    #[test]
+    fn pending_retry_reservation_prevents_concurrent_last_slot_bypass_and_releases_cleanly() {
+        let store = NavigatorStore::open(
+            &std::env::temp_dir().join(format!("cielon-retry-res-{}", uuid::Uuid::new_v4())),
+        );
+        let cfg = store.effective(None);
+        let mut board = MissionBoard {
+            mission_id: "m-retry-res".into(),
+            tasks: vec![MissionTask {
+                id: "t1".into(),
+                title: "Task 1".into(),
+                worker_chat_id: Some("w1".into()),
+                attempts: 2,
+                max_attempts: 3,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        // First concurrent dispatch checks guardrails with 0 pending -> allowed, reserves slot d1.
+        let p0 = store.pending_retry_count("nav-1", "t1", None);
+        assert_eq!(p0, 0);
+        assert!(
+            check_dispatch_guardrails_with_pending(&cfg, Some(&board), 0, 0, 0.0, Some("t1"), p0)
+                .is_ok()
+        );
+        store.reserve_pending_retry("d1", "nav-1", "t1", "w1");
+
+        // Second concurrent dispatch arrives BEFORE MCP increments `task.attempts` on disk:
+        // pending=1 makes effective_attempts = 2 + 1 = 3 >= max_attempts (3) -> REJECTED!
+        let p1 = store.pending_retry_count("nav-1", "t1", None);
+        assert_eq!(p1, 1);
+        assert_eq!(
+            check_dispatch_guardrails_with_pending(&cfg, Some(&board), 0, 0, 0.0, Some("t1"), p1),
+            Err(MissionPauseReason::RetryLimit {
+                task_id: "t1".into(),
+                attempts: 3,
+            })
+        );
+
+        // Steer fallback accounting also respects the pending reservation.
+        let mut fallback_board = board.clone();
+        assert_eq!(
+            apply_steer_fallback_accounting_with_pending(&mut fallback_board, "w1", 3, |tid| {
+                store.pending_retry_count("nav-1", tid, None)
+            }),
+            Err(MissionPauseReason::RetryLimit {
+                task_id: "t1".into(),
+                attempts: 3,
+            })
+        );
+
+        // If delivery fails and d1 is discarded, the reserved retry slot is released cleanly.
+        assert!(store.release_pending_retry_by_delegation("d1"));
+        assert_eq!(store.pending_retry_count("nav-1", "t1", None), 0);
+        assert!(
+            check_dispatch_guardrails_with_pending(&cfg, Some(&board), 0, 0, 0.0, Some("t1"), 0)
+                .is_ok()
+        );
+
+        // When a dispatch succeeds and MCP increments `task.attempts` (2 -> 3), releasing 1
+        // reservation brings pending back to 0 without double-counting.
+        store.reserve_pending_retry("d2", "nav-1", "t1", "w1");
+        board.task_mut("t1").unwrap().attempts = 3;
+        assert_eq!(store.release_pending_retries_for_task("nav-1", "t1", 1), 1);
+        assert_eq!(store.pending_retry_count("nav-1", "t1", None), 0);
+    }
+
+    #[test]
+    fn build_prompt_crew_harnesses_uses_active_accounts_and_fails_closed_when_unavailable() {
+        let make_desc = |id: HarnessId, name: &str| crate::registry::HarnessDescriptor {
+            id,
+            name: name.into(),
+            supports_steering: true,
+            steering_mode: zeron_proto::SteeringMode::StepBoundary,
+            reasoning_levels: Vec::new(),
+            installed: true,
+            can_install: false,
+            enabled: Some(true),
+            access_modes: Vec::new(),
+            supports_plan: false,
+            icon: None,
+            probe_inconclusive: false,
+            probe_retry_after_ms: None,
+        };
+        let descriptors = vec![
+            make_desc(HarnessId::Codex, "Codex"),
+            make_desc(HarnessId::ClaudeCode, "Claude Code"),
+            make_desc(HarnessId::Fx, "Fx"),
+        ];
+
+        // With accounts unavailable (`None`), account-backed harnesses MUST NOT be advertised as connected.
+        let offline = build_prompt_crew_harnesses(&descriptors, None);
+        assert!(
+            !offline
+                .iter()
+                .find(|h| h.harness == HarnessId::Codex)
+                .unwrap()
+                .connected
+        );
+        assert!(
+            !offline
+                .iter()
+                .find(|h| h.harness == HarnessId::ClaudeCode)
+                .unwrap()
+                .connected
+        );
+        assert!(
+            offline
+                .iter()
+                .find(|h| h.harness == HarnessId::Fx)
+                .unwrap()
+                .connected
+        );
+
+        // With only Codex having an active account, ClaudeCode stays disconnected and is omitted
+        // from `<navigator-role>`'s CONNECTED CREW HARNESSES list.
+        let snap = zeron_proto::AgentAccountsSnapshot {
+            accounts: vec![zeron_proto::AgentAccount {
+                id: "acc-codex".into(),
+                harness: HarnessId::Codex,
+                email: Some("dev@example.com".into()),
+                plan_label: None,
+                active: true,
+                usage_windows: Vec::new(),
+                codex_reset_credits: None,
+                usage_fetched_at: None,
+                usage_error: None,
+                display_name: None,
+                organization: None,
+                auth_kind: None,
+                switchable: true,
+                saved_at: None,
+                provider: None,
+            }],
+            warnings: Vec::new(),
+        };
+        let online = build_prompt_crew_harnesses(&descriptors, Some(&snap));
+        assert!(
+            online
+                .iter()
+                .find(|h| h.harness == HarnessId::Codex)
+                .unwrap()
+                .connected
+        );
+        assert!(
+            !online
+                .iter()
+                .find(|h| h.harness == HarnessId::ClaudeCode)
+                .unwrap()
+                .connected
+        );
+
+        let store = NavigatorStore::open(
+            &std::env::temp_dir().join(format!("cielon-prompt-conn-{}", uuid::Uuid::new_v4())),
+        );
+        let cfg = store.effective(None);
+        let rendered = format_navigator_instructions(
+            &cfg,
+            None,
+            &online,
+            NavigatorWritePhase::ReadOnlyDelegated,
+        );
+        assert!(rendered.contains("- codex (connected"));
+        assert!(!rendered.contains("- claude-code ("));
     }
 }

@@ -164,6 +164,10 @@ impl TurnState {
         }
     }
 
+    fn can_steer_current_turn(&self, preserve_post_stop: bool) -> bool {
+        self.active && !(preserve_post_stop && self.stop_requested_gen == Some(self.generation))
+    }
+
     fn assign_steer_generation(&mut self, preserve_post_stop: bool) -> u64 {
         if !self.active {
             self.generation += 1;
@@ -394,6 +398,7 @@ struct Inner {
     warm_leases: Mutex<Option<(std::time::Duration, std::time::Duration)>>,
     delegations: OnceLock<crate::delegation::Delegations>,
     navigator: OnceLock<crate::navigator::NavigatorStore>,
+    agent_accounts: OnceLock<crate::agent_accounts::AgentAccounts>,
     held_ends: Mutex<HashMap<String, HeldEnd>>,
     resuming: Mutex<std::collections::HashSet<String>>,
     runtime_waits: Mutex<HashMap<String, zeron_proto::SessionWaiting>>,
@@ -590,6 +595,7 @@ impl SessionsEngine {
                 warm_leases: Mutex::new(None),
                 delegations: OnceLock::new(),
                 navigator: OnceLock::new(),
+                agent_accounts: OnceLock::new(),
                 held_ends: Mutex::new(HashMap::new()),
                 resuming: Mutex::default(),
                 runtime_waits: Mutex::new(HashMap::new()),
@@ -615,6 +621,10 @@ impl SessionsEngine {
 
     pub(crate) fn set_navigator(&self, navigator: crate::navigator::NavigatorStore) {
         let _ = self.inner.navigator.set(navigator);
+    }
+
+    pub(crate) fn set_agent_accounts(&self, accounts: crate::agent_accounts::AgentAccounts) {
+        let _ = self.inner.agent_accounts.set(accounts);
     }
 
     pub fn navigator(&self) -> Option<crate::navigator::NavigatorStore> {
@@ -2068,10 +2078,11 @@ impl SessionsEngine {
         message_id: Option<String>,
         issued_at: i64,
     ) -> Result<SteerOutcome, EngineError> {
-        self.steer_with(chat_id, prompt, Vec::new(), message_id, issued_at)
+        self.steer_with_policy(chat_id, prompt, Vec::new(), message_id, issued_at, true)
             .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn steer_with(
         &self,
         chat_id: &str,
@@ -2079,6 +2090,19 @@ impl SessionsEngine {
         attachments: Vec<String>,
         message_id: Option<String>,
         issued_at: i64,
+    ) -> Result<SteerOutcome, EngineError> {
+        self.steer_with_policy(chat_id, prompt, attachments, message_id, issued_at, false)
+            .await
+    }
+
+    async fn steer_with_policy(
+        &self,
+        chat_id: &str,
+        prompt: &str,
+        attachments: Vec<String>,
+        message_id: Option<String>,
+        issued_at: i64,
+        allow_new_turn: bool,
     ) -> Result<SteerOutcome, EngineError> {
         let target = lock(&self.inner.runs)
             .get(chat_id)
@@ -2130,8 +2154,11 @@ impl SessionsEngine {
             if pending.closed {
                 return Ok(false);
             }
-            handle.write_user_message(&user_id, prompt, issued_at.min(now_ms()))?;
             let scoped = turn.generation_scoped_stop();
+            if !allow_new_turn && !st.can_steer_current_turn(scoped) {
+                return Ok(false);
+            }
+            handle.write_user_message(&user_id, prompt, issued_at.min(now_ms()))?;
             let turn_gen = st.assign_steer_generation(scoped);
             if scoped {
                 turn.record_steer_gen(&user_id, turn_gen);
@@ -2215,20 +2242,24 @@ impl SessionsEngine {
                     .map(|r| r.attachments.clone())
                     .unwrap_or_default();
                 let outcome = self
-                    .steer_with(
+                    .steer_with_policy(
                         chat_id,
                         &steer.prompt,
                         attachments,
                         Some(steer.message_id),
                         now_ms(),
+                        true,
                     )
                     .await?;
                 if outcome != SteerOutcome::Accepted {
                     tracing::warn!(chat = %chat_id, ?outcome, "an earlier steer didn't go again after the stop");
                 }
             }
+            return self
+                .steer_with_policy(chat_id, prompt, attachments, message_id, issued_at, true)
+                .await;
         }
-        self.steer_with(chat_id, prompt, attachments, message_id, issued_at)
+        self.steer_with_policy(chat_id, prompt, attachments, message_id, issued_at, false)
             .await
     }
 
@@ -6209,21 +6240,23 @@ async fn drive_run(
             if phase == crate::navigator::NavigatorWritePhase::ReadOnlyDelegated {
                 request.sandbox = zeron_proto::SandboxLevel::ReadOnly;
             }
-            let mut crew_harnesses = Vec::new();
-            for info in inner.registry.descriptors() {
-                let enabled = info.enabled.unwrap_or(info.installed)
-                    && info.id != zeron_proto::HarnessId::Mock;
-                crew_harnesses.push(crate::navigator::CrewHarnessStatus {
-                    harness: info.id,
-                    display_name: info.name,
-                    installed: info.installed,
-                    enabled,
-                    connected: info.installed && enabled,
-                    headroom: crate::navigator::HeadroomTier::Unknown,
-                    headroom_note: None,
-                    models: Vec::new(),
-                });
-            }
+            let accounts = match inner.agent_accounts.get() {
+                Some(agent_accounts) => match agent_accounts.list(false).await {
+                    Ok(snapshot) => Some(snapshot),
+                    Err(err) => {
+                        tracing::warn!(
+                            %err,
+                            "failed to discover agent accounts for navigator prompt; marking account-backed providers disconnected"
+                        );
+                        None
+                    }
+                },
+                None => None,
+            };
+            let crew_harnesses = crate::navigator::build_prompt_crew_harnesses(
+                &inner.registry.descriptors(),
+                accounts.as_ref(),
+            );
             let nav_instr = crate::navigator::format_navigator_instructions(
                 &eff,
                 board.as_ref(),
@@ -11776,6 +11809,123 @@ mod tests {
             .filter(|e| e.id == "u-fallback")
             .count();
         assert_eq!(user_count, 1, "fallback must write the user message exactly once");
+
+        sessions.shutdown().await;
+        doc_host.shutdown_workers().await;
+    }
+
+    #[tokio::test]
+    async fn navigator_steer_now_rejects_parked_runtime_for_fallback_accounting() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Arc::new(RunJournal::open(dir.path().join("journals")).unwrap());
+        let store = Arc::new(zeron_sync::DocsStore::open(dir.path().join("docs.db")).unwrap());
+        let doc_host = crate::doc_host::DocHost::new(
+            store,
+            crate::doc_host::DocHostConfig {
+                device_id: "dev-test".into(),
+                default_harness: HarnessId::Mock,
+                edge: None,
+            },
+        );
+        let registry = Arc::new(HarnessRegistry::new());
+        let mock: Arc<dyn zeron_harness::Harness> =
+            Arc::new(zeron_harness::mock::MockHarness { script: Vec::new() });
+        registry.register(mock.clone());
+        let sessions = SessionsEngine::new("dev-test".into(), journal, registry);
+        sessions.set_doc_host(doc_host.clone());
+        let chat = "chat-parked-steer-accounting";
+        let cwd = dir.path().to_str().unwrap().to_owned();
+
+        let (steer_tx, mut steer_rx) = mpsc::channel::<SteerMessage>(4);
+        let (cancel_tx, _cancel_rx) = watch::channel(false);
+        let (engine_tx, _engine_rx) = mpsc::unbounded_channel();
+        let turn_state = Arc::new(Mutex::new(TurnState::new(true))); // idle / parked!
+        let ledger = Arc::new(Mutex::new(RoutedSteerLedger::default()));
+        let req = RunRequest {
+            mcp: None,
+            prompt: "initial".into(),
+            harness: Some(HarnessId::Mock),
+            model: None,
+            reasoning: None,
+            model_options: Default::default(),
+            cwd,
+            sandbox: zeron_proto::SandboxLevel::DangerFullAccess,
+            auto_approve: true,
+            access: Default::default(),
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            attachments: vec![],
+            worktree: None,
+            resume: None,
+            env: Default::default(),
+            extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
+        };
+        lock(&sessions.inner.runs).insert(
+            chat.to_owned(),
+            RunHandle {
+                voice: None,
+                voice_active: Arc::new(VoiceActivity::default()),
+                run_id: "run-parked".into(),
+                steerable: true,
+                runtime_config: RuntimeConfig::new(HarnessId::Mock, &req, mock),
+                steer_tx,
+                interrupt_token: CancellationToken::new(),
+                turn: TurnControl::default(),
+                stops_turn_in_place: true,
+                steer_stops_tool: false,
+                open_tools: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                turn_state: turn_state.clone(),
+                redeliver: Arc::new(Mutex::new(Vec::new())),
+                started: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                cancel: cancel_tx,
+                engine_tx,
+                pending_inputs: Arc::new(Mutex::new(HashMap::new())),
+                routed_steers: ledger.clone(),
+                fork_history_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                retiring: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                shutdown_cut: std::sync::atomic::AtomicBool::new(false),
+                credential: None,
+                binary: None,
+                side_chats_only: false,
+                code_mode: false,
+                zeron_mcp_only: false,
+                delegation: zeron_mcp::Delegation::Off,
+                extra_mcp_key: [0u8; 32],
+                tools_mode: ZeronToolsMode::None,
+            },
+        );
+
+        // 1. Parked runtime (`active == false`): `steer_now` MUST return `NotSteerable` and
+        //    NOT enqueue on `steer_rx`, so `doc_host` runs `enforce_and_record_navigator_steer_fallback`.
+        let outcome = sessions
+            .steer_now(chat, "post-turn follow-up", Vec::new(), Some("u-parked".into()), now_ms())
+            .await
+            .unwrap();
+        assert_eq!(outcome, SteerOutcome::NotSteerable);
+        assert!(steer_rx.try_recv().is_err());
+        assert!(doc_host.open(chat).unwrap().doc().read_entries().unwrap().is_empty());
+
+        // 2. Active turn with pending generation-scoped stop: `can_steer_current_turn(true)` is false.
+        {
+            let mut st = lock(&turn_state);
+            let g = st.begin_turn();
+            st.stop_requested_gen = Some(g);
+            assert!(!st.can_steer_current_turn(true));
+            st.stop_requested_gen = None;
+            assert!(st.can_steer_current_turn(true));
+        }
+
+        // 3. Genuine active mid-turn (`active == true`, no stop requested): `steer_now` accepts!
+        let outcome = sessions
+            .steer_now(chat, "mid-turn steer", Vec::new(), Some("u-active".into()), now_ms())
+            .await
+            .unwrap();
+        assert_eq!(outcome, SteerOutcome::Accepted);
+        let msg = steer_rx.try_recv().expect("active turn receives mid-turn steer");
+        assert_eq!(msg.message_id.as_deref(), Some("u-active"));
 
         sessions.shutdown().await;
         doc_host.shutdown_workers().await;

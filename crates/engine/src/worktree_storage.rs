@@ -420,6 +420,7 @@ impl Storage {
             return Ok(existing_id);
         }
         let e = Entry::created(repo, path, branch, base, self.owner())?;
+        private_dir(&self.0.root)?;
         let _lock = self.gate(&e.id)?;
         self.lease_file(&e)?;
         let path_str = e.path.to_str().context("Invalid worktree path")?;
@@ -516,6 +517,10 @@ impl Storage {
 
     pub(crate) fn reserved(&self, path: &Path) -> Result<bool, EngineError> {
         self.find(path).map(|id| id.is_some()).map_err(error)
+    }
+
+    pub(crate) fn managed_id_for(&self, path: &Path) -> Result<Option<String>, EngineError> {
+        self.find(path).map_err(error)
     }
 
     pub(crate) fn launch(&self, cwd: &str, build: bool) -> Result<Launch, EngineError> {
