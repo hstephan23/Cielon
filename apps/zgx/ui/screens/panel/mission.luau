@@ -1533,6 +1533,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 		min_h = 0,
 		-- Lean, de-duplicated fixed header (clean at 360px and 280px)
 		ui.column {
+			id = "mission-board-header",
 			w_full = true,
 			min_w = 0,
 			shrink = 0,
@@ -1643,249 +1644,257 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			},
 		},
 		ui.div { h = 1, w_full = true, shrink = 0, bg = "$border.subtle" },
-		-- Scrollable body (mounted once per chat id — never resets scroll on updates!)
-		ui.column {
+		-- Keep the viewport mounted for this chat so task updates preserve its offset.
+		ui.scroll {
+			id = "mission-board-scroll",
 			w_full = true,
 			min_w = 0,
 			grow = 1,
 			min_h = 0,
-			overflow = "scroll",
-			px = "$space.2",
-			py = "$space.2",
-			gap = "$space.3",
-			-- Calm mission goal summary inside scroll body
-			ui.show(function(): boolean
-				return snap().goal ~= ""
-			end, ui.div {
+			overscroll = "contain",
+			fade = { 12, 12 },
+			fade_overflow = true,
+			ui.column {
 				w_full = true,
 				min_w = 0,
 				px = "$space.2",
-				pt = "$space.1",
-				ui.text {
-					id = "mission-board-goal",
-					function(): string
-						return snap().goal
-					end,
-					literal = true,
+				py = "$space.2",
+				gap = "$space.3",
+				-- Calm mission goal summary inside scroll body
+				ui.show(function(): boolean
+					return snap().goal ~= ""
+				end, ui.div {
 					w_full = true,
 					min_w = 0,
-					wrap = true,
-					line_height = 18,
-					text_size = "$font.size.xs",
-					color = "$text.secondary",
-				},
-			}),
-			-- Shelf 1: Needs you (Guardrail pause + live worker approvals & questions)
-			ui.show(function(): boolean
-				return snap().needs_count > 0
-			end, ui.column {
-				id = "mission-shelf-needs",
-				w_full = true,
-				min_w = 0,
-				gap = "$space.1",
-				shelf_header {
-					id = "mission-shelf-needs-head",
-					title = "Needs you",
-					open = open_needs,
-					count = function(): number
-						return snap().needs_count
-					end,
-					hue = "$zeron.status.approval",
-					dot_kind = "approval",
-				},
-				ui.show(open_needs, ui.column {
-					w_full = true,
-					min_w = 0,
-					gap = "$space.2",
-					px = "$space.1",
-					-- Guardrail pause banner with reason-specific extension button
-					ui.presence(function(): string
-						local st = snap()
-						if not st.is_paused then
-							return ""
-						end
-						local r = st.pause_reason
-						local kind = if type(r) == "table" and type(r.kind) == "string" then r.kind else "unknown"
-						return `{kind}:{pause_label(r)}:{st.action_label}`
-					end, function(sig: string): Node
-						if sig == "" then
-							return ui.div {}
-						end
-						local st = snap_peek()
-						local continue_opts = st.continue_opts
-						return ui.column {
-							w_full = true,
-							min_w = 0,
-							gap = "$space.2",
-							p = "$space.3",
-							rounded = "$radius.lg",
-							bg = "$zeron.tone.warning.wash",
-							border = 1,
-							border_color = "$zeron.tone.warning.edge",
-							ds.Badge { "Guardrail pause", tone = "warning", size = "sm" },
-							ui.text {
-								pause_label(st.pause_reason),
-								literal = true,
-								w_full = true,
-								min_w = 0,
-								wrap = true,
-								text_size = "$font.size.sm",
-								color = "$text.primary",
-							},
-							ui.row {
-								w_full = true,
-								gap = "$space.2",
-								ds.Button {
-									tone = "primary",
-									size = "sm",
-									grow = 1,
-									disabled = if continue_opts then continuing else true,
-									on_click = function()
-										if not continue_opts then
-											return
-										end
-										continuing:set(true)
-										local p = navigator.continue_mission(cid, continue_opts :: any)
-										if p and p.after then
-											p:after(function()
-												continuing:set(false)
-											end, function(err: any)
-												continuing:set(false)
-												toast.show {
-													title = "Could not continue mission",
-													body = err_message(err),
-													tone = "danger",
-												}
-											end)
-										else
-											continuing:set(false)
-										end
-									end,
-									st.action_label,
-								},
-								ds.Button {
-									tone = "ghost",
-									size = "sm",
-									on_click = function()
-										chat.interrupt(cid)
-									end,
-									"Stop",
-								},
-							},
-						}
-					end),
-					-- Live worker approval & question cards
-					ui.each(approvals_list, function(item: ApprovalVM, _i: number, now: State<any>): Node
-						return approval_card(cid, item, now, sending_map)
-					end, {
-						key = function(item: ApprovalVM): string
-							return item.child_id
+					px = "$space.2",
+					pt = "$space.1",
+					ui.text {
+						id = "mission-board-goal",
+						function(): string
+							return snap().goal
 						end,
+						literal = true,
+						w_full = true,
+						min_w = 0,
+						wrap = true,
+						line_height = 18,
+						text_size = "$font.size.xs",
+						color = "$text.secondary",
+					},
+				}),
+				-- Shelf 1: Needs you (Guardrail pause + live worker approvals & questions)
+				ui.show(function(): boolean
+					return snap().needs_count > 0
+				end, ui.column {
+					id = "mission-shelf-needs",
+					w_full = true,
+					min_w = 0,
+					gap = "$space.1",
+					shelf_header {
+						id = "mission-shelf-needs-head",
+						title = "Needs you",
+						open = open_needs,
+						count = function(): number
+							return snap().needs_count
+						end,
+						hue = "$zeron.status.approval",
+						dot_kind = "approval",
+					},
+					ui.show(open_needs, ui.column {
 						w_full = true,
 						min_w = 0,
 						gap = "$space.2",
+						px = "$space.1",
+						-- Guardrail pause banner with reason-specific extension button
+						ui.presence(function(): string
+							local st = snap()
+							if not st.is_paused then
+								return ""
+							end
+							local r = st.pause_reason
+							local kind = if type(r) == "table" and type(r.kind) == "string" then r.kind else "unknown"
+							return `{kind}:{pause_label(r)}:{st.action_label}`
+						end, function(sig: string): Node
+							if sig == "" then
+								return ui.div {}
+							end
+							local st = snap_peek()
+							local continue_opts = st.continue_opts
+							return ui.column {
+								w_full = true,
+								min_w = 0,
+								gap = "$space.2",
+								p = "$space.3",
+								rounded = "$radius.lg",
+								bg = "$zeron.tone.warning.wash",
+								border = 1,
+								border_color = "$zeron.tone.warning.edge",
+								ds.Badge { "Guardrail pause", tone = "warning", size = "sm" },
+								ui.text {
+									pause_label(st.pause_reason),
+									literal = true,
+									w_full = true,
+									min_w = 0,
+									wrap = true,
+									text_size = "$font.size.sm",
+									color = "$text.primary",
+								},
+								ui.row {
+									w_full = true,
+									gap = "$space.2",
+									ds.Button {
+										tone = "primary",
+										size = "sm",
+										grow = 1,
+										disabled = if continue_opts then continuing else true,
+										on_click = function()
+											if not continue_opts then
+												return
+											end
+											continuing:set(true)
+											local p = navigator.continue_mission(cid, continue_opts :: any)
+											if p and p.after then
+												p:after(function()
+													continuing:set(false)
+												end, function(err: any)
+													continuing:set(false)
+													toast.show {
+														title = "Could not continue mission",
+														body = err_message(err),
+														tone = "danger",
+													}
+												end)
+											else
+												continuing:set(false)
+											end
+										end,
+										st.action_label,
+									},
+									ds.Button {
+										tone = "ghost",
+										size = "sm",
+										on_click = function()
+											chat.interrupt(cid)
+										end,
+										"Stop",
+									},
+								},
+							}
+						end),
+						-- Live worker approval & question cards
+						ui.each(approvals_list, function(item: ApprovalVM, _i: number, now: State<any>): Node
+							return approval_card(cid, item, now, sending_map)
+						end, {
+							key = function(item: ApprovalVM): string
+								return item.child_id
+							end,
+							w_full = true,
+							min_w = 0,
+							gap = "$space.2",
+						}),
 					}),
 				}),
-			}),
-			-- Shelf 2: Working (active tasks — expanded by default)
-			ui.show(function(): boolean
-				return #working_list:get() > 0
-			end, ui.column {
-				id = "mission-shelf-working",
-				w_full = true,
-				min_w = 0,
-				gap = "$zeron.list.gap",
-				shelf_header {
-					id = "mission-shelf-working-head",
-					title = "Working",
-					open = open_working,
-					count = function(): number
-						return #working_list:get()
-					end,
-					hue = "$zeron.status.working",
-					dot_kind = "working",
-				},
-				ui.show(open_working, ui.each(working_list, function(vm: TaskVM, _i: number, now: State<any>): Node
-					return task_row(cid, vm, now, busy_map)
-				end, {
-					key = function(vm: TaskVM): string
-						return vm.id
-					end,
+				-- Shelf 2: Working (active tasks — expanded by default)
+				ui.show(function(): boolean
+					return #working_list:get() > 0
+				end, ui.column {
+					id = "mission-shelf-working",
 					w_full = true,
 					min_w = 0,
 					gap = "$zeron.list.gap",
-				})),
-			}),
-			-- Shelf 3: Planned (queued tasks — expanded by default)
-			ui.show(function(): boolean
-				return #planned_list:get() > 0
-			end, ui.column {
-				id = "mission-shelf-planned",
-				w_full = true,
-				min_w = 0,
-				gap = "$zeron.list.gap",
-				shelf_header {
-					id = "mission-shelf-planned-head",
-					title = "Planned",
-					open = open_planned,
-					count = function(): number
-						return #planned_list:get()
-					end,
-					hue = "$text.tertiary",
-				},
-				ui.show(open_planned, ui.each(planned_list, function(vm: TaskVM, _i: number, now: State<any>): Node
-					return task_row(cid, vm, now, busy_map)
-				end, {
-					key = function(vm: TaskVM): string
-						return vm.id
-					end,
+					shelf_header {
+						id = "mission-shelf-working-head",
+						title = "Working",
+						open = open_working,
+						count = function(): number
+							return #working_list:get()
+						end,
+						hue = "$zeron.status.working",
+						dot_kind = "working",
+					},
+					ui.show(open_working, ui.each(working_list, function(vm: TaskVM, _i: number, now: State<any>): Node
+						return task_row(cid, vm, now, busy_map)
+					end, {
+						key = function(vm: TaskVM): string
+							return vm.id
+						end,
+						w_full = true,
+						min_w = 0,
+						gap = "$zeron.list.gap",
+					})),
+				}),
+				-- Shelf 3: Planned (queued tasks — expanded by default)
+				ui.show(function(): boolean
+					return #planned_list:get() > 0
+				end, ui.column {
+					id = "mission-shelf-planned",
 					w_full = true,
 					min_w = 0,
 					gap = "$zeron.list.gap",
-				})),
-			}),
-			-- Shelf 4: Completed (landed / failed / cancelled — collapsible with count pill)
-			ui.show(function(): boolean
-				return #completed_list:get() > 0
-			end, ui.column {
-				id = "mission-shelf-completed",
-				w_full = true,
-				min_w = 0,
-				gap = "$zeron.list.gap",
-				shelf_header {
-					id = "mission-shelf-completed-head",
-					title = "Completed",
-					open = open_completed,
-					count = function(): number
-						return #completed_list:get()
-					end,
-					hue = "$zeron.status.done",
-					dot_kind = "done",
-				},
-				ui.show(open_completed, ui.each(completed_list, function(vm: TaskVM, _i: number, now: State<any>): Node
-					return task_row(cid, vm, now, busy_map)
-				end, {
-					key = function(vm: TaskVM): string
-						return vm.id
-					end,
+					shelf_header {
+						id = "mission-shelf-planned-head",
+						title = "Planned",
+						open = open_planned,
+						count = function(): number
+							return #planned_list:get()
+						end,
+						hue = "$text.tertiary",
+					},
+					ui.show(open_planned, ui.each(planned_list, function(vm: TaskVM, _i: number, now: State<any>): Node
+						return task_row(cid, vm, now, busy_map)
+					end, {
+						key = function(vm: TaskVM): string
+							return vm.id
+						end,
+						w_full = true,
+						min_w = 0,
+						gap = "$zeron.list.gap",
+					})),
+				}),
+				-- Shelf 4: Completed (landed / failed / cancelled — collapsible with count pill)
+				ui.show(function(): boolean
+					return #completed_list:get() > 0
+				end, ui.column {
+					id = "mission-shelf-completed",
 					w_full = true,
 					min_w = 0,
 					gap = "$zeron.list.gap",
-				})),
-			}),
-			-- Empty state when no tasks have been planned yet
-			ui.show(function(): boolean
-				return snap().total_tasks == 0
-			end, ds.EmptyState {
-				icon = "checklist",
-				size = "sm",
-				title = "Waiting for Navigator plan",
-				body = "Send a goal and Navigator will populate tasks, dispatch workers, track reviews, and land clean work here.",
-			}),
+					shelf_header {
+						id = "mission-shelf-completed-head",
+						title = "Completed",
+						open = open_completed,
+						count = function(): number
+							return #completed_list:get()
+						end,
+						hue = "$zeron.status.done",
+						dot_kind = "done",
+					},
+					ui.show(open_completed, ui.each(completed_list, function(vm: TaskVM, _i: number, now: State<any>): Node
+						return task_row(cid, vm, now, busy_map)
+					end, {
+						key = function(vm: TaskVM): string
+							return vm.id
+						end,
+						w_full = true,
+						min_w = 0,
+						gap = "$zeron.list.gap",
+					})),
+				}),
+				-- Empty state when no tasks have been planned yet
+				ui.show(function(): boolean
+					return snap().total_tasks == 0
+				end, ds.EmptyState {
+					icon = "checklist",
+					size = "sm",
+					title = "Waiting for Navigator plan",
+					body = "Send a goal and Navigator will populate tasks, dispatch workers, track reviews, and land clean work here.",
+				}),
+			},
 		},
 		ui.div { h = 1, w_full = true, shrink = 0, bg = "$border.subtle" },
 		-- Footer strip: cost rollup + 1-click Open crew in Split
 		ui.column {
+			id = "mission-board-footer",
 			w_full = true,
 			shrink = 0,
 			gap = "$space.2",

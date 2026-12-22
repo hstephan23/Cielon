@@ -790,7 +790,7 @@ local function tile(at: number): Node
 			h = TILE,
 			items = "center",
 			justify = "center",
-			color = "#000000",
+			color = ui.raw("#000000", "monochrome brand marks on white update tiles"),
 			ui.presence(function(): string
 				local r = marks:get()[at]
 				return if r then r.id else ""

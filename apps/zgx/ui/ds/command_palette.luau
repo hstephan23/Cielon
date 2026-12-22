@@ -1478,7 +1478,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		end, { grow = style.grow, shrink = style.shrink or 1, min_w = 0 })
 	end
 
-	local row_corner = control.nest("$radius.xl", 1, "$space.1")
+	local row_corner = ui.raw(control.nest("$radius.xl", 1, "$space.1"), "concentric with the palette inside its border and inset")
 	local function row(r: Row): Node
 		if r.kind == "pad" then
 			return ui.div { w_full = true, h = r.h }

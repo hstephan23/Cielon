@@ -1798,6 +1798,93 @@ fn show_mission(app: &mut TestApp, navigator: serde_json::Value, mission: serde_
 }
 
 #[test]
+fn navigator_mission_board_clips_and_scrolls_tasks_between_fixed_header_and_footer() {
+    let mut app = mount();
+    app.click("#shell-sidebar >> role:button \"Fix the build\"");
+    app.frames(15);
+    let tasks: Vec<_> = (1..=25)
+        .map(|i| json!({
+            "id": format!("t{i}"), "title": format!("Task {i}"), "role": "implementer",
+            "status": "landed", "workerChatId": format!("w{i}")
+        }))
+        .collect();
+    let mut session = json!({
+        "id": "a1", "title": "Fix the build", "state": "idle", "kind": "navigator",
+        "navigator": {}, "api_usage": { "total_usd": 89.29 },
+        "mission": { "status": "active", "goal": "Fix the build", "tasks": tasks }
+    });
+    set_json_state(&app, "chat.session", session.clone());
+    app.frames(40);
+
+    for width in [280., 360.] {
+        set_json_state(&app, "shell_panel_right_now", json!(width));
+        app.frames(45);
+        let pane = app.bounds("#shell-files");
+        let panel = app.bounds("#mission-board-tab");
+        let header = app.bounds("#mission-board-header");
+        let view = app.bounds("#mission-board-scroll");
+        let footer = app.bounds("#mission-board-footer");
+        assert_eq!(pane.width, width);
+        assert_eq!(pane.intersection(panel), Some(panel));
+        assert!(view.height > 0. && footer.height > 0.);
+        assert_eq!(panel.intersection(view), Some(view));
+        assert_eq!(panel.intersection(footer), Some(footer));
+        assert!(
+            header.y + header.height <= view.y && view.y + view.height <= footer.y,
+            "header {header:?}, viewport {view:?} and footer {footer:?} must not overlap"
+        );
+        assert_eq!(app.text("#mission-board-footer"), "$89.29 · 0 active · 25 tasks");
+
+        let scroll = app.target("#mission-board-scroll").unwrap();
+        let wheel = |app: &mut TestApp, dy| {
+            zgx_script::driver::wheel(&mut app.ui, scroll, 0., dy, Some(false));
+            app.frames(30);
+        };
+        let check_rows = |app: &mut TestApp| {
+            assert_eq!(app.bounds("#mission-board-header"), header);
+            assert_eq!(app.bounds("#mission-board-scroll"), view);
+            assert_eq!(app.bounds("#mission-board-footer"), footer);
+            let (_, split) = zgx_script::driver::reach(&app.ui, &app.handle, "#mission-board-footer >> role:button")
+                .expect("Open crew in Split must be clickable");
+            assert_eq!(footer.intersection(split), Some(split));
+            for i in 1..=25 {
+                let row = app.target(&format!("#mission-task-t{i}")).unwrap();
+                let scene = app.ui.scene.borrow();
+                let bounds = scene.bounds(row);
+                assert_eq!(
+                    scene.visible_bounds(row),
+                    bounds.intersection(view),
+                    "task {i} at {bounds:?} must be clipped to {view:?}"
+                );
+            }
+        };
+
+        check_rows(&mut app);
+        let first = app.bounds("#mission-task-t1");
+        assert_eq!(first.intersection(view), Some(first));
+        let distance = app.bounds("#mission-task-t25").y - view.y;
+        assert!(distance > view.height);
+        wheel(&mut app, distance);
+        check_rows(&mut app);
+        let last = app.bounds("#mission-task-t25");
+        assert_eq!(last.intersection(view), Some(last));
+        assert!(!app.bounds("#mission-task-t1").intersects(view));
+
+        // A live update to the same mission keeps the reader at the last task.
+        let title = format!("Verify layout at {width}px");
+        session["mission"]["tasks"][24]["title"] = json!(title);
+        set_json_state(&app, "chat.session", session.clone());
+        app.frames(20);
+        assert_eq!(app.text("#mission-task-t25"), title);
+        assert_eq!(app.bounds("#mission-task-t25"), last);
+        wheel(&mut app, -distance);
+        check_rows(&mut app);
+        assert_eq!(app.bounds("#mission-task-t1"), first);
+    }
+    assert_navigator_clean(&app);
+}
+
+#[test]
 fn navigator_mission_avatar_grid_fits_narrow_panels() {
     let mut app = mount();
     app.click("#shell-sidebar >> role:button \"Fix the build\"");
