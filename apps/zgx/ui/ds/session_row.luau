@@ -140,15 +140,19 @@ function M.mark(cur: () -> Session, strong: () -> boolean): Node
 					if src == "" then
 						return ui.div {}
 					end
+					local side = ui.raw(24, "center the Captain with three points of clearance in the 30pt lead slot")
 					return ui.div {
-						w = 20,
-						h = 20,
+						ref = ui.use_context("session_navigator_mark"),
+						w = side,
+						h = side,
 						shrink = 0,
+						items = "center",
+						justify = "center",
 						rounded = "$radius.full",
 						border = 1,
 						border_color = navigator_ring,
 						overflow = "hidden",
-						ui.image { src = src, w = 20, h = 20, fit = "cover", rounded = "$radius.full" },
+						ui.image { src = src, w = side, h = side, shrink = 0, fit = "cover", rounded = "$radius.full" },
 					}
 				end),
 			},
@@ -358,6 +362,8 @@ function M.gutter(t: Tree): number
 	return t.trunk() + M.BEND + M.REACH
 end
 function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap: number?, show_lines: (() -> boolean)?): Node
+	-- The sidebar's normal lead is a 14pt glyph. A Captain reaches closer to the branch.
+	local navigator_mark = ui.ref()
 	local none: Tree = { trunk = function(): number
 		return 0
 	end, last = function(): boolean
@@ -380,6 +386,7 @@ function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap
 	} :: Tree
 	return ui.div {
 		relative = true,
+		provide = { session_navigator_mark = navigator_mark },
 		w_full = true,
 		shrink = 0,
 		body,
@@ -400,10 +407,12 @@ function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap
 					c:fill(tree_line.trunk(tx, h), "$zeron.tree")
 				end
 				local x = t.trunk()
+				local mark_w = navigator_mark.width
+				local inset = if mark_w then (M.SLOT - mark_w) / 2 else lead_at()
 				c:fill(tree_line.branch {
 					x = x,
 					mid = M.SLOT / 2 + M.OPTICAL,
-					tip = M.gutter(t) + lead_at() - M.BREAK,
+					tip = M.gutter(t) + math.max(0, inset - M.BREAK),
 					h = h,
 					bend = M.BEND,
 					on = not t.last(),
