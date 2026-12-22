@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Component;
 use std::process::{Command, Stdio};
 
-const IN_PROGRESS_GIT_FILES: &[&str] = &[
+pub(super) const IN_PROGRESS_GIT_FILES: &[&str] = &[
     "index.lock",
     "MERGE_HEAD",
     "REBASE_HEAD",
@@ -17,7 +17,7 @@ const IN_PROGRESS_GIT_FILES: &[&str] = &[
     "config.worktree",
 ];
 
-const DISPOSABLE_CACHE_DIRS: &[&str] = &[
+pub(super) const DISPOSABLE_CACHE_DIRS: &[&str] = &[
     "target",
     ".cargo-build",
     "node_modules",
@@ -41,7 +41,7 @@ const DISPOSABLE_CACHE_DIRS: &[&str] = &[
     "CMakeFiles",
 ];
 
-fn disposable_cache_prefix(rel: &str) -> Option<PathBuf> {
+pub(super) fn disposable_cache_prefix(rel: &str) -> Option<PathBuf> {
     let trimmed = rel.trim_end_matches('/');
     if trimmed.is_empty() {
         return None;
@@ -72,7 +72,7 @@ fn disposable_cache_prefix(rel: &str) -> Option<PathBuf> {
     None
 }
 
-fn verify_disposable_tree(root: &Path, #[cfg(unix)] root_dev: u64) -> Result<()> {
+pub(super) fn verify_disposable_tree(root: &Path, #[cfg(unix)] root_dev: u64) -> Result<()> {
     let mut dirs = vec![root.to_path_buf()];
     while let Some(dir) = dirs.pop() {
         for item in fs::read_dir(dir)? {
@@ -105,11 +105,11 @@ fn verify_disposable_tree(root: &Path, #[cfg(unix)] root_dev: u64) -> Result<()>
     Ok(())
 }
 
-fn text(p: &Path) -> Result<&str> {
+pub(super) fn text(p: &Path) -> Result<&str> {
     p.to_str().context("Non-UTF8 worktree path")
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = Command::new("git");
     cmd.current_dir(dir)
         .args([
@@ -141,17 +141,17 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .trim_end_matches('\n')
         .to_owned())
 }
-fn common(dir: &Path) -> Result<PathBuf> {
+pub(super) fn common(dir: &Path) -> Result<PathBuf> {
     Ok(Path::new(&git(
         dir,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?)
     .canonicalize()?)
 }
-fn admin(dir: &Path) -> Result<PathBuf> {
+pub(super) fn admin(dir: &Path) -> Result<PathBuf> {
     Ok(Path::new(&git(dir, &["rev-parse", "--absolute-git-dir"])?).canonicalize()?)
 }
-fn hex_head(dir: &Path, reference: &str) -> Result<String> {
+pub(super) fn hex_head(dir: &Path, reference: &str) -> Result<String> {
     git(
         dir,
         &[
@@ -161,6 +161,94 @@ fn hex_head(dir: &Path, reference: &str) -> Result<String> {
             &format!("{reference}^{{commit}}"),
         ],
     )
+}
+
+pub(super) fn check_in_progress_git_files(admin_dir: &Path) -> Result<()> {
+    for f in IN_PROGRESS_GIT_FILES {
+        ensure!(
+            !admin_dir.join(f).try_exists()?,
+            "Git operation or private worktree configuration"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn verify_clean_index(path: &Path) -> Result<Vec<PathBuf>> {
+    let index = git(path, &["ls-files", "-v", "--stage", "-z"])?;
+    let mut tracked = Vec::new();
+    for line in index.split_terminator('\0') {
+        ensure!(
+            line.starts_with("H 100") || line.starts_with("H 120000"),
+            "Submodule, sparse or hidden index entries"
+        );
+        let (_, rel) = line.split_once('\t').context("Invalid git index entry")?;
+        tracked.push(PathBuf::from(rel));
+    }
+    Ok(tracked)
+}
+
+pub(super) fn resolve_disposable_cache_dirs(
+    path: &Path,
+    tracked: &[PathBuf],
+    candidates: BTreeSet<PathBuf>,
+) -> Result<Vec<PathBuf>> {
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut ordered: Vec<PathBuf> = candidates.into_iter().collect();
+    ordered.sort_by(|a, b| {
+        a.components()
+            .count()
+            .cmp(&b.components().count())
+            .then(a.cmp(b))
+    });
+    let mut deduped: Vec<PathBuf> = Vec::new();
+    for rel_dir in ordered {
+        if !deduped.iter().any(|existing| rel_dir.starts_with(existing)) {
+            deduped.push(rel_dir);
+        }
+    }
+    #[cfg(unix)]
+    let root_dev = {
+        use std::os::unix::fs::MetadataExt;
+        path.metadata()?.dev()
+    };
+    let mut to_remove = Vec::with_capacity(deduped.len());
+    for rel_dir in &deduped {
+        ensure!(
+            !tracked.iter().any(|p| p.starts_with(rel_dir)),
+            "Tracked files inside disposable cache directory"
+        );
+        let mut cur = path.to_path_buf();
+        for comp in rel_dir.components() {
+            cur.push(comp);
+            let meta = fs::symlink_metadata(&cur)?;
+            ensure!(
+                !meta.file_type().is_symlink() && meta.is_dir(),
+                "Symlink or non-directory in disposable cache path"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                ensure!(
+                    meta.dev() == root_dev,
+                    "Filesystem boundary in disposable cache path"
+                );
+            }
+        }
+        let canonical = cur.canonicalize()?;
+        ensure!(
+            canonical.starts_with(path) && canonical == cur,
+            "Disposable cache path escaped worktree"
+        );
+        verify_disposable_tree(
+            &cur,
+            #[cfg(unix)]
+            root_dev,
+        )?;
+        to_remove.push(cur);
+    }
+    Ok(to_remove)
 }
 
 impl Entry {
@@ -278,27 +366,11 @@ impl Entry {
     }
 
     fn check_in_progress_git_files(&self) -> Result<()> {
-        for f in IN_PROGRESS_GIT_FILES {
-            ensure!(
-                !self.admin.join(f).try_exists()?,
-                "Git operation or private worktree configuration"
-            );
-        }
-        Ok(())
+        check_in_progress_git_files(&self.admin)
     }
 
     fn verify_clean_index(&self, path: &Path) -> Result<Vec<PathBuf>> {
-        let index = git(path, &["ls-files", "-v", "--stage", "-z"])?;
-        let mut tracked = Vec::new();
-        for line in index.split_terminator('\0') {
-            ensure!(
-                line.starts_with("H 100") || line.starts_with("H 120000"),
-                "Submodule, sparse or hidden index entries"
-            );
-            let (_, rel) = line.split_once('\t').context("Invalid git index entry")?;
-            tracked.push(PathBuf::from(rel));
-        }
-        Ok(tracked)
+        verify_clean_index(path)
     }
 
     pub(super) fn clean_head(&self, path: &Path) -> Result<String> {
@@ -349,59 +421,7 @@ impl Entry {
             candidates.insert(prefix);
         }
         if !candidates.is_empty() {
-            let mut ordered: Vec<PathBuf> = candidates.into_iter().collect();
-            ordered.sort_by(|a, b| {
-                a.components()
-                    .count()
-                    .cmp(&b.components().count())
-                    .then(a.cmp(b))
-            });
-            let mut deduped: Vec<PathBuf> = Vec::new();
-            for rel_dir in ordered {
-                if !deduped.iter().any(|existing| rel_dir.starts_with(existing)) {
-                    deduped.push(rel_dir);
-                }
-            }
-            #[cfg(unix)]
-            let root_dev = {
-                use std::os::unix::fs::MetadataExt;
-                path.metadata()?.dev()
-            };
-            let mut to_remove = Vec::with_capacity(deduped.len());
-            for rel_dir in &deduped {
-                ensure!(
-                    !tracked.iter().any(|p| p.starts_with(rel_dir)),
-                    "Tracked files inside disposable cache directory"
-                );
-                let mut cur = path.to_path_buf();
-                for comp in rel_dir.components() {
-                    cur.push(comp);
-                    let meta = fs::symlink_metadata(&cur)?;
-                    ensure!(
-                        !meta.file_type().is_symlink() && meta.is_dir(),
-                        "Symlink or non-directory in disposable cache path"
-                    );
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::MetadataExt;
-                        ensure!(
-                            meta.dev() == root_dev,
-                            "Filesystem boundary in disposable cache path"
-                        );
-                    }
-                }
-                let canonical = cur.canonicalize()?;
-                ensure!(
-                    canonical.starts_with(path) && canonical == cur,
-                    "Disposable cache path escaped worktree"
-                );
-                verify_disposable_tree(
-                    &cur,
-                    #[cfg(unix)]
-                    root_dev,
-                )?;
-                to_remove.push(cur);
-            }
+            let to_remove = resolve_disposable_cache_dirs(path, &tracked, candidates)?;
             #[cfg(unix)]
             {
                 let refs: Vec<&Path> = to_remove.iter().map(PathBuf::as_path).collect();
@@ -502,10 +522,14 @@ impl Entry {
 }
 
 impl Storage {
-    fn repo_lock(&self, e: &Entry) -> Result<File> {
-        let lock = lock_file(&self.0.root.join(format!("{}.git-lock", key(&e.common))))?;
+    pub(super) fn repo_lock_common(&self, common_dir: &Path) -> Result<File> {
+        let lock = lock_file(&self.0.root.join(format!("{}.git-lock", key(common_dir))))?;
         lock.lock()?;
         Ok(lock)
+    }
+
+    fn repo_lock(&self, e: &Entry) -> Result<File> {
+        self.repo_lock_common(&e.common)
     }
 
     // Explicit recovery only. This returns a separate, unmanaged copy of the

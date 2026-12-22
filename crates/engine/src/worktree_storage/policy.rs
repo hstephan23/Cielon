@@ -13,6 +13,8 @@ pub(crate) enum Request {
     Recover { id: String },
     Apply { token: String },
     SweepEphemeral,
+    TrimPool,
+    ResetSlot { id: String },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -53,7 +55,7 @@ fn cleanup_target(total: u64, cap: u64, space: Option<(u64, u64)>) -> u64 {
     budget.min(total.saturating_sub(shortage))
 }
 
-fn tally(root: &Path, strict: bool) -> Result<u64> {
+pub(super) fn tally(root: &Path, strict: bool) -> Result<u64> {
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     if !root.try_exists()? {
@@ -148,16 +150,28 @@ pub(super) fn check_open_paths(output: &[u8], paths: &[&Path]) -> Result<()> {
 }
 
 impl Storage {
+    pub(super) fn compiler_dir_for(&self, common: &Path, owner: &str) -> PathBuf {
+        self.0.root.join("compiler").join(key(&common.join(owner)))
+    }
+
     fn compiler_dir(&self, e: &Entry) -> PathBuf {
-        self.0
-            .root
-            .join("compiler")
-            .join(key(&e.common.join(&e.owner)))
+        self.compiler_dir_for(&e.common, &e.owner)
     }
 
     pub(super) fn compiler_env(
         &self,
         e: &Entry,
+        has_incremental: bool,
+        env: &mut BTreeMap<String, String>,
+    ) -> Result<()> {
+        self.compiler_env_for(&e.common, &e.owner, e.ephemeral, has_incremental, env)
+    }
+
+    pub(super) fn compiler_env_for(
+        &self,
+        common: &Path,
+        owner: &str,
+        force_incremental_zero: bool,
         has_incremental: bool,
         env: &mut BTreeMap<String, String>,
     ) -> Result<()> {
@@ -181,7 +195,7 @@ impl Storage {
         let Some(exe) = compiler_exe() else {
             return Ok(());
         };
-        let dir = self.compiler_dir(e);
+        let dir = self.compiler_dir_for(common, owner);
         private_dir(dir.parent().unwrap())?;
         private_dir(&dir)?;
         let socket = self.0.root.join(format!("{}.sock", &key(&dir)[..16]));
@@ -226,7 +240,10 @@ impl Storage {
         }
         env.insert("SCCACHE_CACHE_SIZE".into(), cache_size);
         env.insert("SCCACHE_IDLE_TIMEOUT".into(), idle_timeout.into());
-        if e.ephemeral && !has_incremental && std::env::var_os("CARGO_INCREMENTAL").is_none() {
+        if force_incremental_zero
+            && !has_incremental
+            && std::env::var_os("CARGO_INCREMENTAL").is_none()
+        {
             env.insert("CARGO_INCREMENTAL".into(), "0".into());
         }
         Ok(())
@@ -568,20 +585,79 @@ impl Storage {
                 }
             }
         }
+        for slot in self.slots()? {
+            if slot.owner != self.owner() {
+                continue;
+            }
+            match slot.phase {
+                pool::SlotPhase::Releasing => match self.reconcile_slot_by_id(&slot.id) {
+                    Ok(true) => {
+                        tracing::info!(slot = %slot.id, "Reconciled interrupted pool slot release");
+                    }
+                    Ok(false) => (),
+                    Err(err) => {
+                        tracing::info!(
+                            %err,
+                            slot = %slot.id,
+                            "Skipped pool slot release reconciliation"
+                        );
+                    }
+                },
+                pool::SlotPhase::PendingRelease => match self.release_slot_by_id_sync(
+                    &slot.id,
+                    None,
+                    slot.pending_allow_unmerged,
+                    slot.pending_require_merged,
+                    slot.pending_require_merged,
+                ) {
+                    Ok(Some(res)) if res.released => {
+                        tracing::info!(slot = %slot.id, "Completed deferred pool slot release");
+                    }
+                    Ok(Some(res)) if res.quarantine_reason.is_some() => {
+                        tracing::info!(
+                            slot = %slot.id,
+                            reason = ?res.quarantine_reason,
+                            "Quarantined pool slot during deferred release"
+                        );
+                    }
+                    Ok(_) => (),
+                    Err(err) => {
+                        tracing::info!(
+                            %err,
+                            slot = %slot.id,
+                            "Skipped deferred pool slot release"
+                        );
+                    }
+                },
+                _ => (),
+            }
+        }
         Ok(())
     }
 
-    fn has_pending_hibernate(&self) -> bool {
+    pub(super) fn has_pending_hibernate(&self) -> bool {
         if !self.db_path().exists() {
             return false;
         }
-        self.entries().is_ok_and(|entries| {
+        let has_entry = self.entries().is_ok_and(|entries| {
             entries.iter().any(|e| {
                 e.ephemeral
                     && e.phase == Phase::Ready
                     && !e.pinned
                     && e.owner == self.owner()
                     && e.pending_hibernate.is_some()
+            })
+        });
+        if has_entry {
+            return true;
+        }
+        self.slots().is_ok_and(|slots| {
+            slots.iter().any(|slot| {
+                slot.owner == self.owner()
+                    && matches!(
+                        slot.phase,
+                        pool::SlotPhase::PendingRelease | pool::SlotPhase::Releasing
+                    )
             })
         })
     }
@@ -679,6 +755,7 @@ impl Storage {
         let mut dirs = BTreeSet::new();
         let mut known = BTreeSet::new();
         let mut items = Vec::new();
+        let mut slot_items = Vec::new();
         for e in self.entries()? {
             known.insert(e.path.clone());
             known.insert(e.stage_path());
@@ -700,8 +777,29 @@ impl Storage {
                 items.push((self.used(&e)?, e, bytes));
             }
         }
+        for slot in self.slots()? {
+            known.insert(slot.path.clone());
+            let cache = self.slot_allocation(&slot, slot.generation);
+            let bytes = if slot.allocation.is_some() {
+                tally(&cache, false).unwrap_or_default()
+            } else {
+                0
+            };
+            total += bytes;
+            if let Some((generation, _)) = &slot.disposing {
+                total += tally(&self.slot_trash(&slot, *generation), false).unwrap_or_default();
+            }
+            let compiler = self.compiler_dir_for(&slot.common, &slot.owner);
+            if dirs.insert(compiler.clone()) {
+                shared += tally(&compiler, false).unwrap_or_default();
+            }
+            if slot.owner == self.owner() {
+                slot_items.push((self.slot_used(&slot)?, slot, bytes));
+            }
+        }
         total += shared;
         items.sort_by_key(|item| item.0);
+        slot_items.sort_by_key(|item| item.0);
         let target = cleanup_target(total, cap, volume(&self.0.root));
         let mut projected = total;
         let mut rows = Vec::new();
@@ -754,6 +852,68 @@ impl Storage {
             }
             rows.push(row);
         }
+        let mut pool_slots = Vec::new();
+        if automatic && settings.enabled {
+            for (used, slot, bytes) in slot_items {
+                if slot.disposing.is_some() {
+                    if let Ok(_gate) = self.gate(&slot.id)
+                        && let Ok(mut latest) = self.get_slot(&slot.id)
+                        && latest.disposing.is_some()
+                        && let Ok(lease) = self.slot_lease_file(&latest)
+                        && lease.try_lock().is_ok()
+                        && let Ok(disposal) = self.slot_disposal_lock(&latest)
+                        && disposal.try_lock().is_ok()
+                    {
+                        let _ = self.finish_slot_disposal(&mut latest);
+                    }
+                }
+                if slot.phase != pool::SlotPhase::Available {
+                    continue;
+                }
+                let pressure = projected > target;
+                let idle = now_ms() - used >= settings.idle_hours * HOUR;
+                if idle || pressure {
+                    match self.trim_slot_caches_sync(&slot.id) {
+                        Ok((true, _, alloc_reclaimed)) => {
+                            if alloc_reclaimed > 0 {
+                                projected = projected.saturating_sub(bytes);
+                            }
+                        }
+                        Ok((false, _, _)) => (),
+                        Err(err) => {
+                            tracing::info!(
+                                %err,
+                                slot = %slot.id,
+                                "Skipped idle worktree slot cache trim"
+                            );
+                        }
+                    }
+                }
+            }
+        } else if !automatic {
+            slot_items.sort_by(|a, b| {
+                a.1.repo
+                    .cmp(&b.1.repo)
+                    .then(a.1.slot_index.cmp(&b.1.slot_index))
+            });
+            for (used, slot, bytes) in slot_items {
+                let checkout_bytes = tally(&slot.path, false).ok();
+                total_checkout_bytes =
+                    total_checkout_bytes.saturating_add(checkout_bytes.unwrap_or(0));
+                pool_slots.push(json!({
+                    "id": slot.id,
+                    "index": slot.slot_index,
+                    "path": slot.path,
+                    "repo": slot.repo,
+                    "phase": format!("{:?}", slot.phase),
+                    "activeBranch": slot.active_branch,
+                    "lastUse": used,
+                    "bytes": bytes,
+                    "checkoutBytes": checkout_bytes,
+                    "quarantineReason": slot.quarantine_reason,
+                }));
+            }
+        }
         if !automatic {
             // Discovery is report-only. Never adopt a directory by its name.
             if let Ok(root) = root.canonicalize()
@@ -763,6 +923,9 @@ impl Storage {
                     .flatten()
                     .filter(|p| p.file_type().is_ok_and(|ty| ty.is_dir()))
                 {
+                    if project.file_name() == ".slots" {
+                        continue;
+                    }
                     let Ok(trees) = fs::read_dir(project.path()) else {
                         continue;
                     };
@@ -770,6 +933,9 @@ impl Storage {
                         .flatten()
                         .filter(|p| p.file_type().is_ok_and(|ty| ty.is_dir()))
                     {
+                        if tree.file_name() == ".slots" {
+                            continue;
+                        }
                         let path = tree.path();
                         if !known.contains(&path)
                             && path
@@ -797,6 +963,11 @@ impl Storage {
             "ephemeralSweepCount": ephemeral_sweep_count,
             "ephemeralSweepBytes": ephemeral_sweep_bytes,
             "rows": rows,
+            "pool": {
+                "enabled": settings.pool_enabled,
+                "size": settings.pool_size,
+                "slots": pool_slots,
+            },
             "compilerAvailable": compiler_exe().is_some(), "supported": cfg!(unix)
         }))
     }
@@ -821,6 +992,18 @@ impl Storage {
                 }
                 Request::Preview => return s.scan(&root, false),
                 Request::SweepEphemeral => return s.sweep_ephemeral_sync(),
+                Request::TrimPool => {
+                    let (trimmed, reclaimed_bytes) = s.trim_pool_sync()?;
+                    return Ok(json!({
+                        "settings": s.settings()?,
+                        "compilerAvailable": compiler_exe().is_some(),
+                        "supported": cfg!(unix),
+                        "recovered": Value::Null,
+                        "trimmed": trimmed,
+                        "reclaimedBytes": reclaimed_bytes,
+                    }));
+                }
+                Request::ResetSlot { id } => s.reset_slot_sync(&id)?,
             }
             Ok(json!({
                 "settings": s.settings()?,

@@ -2,8 +2,12 @@
 //! Discovery, imported chat metadata and path prefixes never grant ownership.
 mod checkout;
 mod policy;
+mod pool;
 #[cfg(test)]
 mod tests;
+
+#[allow(unused_imports)]
+pub(crate) use pool::{AcquiredSlot, ReleasedSlot};
 
 use crate::{EngineError, new_id, now_ms};
 use anyhow::{Context, Result, bail, ensure};
@@ -22,6 +26,14 @@ const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
 const GB: u64 = 1_000_000_000;
 
+fn default_pool_enabled() -> bool {
+    true
+}
+
+fn default_pool_size() -> u32 {
+    4
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Settings {
@@ -32,6 +44,10 @@ pub(crate) struct Settings {
     archive_days: i64,
     #[serde(default)]
     compiler_cache: bool,
+    #[serde(default = "default_pool_enabled")]
+    pub(crate) pool_enabled: bool,
+    #[serde(default = "default_pool_size")]
+    pub(crate) pool_size: u32,
 }
 
 impl Default for Settings {
@@ -43,6 +59,8 @@ impl Default for Settings {
             hibernate: true,
             archive_days: 7,
             compiler_cache: true,
+            pool_enabled: default_pool_enabled(),
+            pool_size: default_pool_size(),
         }
     }
 }
@@ -238,7 +256,8 @@ impl Storage {
         let db = Connection::open(p)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, data TEXT NOT NULL);")?;
+            CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, data TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS slots (id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, data TEXT NOT NULL);")?;
         Ok(db)
     }
 
@@ -260,7 +279,8 @@ impl Storage {
         ensure!(
             (1..=4096).contains(&s.budget_gb)
                 && (1..=2160).contains(&s.idle_hours)
-                && (1..=365).contains(&s.archive_days),
+                && (1..=365).contains(&s.archive_days)
+                && (1..=16).contains(&s.pool_size),
             "Invalid storage limits"
         );
         let db = self.db()?;
@@ -483,6 +503,20 @@ impl Storage {
                 e.branch = new.to_owned();
                 self.save(&mut e)?;
             }
+            return Ok(());
+        }
+        if let Some(slot_id) = self.find_slot(path)? {
+            let _gate = self.gate(&slot_id)?;
+            let mut slot = self.get_slot(&slot_id)?;
+            if slot.active_branch.as_deref() == Some(old)
+                && matches!(
+                    slot.phase,
+                    pool::SlotPhase::Leased | pool::SlotPhase::PendingRelease
+                )
+            {
+                slot.active_branch = Some(new.to_owned());
+                self.save_slot(&mut slot)?;
+            }
         }
         Ok(())
     }
@@ -554,11 +588,15 @@ impl Storage {
     }
 
     pub(crate) fn reserved(&self, path: &Path) -> Result<bool, EngineError> {
-        self.find(path).map(|id| id.is_some()).map_err(error)
+        Ok(self.find(path).map_err(error)?.is_some()
+            || self.find_slot(path).map_err(error)?.is_some())
     }
 
     pub(crate) fn managed_id_for(&self, path: &Path) -> Result<Option<String>, EngineError> {
-        self.find(path).map_err(error)
+        if let Some(id) = self.find(path).map_err(error)? {
+            return Ok(Some(id));
+        }
+        self.find_slot(path).map_err(error)
     }
 
     pub(crate) fn launch(&self, cwd: &str, build: bool) -> Result<Launch, EngineError> {
@@ -578,6 +616,9 @@ impl Storage {
 
     fn acquire(&self, cwd: &Path, build: bool) -> Result<Launch> {
         let Some(id) = self.find(cwd)? else {
+            if let Some(slot_id) = self.find_slot(cwd)? {
+                return self.acquire_slot(&slot_id, cwd, build);
+            }
             return Ok(Launch::default());
         };
         let _gate = self.gate(&id)?;

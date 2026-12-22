@@ -191,10 +191,50 @@ async fn defaults_are_smart_on_and_discovery_never_adopts_existing_checkouts() {
             hibernate: true,
             archive_days: 7,
             compiler_cache: true,
+            pool_enabled: true,
+            pool_size: 4,
         }
     );
 
+    // Older serialized Settings JSON without poolEnabled/poolSize deserializes cleanly.
+    let legacy: Settings = serde_json::from_str(
+        r#"{"enabled":true,"budgetGb":30,"idleHours":24,"hibernate":true,"archiveDays":7,"compilerCache":true}"#,
+    )
+    .expect("legacy settings JSON must deserialize");
+    assert_eq!(legacy, defaults);
+
     let f = Fixture::new();
+    // Pool size bounds validation: 1..=16 only.
+    assert!(
+        f.storage
+            .configure(Settings {
+                pool_size: 0,
+                ..Default::default()
+            })
+            .is_err()
+    );
+    assert!(
+        f.storage
+            .configure(Settings {
+                pool_size: 17,
+                ..Default::default()
+            })
+            .is_err()
+    );
+    f.storage
+        .configure(Settings {
+            pool_size: 16,
+            ..Default::default()
+        })
+        .unwrap();
+    f.storage
+        .configure(Settings {
+            enabled: true,
+            hibernate: true,
+            compiler_cache: false,
+            ..Default::default()
+        })
+        .unwrap();
     let data = f.root.join("other-data");
     fs::create_dir(&data).unwrap();
     let s = Storage::new(&data, "device");
@@ -1871,4 +1911,1074 @@ async fn sweep_ephemeral_sweeps_clean_merged_skips_dirty_or_unmerged_and_reports
     assert!(pinned_wt.exists());
     assert!(leased_wt.exists());
     assert_eq!(f.storage.get(&leased_id).unwrap().pending_hibernate, None);
+}
+
+#[tokio::test]
+async fn pool_slot_acquire_release_warm_reuse_branch_prune_and_reclaim() {
+    let f = Fixture::new();
+    fs::write(f.repo.join(".gitignore"), ".env\ntarget/\nnode_modules/\n").unwrap();
+    git(&f.repo, &["add", ".gitignore"]);
+    git(&f.repo, &["commit", "-m", "gitignore caches"]);
+
+    let worktrees_root = f.root.join("trees");
+
+    // 1. First acquire provisions slot-1 (reused == false).
+    let slot1 = f
+        .storage
+        .acquire_pool_slot(
+            &f.repo,
+            &worktrees_root,
+            "main",
+            "cielon/task-one",
+            "task-one",
+        )
+        .await
+        .unwrap()
+        .expect("should acquire slot-1");
+    assert!(!slot1.reused);
+    assert_eq!(slot1.slot_index, 1);
+    assert_eq!(slot1.branch, "cielon/task-one");
+    assert_eq!(slot1.name, "task-one");
+    assert_eq!(
+        slot1.path,
+        worktrees_root
+            .join("repo/.slots/slot-1")
+            .canonicalize()
+            .unwrap()
+    );
+    assert!(f.storage.is_pool_slot(&slot1.path).unwrap());
+    assert!(f.storage.is_pool_slot(&slot1.path.join("subdir")).unwrap());
+    assert!(f.storage.reserved(&slot1.path).unwrap());
+    assert_eq!(
+        f.storage.managed_id_for(&slot1.path).unwrap().as_deref(),
+        Some(slot1.slot_id.as_str())
+    );
+    assert_eq!(
+        git(&slot1.path, &["branch", "--show-current"]),
+        "cielon/task-one"
+    );
+
+    // Rename branch updates slot.active_branch transparently.
+    git(&slot1.path, &["branch", "-m", "cielon/task-one-renamed"]);
+    f.storage
+        .renamed(&slot1.path, "cielon/task-one", "cielon/task-one-renamed")
+        .unwrap();
+    assert_eq!(
+        f.storage
+            .get_slot(&slot1.slot_id)
+            .unwrap()
+            .active_branch
+            .as_deref(),
+        Some("cielon/task-one-renamed")
+    );
+
+    // Commit work, merge into main, and create warm in-slot caches.
+    fs::write(slot1.path.join("task1.txt"), "landed in slot 1").unwrap();
+    git(&slot1.path, &["add", "task1.txt"]);
+    git(&slot1.path, &["commit", "-m", "task 1"]);
+    let task1_head = git(&slot1.path, &["rev-parse", "HEAD"]);
+    git(&f.repo, &["merge", "--ff-only", "cielon/task-one-renamed"]);
+
+    fs::create_dir_all(slot1.path.join("target/debug")).unwrap();
+    fs::write(slot1.path.join("target/debug/warm.rlib"), "warm-rust-cache").unwrap();
+    fs::create_dir_all(slot1.path.join("node_modules/pkg")).unwrap();
+    fs::write(
+        slot1.path.join("node_modules/pkg/index.js"),
+        "warm-js-cache",
+    )
+    .unwrap();
+
+    // Release from a subdirectory must return Ok(None) (exact match only).
+    assert!(
+        f.storage
+            .release_pool_slot(&slot1.path.join("target"), false, false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Release exact slot path: records sleeping virtual entry + recovery ref,
+    // prunes merged local branch via -d, and KEEPS target/ & node_modules/ warm!
+    let released = f
+        .storage
+        .release_pool_slot(&slot1.path, false, false)
+        .await
+        .unwrap()
+        .expect("should release slot-1");
+    assert!(released.released);
+    assert!(!released.deferred);
+    assert!(released.branch_pruned);
+    assert!(released.quarantine_reason.is_none());
+    assert_eq!(released.head_commit.as_deref(), Some(task1_head.as_str()));
+    let sleeping_path = released
+        .sleeping_path
+        .clone()
+        .expect("sleeping virtual path");
+    let sleeping_id = released
+        .sleeping_entry_id
+        .clone()
+        .expect("sleeping entry id");
+    assert_eq!(sleeping_path, worktrees_root.join("repo/task-one"));
+    assert!(!sleeping_path.exists());
+    assert_eq!(
+        git(
+            &f.repo,
+            &["rev-parse", &format!("refs/cielon/sleep/{sleeping_id}")]
+        ),
+        task1_head
+    );
+    let pruned_check = Command::new("git")
+        .current_dir(&f.repo)
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            "refs/heads/cielon/task-one-renamed",
+        ])
+        .status()
+        .unwrap();
+    assert!(!pruned_check.success(), "merged branch must be pruned");
+    assert_eq!(
+        f.storage.get_slot(&slot1.slot_id).unwrap().phase,
+        pool::SlotPhase::Available
+    );
+    // Warm in-slot caches MUST remain intact!
+    assert_eq!(
+        fs::read_to_string(slot1.path.join("target/debug/warm.rlib")).unwrap(),
+        "warm-rust-cache"
+    );
+    assert_eq!(
+        fs::read_to_string(slot1.path.join("node_modules/pkg/index.js")).unwrap(),
+        "warm-js-cache"
+    );
+
+    // 2. Second acquire reuses slot-1 at the EXACT same canonical path with warm caches intact.
+    let slot1_again = f
+        .storage
+        .acquire_pool_slot(
+            &f.repo,
+            &worktrees_root,
+            "main",
+            "cielon/task-two",
+            "task-two",
+        )
+        .await
+        .unwrap()
+        .expect("should reuse slot-1");
+    assert!(slot1_again.reused);
+    assert_eq!(slot1_again.slot_id, slot1.slot_id);
+    assert_eq!(slot1_again.slot_index, 1);
+    assert_eq!(slot1_again.path, slot1.path);
+    assert_eq!(
+        git(&slot1_again.path, &["branch", "--show-current"]),
+        "cielon/task-two"
+    );
+    assert_eq!(
+        fs::read_to_string(slot1_again.path.join("target/debug/warm.rlib")).unwrap(),
+        "warm-rust-cache"
+    );
+    assert_eq!(
+        fs::read_to_string(slot1_again.path.join("node_modules/pkg/index.js")).unwrap(),
+        "warm-js-cache"
+    );
+
+    // 3. reclaim_pool_slot_by_id: rejects mismatched path & unmerged commits,
+    // and cleanly detaches/prunes unused freshly provisioned slot without polluting `tasks`.
+    let tasks_before_reclaim = f.storage.entries().unwrap().len();
+    assert!(
+        f.storage
+            .reclaim_pool_slot_by_id(&slot1_again.slot_id, Some(&worktrees_root.join("wrong")))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    fs::write(slot1_again.path.join("unmerged.txt"), "wip").unwrap();
+    git(&slot1_again.path, &["add", "unmerged.txt"]);
+    git(&slot1_again.path, &["commit", "-m", "unmerged"]);
+    assert!(
+        f.storage
+            .reclaim_pool_slot_by_id(&slot1_again.slot_id, Some(&slot1_again.path))
+            .await
+            .is_err(),
+        "require_merged=true must fail on unmerged commit without quarantining"
+    );
+    assert_eq!(
+        f.storage.get_slot(&slot1_again.slot_id).unwrap().phase,
+        pool::SlotPhase::Leased
+    );
+
+    git(&slot1_again.path, &["reset", "--hard", "main"]);
+    let reclaimed = f
+        .storage
+        .reclaim_pool_slot_by_id(&slot1_again.slot_id, Some(&slot1_again.path))
+        .await
+        .unwrap()
+        .expect("reclaim at base should succeed");
+    assert!(reclaimed.released);
+    assert!(reclaimed.branch_pruned);
+    assert!(reclaimed.sleeping_entry_id.is_none());
+    assert_eq!(f.storage.entries().unwrap().len(), tasks_before_reclaim);
+    assert_eq!(
+        f.storage.get_slot(&slot1_again.slot_id).unwrap().phase,
+        pool::SlotPhase::Available
+    );
+}
+
+#[tokio::test]
+async fn pool_respects_concurrency_cap_mru_order_and_disabled_setting() {
+    let f = Fixture::new();
+    let worktrees_root = f.root.join("trees");
+
+    // Disabled pool returns Ok(None) immediately.
+    f.storage
+        .configure(Settings {
+            pool_enabled: false,
+            pool_size: 2,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        f.storage
+            .acquire_pool_slot(&f.repo, &worktrees_root, "main", "cielon/off", "off")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Enable pool with cap = 2.
+    f.storage
+        .configure(Settings {
+            pool_enabled: true,
+            pool_size: 2,
+            ..Default::default()
+        })
+        .unwrap();
+
+    let s1 = f
+        .storage
+        .acquire_pool_slot(&f.repo, &worktrees_root, "main", "cielon/c1", "c1")
+        .await
+        .unwrap()
+        .expect("slot-1");
+    let s2 = f
+        .storage
+        .acquire_pool_slot(&f.repo, &worktrees_root, "main", "cielon/c2", "c2")
+        .await
+        .unwrap()
+        .expect("slot-2");
+    assert_eq!(s1.slot_index, 1);
+    assert_eq!(s2.slot_index, 2);
+    assert!(!s1.reused);
+    assert!(!s2.reused);
+
+    // 3rd concurrent acquire hits cap -> returns Ok(None) for overflow fallback.
+    assert!(
+        f.storage
+            .acquire_pool_slot(&f.repo, &worktrees_root, "main", "cielon/c3", "c3")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Release s1 -> immediately reusable.
+    let rel1 = f
+        .storage
+        .release_pool_slot(&s1.path, false, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(rel1.released);
+
+    let s3 = f
+        .storage
+        .acquire_pool_slot(&f.repo, &worktrees_root, "main", "cielon/c3", "c3")
+        .await
+        .unwrap()
+        .expect("reuses slot-1");
+    assert!(s3.reused);
+    assert_eq!(s3.slot_id, s1.slot_id);
+
+    // Release both slots, make slot-2 strictly more recently used than slot-1,
+    // and verify MRU selects slot-2 first.
+    f.storage
+        .release_pool_slot(&s3.path, false, false)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut slot1_row = f.storage.get_slot(&s1.slot_id).unwrap();
+    let old_ts = now_ms() - 60_000;
+    slot1_row.created = old_ts;
+    slot1_row.last_used = old_ts;
+    f.storage
+        .slot_lease_file(&slot1_row)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_millis(old_ts as u64))
+        .unwrap();
+    f.storage.save_slot(&mut slot1_row).unwrap();
+
+    f.storage
+        .release_pool_slot(&s2.path, false, false)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mru_pick = f
+        .storage
+        .acquire_pool_slot(&f.repo, &worktrees_root, "main", "cielon/mru", "mru")
+        .await
+        .unwrap()
+        .expect("MRU should pick slot-2");
+    assert!(mru_pick.reused);
+    assert_eq!(mru_pick.slot_id, s2.slot_id);
+    assert_eq!(mru_pick.slot_index, 2);
+}
+
+#[tokio::test]
+async fn sleeping_virtual_entry_restores_without_interfering_with_reused_live_slot() {
+    let f = Fixture::new();
+    let worktrees_root = f.root.join("trees");
+
+    // Task A commits on slot-1, merges into main, and releases slot-1.
+    let task_a = f
+        .storage
+        .acquire_pool_slot(
+            &f.repo,
+            &worktrees_root,
+            "main",
+            "cielon/alpha",
+            "shared-name",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    fs::write(task_a.path.join("alpha.txt"), "alpha commit").unwrap();
+    git(&task_a.path, &["add", "alpha.txt"]);
+    git(&task_a.path, &["commit", "-m", "alpha"]);
+    let alpha_head = git(&task_a.path, &["rev-parse", "HEAD"]);
+    git(&f.repo, &["merge", "--ff-only", "cielon/alpha"]);
+
+    let rel_a = f
+        .storage
+        .release_pool_slot(&task_a.path, false, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(rel_a.released);
+    assert!(rel_a.branch_pruned);
+    let sleeping_a = rel_a.sleeping_path.clone().unwrap();
+
+    // Task B reuses slot-1 with the SAME logical name, commits unmerged work,
+    // and holds an active lease on slot-1.
+    let task_b = f
+        .storage
+        .acquire_pool_slot(
+            &f.repo,
+            &worktrees_root,
+            "main",
+            "cielon/beta",
+            "shared-name",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(task_b.reused);
+    assert_eq!(task_b.path, task_a.path);
+    let _live_b_lease = f.storage.for_path(&task_b.path, false).await.unwrap();
+    fs::write(task_b.path.join("beta.txt"), "live beta work").unwrap();
+
+    // Restore Task A's sleeping virtual entry while Task B is actively running in slot-1!
+    let restored_a = f.storage.restore_ephemeral(&sleeping_a).await.unwrap();
+    assert_eq!(restored_a, sleeping_a);
+    assert_ne!(restored_a, task_b.path);
+    assert_eq!(git(&restored_a, &["rev-parse", "HEAD"]), alpha_head);
+    assert_eq!(
+        git(&restored_a, &["branch", "--show-current"]),
+        "cielon/alpha"
+    );
+    assert_eq!(
+        fs::read_to_string(restored_a.join("alpha.txt")).unwrap(),
+        "alpha commit"
+    );
+    // Live slot-1 running Task B is completely untouched!
+    assert_eq!(
+        git(&task_b.path, &["branch", "--show-current"]),
+        "cielon/beta"
+    );
+    assert_eq!(
+        fs::read_to_string(task_b.path.join("beta.txt")).unwrap(),
+        "live beta work"
+    );
+
+    // Commit Task B's unmerged work, drop lease, release slot-1:
+    // colliding logical name `shared-name` gets a `-<short_id>` suffix, branch stays unpruned,
+    // and restoring Task B recovers its unmerged commit cleanly.
+    git(&task_b.path, &["add", "beta.txt"]);
+    git(&task_b.path, &["commit", "-m", "beta unmerged"]);
+    let beta_head = git(&task_b.path, &["rev-parse", "HEAD"]);
+    drop(_live_b_lease);
+
+    let rel_b = f
+        .storage
+        .release_pool_slot(&task_b.path, true, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(rel_b.released);
+    assert!(!rel_b.branch_pruned);
+    let sleeping_b = rel_b.sleeping_path.clone().unwrap();
+    assert_ne!(sleeping_b, sleeping_a);
+    assert!(
+        sleeping_b
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("shared-name-")
+    );
+    let restored_b = f.storage.restore_ephemeral(&sleeping_b).await.unwrap();
+    assert_eq!(restored_b, sleeping_b);
+    assert_eq!(git(&restored_b, &["rev-parse", "HEAD"]), beta_head);
+    assert_eq!(
+        git(&restored_b, &["branch", "--show-current"]),
+        "cielon/beta"
+    );
+}
+
+#[tokio::test]
+async fn pool_deferred_pending_release_and_releasing_crash_reconciliation() {
+    let f = Fixture::new();
+    let worktrees_root = f.root.join("trees");
+
+    // Disable automatic global management: pending pool release & crash recovery must still run.
+    f.storage
+        .configure(Settings {
+            enabled: false,
+            pool_enabled: true,
+            pool_size: 2,
+            ..Default::default()
+        })
+        .unwrap();
+
+    let s1 = f
+        .storage
+        .acquire_pool_slot(
+            &f.repo,
+            &worktrees_root,
+            "main",
+            "cielon/deferred",
+            "deferred",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Hold active lease on slot-1.
+    let lease = f.storage.for_path(&s1.path, false).await.unwrap();
+    assert!(lease.lease.is_some());
+
+    // Releasing while leased transitions to PendingRelease (deferred == true).
+    let deferred = f
+        .storage
+        .release_pool_slot(&s1.path, false, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!deferred.released);
+    assert!(deferred.deferred);
+    assert_eq!(
+        f.storage.get_slot(&s1.slot_id).unwrap().phase,
+        pool::SlotPhase::PendingRelease
+    );
+    assert!(f.storage.has_pending_hibernate());
+
+    // Automatic maintenance while lease is held keeps it PendingRelease.
+    assert_eq!(f.storage.scan(&f.root, true).unwrap(), Value::Null);
+    assert_eq!(
+        f.storage.get_slot(&s1.slot_id).unwrap().phase,
+        pool::SlotPhase::PendingRelease
+    );
+
+    // Drop lease: automatic maintenance completes release and prunes merged branch!
+    drop(lease);
+    assert_eq!(f.storage.scan(&f.root, true).unwrap(), Value::Null);
+    let done = f.storage.get_slot(&s1.slot_id).unwrap();
+    assert_eq!(done.phase, pool::SlotPhase::Available);
+    assert!(done.active_branch.is_none());
+    assert!(!f.storage.has_pending_hibernate());
+
+    // Simulate a crash mid-release (`SlotPhase::Releasing` after creating sleeping entry
+    // and before detaching HEAD / pruning merged branch).
+    let s2 = f
+        .storage
+        .acquire_pool_slot(
+            &f.repo,
+            &worktrees_root,
+            "main",
+            "cielon/crashed",
+            "crashed",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(s2.slot_id, s1.slot_id);
+    let mut crashed = f.storage.get_slot(&s2.slot_id).unwrap();
+    crashed.phase = pool::SlotPhase::Releasing;
+    f.storage.save_slot(&mut crashed).unwrap();
+    assert!(f.storage.has_pending_hibernate());
+
+    // Maintenance reconciles `Releasing` -> detaches HEAD, prunes merged branch, restores Available!
+    assert_eq!(f.storage.scan(&f.root, true).unwrap(), Value::Null);
+    let recovered = f.storage.get_slot(&s2.slot_id).unwrap();
+    assert_eq!(recovered.phase, pool::SlotPhase::Available);
+    assert!(recovered.active_branch.is_none());
+    let branch_exists = Command::new("git")
+        .current_dir(&f.repo)
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            "refs/heads/cielon/crashed",
+        ])
+        .status()
+        .unwrap()
+        .success();
+    assert!(
+        !branch_exists,
+        "crash reconciliation should prune merged branch"
+    );
+}
+
+#[tokio::test]
+async fn pool_quarantines_dirty_or_secret_slots_and_reset_slot_guards_user_files() {
+    let f = Fixture::new();
+    let worktrees_root = f.root.join("trees");
+
+    // 1. Secret `.env` during release -> Quarantined, never wiped, never handed to another task.
+    let s1 = f
+        .storage
+        .acquire_pool_slot(&f.repo, &worktrees_root, "main", "cielon/sec", "sec")
+        .await
+        .unwrap()
+        .unwrap();
+    fs::create_dir_all(s1.path.join("target/debug")).unwrap();
+    fs::write(s1.path.join("target/debug/bin"), "cache").unwrap();
+    fs::write(s1.path.join(".env"), "TOP_SECRET=1").unwrap();
+
+    let rel = f
+        .storage
+        .release_pool_slot(&s1.path, true, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!rel.released);
+    assert!(!rel.deferred);
+    assert!(
+        rel.quarantine_reason
+            .as_deref()
+            .is_some_and(|r| r.contains(".env")),
+        "expected .env quarantine reason: {rel:?}"
+    );
+    assert_eq!(
+        f.storage.get_slot(&s1.slot_id).unwrap().phase,
+        pool::SlotPhase::Quarantined
+    );
+    assert_eq!(
+        fs::read_to_string(s1.path.join(".env")).unwrap(),
+        "TOP_SECRET=1"
+    );
+
+    // Next acquire must NOT hand out the quarantined slot-1 (provisions slot-2 instead).
+    let s2 = f
+        .storage
+        .acquire_pool_slot(&f.repo, &worktrees_root, "main", "cielon/other", "other")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(s2.slot_index, 2);
+    assert_ne!(s2.slot_id, s1.slot_id);
+
+    // Modified tracked file on s2 also triggers Quarantine and preserves user edit.
+    fs::write(s2.path.join("source"), "unsaved user edit").unwrap();
+    let rel2 = f
+        .storage
+        .release_pool_slot(&s2.path, true, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!rel2.released);
+    assert!(rel2.quarantine_reason.is_some());
+    assert_eq!(
+        fs::read_to_string(s2.path.join("source")).unwrap(),
+        "unsaved user edit"
+    );
+
+    // Request::ResetSlot MUST refuse while `.env` or modified tracked files remain,
+    // naming the offending file and leaving edits untouched.
+    let reset_req_1: Request =
+        serde_json::from_value(serde_json::json!({"action": "resetSlot", "id": s1.slot_id}))
+            .unwrap();
+    let err1 = f
+        .storage
+        .request(worktrees_root.clone(), reset_req_1)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err1.contains(".env"),
+        "expected .env in reset error: {err1}"
+    );
+    assert!(s1.path.join(".env").exists());
+
+    let err2 = f
+        .storage
+        .request(
+            worktrees_root.clone(),
+            Request::ResetSlot {
+                id: s2.slot_id.clone(),
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err2.contains("source"),
+        "expected modified tracked file in reset error: {err2}"
+    );
+    assert_eq!(
+        fs::read_to_string(s2.path.join("source")).unwrap(),
+        "unsaved user edit"
+    );
+
+    // Once the user removes `.env`, ResetSlot removes disposable target/ cache and returns Available!
+    fs::remove_file(s1.path.join(".env")).unwrap();
+    f.storage
+        .request(
+            worktrees_root.clone(),
+            Request::ResetSlot {
+                id: s1.slot_id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let slot1_after = f.storage.get_slot(&s1.slot_id).unwrap();
+    assert_eq!(slot1_after.phase, pool::SlotPhase::Available);
+    assert!(slot1_after.quarantine_reason.is_none());
+    assert!(!s1.path.join("target").exists());
+
+    // If an Available slot is externally dirtied before acquire, acquire quarantines it
+    // instead of handing it out!
+    fs::write(s1.path.join("external-dirty.txt"), "keep").unwrap();
+    let s3 = f
+        .storage
+        .acquire_pool_slot(&f.repo, &worktrees_root, "main", "cielon/clean3", "clean3")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(s3.slot_index, 3);
+    assert_eq!(
+        f.storage.get_slot(&s1.slot_id).unwrap().phase,
+        pool::SlotPhase::Quarantined
+    );
+    assert!(s1.path.join("external-dirty.txt").exists());
+}
+
+#[tokio::test]
+async fn pool_idle_and_pressure_trimming_preview_summary_and_trim_pool_rpc() {
+    let f = Fixture::new();
+    fs::write(f.repo.join(".gitignore"), ".env\ntarget/\nnode_modules/\n").unwrap();
+    git(&f.repo, &["add", ".gitignore"]);
+    git(&f.repo, &["commit", "-m", "gitignore"]);
+    let worktrees_root = f.root.join("trees");
+
+    // Provision two slots with warm in-slot caches AND per-slot CARGO_BUILD_BUILD_DIR allocations.
+    let s1 = f
+        .storage
+        .acquire_pool_slot(&f.repo, &worktrees_root, "main", "cielon/p1", "p1")
+        .await
+        .unwrap()
+        .unwrap();
+    let s2 = f
+        .storage
+        .acquire_pool_slot(&f.repo, &worktrees_root, "main", "cielon/p2", "p2")
+        .await
+        .unwrap()
+        .unwrap();
+
+    let alloc1 = {
+        let launch = f.storage.for_path(&s1.path, true).await.unwrap();
+        let dir = PathBuf::from(&launch.env["CARGO_BUILD_BUILD_DIR"])
+            .parent()
+            .unwrap()
+            .to_owned();
+        fs::write(dir.join("crate1.rmeta"), vec![1u8; 65_536]).unwrap();
+        dir
+    };
+    let alloc2 = {
+        let launch = f.storage.for_path(&s2.path, true).await.unwrap();
+        let dir = PathBuf::from(&launch.env["CARGO_BUILD_BUILD_DIR"])
+            .parent()
+            .unwrap()
+            .to_owned();
+        fs::write(dir.join("crate2.rmeta"), vec![2u8; 65_536]).unwrap();
+        dir
+    };
+    for p in [&s1.path, &s2.path] {
+        fs::create_dir_all(p.join("target/debug")).unwrap();
+        fs::write(p.join("target/debug/bin"), vec![3u8; 32_768]).unwrap();
+        fs::create_dir_all(p.join("node_modules/lib")).unwrap();
+        fs::write(p.join("node_modules/lib/a.js"), vec![4u8; 16_384]).unwrap();
+    }
+
+    // Release both slots -> both Available with caches still warm.
+    f.storage
+        .release_pool_slot(&s1.path, false, false)
+        .await
+        .unwrap()
+        .unwrap();
+    f.storage
+        .release_pool_slot(&s2.path, false, false)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Preview includes `"pool"` summary, accounts for slot build & checkout bytes,
+    // and excludes `.slots` from Unmanaged rows.
+    let preview = f
+        .storage
+        .request(worktrees_root.clone(), Request::Preview)
+        .await
+        .unwrap();
+    assert_eq!(preview["pool"]["enabled"], true);
+    assert_eq!(preview["pool"]["size"], 4);
+    let pool_slots = preview["pool"]["slots"].as_array().unwrap();
+    assert_eq!(pool_slots.len(), 2, "{preview}");
+    assert_eq!(pool_slots[0]["index"], 1);
+    assert_eq!(pool_slots[1]["index"], 2);
+    assert!(pool_slots[0]["bytes"].as_u64().unwrap() >= 65_536);
+    assert!(pool_slots[0]["checkoutBytes"].as_u64().unwrap() > 0);
+    assert!(
+        preview["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| !r["path"].as_str().unwrap_or("").contains(".slots")),
+        "`.slots` must never appear as Unmanaged rows: {preview}"
+    );
+    let total_bytes = preview["bytes"].as_u64().unwrap();
+    assert!(total_bytes >= 131_072);
+
+    // Budget pressure scan evicts OLDER slot-1 first and spares newer slot-2!
+    let mut slot1_row = f.storage.get_slot(&s1.slot_id).unwrap();
+    let older = now_ms() - 2 * HOUR; // within 24h idle_hours, so only budget pressure triggers!
+    slot1_row.created = older;
+    slot1_row.last_used = older;
+    f.storage
+        .slot_lease_file(&slot1_row)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_millis(older as u64))
+        .unwrap();
+    f.storage.save_slot(&mut slot1_row).unwrap();
+
+    let settings = f.storage.settings().unwrap();
+    f.storage
+        .scan_to(&worktrees_root, true, settings, total_bytes * 3 / 4)
+        .unwrap();
+    assert!(
+        !alloc1.exists(),
+        "older slot-1 build dir must be evicted under pressure"
+    );
+    assert!(
+        !s1.path.join("target").exists(),
+        "older slot-1 target/ must be trimmed"
+    );
+    assert!(!s1.path.join("node_modules").exists());
+    assert_eq!(
+        fs::read_to_string(s1.path.join("source")).unwrap(),
+        "first",
+        "tracked non-cache files must be preserved"
+    );
+    assert_eq!(f.storage.get_slot(&s1.slot_id).unwrap().generation, 1);
+    assert_eq!(
+        f.storage.get_slot(&s1.slot_id).unwrap().phase,
+        pool::SlotPhase::Available
+    );
+    // Newer slot-2 was spared once projected <= target!
+    assert!(
+        alloc2.exists(),
+        "newer slot-2 should be spared once under target"
+    );
+    assert!(s2.path.join("target/debug/bin").exists());
+
+    // Request::TrimPool trims remaining unlocked Available slot-2 and reports counts/bytes.
+    let trim_req: Request =
+        serde_json::from_value(serde_json::json!({"action": "trimPool"})).unwrap();
+    let trimmed = f
+        .storage
+        .request(worktrees_root.clone(), trim_req)
+        .await
+        .unwrap();
+    assert_eq!(trimmed["trimmed"].as_u64().unwrap(), 1, "{trimmed}");
+    assert!(
+        trimmed["reclaimedBytes"].as_u64().unwrap() >= 65_536,
+        "{trimmed}"
+    );
+    assert!(trimmed["settings"].is_object());
+    assert!(!alloc2.exists());
+    assert!(!s2.path.join("target").exists());
+    assert_eq!(fs::read_to_string(s2.path.join("source")).unwrap(), "first");
+    assert_eq!(
+        f.storage.get_slot(&s2.slot_id).unwrap().phase,
+        pool::SlotPhase::Available
+    );
+
+    // Idle-hours automatic trimming (without budget pressure) also evicts build dir + in-slot caches.
+    let s1_re = f
+        .storage
+        .acquire_pool_slot(
+            &f.repo,
+            &worktrees_root,
+            "main",
+            "cielon/idle-test",
+            "idle-test",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let idle_alloc = {
+        let launch = f.storage.for_path(&s1_re.path, true).await.unwrap();
+        let dir = PathBuf::from(&launch.env["CARGO_BUILD_BUILD_DIR"])
+            .parent()
+            .unwrap()
+            .to_owned();
+        fs::write(dir.join("idle.o"), vec![9u8; 8192]).unwrap();
+        dir
+    };
+    fs::create_dir_all(s1_re.path.join("target/debug")).unwrap();
+    fs::write(s1_re.path.join("target/debug/idle-bin"), vec![9u8; 8192]).unwrap();
+    f.storage
+        .release_pool_slot(&s1_re.path, false, false)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut idle_row = f.storage.get_slot(&s1_re.slot_id).unwrap();
+    let stale = now_ms() - 48 * HOUR; // > default 24h idle_hours
+    idle_row.created = stale;
+    idle_row.last_used = stale;
+    f.storage
+        .slot_lease_file(&idle_row)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_millis(stale as u64))
+        .unwrap();
+    f.storage.save_slot(&mut idle_row).unwrap();
+    // Generous budget (30 GB default) — triggers purely via idle_hours!
+    f.storage.scan(&worktrees_root, true).unwrap();
+    assert!(
+        !idle_alloc.exists(),
+        "idle slot build dir should be trimmed"
+    );
+    assert!(
+        !s1_re.path.join("target").exists(),
+        "idle slot target/ should be trimmed"
+    );
+    assert_eq!(
+        fs::read_to_string(s1_re.path.join("source")).unwrap(),
+        "first"
+    );
+    assert_eq!(
+        f.storage.get_slot(&s1_re.slot_id).unwrap().phase,
+        pool::SlotPhase::Available
+    );
+}
+
+#[tokio::test]
+async fn pool_enforces_strict_profile_isolation() {
+    let f = Fixture::new();
+    let worktrees_root = f.root.join("trees");
+    let profile_a = f.root.join("profile-a");
+    let profile_b = f.root.join("profile-b");
+    fs::create_dir_all(&profile_a).unwrap();
+    fs::create_dir_all(&profile_b).unwrap();
+
+    let storage_a = Storage::new(&f.root, "device");
+    Fixture::attach(
+        &storage_a,
+        &profile_a,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let storage_b = Storage::new(&f.root, "device");
+    Fixture::attach(
+        &storage_b,
+        &profile_b,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+
+    // Profile A acquires and releases slot-1 -> Available, owned by Profile A.
+    let a_slot = storage_a
+        .acquire_pool_slot(&f.repo, &worktrees_root, "main", "cielon/a1", "a1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(a_slot.slot_index, 1);
+
+    // Profile B cannot release Profile A's slot!
+    let cross_rel = storage_b
+        .release_pool_slot(&a_slot.path, true, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!cross_rel.released);
+    assert_eq!(
+        storage_a.get_slot(&a_slot.slot_id).unwrap().phase,
+        pool::SlotPhase::Leased
+    );
+
+    // Profile A releases slot-1 so it is Available.
+    assert!(
+        storage_a
+            .release_pool_slot(&a_slot.path, false, false)
+            .await
+            .unwrap()
+            .unwrap()
+            .released
+    );
+
+    // Profile B acquiring MUST NOT reuse Profile A's slot-1!
+    let b_slot = storage_b
+        .acquire_pool_slot(&f.repo, &worktrees_root, "main", "cielon/b1", "b1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!b_slot.reused);
+    assert_ne!(b_slot.slot_id, a_slot.slot_id);
+    assert_ne!(b_slot.path, a_slot.path);
+
+    // Profile B's Preview only lists Profile B's slot, never Profile A's.
+    let preview_b = storage_b
+        .request(worktrees_root.clone(), Request::Preview)
+        .await
+        .unwrap();
+    let b_ids: Vec<&str> = preview_b["pool"]["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(b_ids, vec![b_slot.slot_id.as_str()]);
+
+    // Profile B cannot ResetSlot on Profile A's slot.
+    assert!(
+        storage_b
+            .request(
+                worktrees_root.clone(),
+                Request::ResetSlot {
+                    id: a_slot.slot_id.clone(),
+                },
+            )
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn pool_slot_persists_cargo_build_dir_and_injects_sccache_incremental_zero_across_tasks() {
+    let _lock = COMPILER_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let stub = create_stub_sccache(&root);
+    let stub_dir = stub.parent().unwrap();
+    let cargo_home = root.join("cargo-home");
+    fs::create_dir_all(&cargo_home).unwrap();
+
+    let mut env_guard = EnvGuard::new();
+    env_guard.clear_compiler_overrides();
+    env_guard.set("CARGO_HOME", &cargo_home);
+    let mut new_path = std::ffi::OsString::from(stub_dir);
+    if let Some(existing) = std::env::var_os("PATH") {
+        new_path.push(":");
+        new_path.push(existing);
+    }
+    env_guard.set("PATH", &new_path);
+
+    let repo = root.join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join("source"), "first").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "base"]);
+
+    let storage = Storage::new(&root, "test");
+    Fixture::attach(
+        &storage,
+        &root,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let worktrees_root = root.join("trees");
+
+    // Task 1 on slot-1 gets persistent builds/slot-<id>-0/{workspace-path-hash} + sccache + CARGO_INCREMENTAL=0.
+    let s1 = storage
+        .acquire_pool_slot(&repo, &worktrees_root, "main", "cielon/build1", "build1")
+        .await
+        .unwrap()
+        .unwrap();
+    let launch1 = storage.for_path(&s1.path, true).await.unwrap();
+    let build_dir_1 = launch1.env["CARGO_BUILD_BUILD_DIR"].clone();
+    assert!(
+        build_dir_1.contains(&format!("builds/slot-{}-0/", s1.slot_id)),
+        "expected per-slot persistent build dir, got {build_dir_1}"
+    );
+    assert!(build_dir_1.ends_with("{workspace-path-hash}"));
+    assert_eq!(
+        launch1.env.get("RUSTC_WRAPPER").map(String::as_str),
+        Some(stub.to_str().unwrap())
+    );
+    assert_eq!(
+        launch1.env.get("CARGO_INCREMENTAL").map(String::as_str),
+        Some("0")
+    );
+    let alloc_root = PathBuf::from(&build_dir_1).parent().unwrap().to_owned();
+    fs::write(alloc_root.join("warm.o"), "cached-object").unwrap();
+    let sccache_uds = launch1.env["SCCACHE_SERVER_UDS"].clone();
+    drop(launch1);
+
+    // Release and reuse slot-1 for Task 2: EXACT same CARGO_BUILD_BUILD_DIR stays warm!
+    assert!(
+        storage
+            .release_pool_slot(&s1.path, false, false)
+            .await
+            .unwrap()
+            .unwrap()
+            .released
+    );
+    let s1_reused = storage
+        .acquire_pool_slot(&repo, &worktrees_root, "main", "cielon/build2", "build2")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(s1_reused.reused);
+    assert_eq!(s1_reused.slot_id, s1.slot_id);
+
+    let launch2 = storage.for_path(&s1_reused.path, true).await.unwrap();
+    assert_eq!(launch2.env["CARGO_BUILD_BUILD_DIR"], build_dir_1);
+    assert_eq!(launch2.env["SCCACHE_SERVER_UDS"], sccache_uds);
+    assert_eq!(
+        launch2.env.get("CARGO_INCREMENTAL").map(String::as_str),
+        Some("0")
+    );
+    assert_eq!(
+        fs::read_to_string(alloc_root.join("warm.o")).unwrap(),
+        "cached-object"
+    );
+    drop(launch2);
+
+    // Host env CARGO_INCREMENTAL override prevents injecting CARGO_INCREMENTAL=0.
+    env_guard.set("CARGO_INCREMENTAL", "1");
+    let launch_override = storage.for_path(&s1_reused.path, true).await.unwrap();
+    assert_eq!(
+        launch_override.env.get("RUSTC_WRAPPER").map(String::as_str),
+        Some(stub.to_str().unwrap())
+    );
+    assert!(!launch_override.env.contains_key("CARGO_INCREMENTAL"));
 }
