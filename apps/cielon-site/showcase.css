@@ -3,6 +3,11 @@
   display: inline-flex;
   align-items: center;
   gap: 0.55em;
+  white-space: nowrap;
+}
+
+.pane-title-group b {
+  font-size: max(10px, 0.88em);
 }
 
 .pane-nav-chip {
@@ -11,11 +16,11 @@
   gap: 0.36em;
   padding: 0.14em 0.54em 0.14em 0.18em;
   border-radius: 999px;
-  font-size: 0.66em;
+  font-size: clamp(9.5px, 0.78em, 13px);
   font-weight: 600;
   letter-spacing: -0.01em;
-  color: #eef3ff;
-  background: rgba(182, 202, 255, 0.16);
+  color: #fff;
+  background: rgba(22, 31, 75, 0.7);
   border: 1px solid rgba(202, 212, 255, 0.38);
   white-space: nowrap;
 }
@@ -46,7 +51,6 @@
   color: var(--orch-ink);
   border-block: 1px solid var(--orch-line);
   padding-block: clamp(76px, 8.5vw, 132px);
-  scroll-margin-top: 64px;
 }
 
 :root[data-theme="midnight"] .orchestrate {
@@ -94,6 +98,12 @@
   width: min(1220px, 100% - clamp(40px, 10vw, 144px));
 }
 
+@media (max-width: 1023px) {
+  .orch-inner {
+    max-width: 700px;
+  }
+}
+
 #orchestrate-title {
   color: var(--orch-ink);
   margin-bottom: clamp(12px, 2vw, 24px);
@@ -132,15 +142,11 @@
   }
 
   .orchestrate.has-orchid-motion .orch-row {
-    transition: opacity 0.55s ease, transform 0.55s ease;
+    transition: opacity 0.55s ease;
   }
 
-  .orchestrate.has-orchid-motion .orch-row[data-active="false"] {
-    opacity: 0.62;
-  }
-
-  .orchestrate.has-orchid-motion .orch-row[data-active="true"] {
-    opacity: 1;
+  .orchestrate.has-orchid-motion .orch-row[data-active="false"]:not(:focus-within, :hover) {
+    opacity: 0.88;
   }
 }
 
@@ -256,6 +262,8 @@
   overflow: hidden;
   width: 100%;
   aspect-ratio: 540 / 400;
+  max-height: 400px;
+  min-height: 300px;
   border-radius: 24px;
   border: 1px solid var(--orch-card-border);
   box-shadow: var(--orch-card-shadow);
@@ -277,7 +285,7 @@
 .orch-visual::before {
   z-index: -2;
   background: url(assets/sky.webp) 52% 62% / cover no-repeat;
-  filter: blur(18px) saturate(1.18);
+  filter: blur(11px) saturate(1.18);
   transform: scale(1.16);
 }
 
@@ -285,47 +293,53 @@
   z-index: -1;
   background:
     radial-gradient(ellipse 75% 65% at 24% 18%, rgba(124, 166, 255, 0.28), transparent 65%),
-    linear-gradient(150deg, rgba(12, 22, 58, 0.72), rgba(7, 13, 36, 0.86));
+    linear-gradient(150deg, rgba(12, 22, 58, 0.52), rgba(7, 13, 36, 0.76));
 }
 
 .orch-visual-navigators::before {
   background:
     url(assets/clouds-mid.webp) 50% 82% / 135% auto no-repeat,
     url(assets/sky.webp) 24% 48% / cover no-repeat;
-  filter: blur(14px) saturate(1.14);
+  filter: blur(9px) saturate(1.14);
 }
 
 .orch-visual-navigators::after {
   background:
     radial-gradient(ellipse 68% 60% at 78% 22%, rgba(92, 162, 255, 0.26), transparent 64%),
-    linear-gradient(155deg, rgba(9, 19, 48, 0.64), rgba(6, 12, 32, 0.84));
+    linear-gradient(155deg, rgba(9, 19, 48, 0.48), rgba(6, 12, 32, 0.72));
 }
 
 .orch-visual-sync::before {
   background:
     url(assets/clouds-right.webp) 60% 78% / 140% auto no-repeat,
     url(assets/sky.webp) 76% 68% / cover no-repeat;
-  filter: blur(16px) saturate(1.22);
+  filter: blur(10px) saturate(1.22);
 }
 
 .orch-visual-sync::after {
   background:
     radial-gradient(ellipse 66% 58% at 50% 86%, rgba(255, 168, 138, 0.26), transparent 62%),
-    linear-gradient(160deg, rgba(11, 18, 48, 0.68), rgba(7, 10, 28, 0.84));
+    linear-gradient(160deg, rgba(11, 18, 48, 0.5), rgba(7, 10, 28, 0.68));
 }
 
 /* Row 1: Floating tile cluster + status pills */
 .orch-cluster {
-  position: relative;
-  width: 100%;
+  width: min(460px, 100%);
   height: 100%;
   display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: 1fr auto 1fr;
+  grid-template-areas:
+    "claude viewers openai"
+    "message message message"
+    "whispers live antigravity";
+  /* Reserve space for the full float cycle, even when the message wraps. */
+  row-gap: 16px;
   place-items: center;
 }
 
 .orch-tile {
-  position: absolute;
-  width: clamp(54px, 6vw, 68px);
+  width: clamp(54px, 5vw, 68px);
   aspect-ratio: 1;
   border-radius: 18px;
   display: grid;
@@ -344,27 +358,28 @@
 }
 
 .orch-tile-a {
-  top: 10%;
-  left: 11%;
+  grid-area: claude;
+  rotate: -8deg;
 }
 
 .orch-tile-b {
-  top: 7%;
-  right: 17%;
+  grid-area: openai;
+  rotate: 7deg;
 }
 
-.orch-tile-b img {
+.orch-tile-b img,
+:root[data-theme="obsidian"] .orch-tile img {
   filter: brightness(0) invert(1);
 }
 
 .orch-tile-c {
-  bottom: 12%;
-  right: 10%;
+  grid-area: antigravity;
+  rotate: 9deg;
 }
 
 .orch-pill {
-  position: absolute;
   display: inline-flex;
+  white-space: nowrap;
   align-items: center;
   gap: 6px;
   padding: 5px 12px;
@@ -379,18 +394,18 @@
 }
 
 .orch-pill-viewers {
-  top: 17%;
-  left: 34%;
+  grid-area: viewers;
+  margin-bottom: 22px;
 }
 
 .orch-pill-whisper {
-  bottom: 12%;
-  left: 11%;
+  grid-area: whispers;
+  margin-bottom: 16px;
 }
 
 .orch-pill-live {
-  top: 28%;
-  right: 7%;
+  grid-area: live;
+  margin-top: 18px;
 }
 
 .orch-live-dot {
@@ -402,13 +417,11 @@
 }
 
 .orch-whisper-tile {
-  position: relative;
-  z-index: 2;
+  grid-area: message;
   display: flex;
   align-items: flex-start;
   gap: 11px;
   max-width: 288px;
-  transform: translate(-10px, 16px);
   padding: 13px 15px;
   border-radius: 16px;
   background: rgba(15, 22, 52, 0.78);
@@ -489,6 +502,7 @@
 }
 
 .orch-bubble-light code {
+  white-space: nowrap;
   font: 500 12.5px / 1.3 var(--mono);
   background: rgba(24, 38, 78, 0.08);
   padding: 1px 5px;
@@ -498,7 +512,7 @@
 
 .orch-bubble-blue {
   border-radius: 18px 18px 5px 18px;
-  background: linear-gradient(135deg, #4376f8, #2751ca);
+  background: linear-gradient(135deg, #3565db, #214ac0);
   color: #ffffff;
   font-weight: 500;
   border: 1px solid rgba(182, 210, 255, 0.36);
@@ -590,9 +604,16 @@
 }
 
 @media (max-width: 560px) {
+  .orchestrate {
+    padding-block: 56px 48px;
+  }
+
   .orch-visual {
     aspect-ratio: auto;
-    min-height: 290px;
+  }
+
+  .orch-visual-sync {
+    min-height: 240px;
   }
 
   .orch-tile {
@@ -600,19 +621,20 @@
     border-radius: 14px;
   }
 
-  .orch-pill-viewers {
-    top: 12%;
-    left: 34%;
+  .orch-pill {
+    padding-inline: 8px;
   }
 
-  .orch-pill-whisper {
-    bottom: 8%;
-    left: 8%;
+  .orch-msg-in {
+    max-width: 100%;
   }
 
-  .orch-pill-live {
-    top: 28%;
-    right: 6%;
+  .orch-bubble {
+    padding-inline: 11px;
+  }
+
+  .orch-bubble-light code {
+    font-size: 11.5px;
   }
 }
 
@@ -620,6 +642,7 @@
    Microsoft AI-Inspired Sticky 3D Scroll-Flight Showcase (#showcase)
    ========================================================================== */
 .showcase {
+  --models-width: min(1240px, 100% - clamp(40px, 10vw, 144px));
   --sc-bg: var(--night);
   --sc-card-bg: linear-gradient(160deg, rgba(182, 202, 255, 0.06), transparent 45%), #141622;
   --sc-card-hover: linear-gradient(160deg, rgba(182, 202, 255, 0.1), transparent 48%), #181b2b;
@@ -630,8 +653,7 @@
   --sc-shadow: 0 18px 42px -22px rgba(2, 5, 22, 0.72);
   position: relative;
   background: var(--sc-bg);
-  overflow-x: clip;
-  scroll-margin-top: 64px;
+  overflow: clip;
 }
 
 :root[data-theme="midnight"] .showcase {
@@ -665,7 +687,8 @@
 }
 
 .showcase-models {
-  width: min(1240px, 100% - clamp(40px, 10vw, 144px));
+  --art-size: 100px;
+  width: var(--models-width);
   margin-inline: auto;
   padding-block: clamp(72px, 8vw, 124px);
 }
@@ -677,7 +700,7 @@
 
 #showcase-title {
   color: var(--ink);
-  font-size: clamp(42px, 5vw, 76px);
+  font-size: clamp(29px, 9vw, 44px);
   line-height: 1.05;
 }
 
@@ -688,10 +711,12 @@
 }
 
 .showcase-card {
+  position: relative;
   display: flex;
   flex-direction: column;
-  min-height: 336px;
-  padding: 24px;
+  min-width: 0;
+  padding: 22px;
+  line-height: 1.35;
   border-radius: 14px;
   background: var(--sc-card-bg);
   border: 1px solid var(--sc-border);
@@ -707,16 +732,19 @@
 }
 
 .showcase-art {
-  width: 116px;
-  height: 116px;
-  margin: 18px auto 20px;
+  width: var(--art-size);
+  height: var(--art-size);
+  margin: 12px auto;
   display: grid;
   place-items: center;
 }
 
+.showcase-art img {
+  width: 100%;
+  height: 100%;
+}
+
 .showcase-art-captain img {
-  width: 116px;
-  height: 116px;
   border-radius: 50%;
   object-fit: cover;
   border: 2px solid var(--sc-ring);
@@ -724,13 +752,17 @@
 }
 
 .showcase-art-float img {
-  width: 116px;
-  height: 116px;
   object-fit: contain;
   filter: drop-shadow(0 12px 24px rgba(2, 6, 24, 0.3));
 }
 
+.showcase-cat,
 .showcase-card h3 {
+  order: -1;
+}
+
+.showcase-card h3 {
+  margin-top: 4px;
   font: 400 25px / 1.18 var(--serif);
   font-variation-settings: "opsz" 36;
   letter-spacing: -0.018em;
@@ -738,9 +770,8 @@
 }
 
 .showcase-card p {
-  margin-top: 10px;
   font-size: 14.5px;
-  line-height: 1.54;
+  line-height: 1.45;
   color: var(--muted);
 }
 
@@ -760,6 +791,60 @@
   width: 15px;
   height: 15px;
   transition: transform 160ms ease;
+}
+
+.showcase-more::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.showcase-card:focus-within {
+  border-color: var(--sc-border-hover);
+}
+
+/* The solver measures the untransformed grid. Keep the same dimensions in
+   static and sticky layouts, with room for all three rows on a laptop. */
+@media (min-width: 1001px) {
+  .showcase-models {
+    --art-size: clamp(52px, 18vh - 100px, 116px);
+  }
+
+  #showcase-title {
+    font-size: clamp(36px, 3.2vw, 46px);
+  }
+
+  .showcase-grid {
+    gap: 14px;
+  }
+
+  .showcase-card {
+    padding: clamp(12px, 3vh - 13px, 24px) 20px;
+  }
+
+  .showcase-card h3 {
+    font-size: 23px;
+    line-height: 1.12;
+  }
+
+  .showcase-card p {
+    font-size: 14px;
+    line-height: 1.4;
+  }
+
+  .showcase-art {
+    margin-block: clamp(4px, 3vh - 21px, 16px);
+  }
+
+  .showcase-more {
+    padding-top: clamp(7px, 3vh - 19px, 18px);
+  }
+}
+
+@media (min-width: 1131px) {
+  .showcase {
+    --models-width: min(1240px, 100% - 168px);
+  }
 }
 
 @media (hover: hover) {
@@ -813,8 +898,8 @@
   align-self: start;
   position: sticky;
   top: var(--models-intro-top);
-  z-index: 3;
-  margin: 0;
+  height: 0;
+  margin: clamp(64px, 7vw, 108px) 0 0;
   padding-inline: clamp(24px, 6vw, 80px);
   pointer-events: none;
 }
@@ -829,30 +914,36 @@
   position: sticky;
   top: 0;
   height: var(--models-viewport);
-  perspective: 1200px;
-  overflow: visible;
+  perspective: 1400px;
+  overflow: clip;
+  pointer-events: none;
+}
+
+/* Once every card reaches z=0, give the text its own flat painting surface.
+   Otherwise Chrome upscales a cached texture during the last part of the zoom. */
+.showcase-models.is-animating .showcase-plane {
+  display: contents;
+}
+
+.showcase-models.is-animating .is-settled .showcase-plane {
+  display: block;
+  position: absolute;
+  inset: 0;
 }
 
 .showcase-models.is-animating .showcase-comp {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  transform-origin: 50% 50%;
-  will-change: transform;
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
 }
 
 .showcase-models.is-animating .showcase-grid {
   position: absolute;
-  left: 50%;
+  inset-inline: 0;
+  margin-inline: auto;
   top: var(--models-grid-top);
-  width: min(1240px, 100% - clamp(48px, 10vw, 144px));
-  transform: translateX(-50%);
+  width: var(--models-width);
   transform-style: preserve-3d;
-}
-
-.showcase-models.is-animating .showcase-card {
-  will-change: transform, opacity, filter;
-  backface-visibility: hidden;
 }
 
 .showcase-models.is-animating .showcase-cta {
@@ -868,12 +959,16 @@
 }
 
 @media (max-width: 600px) {
-  .showcase-grid {
-    grid-template-columns: 1fr;
+  .showcase-models {
+    padding-block: 48px;
   }
 
-  .showcase-card {
-    min-height: 0;
+  .showcase-intro {
+    margin-bottom: 32px;
+  }
+
+  .showcase-grid {
+    grid-template-columns: 1fr;
   }
 }
 

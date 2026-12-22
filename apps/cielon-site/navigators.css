@@ -9,15 +9,20 @@
   .interactive .mast .bar nav { gap: clamp(10px, 1.25vw, 17px); }
   .mast nav a { font-size: clamp(13px, 1.05vw, 14.5px); }
 }
-/* A compact dock fits in the gutter beside the simulator. */
+@media (min-width: 801px) and (max-width: 840px) {
+  .mast .tools { gap: 4px; }
+  .mast .button.small { padding-inline: 11px; }
+}
+
 .viewing-navigators .mast { --nav-bg: var(--night); }
 
+/* Keep the dock in the gutter beside the simulators and workflow cards. */
 @media (min-width: 1131px) {
-  .viewing-navigators .appearance { right: clamp(10px, 1.3vw, 24px); }
-  .viewing-navigators .dock { flex-direction: column; }
-  .viewing-navigators #theme-toggle :is(#theme-name, svg) { display: none; }
-  .viewing-navigators #theme-toggle { padding-inline: 9px; }
-  .viewing-navigators #animation-toggle { justify-content: center; }
+  .compact-dock .appearance { right: clamp(8px, 1.3vw, 24px); }
+  .compact-dock .dock { flex-direction: column; }
+  .compact-dock #theme-toggle :is(#theme-name, svg) { display: none; }
+  .compact-dock #theme-toggle { padding-inline: 9px; }
+  .compact-dock #animation-toggle { justify-content: center; }
 }
 
 .navigators {

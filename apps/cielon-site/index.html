@@ -108,7 +108,7 @@
       <div class="wrap hero-inner">
         <div class="introduction">
           <h1 id="hero-title"><span>Build together.</span> <span>Command a crew.</span> <span>From anywhere.</span></h1>
-          <p>An open-source workspace built for Multiplayer coding sessions and autonomous Navigators — share a live thread with teammates, or hand a goal to a Captain orchestrating your AI agents across isolated worktrees.</p>
+          <p>Code with teammates in a live Multiplayer thread, or give a Navigator a goal and let it coordinate your AI agents. All in one open-source workspace.</p>
           <div class="actions">
             <a class="button primary" href="#demo">Try Multiplayer <svg class="icon" aria-hidden="true"><use href="#up"/></svg></a>
             <a class="button glass" href="#navigators">Meet Navigators <svg class="icon" aria-hidden="true"><use href="#compass"/></svg></a>
@@ -535,7 +535,7 @@
             <div class="orch-dialogue">
               <div class="orch-msg-in">
                 <img class="orch-avatar" src="assets/navigators/01-glacier-blue.webp" width="34" height="34" alt="">
-                <div class="orch-bubble orch-bubble-light">Implementer B wants to run <code>cargo test --workspace</code>. Allow once or deny?</div>
+                <div class="orch-bubble orch-bubble-light">Implementer B wants to run <code>cargo test --workspace</code>.<br>Allow once or deny?</div>
               </div>
               <div class="orch-msg-out">
                 <div class="orch-bubble orch-bubble-blue">Allow once — keep main clean</div>
@@ -589,64 +589,66 @@
             </div>
           </div>
           <div class="showcase-stage" data-models-stage>
-            <div class="showcase-comp" data-models-comp>
-              <div class="showcase-grid" data-models-grid>
-                <article class="showcase-card" data-models-card>
-                  <span class="showcase-cat">Multiplayer</span>
-                  <div class="showcase-art showcase-art-float"><img src="assets/sharing/viewer.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
-                  <h3>Viewer-first sharing</h3>
-                  <p>Invite teammates by link as Viewers with full thread history and zero risk to your machine.</p>
-                  <a class="showcase-more" href="/docs/multiplayer">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                </article>
-                <article class="showcase-card" data-models-card>
-                  <span class="showcase-cat">Multiplayer</span>
-                  <div class="showcase-art showcase-art-float"><img src="assets/sharing/notes.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
-                  <h3>Team-only whispers</h3>
-                  <p>Discuss edge cases privately with teammates before drafting a single word to the agent.</p>
-                  <a class="showcase-more" href="/docs/multiplayer">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                </article>
-                <article class="showcase-card" data-models-card>
-                  <span class="showcase-cat">Multiplayer</span>
-                  <div class="showcase-art showcase-art-float"><img src="assets/sharing/driver.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
-                  <h3>Accountless teams</h3>
-                  <p>Create or join teams with local Ed25519 keys on edge.cielon.dev or your own self-hosted Edge.</p>
-                  <a class="showcase-more" href="/docs/accountless-teams">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                </article>
-                <article class="showcase-card" data-models-card>
-                  <span class="showcase-cat">Navigators</span>
-                  <div class="showcase-art showcase-art-captain"><img src="assets/navigators/14-cosmic-navy.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
-                  <h3>Auto &amp; custom crews</h3>
-                  <p>Balance connected harnesses by live rate-limit headroom or pin role failover chains in Crew presets.</p>
-                  <a class="showcase-more" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                </article>
-                <article class="showcase-card" data-models-card>
-                  <span class="showcase-cat">Navigators</span>
-                  <div class="showcase-art showcase-art-captain"><img src="assets/navigators/01-glacier-blue.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
-                  <h3>Adaptive worktrees</h3>
-                  <p>Single writers stay warm on your checkout; two or more parallel writers isolate in managed git worktrees.</p>
-                  <a class="showcase-more" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                </article>
-                <article class="showcase-card" data-models-card>
-                  <span class="showcase-cat">Navigators</span>
-                  <div class="showcase-art showcase-art-captain"><img src="assets/navigators/04-cyberpunk-violet.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
-                  <h3>Cross-harness review</h3>
-                  <p>Audit every worker’s exact commit SHA with an independent read-only Reviewer before mission_land merges.</p>
-                  <a class="showcase-more" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                </article>
-                <article class="showcase-card" data-models-card>
-                  <span class="showcase-cat">Safety</span>
-                  <div class="showcase-art showcase-art-float"><img src="assets/sharing/approval.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
-                  <h3>Human-only approvals</h3>
-                  <p>Neither Drivers nor Navigators can self-approve tool commands; every approval routes directly to you.</p>
-                  <a class="showcase-more" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                </article>
-                <article class="showcase-card" data-models-card>
-                  <span class="showcase-cat">Everywhere</span>
-                  <div class="showcase-art showcase-art-captain"><img src="assets/navigators/06-coral-sunset.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
-                  <h3>Cloud &amp; mobile sync</h3>
-                  <p>Dispatch heavy parallel runs to Cloud sandboxes with git-bundle landing and approve from your phone.</p>
-                  <a class="showcase-more" href="/docs/cloud-and-usage">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-                </article>
+            <div class="showcase-plane">
+              <div class="showcase-comp" data-models-comp>
+                <div class="showcase-grid" data-models-grid>
+                  <article class="showcase-card" data-models-card>
+                    <span class="showcase-cat">Multiplayer</span>
+                    <div class="showcase-art showcase-art-float"><img src="assets/sharing/viewer.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                    <h3>Viewer-first sharing</h3>
+                    <p>Invite teammates to read the full thread and inspect diffs before you hand over control.</p>
+                    <a class="showcase-more" aria-label="Learn more about Viewer-first sharing" href="/docs/multiplayer">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                  </article>
+                  <article class="showcase-card" data-models-card>
+                    <span class="showcase-cat">Multiplayer</span>
+                    <div class="showcase-art showcase-art-float"><img src="assets/sharing/notes.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                    <h3>Team-only whispers</h3>
+                    <p>Discuss edge cases with teammates. You choose which notes to share with the agent.</p>
+                    <a class="showcase-more" aria-label="Learn more about Team-only whispers" href="/docs/multiplayer">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                  </article>
+                  <article class="showcase-card" data-models-card>
+                    <span class="showcase-cat">Multiplayer</span>
+                    <div class="showcase-art showcase-art-float"><img src="assets/sharing/driver.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                    <h3>Accountless teams</h3>
+                    <p>Use local Ed25519 keys to join a team on edge.cielon.dev or your own Edge server.</p>
+                    <a class="showcase-more" aria-label="Learn more about Accountless teams" href="/docs/accountless-teams">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                  </article>
+                  <article class="showcase-card" data-models-card>
+                    <span class="showcase-cat">Navigators</span>
+                    <div class="showcase-art showcase-art-captain"><img src="assets/navigators/14-cosmic-navy.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                    <h3>Auto &amp; custom crews</h3>
+                    <p>Let Cielon pick agents by available capacity or choose a fallback for each role.</p>
+                    <a class="showcase-more" aria-label="Learn more about Auto &amp; custom crews" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                  </article>
+                  <article class="showcase-card" data-models-card>
+                    <span class="showcase-cat">Navigators</span>
+                    <div class="showcase-art showcase-art-captain"><img src="assets/navigators/01-glacier-blue.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                    <h3>Adaptive worktrees</h3>
+                    <p>One writer can use your checkout. Parallel writers get separate Git worktrees.</p>
+                    <a class="showcase-more" aria-label="Learn more about Adaptive worktrees" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                  </article>
+                  <article class="showcase-card" data-models-card>
+                    <span class="showcase-cat">Navigators</span>
+                    <div class="showcase-art showcase-art-captain"><img src="assets/navigators/04-cyberpunk-violet.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                    <h3>Cross-harness review</h3>
+                    <p>Require an independent, read-only Reviewer to approve the exact commit before it lands.</p>
+                    <a class="showcase-more" aria-label="Learn more about Cross-harness review" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                  </article>
+                  <article class="showcase-card" data-models-card>
+                    <span class="showcase-cat">Safety</span>
+                    <div class="showcase-art showcase-art-float"><img src="assets/sharing/approval.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                    <h3>Human-only approvals</h3>
+                    <p>Worker requests to run commands go to you. A Navigator can’t grant permission.</p>
+                    <a class="showcase-more" aria-label="Learn more about Human-only approvals" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                  </article>
+                  <article class="showcase-card" data-models-card>
+                    <span class="showcase-cat">Everywhere</span>
+                    <div class="showcase-art showcase-art-captain"><img src="assets/navigators/06-coral-sunset.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                    <h3>Cloud &amp; mobile sync</h3>
+                    <p>Run parallel tasks in Cloud sandboxes and approve requests from your phone.</p>
+                    <a class="showcase-more" aria-label="Learn more about Cloud &amp; mobile sync" href="/docs/cloud-and-usage">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                  </article>
+                </div>
               </div>
             </div>
           </div>
