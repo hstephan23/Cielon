@@ -6,7 +6,8 @@ use tokio_util::sync::CancellationToken;
 use zeron_proto::{
     ChatVisitCursor, InboxFeedSnapshot, InboxNotificationsPage, NotificationsSyncEvent,
     OrgCatalogItem, OrgCatalogKind, OrgFeatures, OrgNotification, OrgPolicies, OrgSigningKey,
-    ShareRole, ShareSummary, SharesFeedSnapshot, SubscriptionState, WorkspaceScope,
+    SessionHostKind, ShareRole, ShareSummary, SharesFeedSnapshot, SubscriptionState,
+    WorkspaceScope,
 };
 use zeron_sync::{OrgClient, OrgRoomEvent, OrgTokenRefresher, SyncError, UrlProvider};
 
@@ -1565,7 +1566,18 @@ impl OrgSync {
         let Some(share) = self.direct_share_for(chat_id) else {
             return;
         };
-        if share.role != ShareRole::Owner || share.host_device_id != self.inner.device_id {
+        if share.role != ShareRole::Owner {
+            return;
+        }
+        if share.host_kind == SessionHostKind::OrgCloud
+            || zeron_proto::is_org_cloud_device(&share.host_device_id)
+        {
+            return;
+        }
+        let is_local_host = share.host_device_id == self.inner.device_id;
+        let is_personal_cloud = share.host_kind == SessionHostKind::PersonalCloud
+            || zeron_proto::is_cloud_device(&share.host_device_id, "");
+        if !is_local_host && !is_personal_cloud {
             return;
         }
         let normalized = reason
@@ -5876,6 +5888,169 @@ mod tests {
         assert_eq!(calls[0].0, "/org/org-1/shares/chat-owned");
         assert_eq!(calls[0].1["ownerDrivenReason"], "antigravity_consumer_oauth");
         assert_eq!(calls[1].0, "/org/org-1/shares/chat-owned");
+        assert_eq!(calls[1].1["ownerDrivenReason"], serde_json::Value::Null);
+
+        sync.shutdown();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn sync_share_owner_driven_reason_allows_owned_personal_cloud_and_refuses_org_cloud() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        let cap_srv = captured.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let cap = cap_srv.clone();
+                tokio::spawn(async move {
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(
+                            hyper_util_compat_io(stream),
+                            hyper::service::service_fn(move |req: Request<Incoming>| {
+                                let cap = cap.clone();
+                                async move {
+                                    let path = req.uri().path().to_string();
+                                    let bytes = req
+                                        .into_body()
+                                        .collect()
+                                        .await
+                                        .map(|c| c.to_bytes())
+                                        .unwrap_or_default();
+                                    let body: serde_json::Value =
+                                        serde_json::from_slice(&bytes).unwrap_or_default();
+                                    cap.lock().unwrap().push((path.clone(), body.clone()));
+                                    let chat_id = path.rsplit('/').next().unwrap_or_default();
+                                    let reason = body
+                                        .get("ownerDrivenReason")
+                                        .cloned()
+                                        .unwrap_or(serde_json::Value::Null);
+                                    Ok::<_, hyper::Error>(json_resp(
+                                        StatusCode::OK,
+                                        serde_json::json!({
+                                            "share": {
+                                                "chatId": chat_id,
+                                                "rootChatId": chat_id,
+                                                "orgId": "org-1",
+                                                "ownerUserId": "u-owner",
+                                                "hostDeviceId": "cloud-vm-1",
+                                                "hostKind": "personal_cloud",
+                                                "title": "Personal Cloud",
+                                                "orgRole": "viewer",
+                                                "localTerminalOptIn": false,
+                                                "localWriteOptIn": false,
+                                                "ownerOnlyApprovals": true,
+                                                "frozen": false,
+                                                "aclVersion": 2,
+                                                "updatedAt": 2000,
+                                                "role": "owner",
+                                                "members": [],
+                                                "supportsControlGrants": true,
+                                                "ownerDrivenReason": reason
+                                            }
+                                        }),
+                                    ))
+                                }
+                            }),
+                        )
+                        .await;
+                });
+            }
+        });
+
+        let edge = EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("laptop-owner")
+            .with_org(Some("org-1".into()));
+        let sync = OrgSync::new(WorkspaceScope::Synced, Some(edge), "laptop-owner".into());
+
+        let mut owned_pc = test_share("chat-pc-owned", ShareRole::Owner, false);
+        owned_pc.host_device_id = "cloud-vm-1".into();
+        owned_pc.host_kind = SessionHostKind::PersonalCloud;
+
+        let mut viewer_pc = test_share("chat-pc-viewer", ShareRole::Viewer, false);
+        viewer_pc.host_device_id = "cloud-vm-2".into();
+        viewer_pc.host_kind = SessionHostKind::PersonalCloud;
+
+        let mut owned_org_cloud = test_share("chat-org-cloud", ShareRole::Owner, false);
+        owned_org_cloud.host_device_id = "org-cloud-vm-1".into();
+        owned_org_cloud.host_kind = SessionHostKind::OrgCloud;
+
+        let mut owned_org_cloud_local_id =
+            test_share("chat-org-cloud-local", ShareRole::Owner, false);
+        owned_org_cloud_local_id.host_device_id = "laptop-owner".into();
+        owned_org_cloud_local_id.host_kind = SessionHostKind::OrgCloud;
+
+        let mut owned_remote_local = test_share("chat-local-remote", ShareRole::Owner, false);
+        owned_remote_local.host_device_id = "other-laptop".into();
+        owned_remote_local.host_kind = SessionHostKind::Local;
+
+        sync.seed_shares_for_test(vec![
+            owned_pc,
+            viewer_pc,
+            owned_org_cloud,
+            owned_org_cloud_local_id,
+            owned_remote_local,
+        ]);
+
+        // Viewer PersonalCloud, OrgCloud (remote or local host_device_id), and remote Local MUST be ignored.
+        sync.sync_share_owner_driven_reason("chat-pc-viewer", Some("codex_consumer_oauth".into()));
+        sync.sync_share_owner_driven_reason("chat-org-cloud", Some("codex_consumer_oauth".into()));
+        sync.sync_share_owner_driven_reason(
+            "chat-org-cloud-local",
+            Some("codex_consumer_oauth".into()),
+        );
+        sync.sync_share_owner_driven_reason(
+            "chat-local-remote",
+            Some("codex_consumer_oauth".into()),
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            captured.lock().unwrap().is_empty(),
+            "non-owner, org cloud, and remote local shares must be refused: {:?}",
+            captured.lock().unwrap()
+        );
+
+        // Owned PersonalCloud share invoked from owner's desktop syncs set and clear!
+        sync.sync_share_owner_driven_reason("chat-pc-owned", Some("codex_consumer_oauth".into()));
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if sync
+                    .direct_share_for("chat-pc-owned")
+                    .and_then(|s| s.owner_driven_reason)
+                    .as_deref()
+                    == Some("codex_consumer_oauth")
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("owned PersonalCloud ownerDrivenReason set should sync");
+
+        sync.sync_share_owner_driven_reason("chat-pc-owned", None);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if sync
+                    .direct_share_for("chat-pc-owned")
+                    .is_some_and(|s| s.owner_driven_reason.is_none())
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("owned PersonalCloud ownerDrivenReason clear should sync");
+
+        let calls = captured.lock().unwrap().clone();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "/org/org-1/shares/chat-pc-owned");
+        assert_eq!(calls[0].1["ownerDrivenReason"], "codex_consumer_oauth");
+        assert_eq!(calls[1].0, "/org/org-1/shares/chat-pc-owned");
         assert_eq!(calls[1].1["ownerDrivenReason"], serde_json::Value::Null);
 
         sync.shutdown();

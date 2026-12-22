@@ -632,19 +632,85 @@ pub(crate) async fn ready_harnesses(cloud: &CloudClient) -> Option<Vec<HarnessId
     Some(ready_from(&vault, cloud.scope()))
 }
 
+fn vault_provider_connected(
+    vault: &zeron_proto::VaultStatus,
+    provider: VaultProvider,
+) -> bool {
+    vault.connections.iter().any(|c| {
+        c.provider == provider
+            && c.status == VaultConnectionStatus::Connected
+            && (c.has_active || c.accounts == 0)
+    })
+}
+
 fn ready_from(vault: &zeron_proto::VaultStatus, scope: CloudScope) -> Vec<HarnessId> {
     let org = scope == CloudScope::Org || vault.scope == Some(CloudScope::Org);
     let ready = |provider: VaultProvider| {
-        (!org || provider.is_api_key())
-            && vault.connections.iter().any(|c| {
-                c.provider == provider
-                    && c.status == VaultConnectionStatus::Connected
-                    && (c.has_active || c.accounts == 0)
-            })
+        (!org || provider.is_api_key()) && vault_provider_connected(vault, provider)
     };
     cloud_harnesses()
         .filter(|harness| cloud_credentials(*harness).iter().any(|c| ready(c.vault)))
         .collect()
+}
+
+/// Computes `ownerDrivenReason` for a Personal Cloud chat running `harness`
+/// from an available Personal Vault status, matching the exact credential
+/// precedence rules in `CredentialBroker::has_cloud_vault_credential`.
+pub(crate) fn personal_cloud_owner_driven_reason_from_vault(
+    vault: &zeron_proto::VaultStatus,
+    harness: HarnessId,
+) -> Option<&'static str> {
+    match harness {
+        HarnessId::Antigravity => (!vault_provider_connected(vault, VaultProvider::GeminiKey))
+            .then_some(crate::doc_host::OWNER_DRIVEN_REASON_ANTIGRAVITY_CONSUMER_OAUTH),
+        HarnessId::Codex => {
+            let non_consumer = vault_provider_connected(vault, VaultProvider::OpenaiKey)
+                && !vault_provider_connected(vault, VaultProvider::Codex);
+            (!non_consumer).then_some(crate::doc_host::OWNER_DRIVEN_REASON_CODEX_CONSUMER_OAUTH)
+        }
+        HarnessId::ClaudeCode => {
+            let non_consumer = vault_provider_connected(vault, VaultProvider::AnthropicKey)
+                && !vault_provider_connected(vault, VaultProvider::Claude);
+            (!non_consumer).then_some(crate::doc_host::OWNER_DRIVEN_REASON_CLAUDE_CONSUMER_OAUTH)
+        }
+        _ => None,
+    }
+}
+
+/// Computes `ownerDrivenReason` for a Personal Cloud chat using live Personal
+/// Vault status.
+///
+/// Returns:
+/// - `Some(Some(reason))` when consumer OAuth applies and should be stamped.
+/// - `Some(None)` when the harness is non-gated or backed by a non-consumer
+///   Personal Vault API key (clears `ownerDrivenReason` to `null`).
+/// - `None` when the harness is gated but Personal Vault status is temporarily
+///   unavailable or unreachable (fail-safe omit without crashing callers).
+pub(crate) async fn personal_cloud_owner_driven_reason(
+    cloud: &CloudClient,
+    harness: HarnessId,
+) -> Option<Option<&'static str>> {
+    if !matches!(
+        harness,
+        HarnessId::Antigravity | HarnessId::Codex | HarnessId::ClaudeCode
+    ) {
+        return Some(None);
+    }
+    let vault = match cloud.vault_status().await {
+        Ok(vault) if vault.available && vault.scope != Some(CloudScope::Org) => vault,
+        Ok(_) => return None,
+        Err(error) => {
+            tracing::debug!(
+                harness = harness.as_str(),
+                %error,
+                "Personal Cloud vault status unavailable while computing ownerDrivenReason"
+            );
+            return None;
+        }
+    };
+    Some(personal_cloud_owner_driven_reason_from_vault(
+        &vault, harness,
+    ))
 }
 
 pub(crate) fn catalog_publisher(cloud: CloudClient) -> crate::sign_in_catalog::CatalogPublisher {
@@ -1471,5 +1537,216 @@ mod tests {
         );
         assert!(!gone.switchable);
         assert!(gone.usage_error.unwrap().contains("Sign in again"));
+    }
+
+    #[test]
+    fn personal_cloud_owner_driven_reason_matches_vault_precedence() {
+        let conn = |provider, status, accounts, has_active| zeron_proto::VaultConnection {
+            provider,
+            status,
+            authorized_devices: vec!["cloud-1".into()],
+            account: None,
+            updated_at: 0,
+            accounts,
+            has_active,
+        };
+        let vault = |connections| zeron_proto::VaultStatus {
+            available: true,
+            connections,
+            ..Default::default()
+        };
+
+        // Empty vault -> consumer OAuth fail-closed for all three gated harnesses, None for non-gated.
+        let empty = vault(vec![]);
+        assert_eq!(
+            personal_cloud_owner_driven_reason_from_vault(&empty, HarnessId::Antigravity),
+            Some(crate::doc_host::OWNER_DRIVEN_REASON_ANTIGRAVITY_CONSUMER_OAUTH)
+        );
+        assert_eq!(
+            personal_cloud_owner_driven_reason_from_vault(&empty, HarnessId::Codex),
+            Some(crate::doc_host::OWNER_DRIVEN_REASON_CODEX_CONSUMER_OAUTH)
+        );
+        assert_eq!(
+            personal_cloud_owner_driven_reason_from_vault(&empty, HarnessId::ClaudeCode),
+            Some(crate::doc_host::OWNER_DRIVEN_REASON_CLAUDE_CONSUMER_OAUTH)
+        );
+        assert_eq!(
+            personal_cloud_owner_driven_reason_from_vault(&empty, HarnessId::Mock),
+            None
+        );
+
+        // Antigravity: GeminiKey clears; legacy Antigravity OAuth or inactive GeminiKey does not.
+        assert_eq!(
+            personal_cloud_owner_driven_reason_from_vault(
+                &vault(vec![conn(
+                    VaultProvider::GeminiKey,
+                    VaultConnectionStatus::Connected,
+                    1,
+                    true,
+                )]),
+                HarnessId::Antigravity,
+            ),
+            None
+        );
+        assert_eq!(
+            personal_cloud_owner_driven_reason_from_vault(
+                &vault(vec![
+                    conn(
+                        VaultProvider::Antigravity,
+                        VaultConnectionStatus::Connected,
+                        1,
+                        true,
+                    ),
+                    conn(
+                        VaultProvider::GeminiKey,
+                        VaultConnectionStatus::Connected,
+                        1,
+                        false,
+                    ),
+                ]),
+                HarnessId::Antigravity,
+            ),
+            Some(crate::doc_host::OWNER_DRIVEN_REASON_ANTIGRAVITY_CONSUMER_OAUTH)
+        );
+
+        // Codex: OpenaiKey clears ONLY when Codex OAuth is not actively connected.
+        assert_eq!(
+            personal_cloud_owner_driven_reason_from_vault(
+                &vault(vec![conn(
+                    VaultProvider::OpenaiKey,
+                    VaultConnectionStatus::Connected,
+                    1,
+                    true,
+                )]),
+                HarnessId::Codex,
+            ),
+            None
+        );
+        assert_eq!(
+            personal_cloud_owner_driven_reason_from_vault(
+                &vault(vec![
+                    conn(
+                        VaultProvider::OpenaiKey,
+                        VaultConnectionStatus::Connected,
+                        1,
+                        true,
+                    ),
+                    conn(
+                        VaultProvider::Codex,
+                        VaultConnectionStatus::Connected,
+                        1,
+                        false,
+                    ),
+                ]),
+                HarnessId::Codex,
+            ),
+            None,
+            "deactivated Codex OAuth must not block OpenAI API key"
+        );
+        assert_eq!(
+            personal_cloud_owner_driven_reason_from_vault(
+                &vault(vec![
+                    conn(
+                        VaultProvider::OpenaiKey,
+                        VaultConnectionStatus::Connected,
+                        1,
+                        true,
+                    ),
+                    conn(
+                        VaultProvider::Codex,
+                        VaultConnectionStatus::NeedsReconnect,
+                        1,
+                        true,
+                    ),
+                ]),
+                HarnessId::Codex,
+            ),
+            None,
+            "NeedsReconnect Codex OAuth cannot grant; OpenAI API key applies"
+        );
+        assert_eq!(
+            personal_cloud_owner_driven_reason_from_vault(
+                &vault(vec![
+                    conn(
+                        VaultProvider::OpenaiKey,
+                        VaultConnectionStatus::Connected,
+                        1,
+                        true,
+                    ),
+                    conn(
+                        VaultProvider::Codex,
+                        VaultConnectionStatus::Connected,
+                        1,
+                        true,
+                    ),
+                ]),
+                HarnessId::Codex,
+            ),
+            Some(crate::doc_host::OWNER_DRIVEN_REASON_CODEX_CONSUMER_OAUTH),
+            "active Codex OAuth takes precedence over OpenAI API key"
+        );
+        assert_eq!(
+            personal_cloud_owner_driven_reason_from_vault(
+                &vault(vec![
+                    conn(
+                        VaultProvider::OpenaiKey,
+                        VaultConnectionStatus::Connected,
+                        0,
+                        false,
+                    ),
+                    conn(
+                        VaultProvider::Codex,
+                        VaultConnectionStatus::Connected,
+                        0,
+                        false,
+                    ),
+                ]),
+                HarnessId::Codex,
+            ),
+            Some(crate::doc_host::OWNER_DRIVEN_REASON_CODEX_CONSUMER_OAUTH),
+            "legacy single-account connection (accounts == 0) counts as active"
+        );
+
+        // ClaudeCode: AnthropicKey clears ONLY when Claude OAuth is not actively connected.
+        assert_eq!(
+            personal_cloud_owner_driven_reason_from_vault(
+                &vault(vec![
+                    conn(
+                        VaultProvider::AnthropicKey,
+                        VaultConnectionStatus::Connected,
+                        1,
+                        true,
+                    ),
+                    conn(
+                        VaultProvider::Claude,
+                        VaultConnectionStatus::Connected,
+                        1,
+                        false,
+                    ),
+                ]),
+                HarnessId::ClaudeCode,
+            ),
+            None
+        );
+        assert_eq!(
+            personal_cloud_owner_driven_reason_from_vault(
+                &vault(vec![
+                    conn(
+                        VaultProvider::AnthropicKey,
+                        VaultConnectionStatus::Connected,
+                        1,
+                        true,
+                    ),
+                    conn(
+                        VaultProvider::Claude,
+                        VaultConnectionStatus::Connected,
+                        1,
+                        true,
+                    ),
+                ]),
+                HarnessId::ClaudeCode,
+            ),
+            Some(crate::doc_host::OWNER_DRIVEN_REASON_CLAUDE_CONSUMER_OAUTH)
+        );
     }
 }
