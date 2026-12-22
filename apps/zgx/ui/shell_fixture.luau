@@ -1382,6 +1382,40 @@ ui.command {
 		publish()
 	end,
 }
+ui.command {
+	id = "navigator_chats",
+	title = "Add Navigator sessions to the sidebar",
+	run = function()
+		table.insert(model.chats, 1, {
+			id = "nav1",
+			title = "Refactor auth",
+			project = "atlas",
+			device = "mac",
+			branch = "feat/auth",
+			status = "working",
+			running_subagents = 2,
+			updated = NOW - 30,
+			created = NOW - HOUR,
+			agent = "claude",
+			kind = "navigator",
+			navigator_avatar = "navigator_agent_01_glacier_blue",
+			navigator = { crewPresetId = "cross-review" },
+		})
+		table.insert(model.chats, 2, {
+			id = "nav2",
+			title = "Migrate API",
+			project = "borealis",
+			device = "box",
+			updated = NOW - 90 * 60,
+			created = NOW - 4 * HOUR,
+			agent = "openai",
+			kind = "navigator",
+			navigator_avatar = "navigator_agent_04_cyberpunk_violet",
+			navigator = { crewPresetId = "cloud-parallel" },
+		})
+		publish()
+	end,
+}
 local messages = 0
 ui.command {
 	id = "message",

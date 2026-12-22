@@ -9,6 +9,7 @@ local Tile = require("@self/tile")
 local Surface = require("@self/surface")
 local Avatar = require("@self/avatar")
 local Switch = require("@self/switch")
+local Segmented = require("@self/segmented")
 local Glass = require("@self/glass")
 local Menu = require("@self/menu")
 local icon_button = require("@self/icon_button")
@@ -24,6 +25,9 @@ local EditorMenu = require("@self/editor_menu")
 export type Session = {
 	id: string,
 	title: string,
+	kind: string?,
+	navigator_avatar: string?,
+	fleet: string?,
 	status: status.Kind?,
 	time: (number | string)?,
 	agent: Mark.Name?,
@@ -53,6 +57,7 @@ export type Details = {
 	project_filter: State<boolean>?,
 	empty_projects: State<boolean>?,
 	keep_active: State<boolean>?,
+	separate_navigators: State<boolean>?,
 }
 export type Sort = "updated" | "created"
 export type Section = { id: string, name: string, sessions: { string } }
@@ -78,6 +83,7 @@ export type Props = {
 	user: Live<User>?,
 	top: number?,
 	on_new: ((project: string?, device: string?) -> ())?,
+	on_new_navigator: (() -> ())?,
 	on_search: (() -> ())?,
 	pages: State<{ any }>?,
 	on_page: ((page: any) -> ())?,
@@ -154,8 +160,8 @@ end
 local function list_gap(): number
 	return (ui.theme.get("zeron.list.gap") :: number?) or 2
 end
-local function words_inset(): number
-	return (ui.theme.get("space.2") :: number?) or 8
+local function words_inset(indented: boolean?): number
+	return (ui.theme.get(if indented then "space.3" else "space.2") :: number?) or (if indented then 12 else 8)
 end
 
 local corner = SessionRow.corner_button
@@ -262,6 +268,9 @@ type Item = {
 	n: number?,
 	title: string?,
 	text: string?,
+	on_add: (() -> ())?,
+	add_label: string?,
+	sub: boolean?,
 	fold: (() -> Fold)?,
 	open: State<boolean>?,
 	gap: Gap?,
@@ -823,7 +832,7 @@ return ui.component(function(props: Props): Node
 	end
 	local function detail(s: Session, by: Organize): string
 		local p = project_of(s.id)
-		return SessionRow.detail(if p then p.name else nil, s.device, s.branch, by, details.location:get(), details.branch:get())
+		return SessionRow.detail(if p then p.name else nil, s.device, s.branch, by, details.location:get(), details.branch:get(), s.fleet)
 	end
 	local function session_h(s: Session, by: Organize): number
 		if compact:get() or detail(s, by) == "" then
@@ -888,7 +897,7 @@ return ui.component(function(props: Props): Node
 		local leads = r.leads
 		local function slot_w(): number
 			if leads and not leads() then
-				return words_inset()
+				return words_inset(indent() > 0)
 			end
 			return slot
 		end
@@ -1316,7 +1325,7 @@ return ui.component(function(props: Props): Node
 				end
 				else nil,
 			leads = function(): boolean
-				return details.harness:get()
+				return cur().kind == "navigator" or details.harness:get()
 			end,
 			wide = in_flyout,
 			hovered = hovered,
@@ -1330,6 +1339,16 @@ return ui.component(function(props: Props): Node
 					subagents_pill(function(): number
 						return cur().subagents or 0
 					end),
+					ui.show(function(): boolean
+						local c = cur()
+						return compact:get() and c.cloud == true and c.kind ~= "navigator" and not SessionRow.groups_by(by_here:get(), "device")
+					end, ui.div {
+						shrink = 0,
+						color = "$text.tertiary",
+						opacity = 0.7,
+						tooltip = locale.s("ds.sidebar.cloud"),
+						Icon { name = "cloud", size = 11 },
+					}),
 					SessionRow.Corner {
 						cur = cur,
 						hovered = hovered,
@@ -1550,8 +1569,9 @@ return ui.component(function(props: Props): Node
 		return false
 	end
 
-	local function section(title: Message, open: State<boolean>?, count: (() -> number)?): Node
+	local function section(title: Message, open: State<boolean>?, count: (() -> number)?, on_add: (() -> ())?, add_label: string?): Node
 		local foldable = open ~= nil
+		local hovered = ui.use_state(false)
 		return ui.div(folds({
 			class = "section-header",
 			w_full = true,
@@ -1562,6 +1582,12 @@ return ui.component(function(props: Props): Node
 					return (open :: State<boolean>):get()
 				end else nil,
 				count = count,
+				trail = if on_add then corner(add_label or "ds.sidebar.new_navigator", "plus", on_add) else nil,
+				trail_shown = if on_add
+					then function(): boolean
+						return hovered:get()
+					end
+					else nil,
 				on_toggle = if foldable
 					then function()
 						(open :: State<boolean>):set(not (open :: State<boolean>):peek())
@@ -1574,6 +1600,11 @@ return ui.component(function(props: Props): Node
 					w = function(): number
 						return room() - PAD * 2
 					end,
+					on_hover = if on_add
+						then function(inside: boolean)
+							hovered:set(inside)
+						end
+						else nil,
 					pointer_events = function()
 						return if collapsed:get() then "none" else "auto"
 					end,
@@ -1989,6 +2020,7 @@ return ui.component(function(props: Props): Node
 		local pins_open = opened["::pinned"]
 		local archived_open = opened["::archived"]
 		local activity_open = opened["::activity"]
+		local navigators_open = opened["::navigators"]
 		local function shelf_open(key: string): State<boolean>
 			local k = `::shelf:{key}`
 			return {
@@ -2119,6 +2151,7 @@ return ui.component(function(props: Props): Node
 			pins_open = pins_open,
 			archived_open = archived_open,
 			activity_open = activity_open,
+			navigators_open = navigators_open,
 			groups_open = groups_open,
 			empties_open = empties_open,
 			shelf_open = shelf_open,
@@ -2156,6 +2189,13 @@ return ui.component(function(props: Props): Node
 					return activity_open:peek()
 				end, function(on: boolean)
 					activity_open:set(on)
+				end)
+			end,
+			navigators = function(): Fold
+				return fold_of("navigators", function(): boolean
+					return navigators_open:peek()
+				end, function(on: boolean)
+					navigators_open:set(on)
 				end)
 			end,
 			shelf = function(key: string): Fold
@@ -2378,8 +2418,11 @@ return ui.component(function(props: Props): Node
 		end
 		local function room(chain: { Fold }, place: string, key: string)
 			add({ kind = "room", key = `room:{key}`, place = place, chain = chain, base = function(): number
-				return (ui.theme.get("zeron.space.hair") :: number?) or 2
+				return (ui.theme.get("space.2") :: number?) or 8
 			end })
+		end
+		local function group_gap_h(): number
+			return (ui.theme.get("zeron.space.tight") :: number?) or 6
 		end
 		local function drop_row(chain: { Fold }, place: string, text: string)
 			add({ kind = "drop", key = `drop:{place}`, place = place, chain = chain, text = text, base = function(): number
@@ -2558,7 +2601,81 @@ return ui.component(function(props: Props): Node
 				end
 			end
 		end
-		local all_groups, title = groups_of(by, placed)
+		local skip = table.clone(placed)
+		local asleep: { Session } = {}
+		local raw_navs: { Session } = {}
+		local sep_nav = details.separate_navigators == nil or details.separate_navigators:get()
+		for _, s in index:get().everything do
+			if skip[s.id] then
+				continue
+			end
+			if s.shelf == "asleep" then
+				skip[s.id] = "asleep"
+				table.insert(asleep, s)
+			elseif sep_nav and s.kind == "navigator" then
+				table.insert(raw_navs, s)
+			end
+		end
+		if #asleep > 1 then
+			table.sort(asleep, function(a: Session, b: Session): boolean
+				local x, y = a.rank or 0, b.rank or 0
+				if x ~= y then
+					return x > y
+				end
+				return a.id < b.id
+			end)
+		end
+		local navs = if #raw_navs > 0 then ordered(raw_navs, skip) else {}
+		for _, s in navs do
+			skip[s.id] = "navigators"
+		end
+		if #navs > 0 then
+			local nf = fold.navigators()
+			add({
+				kind = "title",
+				key = "title:navigators",
+				place = "regular",
+				chain = {},
+				title = "ds.sidebar.navigators",
+				n = #navs,
+				fold = fold.navigators,
+				open = fold.navigators_open,
+				on_add = props.on_new_navigator,
+				add_label = "ds.sidebar.new_navigator",
+				base = title_h,
+			})
+			local within: { [string]: boolean } = {}
+			local past = 0
+			for i, sess in navs do
+				if i <= GROUP_FIRST or sess.id == open_id or peeks(sess) then
+					within[sess.id] = true
+				else
+					past += 1
+				end
+			end
+			local xf = if past > 0 then fold.more("::navigators") else nil
+			local paged = past > 0 and nf.present
+			local shown = folding({}, nf)
+			sessions_rows("navigators", navs, "none", { nf }, "regular", nil, function(sess: Session): { Fold }?
+				local c = shown(sess)
+				if c == nil or within[sess.id] then
+					return c
+				end
+				if xf and xf.present then
+					local more = table.clone(c)
+					table.insert(more, xf)
+					return more
+				end
+				return nil
+			end, paged)
+			if paged then
+				add({ kind = "pager", key = "more:::navigators", pkey = "::navigators", place = "regular", chain = { nf }, n = past, last = true, base = function(): number
+					return SLOT + gap_after
+				end })
+			end
+			room({}, "regular", "navigators")
+		end
+		local all_groups, title = groups_of(by, skip)
 		local gs: { Group } = {}
 		local empties: { Group } = {}
 		local show_empties = fold.empties_shown()
@@ -2567,19 +2684,23 @@ return ui.component(function(props: Props): Node
 				continue
 			end
 			if not g.empty then
-				table.insert(gs, g)
+				if #navs == 0 or #listed(g.sessions) > 0 then
+					table.insert(gs, g)
+				end
 			elseif show_empties then
 				table.insert(empties, g)
 			end
 		end
 		local gf = fold.groups()
-		local count = if by == "none" then #listed(gs[1].sessions) else #gs + #empties
-		add({ kind = "title", key = "title:groups", place = "regular", chain = {}, title = title, n = count, fold = fold.groups, open = fold.groups_open, base = title_h })
-		if gf.present then
+		local count = if by == "none" then (if gs[1] then #listed(gs[1].sessions) else 0) else #gs + #empties
+		if #navs == 0 or count > 0 then
+			add({ kind = "title", key = "title:groups", place = "regular", chain = {}, title = title, n = count, fold = fold.groups, open = fold.groups_open, base = title_h })
+		end
+		if gf.present and (#navs == 0 or count > 0) then
 			local base = { gf }
 			local function emit_group(g: Group, chain: { Fold }, only_peeks: boolean, outer: (() -> number)?)
 				local f = fold.group(g.key)
-				add({ kind = "group", key = `group:{g.key}`, place = "regular", chain = chain, g = g, trunk = outer, base = function(): number
+				add({ kind = "group", key = `group:{g.key}`, place = "regular", chain = chain, g = g, trunk = outer, sub = outer ~= nil, base = function(): number
 					return SLOT + gap_after
 				end })
 				local function trunk(): number
@@ -2692,10 +2813,13 @@ return ui.component(function(props: Props): Node
 					end })
 				end
 			end
-			for _, g in gs do
+			for i, g in gs do
 				if by == "none" then
 					sessions_rows(g.key, listed(g.sessions), by, base, "regular")
 				else
+					if i > 1 then
+						add({ kind = "group_gap", key = `ggap:{g.key}`, place = "regular", chain = base, base = group_gap_h })
+					end
 					emit_group(g, base, false, nil)
 				end
 			end
@@ -2712,17 +2836,31 @@ return ui.component(function(props: Props): Node
 				end
 			end
 		end
-		local shelf: { Session } = if props.archived and details.archived and details.archived:get()
-			then follow(props.archived, {} :: { Session })
-			else {}
-		if #shelf > 0 then
-			local af = fold.archived()
-			add({ kind = "title", key = "title:archived", place = "archived", chain = {}, title = "ds.sidebar.archived", n = #shelf, fold = fold.archived, open = fold.archived_open, base = title_h })
+		local stored: { Session } = if props.archived then follow(props.archived, {} :: { Session }) else {}
+		if #asleep + #stored > 0 then
+			add({ kind = "spacer", key = "spacer", place = "regular", chain = {}, base = function(): number
+				return 0
+			end })
+		end
+		if #asleep > 0 then
+			local sf = fold.shelf("asleep")
+			add({ kind = "title", key = "title:asleep", place = "regular", chain = {}, title = "ds.sidebar.asleep", n = #asleep, fold = function(): Fold
+				return fold.shelf("asleep")
+			end, open = fold.shelf_open("asleep"), base = title_h })
+			if sf.present then
+				sessions_rows("asleep", asleep, "none", { sf }, "regular")
+			end
+		end
+		if #stored > 0 then
+			local af = fold.shelf("archived")
+			add({ kind = "title", key = "title:archived", place = "archived", chain = {}, title = "ds.sidebar.archived", n = #stored, fold = function(): Fold
+				return fold.shelf("archived")
+			end, open = fold.shelf_open("archived"), base = title_h })
 			if af.present then
-				local n = math.min(#shelf, fold.shelf_shown:get())
-				sessions_rows("archived", { table.unpack(shelf, 1, n) }, "none", { af }, "archived")
-				if #shelf > n then
-					add({ kind = "more", key = "more:archived", place = "archived", chain = { af }, n = #shelf - n, base = function(): number
+				local n = math.min(#stored, fold.shelf_shown:get())
+				sessions_rows("archived", { table.unpack(stored, 1, n) }, "none", { af }, "archived")
+				if #stored > n then
+					add({ kind = "more", key = "more:archived", place = "archived", chain = { af }, n = #stored - n, base = function(): number
 						return SLOT + gap_after
 					end })
 				end
@@ -3029,7 +3167,7 @@ return ui.component(function(props: Props): Node
 		}
 	end
 
-	local function group_head(g: Group, now: () -> Group, tree_of: (() -> Tree?)?): Node
+	local function group_head(g: Group, now: () -> Group, tree_of: (() -> Tree?)?, sub: boolean?): Node
 		local function sessions(): { Session }
 			return listed(now().sessions)
 		end
@@ -3066,7 +3204,8 @@ return ui.component(function(props: Props): Node
 					then function(): boolean
 						return hovered:get()
 					end
-					else nil
+					else nil,
+				sub
 			),
 			on_click = function()
 				fold.set(fold.group(g.key), not open:peek())
@@ -3087,7 +3226,7 @@ return ui.component(function(props: Props): Node
 		end
 		if tree_of then
 			header = SessionRow.on_tree(header, tree_of, function(): number
-				return if g.shows_tile == nil or g.shows_tile() then (SLOT - 18) / 2 else words_inset()
+				return if g.shows_tile == nil or g.shows_tile() then (SLOT - 18) / 2 else words_inset(true)
 			end, list_gap(), show_tree_lines)
 		end
 		return header
@@ -3321,11 +3460,12 @@ return ui.component(function(props: Props): Node
 				slots:set(jumps)
 			end
 		end)
-		local base_heights = ui.computed(function(): { compact_slot: number?, room_h: number, items: { number }? }
+		local base_heights = ui.computed(function(): { compact_slot: number?, room_h: number, group_gap_h: number, items: { number }? }
 			local gap_after = list_gap()
-			local room_h = (ui.theme.get("zeron.space.hair") :: number?) or 2
+			local room_h = (ui.theme.get("space.2") :: number?) or 8
+			local group_gap_h = (ui.theme.get("zeron.space.tight") :: number?) or 6
 			if compact:get() then
-				return { compact_slot = SLOT + gap_after, room_h = room_h, items = nil }
+				return { compact_slot = SLOT + gap_after, room_h = room_h, group_gap_h = group_gap_h, items = nil }
 			end
 			local s = sh:get()
 			local show_loc = details.location:get()
@@ -3337,17 +3477,19 @@ return ui.component(function(props: Props): Node
 					local sess = it.s :: Session
 					local stored = ix.archived[sess.id]
 					local proj = ix.project_of[sess.id] or (if stored and stored.project then ix.by_project[stored.project] else nil)
-					local det = SessionRow.detail(if proj then proj.name else nil, sess.device, sess.branch, it.by :: Organize, show_loc, show_br)
+					local det = SessionRow.detail(if proj then proj.name else nil, sess.device, sess.branch, it.by :: Organize, show_loc, show_br, sess.fleet)
 					out[i] = (if det == "" then SLOT else TALL) + gap_after
 				elseif it.kind == "gap" then
 					out[i] = 0
 				elseif it.kind == "room" then
 					out[i] = room_h
+				elseif it.kind == "group_gap" then
+					out[i] = group_gap_h
 				else
 					out[i] = it.base()
 				end
 			end
-			return { compact_slot = nil, room_h = room_h, items = out }
+			return { compact_slot = nil, room_h = room_h, group_gap_h = group_gap_h, items = out }
 		end)
 		local heights = ui.computed(function(): { number }
 			local s = sh:get()
@@ -3355,6 +3497,7 @@ return ui.component(function(props: Props): Node
 			local compact_slot = bases.compact_slot
 			local base_items = bases.items
 			local room_h = bases.room_h
+			local group_gap_h = bases.group_gap_h
 			local t = fold.clock:get()
 			local d = dnd.drag:get()
 			local out = table.create(#s.items) :: { number }
@@ -3370,6 +3513,8 @@ return ui.component(function(props: Props): Node
 							h = compact_slot
 						elseif it.kind == "room" then
 							h = room_h
+						elseif it.kind == "group_gap" then
+							h = group_gap_h
 						else
 							h = it.base()
 						end
@@ -3633,7 +3778,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 			if it.kind == "title" then
 				node = section(locale.t(it.title :: string), fold.switch(it.fold :: () -> Fold, it.open :: State<boolean>), function(): number
 					return now().n or 0
-				end)
+				end, it.on_add, it.add_label)
 			elseif it.kind == "own" then
 				node = own_title((it.sec :: Section).id, function(): (Section, number)
 					local cur = now()
@@ -3642,7 +3787,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 			elseif it.kind == "group" then
 				node = group_head(it.g :: Group, function(): Group
 					return now().g :: Group
-				end, tree_at())
+				end, tree_at(), it.sub)
 			elseif it.kind == "session" then
 				local s = it.s :: Session
 				local function at(): number
@@ -3682,7 +3827,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 							return if t then gutter(t) else 0
 						end,
 						leads = function(): boolean
-							return details.harness:get()
+							return it.pkey == "::navigators" or details.harness:get()
 						end,
 						lead = SessionRow.pager_lead(all_shown),
 						words = SessionRow.pager_words(says),
@@ -3943,8 +4088,28 @@ fn layer(input:LayerInput)->vec4<f32> {
 					end
 					table.insert(out, { key = `section:{sec.id}`, name = sec.name, sessions = own })
 				end
-				for _, g in (groups_of(by, placed_in(p))) do
-					if not g.empty and not (g.unused and not fold.empties_shown()) then
+				local skip = placed_in(p)
+				local raw_navs: { Session } = {}
+				local sep_nav = details.separate_navigators == nil or details.separate_navigators:get()
+				for _, s in index:get().everything do
+					if skip[s.id] then
+						continue
+					end
+					if s.shelf == "asleep" then
+						skip[s.id] = "asleep"
+					elseif sep_nav and s.kind == "navigator" then
+						table.insert(raw_navs, s)
+					end
+				end
+				if #raw_navs > 0 then
+					local navs = ordered(raw_navs, skip)
+					for _, s in navs do
+						skip[s.id] = "navigators"
+					end
+					table.insert(out, { key = "navigators", name = locale.s("ds.sidebar.navigators"), sessions = navs })
+				end
+				for _, g in (groups_of(by, skip)) do
+					if not g.empty and not (g.unused and not fold.empties_shown()) and (#raw_navs == 0 or #listed(g.sessions) > 0) then
 						table.insert(out, { key = g.key, name = g.name :: string, sessions = listed(g.sessions) })
 					end
 				end
@@ -3990,6 +4155,18 @@ fn layer(input:LayerInput)->vec4<f32> {
 						pin_icon(sessions(key)),
 						ui.div { h = im.group - im.gap * 2, shrink = 0 },
 					}
+				end
+				if key == "navigators" then
+					return (group({
+						key = key,
+						name = function(): string
+							return locale.s("ds.sidebar.navigators")
+						end,
+						sessions = sessions(key),
+						tile = function(hidden: () -> boolean, live: Sessions?): Node
+							return group_tile(QUIET, Icon { name = "star", size = 12 }, live or {}, hidden)
+						end,
+					}, "none"))
 				end
 				local section_id = string.match(key, "^section:(.*)$")
 				if section_id then
@@ -4113,6 +4290,9 @@ fn layer(input:LayerInput)->vec4<f32> {
 			{ key = "project_icon", label = "ds.sidebar.view.project_icon", icon = "project-default" },
 			{ key = "location", label = "ds.sidebar.view.location", icon = "remote-server" },
 		}
+		if (details :: any).separate_navigators then
+			table.insert(SHOW, { key = "separate_navigators", label = "ds.sidebar.view.separate_navigators", icon = "star" })
+		end
 		if (details :: any).device_icon then
 			table.insert(SHOW, { key = "device_icon", label = "ds.sidebar.view.device_icon", icon = "laptop" })
 		end
@@ -4124,9 +4304,6 @@ fn layer(input:LayerInput)->vec4<f32> {
 		end
 		if (details :: any).project_filter then
 			table.insert(SHOW, { key = "project_filter", label = "ds.sidebar.view.project_filter", icon = "folder" })
-		end
-		if (details :: any).archived then
-			table.insert(SHOW, { key = "archived", label = "ds.sidebar.view.archived", icon = "archive-minimalistic" })
 		end
 		if (details :: any).empty_projects then
 			table.insert(SHOW, { key = "empty_projects", label = "ds.sidebar.view.empty_projects", icon = "inbox" })
@@ -4345,20 +4522,34 @@ fn layer(input:LayerInput)->vec4<f32> {
 						end, act)
 					)
 				end
-				local show_rows: { Node } = { heading = locale.s("ds.sidebar.view.show") } :: any
-				local ACTIVITY_OWNS: { [string]: boolean } = { keep_active = true, empty_projects = true, archived = true }
-				for _, d in SHOW do
-					local st = (details :: any)[d.key] :: State<boolean>
-					local owned = act and ACTIVITY_OWNS[d.key] == true
-					table.insert(
-						show_rows,
-						menu_row(d.icon, locale.s(d.label), function(): boolean
-							return if owned and d.key == "archived" then true else st:get()
-						end, function()
-							st:set(not st:peek())
-						end, owned)
-					)
-				end
+				local ACTIVITY_OWNS: { [string]: boolean } = { keep_active = true, empty_projects = true, separate_navigators = true, device_icon = true, tree_lines = true }
+				local show_group = ui.presence(function(): string
+					return `{tostring(act)}:{tostring(compact:get())}:{by_now()}`
+				end, function(): Node
+					local show_rows: { Node } = { heading = locale.s("ds.sidebar.view.show") } :: any
+					local is_compact = compact:peek()
+					local lv = SessionRow.levels(organize:peek())
+					local has_project = table.find(lv, "project") ~= nil
+					local has_device = table.find(lv, "device") ~= nil
+					for _, d in SHOW do
+						local st = (details :: any)[d.key] :: State<boolean>
+						local off = (act and ACTIVITY_OWNS[d.key] == true)
+							or (d.key == "branch" and is_compact)
+							or (d.key == "location" and (is_compact or (not act and has_project and has_device)))
+							or (d.key == "device_icon" and not has_device)
+							or (d.key == "tree_lines" and #lv == 0)
+							or (d.key == "empty_projects" and lv[1] ~= "project")
+						table.insert(
+							show_rows,
+							menu_row(d.icon, locale.s(d.label), function(): boolean
+								return st:get()
+							end, function()
+								st:set(not st:peek())
+							end, off)
+						)
+					end
+					return Menu.Group(show_rows :: any)
+				end, { w_full = true })
 				local activity_rows: Node? = nil
 				if props.activity then
 					local on = props.activity
@@ -4396,7 +4587,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 					Menu.Rule(),
 					Menu.Group(sort_rows :: any),
 					Menu.Rule(),
-					Menu.Group(show_rows :: any),
+					show_group,
 					Menu.Rule(),
 					Menu.Group {
 						Menu.Row {
@@ -4474,6 +4665,18 @@ fn layer(input:LayerInput)->vec4<f32> {
 			gap = "$space.2",
 			top,
 		}
+		if props.activity and not is_island then
+			table.insert(body, Segmented {
+				id = "sidebar-lens",
+				label = locale.t("ds.sidebar.view.lens"),
+				fill = true,
+				value = props.activity,
+				options = {
+					{ value = true, label = locale.t("ds.sidebar.activity") },
+					{ value = false, label = locale.t("ds.sidebar.projects") },
+				},
+			})
+		end
 		if props.notice then
 			table.insert(body, props.notice)
 		end

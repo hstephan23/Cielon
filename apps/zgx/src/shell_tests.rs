@@ -949,6 +949,44 @@ fn sidebar_time_ago_and_shared_activity_luau_suites_pass() {
     }
 }
 
+#[test]
+fn sidebar_navigators_and_views_luau_suites_pass() {
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    for filter in [
+        "sidebar lens:",
+        "sidebar navigators:",
+        "sidebar projects:",
+        "Activity:",
+        "the sidebar opens with Activity",
+        "the Archived shelf starts folded",
+        "every Organize setting",
+        "folding at each level",
+        "the view menu: both levels",
+        "groups stand the most recently active first",
+        "a collapsed group still lists its sessions",
+        "a group taller than the list folds",
+        "empty projects fold into one row",
+        "with Archived shown, an empty project stays",
+        "a device's header under its project",
+        "the rail's tiles and an open flyout",
+        "every folded section's count ends on the same line",
+        "every sidebar view option draws a side chat",
+        "sidebar sharing:",
+        "brought back, it can be archived again",
+        "on the shelf it has its project's icon",
+        "a group folds and opens in one motion",
+    ] {
+        let report = zgx_script::test_runner::run(&ui, Some(filter), |outcome| {
+            if let Some(failure) = &outcome.failure {
+                eprintln!("FAIL {}: {failure}", outcome.name);
+            }
+        })
+        .expect("luau tests run");
+        assert!(!report.outcomes.is_empty(), "no test matched {filter:?}");
+        assert_eq!(report.failed(), 0, "{filter}: {report:?}");
+    }
+}
+
 fn assert_chat_stage(app: &mut TestApp) {
     assert!(app.find("#home-headline-row >> \"Start a session anywhere\"").is_some());
     assert!(app.shown("#home-ribbon-top"));

@@ -709,7 +709,7 @@ test("the sidebar's foot says what's wrong with the connection, as production's 
 	expect(says()).to_be(nil)
 end)
 
-test("the Archived shelf shows as asked: ten, then twenty-five more a time", function()
+test("the Archived shelf starts folded at the foot and opens ten, then twenty-five more a time", function()
 	local app = open()
 	local function rows(): number
 		local n = 0
@@ -720,11 +720,13 @@ test("the Archived shelf shows as asked: ten, then twenty-five more a time", fun
 		end
 		return n
 	end
-	expect(node(app, "#sidebar", "button", "Archived")).to_be_nil()
-	app:set_state("screens/shell/sidebar.luau::shell_sidebar_show_archived", true)
+	expect(node(app, "#sidebar", "button", "Archived 1")).never.to_be_nil()
+	expect(rows()).to_be(0)
 	app:command("archive_many")
 	app:frames(30)
-	expect(node(app, "#sidebar", "button", "Archived")).never.to_be_nil()
+	expect(node(app, "#sidebar", "button", "Archived 31")).never.to_be_nil()
+	app:click('#sidebar >> role:button "Archived 31"')
+	app:frames(40)
 	app:scroll("#sidebar", 4000)
 	app:frames(30)
 	expect(rows()).to_be(10)

@@ -558,6 +558,8 @@ function M.Lanes(props: LanesProps): Node
 	local function trunk_of(g: LaneGroup?): number
 		if g and g.kind == "project" and not on("project_icon") then
 			return 12.5
+		elseif g and g.kind == "device" and not on("device_icon") then
+			return 12.5
 		end
 		return SessionRow.SLOT / 2
 	end
@@ -655,10 +657,16 @@ function M.Lanes(props: LanesProps): Node
 				SessionRow.Header {
 					trail = plus,
 					tree = tree_of(now),
+					sub = #(first.path or {}) > 0,
 					gap = M.LANE_H - SessionRow.SLOT,
-					leads = if g.kind == "project" then function(): boolean
-						return on("project_icon")
-					end else nil,
+					leads = if g.kind == "project"
+						then function(): boolean
+							return on("project_icon")
+						end
+						elseif g.kind == "device" then function(): boolean
+							return on("device_icon")
+						end
+						else nil,
 					name = function(): string
 						local it = now:get() :: Item
 						return if it.group then it.group.name else ""

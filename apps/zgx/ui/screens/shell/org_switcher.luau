@@ -1,6 +1,7 @@
 local ds = require("@ds")
 local Menu = require("@ds/menu")
 local Surface = require("@ds/surface")
+local SessionRow = require("@ds/session_row")
 local FadeText = require("@ds/fade_text")
 local Icon = require("@ds/icon")
 local toast = require("@ds/toast")
@@ -403,9 +404,10 @@ function M.View(): Node
 		end,
 		label = ui.t("shell.org_switcher.label"),
 		w_full = true,
-		h = "$zeron.menu.row",
-		px = "$space.2",
-		gap = "$space.2",
+		h = ui.raw(SessionRow.SLOT, "matches sidebar row height"),
+		pl = 0,
+		pr = "$space.2",
+		gap = 0,
 		items = "center",
 		border = 0,
 		direction = "row",
@@ -418,62 +420,72 @@ function M.View(): Node
 			return false
 		end,
 		ui.div {
+			w = ui.raw(SessionRow.SLOT, "matches sidebar lead slot"),
+			h = ui.raw(SessionRow.SLOT, "matches sidebar lead slot"),
 			shrink = 0,
+			items = "center",
+			justify = "center",
 			color = "$text.secondary",
-			Icon { name = "users-group-rounded", size = 14 },
+			Icon { name = "users-group-rounded", size = 15 },
 		},
-		FadeText {
-			active_name,
+		ui.row {
 			grow = 1,
 			min_w = 0,
-			text_size = "$font.size.sm",
-			weight = "$font.weight.medium",
-			color = "$text.primary",
+			gap = "$space.2",
+			items = "center",
+			FadeText {
+				active_name,
+				grow = 1,
+				min_w = 0,
+				text_size = "$font.size.md",
+				weight = "$font.weight.medium",
+				color = "$text.primary",
+			},
+			ui.show(function(): boolean
+				return not streamer.active:get() and store.org:get() == nil and auth.is_native:get()
+			end, function(): Node
+				return ds.Badge {
+					ui.t("shell.org_switcher.local_badge"),
+					size = "sm",
+					tone = "neutral",
+				}
+			end),
+			ui.show(function(): boolean
+				local o = store.org:get()
+				return not streamer.active:get() and o ~= nil and o.role ~= nil
+			end, function(): Node
+				return ds.Badge {
+					function(): string
+						local o = store.org:get()
+						return role_label(if o then o.role else nil)
+					end,
+					size = "sm",
+					tone = "neutral",
+				}
+			end),
+			ui.show(function(): boolean
+				return not streamer.active:get() and #store.pending_invitations:get() > 0
+			end, function(): Node
+				return ds.Badge {
+					function(): string
+						return tostring(#store.pending_invitations:get())
+					end,
+					size = "sm",
+					tone = "accent",
+					dot = true,
+					shape = "pill",
+				}
+			end),
+			ui.show(function(): boolean
+				return not streamer.active:get()
+			end, function(): Node
+				return ui.div {
+					shrink = 0,
+					color = "$text.tertiary",
+					Icon { name = "alt-arrow-down", size = 12 },
+				}
+			end),
 		},
-		ui.show(function(): boolean
-			return not streamer.active:get() and store.org:get() == nil and auth.is_native:get()
-		end, function(): Node
-			return ds.Badge {
-				ui.t("shell.org_switcher.local_badge"),
-				size = "sm",
-				tone = "neutral",
-			}
-		end),
-		ui.show(function(): boolean
-			local o = store.org:get()
-			return not streamer.active:get() and o ~= nil and o.role ~= nil
-		end, function(): Node
-			return ds.Badge {
-				function(): string
-					local o = store.org:get()
-					return role_label(if o then o.role else nil)
-				end,
-				size = "sm",
-				tone = "neutral",
-			}
-		end),
-		ui.show(function(): boolean
-			return not streamer.active:get() and #store.pending_invitations:get() > 0
-		end, function(): Node
-			return ds.Badge {
-				function(): string
-					return tostring(#store.pending_invitations:get())
-				end,
-				size = "sm",
-				tone = "accent",
-				dot = true,
-				shape = "pill",
-			}
-		end),
-		ui.show(function(): boolean
-			return not streamer.active:get()
-		end, function(): Node
-			return ui.div {
-				shrink = 0,
-				color = "$text.tertiary",
-				Icon { name = "alt-arrow-down", size = 12 },
-			}
-		end),
 	}
 
 	local menu = ui.menu(Menu.panel {

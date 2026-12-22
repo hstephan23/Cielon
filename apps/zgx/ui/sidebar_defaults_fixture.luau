@@ -12,5 +12,6 @@ seen:set({
 	archived = options.details.archived:peek(),
 	harness = options.details.harness:peek(),
 	project_icon = options.details.project_icon:peek(),
+	separate_navigators = options.details.separate_navigators:peek(),
 })
 return ui.div { id = "sidebar-defaults" }
