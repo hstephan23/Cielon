@@ -617,7 +617,8 @@ local function Composer(): Node
 		if type(word) == "string" then
 			local lower = string.lower(word)
 			if
-				string.find(lower, "turn_already_used", 1, true)
+				ControlGrants.is_provider_tos_error(word)
+				or string.find(lower, "turn_already_used", 1, true)
 				or string.find(lower, "grant_expired", 1, true)
 				or string.find(lower, "grant_revoked", 1, true)
 				or string.find(lower, "incompatible_host", 1, true)
@@ -626,7 +627,9 @@ local function Composer(): Node
 				or string.find(lower, "frozen", 1, true)
 				or string.find(lower, "forbidden", 1, true)
 			then
-				return { tone = "danger", text = ControlGrants.error_message(word), dismissable = true }
+				local sid = session_id:peek()
+				local odr = if sid then multiplayer.peek_resolved_owner_driven_reason(sid, nil, store.session:peek()) else nil
+				return { tone = "danger", text = ControlGrants.error_message(word, odr), dismissable = true }
 			end
 		end
 		return { tone = "danger", key = "chat.composer.didnt_send", dismissable = true }

@@ -4448,7 +4448,7 @@ impl View {
                     let queued = engine::get()
                         .call("QueueMessage", params)
                         .await
-                        .map_err(|e| engine::outcome(&e))?;
+                        .map_err(|e| send_error_outcome(&e))?;
                     let queued_id = queued["id"]
                         .as_str()
                         .filter(|s| !s.is_empty())
@@ -5244,6 +5244,35 @@ async fn both<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
     .await
 }
 
+fn send_error_outcome(error: &str) -> Outcome {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("antigravity_consumer_oauth")
+        || (lower.contains("antigravity")
+            && (lower.contains("terms of service")
+                || lower.contains("individual antigravity account")))
+    {
+        return "provider_tos_owner_only:antigravity_consumer_oauth";
+    }
+    if lower.contains("codex_consumer_oauth")
+        || ((lower.contains("openai") && lower.contains("terms of use"))
+            || lower.contains("individual chatgpt/codex account")
+            || lower.contains("individual codex account")
+            || lower.contains("individual chatgpt account"))
+    {
+        return "provider_tos_owner_only:codex_consumer_oauth";
+    }
+    if lower.contains("claude_consumer_oauth")
+        || ((lower.contains("anthropic") && lower.contains("consumer terms"))
+            || lower.contains("individual claude account"))
+    {
+        return "provider_tos_owner_only:claude_consumer_oauth";
+    }
+    if lower.contains("provider_tos_owner_only") {
+        return "provider_tos_owner_only";
+    }
+    engine::outcome(error)
+}
+
 async fn command_with(chat: &str, command: Json, transfers: &[Json]) -> Result<(), Outcome> {
     let mut params = json!({ "chatId": chat, "command": command });
     if !transfers.is_empty() {
@@ -5255,7 +5284,7 @@ async fn command_with(chat: &str, command: Json, transfers: &[Json]) -> Result<(
         .map(|_| ())
         .map_err(|e| {
             eprintln!("zeron-zgx: chat: {} for {chat} wasn't taken: {e}", command["kind"]);
-            engine::outcome(&e)
+            send_error_outcome(&e)
         })
 }
 
@@ -12632,5 +12661,24 @@ mod turn_liveness_tests {
         assert_eq!(val2.field("frozen"), Some(&Value::Bool(true)));
         assert_eq!(val2.field("running"), Some(&Value::Bool(false)));
         assert_eq!(val2.field("removed_reason"), Some(&Value::from("access_revoked")));
+    }
+
+    #[test]
+    fn send_error_outcome_preserves_provider_tos_owner_only() {
+        assert_eq!(super::send_error_outcome("provider_tos_owner_only"), "provider_tos_owner_only");
+        assert_eq!(
+            super::send_error_outcome("Google Antigravity Terms of Service do not allow sharing an individual Antigravity account across users."),
+            "provider_tos_owner_only:antigravity_consumer_oauth"
+        );
+        assert_eq!(
+            super::send_error_outcome("OpenAI Terms of Use do not allow sharing an individual ChatGPT/Codex account across users."),
+            "provider_tos_owner_only:codex_consumer_oauth"
+        );
+        assert_eq!(
+            super::send_error_outcome("Anthropic Consumer Terms do not allow sharing an individual Claude account across users."),
+            "provider_tos_owner_only:claude_consumer_oauth"
+        );
+        assert_eq!(super::send_error_outcome("closed"), "offline");
+        assert_eq!(super::send_error_outcome("random error"), "failed");
     }
 }

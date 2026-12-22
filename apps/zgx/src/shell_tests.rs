@@ -928,6 +928,66 @@ fn multiplayer_guest_bar_luau_suite_passes() {
 }
 
 #[test]
+fn multiplayer_control_grants_luau_suite_passes() {
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let report = zgx_script::test_runner::run(&ui, Some("multiplayer-control-grants:"), |outcome| {
+        if let Some(failure) = &outcome.failure {
+            eprintln!("{}: {failure}", outcome.name);
+        }
+    })
+    .expect("luau tests run");
+    assert!(!report.outcomes.is_empty(), "no test matched multiplayer-control-grants:");
+    assert_eq!(report.failed(), 0, "multiplayer-control-grants: {report:?}");
+}
+
+#[test]
+fn multiplayer_antigravity_tos_luau_suite_passes() {
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let report = zgx_script::test_runner::run(&ui, Some("multiplayer-antigravity-tos"), |outcome| {
+        if let Some(failure) = &outcome.failure {
+            eprintln!("{}: {failure}", outcome.name);
+        }
+    })
+    .expect("luau tests run");
+    assert!(!report.outcomes.is_empty(), "no test matched multiplayer-antigravity-tos");
+    assert_eq!(report.failed(), 0, "multiplayer-antigravity-tos: {report:?}");
+}
+
+#[test]
+fn zeron_v2_antigravity_tos_composer_and_lane_error_mapping_passes() {
+    use crate::plugins::live;
+
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let root = tempfile::tempdir().expect("tempdir");
+    let templates = root.path().join("templates");
+    live::sync_zeron(&ui, &templates).expect("sync_zeron");
+    live::compose(&templates, "zeron-v2", &Default::default(), false).expect("compose zeron-v2");
+    let live_dir = templates.join(live::LIVE);
+    for entry in std::fs::read_dir(&ui).expect("read ui dir").flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".luau") && !live_dir.join(&name).exists() {
+            std::fs::copy(entry.path(), live_dir.join(&name)).expect("copy fixture");
+        }
+    }
+    let tests_dir = live_dir.join("tests");
+    std::fs::create_dir_all(&tests_dir).expect("create tests dir");
+    std::fs::copy(
+        ui.join("tests/multiplayer_antigravity_tos.test.luau"),
+        tests_dir.join("multiplayer_antigravity_tos.test.luau"),
+    )
+    .expect("copy antigravity tos test");
+
+    let report = zgx_script::test_runner::run(&live_dir, Some("multiplayer-antigravity-tos-composer:"), |outcome| {
+        if let Some(failure) = &outcome.failure {
+            eprintln!("{}: {failure}", outcome.name);
+        }
+    })
+    .expect("zeron-v2 luau tests run");
+    assert!(!report.outcomes.is_empty(), "no test matched multiplayer-antigravity-tos-composer:");
+    assert_eq!(report.failed(), 0, "zeron-v2 multiplayer-antigravity-tos-composer: {report:?}");
+}
+
+#[test]
 fn sidebar_time_ago_and_shared_activity_luau_suites_pass() {
     let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
     for filter in [

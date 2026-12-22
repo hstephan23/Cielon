@@ -1883,6 +1883,14 @@ fn banked(summary: &Json, spent: Option<&str>) -> (u64, Vec<Value>) {
     (count, list)
 }
 
+fn normalized_auth_kind(account: &Json) -> Option<&'static str> {
+    match account["authKind"].as_str() {
+        Some("api-key" | "api_key") => Some("api_key"),
+        Some("oauth") => Some("oauth"),
+        _ => None,
+    }
+}
+
 fn account_value(account: &Json, reset: Option<&Reset>, cloud: bool) -> Value {
     let windows = account["usageWindows"].as_array().cloned().unwrap_or_default();
     let week = windows
@@ -1913,10 +1921,11 @@ fn account_value(account: &Json, reset: Option<&Reset>, cloud: bool) -> Value {
         ("active", Value::Bool(account["active"].as_bool().unwrap_or(false))),
         ("switchable", Value::Bool(can_switch(account, cloud))),
         ("provider", account["provider"].as_str().map_or(Value::Nil, Value::from)),
-        ("key", Value::Bool(account["authKind"].as_str() == Some("api-key"))),
+        ("auth_kind", normalized_auth_kind(account).map_or(Value::Nil, Value::from)),
+        ("key", Value::Bool(normalized_auth_kind(account) == Some("api_key"))),
         (
             "named",
-            Value::Bool(account["authKind"].as_str() == Some("api-key") && account["displayName"].as_str().is_some()),
+            Value::Bool(normalized_auth_kind(account) == Some("api_key") && account["displayName"].as_str().is_some()),
         ),
     ];
     if account["codexResetCredits"].is_object() {
@@ -2084,6 +2093,8 @@ fn device_accounts_value(accounts: &[Json], cloud: bool) -> Value {
             ("plan", Value::from(account["planLabel"].as_str().unwrap_or(""))),
             ("active", Value::Bool(account["active"].as_bool().unwrap_or(false))),
             ("can_switch", Value::Bool(can_switch(account, cloud))),
+            ("auth_kind", normalized_auth_kind(account).map_or(Value::Nil, Value::from)),
+            ("key", Value::Bool(normalized_auth_kind(account) == Some("api_key"))),
             ("windows", Value::List(windows.into())),
         ];
         if let Some(provider) = account["provider"].as_str().filter(|_| zeron_proto::providers::groups_by_provider(id)) {
@@ -2206,6 +2217,26 @@ mod tests {
         );
         let codex = list.iter().find(|r| r.field("id").map(text).as_deref() == Some("codex")).expect("codex");
         assert!(matches!(codex.field("terms_url"), None | Some(Value::Nil)));
+    }
+
+    #[test]
+    fn antigravity_accounts_expose_normalized_auth_kind_and_key_flag() {
+        let oauth = json!({ "id": "agy-cli", "harness": "antigravity", "active": true, "authKind": "oauth" });
+        let api_key = json!({ "id": "agy-key", "harness": "antigravity", "active": true, "authKind": "api-key" });
+        let unknown = json!({ "id": "agy-unk", "harness": "antigravity", "active": true });
+
+        assert_eq!(account_value(&oauth, None, false).field("auth_kind").map(text).as_deref(), Some("oauth"));
+        assert!(!account_value(&oauth, None, false).field("key").is_some_and(Value::truthy));
+        assert_eq!(account_value(&api_key, None, false).field("auth_kind").map(text).as_deref(), Some("api_key"));
+        assert!(account_value(&api_key, None, false).field("key").is_some_and(Value::truthy));
+        assert!(matches!(account_value(&unknown, None, false).field("auth_kind"), None | Some(Value::Nil)));
+
+        let dev = device_accounts_value(&[oauth, api_key], false);
+        let rows = dev.field("antigravity").expect("antigravity").list().to_vec();
+        assert_eq!(rows[0].field("auth_kind").map(text).as_deref(), Some("oauth"));
+        assert!(!rows[0].field("key").is_some_and(Value::truthy));
+        assert_eq!(rows[1].field("auth_kind").map(text).as_deref(), Some("api_key"));
+        assert!(rows[1].field("key").is_some_and(Value::truthy));
     }
 
     #[test]

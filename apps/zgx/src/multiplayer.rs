@@ -86,6 +86,8 @@ pub(crate) struct ShareSummary {
     pub members: Vec<ShareMember>,
     #[serde(default)]
     pub supports_control_grants: bool,
+    #[serde(default, alias = "owner_driven_reason")]
+    pub owner_driven_reason: Option<String>,
 }
 
 fn share_updated_ms(value: &Json) -> i64 {
@@ -864,6 +866,7 @@ pub(crate) fn share_value(share: &ShareSummary) -> Value {
         ("role", Value::from(share.role.as_str())),
         ("members", Value::List(members.into())),
         ("supports_control_grants", Value::Bool(share.supports_control_grants)),
+        ("owner_driven_reason", opt_str(&share.owner_driven_reason)),
     ])
 }
 
@@ -1480,6 +1483,34 @@ fn inbox_page_value(page: &InboxPage) -> Value {
     ])
 }
 
+fn provider_tos_error_code(lower: &str) -> Option<&'static str> {
+    if lower.contains("antigravity_consumer_oauth")
+        || (lower.contains("antigravity")
+            && (lower.contains("terms of service")
+                || lower.contains("individual antigravity account")))
+    {
+        return Some("provider_tos_owner_only:antigravity_consumer_oauth");
+    }
+    if lower.contains("codex_consumer_oauth")
+        || ((lower.contains("openai") && lower.contains("terms of use"))
+            || lower.contains("individual chatgpt/codex account")
+            || lower.contains("individual codex account")
+            || lower.contains("individual chatgpt account"))
+    {
+        return Some("provider_tos_owner_only:codex_consumer_oauth");
+    }
+    if lower.contains("claude_consumer_oauth")
+        || ((lower.contains("anthropic") && lower.contains("consumer terms"))
+            || lower.contains("individual claude account"))
+    {
+        return Some("provider_tos_owner_only:claude_consumer_oauth");
+    }
+    if lower.contains("provider_tos_owner_only") {
+        return Some("provider_tos_owner_only");
+    }
+    None
+}
+
 fn map_rpc_error(error: &str) -> String {
     let outcome = engine::outcome(error);
     if outcome == "offline" || outcome == "signed_out" {
@@ -1540,6 +1571,8 @@ fn map_rpc_error(error: &str) -> String {
         "invalid_transition".to_string()
     } else if lower.contains("host_disconnected") {
         "host_disconnected".to_string()
+    } else if let Some(code) = provider_tos_error_code(&lower) {
+        code.to_string()
     } else if lower.contains("too_large") {
         "too_large".to_string()
     } else if lower.contains("frozen") {
@@ -2951,9 +2984,13 @@ impl Multiplayer {
         let supports = self.control_grants_supports.get();
         let share = self.shares.borrow().get(chat_id).cloned();
         if !supports
-            || share
-                .as_ref()
-                .is_some_and(|s| s.frozen || s.role != "viewer" || !s.supports_control_grants)
+            || share.as_ref().is_some_and(|s| {
+                s.frozen
+                    || s.archived
+                    || s.role != "viewer"
+                    || !s.supports_control_grants
+                    || s.owner_driven_reason.as_deref().is_some_and(|r| !r.is_empty())
+            })
         {
             *self.control_grants_active.borrow_mut() = None;
             return;
@@ -3049,7 +3086,12 @@ impl Multiplayer {
             return None;
         }
         let share = self.shares.borrow().get(chat_id).cloned()?;
-        if share.frozen || share.archived || share.role != "viewer" || !share.supports_control_grants {
+        if share.frozen
+            || share.archived
+            || share.role != "viewer"
+            || !share.supports_control_grants
+            || share.owner_driven_reason.as_deref().is_some_and(|r| !r.is_empty())
+        {
             return None;
         }
         let now_ms = current_epoch_ms();
@@ -4309,6 +4351,26 @@ fn build_update_share_params(args: &Value, cached: Option<&ShareSummary>) -> Res
         }
     }
 
+    if let Some(raw_reason) = args
+        .field("owner_driven_reason")
+        .or_else(|| args.field("ownerDrivenReason"))
+    {
+        match raw_reason {
+            Value::Str(s) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    map.insert("ownerDrivenReason".into(), Json::Null);
+                } else {
+                    map.insert("ownerDrivenReason".into(), Json::String(trimmed.to_string()));
+                }
+            }
+            Value::Bool(false) | Value::Nil => {
+                map.insert("ownerDrivenReason".into(), Json::Null);
+            }
+            _ => {}
+        }
+    }
+
     let opt_bools = [
         ("confirm_local_driver", "confirmLocalDriver", None),
         ("local_terminal_opt_in", "localTerminalOptIn", cached.map(|s| s.local_terminal_opt_in)),
@@ -5560,6 +5622,7 @@ mod tests {
             role: "owner".into(),
             members: Vec::new(),
             supports_control_grants: true,
+            owner_driven_reason: None,
         };
         let args = Value::record([
             ("chat_id", Value::from("c_local_1")),
@@ -7056,8 +7119,85 @@ return ui.row {{
             "command_id_conflict",
             "local_driver_confirmation_required",
             "invalid_transition",
+            "provider_tos_owner_only",
         ] {
             assert_eq!(map_rpc_error(&format!("RPC failed: {code}")), code);
+        }
+        assert_eq!(
+            map_rpc_error("Google Antigravity Terms of Service do not allow sharing an individual Antigravity account across users."),
+            "provider_tos_owner_only:antigravity_consumer_oauth"
+        );
+        assert_eq!(
+            map_rpc_error("OpenAI Terms of Use do not allow sharing an individual ChatGPT/Codex account across users."),
+            "provider_tos_owner_only:codex_consumer_oauth"
+        );
+        assert_eq!(
+            map_rpc_error("Anthropic Consumer Terms do not allow sharing an individual Claude account across users."),
+            "provider_tos_owner_only:claude_consumer_oauth"
+        );
+        assert_eq!(
+            map_rpc_error(r#"HTTP 403 Forbidden: {"error":"provider_tos_owner_only","reason":"codex_consumer_oauth"}"#),
+            "provider_tos_owner_only:codex_consumer_oauth"
+        );
+        assert_eq!(
+            map_rpc_error(r#"HTTP 403 Forbidden: {"error":"provider_tos_owner_only","reason":"claude_consumer_oauth"}"#),
+            "provider_tos_owner_only:claude_consumer_oauth"
+        );
+        assert_eq!(
+            map_rpc_error(r#"HTTP 403 Forbidden: {"error":"provider_tos_owner_only","reason":"future_provider_oauth"}"#),
+            "provider_tos_owner_only"
+        );
+    }
+
+    #[test]
+    fn owner_driven_reason_round_trips_through_share_value_and_update_share_params() {
+        for reason in [
+            "antigravity_consumer_oauth",
+            "codex_consumer_oauth",
+            "claude_consumer_oauth",
+        ] {
+            let raw = json!({
+                "chatId": "c_oauth",
+                "orgId": "org_1",
+                "ownerUserId": "user_ada",
+                "hostKind": "local",
+                "orgRole": "viewer",
+                "role": "owner",
+                "ownerDrivenReason": reason
+            });
+            let parsed: ShareSummary = serde_json::from_value(raw).expect("valid ShareSummary");
+            assert_eq!(parsed.owner_driven_reason.as_deref(), Some(reason));
+            let val = share_value(&parsed);
+            assert_eq!(val.field("owner_driven_reason").map(text).as_deref(), Some(reason));
+
+            let omitted = build_update_share_params(
+                &Value::record([("chat_id", Value::from("c_oauth")), ("org_role", Value::from("viewer"))]),
+                Some(&parsed),
+            )
+            .expect("omitted params");
+            assert!(omitted.get("ownerDrivenReason").is_none());
+
+            let forwarded = build_update_share_params(
+                &Value::record([
+                    ("chat_id", Value::from("c_oauth")),
+                    ("org_role", Value::from("viewer")),
+                    ("owner_driven_reason", Value::from(reason)),
+                ]),
+                Some(&parsed),
+            )
+            .expect("forwarded params");
+            assert_eq!(forwarded["ownerDrivenReason"], reason);
+
+            let cleared = build_update_share_params(
+                &Value::record([
+                    ("chat_id", Value::from("c_oauth")),
+                    ("org_role", Value::from("viewer")),
+                    ("owner_driven_reason", Value::from("")),
+                ]),
+                Some(&parsed),
+            )
+            .expect("cleared params");
+            assert_eq!(cleared["ownerDrivenReason"], Json::Null);
         }
     }
 
@@ -7088,6 +7228,7 @@ return ui.row {{
             role: "viewer".into(),
             members: vec![],
             supports_control_grants: true,
+            owner_driven_reason: None,
         });
         mp.upsert_share(ShareSummary {
             chat_id: "c_owner".into(),
@@ -7112,6 +7253,7 @@ return ui.row {{
             role: "owner".into(),
             members: vec![],
             supports_control_grants: true,
+            owner_driven_reason: None,
         });
 
         mp.remove_share("c_viewer", Some(3), Some("unshared"), &[]);
