@@ -2478,6 +2478,13 @@ impl SessionsEngine {
         Ok(true)
     }
 
+    /// Stops any live or parked runtime and any warm-started child process for `chat_id`,
+    /// guaranteeing its worktree storage lease is released before returning.
+    pub async fn stop_for_worktree_release(&self, chat_id: &str) {
+        let _ = self.terminate(chat_id).await;
+        self.warm_stop(chat_id).await;
+    }
+
     pub fn has_run(&self, chat_id: &str) -> bool {
         lock(&self.inner.runs).contains_key(chat_id)
     }
@@ -6136,7 +6143,7 @@ async fn next_wake(
 }
 
 async fn drive_run(
-    storage: crate::worktree_storage::Launch,
+    mut storage: crate::worktree_storage::Launch,
     inner: Arc<Inner>,
     chat_id: String,
     run_id: String,
@@ -6561,7 +6568,7 @@ async fn drive_run(
                 }
                 let mut wire_request = request;
                 // Device-local build paths must not be synced in chat requests.
-                for (name, value) in storage.env {
+                for (name, value) in std::mem::take(&mut storage.env) {
                     wire_request.env.entry(name).or_insert(value);
                 }
                 if !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode) {
@@ -6713,6 +6720,7 @@ async fn drive_run(
                 return;
             }
             let cut = stopped && inner.mark_shutdown_cut(&chat_id, &run_id);
+            drop(storage.lease.take());
             inner.remove_run(&chat_id, &run_id);
             if stopped {
                 inner.publish(
@@ -6807,6 +6815,7 @@ async fn drive_run(
                     session_id: None,
                 },
             );
+            drop(storage.lease.take());
             inner.remove_run(&chat_id, &run_id);
             inner.set_status(&chat_id, SessionStatus::Errored, false);
             return;
@@ -8114,6 +8123,8 @@ async fn drive_run(
                     lock(&inner.revivals).insert(chat_id.clone(), revival);
                 }
             }
+            drop(stream);
+            drop(storage.lease.take());
             inner.remove_run(&chat_id, &run_id);
             let engine = SessionsEngine {
                 inner: inner.clone(),
@@ -8875,6 +8886,8 @@ async fn drive_run(
     lock(&inner.wait_state).remove(&chat_id);
     inner.set_blocked_on_wait(&chat_id, false);
 
+    drop(stream);
+    drop(storage.lease.take());
     let orphans: Vec<RoutedSteer> = {
         let mut runs = lock(&inner.runs);
         if runs.get(&chat_id).is_some_and(|h| h.run_id == run_id)
@@ -13191,5 +13204,238 @@ mod tests {
         })
         .await
         .expect("offline drop clear flushes on reconnect");
+    }
+
+    #[tokio::test]
+    async fn stop_for_worktree_release_exits_parked_run_and_releases_lease_immediately() {
+        struct ParkedLeaseHarness {
+            feed: Mutex<Option<mpsc::UnboundedReceiver<AgentEvent>>>,
+            warm_discarded: Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        #[async_trait::async_trait]
+        impl Harness for ParkedLeaseHarness {
+            fn id(&self) -> HarnessId {
+                HarnessId::Mock
+            }
+            fn display_name(&self) -> &str {
+                "ParkedLease"
+            }
+            fn supports_steering(&self) -> bool {
+                true
+            }
+            fn steering_mode(&self) -> cielon_proto::SteeringMode {
+                cielon_proto::SteeringMode::StepBoundary
+            }
+            fn reasoning_levels(&self) -> &[cielon_proto::ReasoningLevel] {
+                &[cielon_proto::ReasoningLevel::Medium]
+            }
+            fn prewarms(&self) -> bool {
+                true
+            }
+            async fn prewarm(
+                &self,
+                _key: &str,
+                _request: RunRequest,
+            ) -> Result<(), cielon_harness::HarnessError> {
+                Ok(())
+            }
+            async fn discard_warm(&self, _key: &str) {
+                self.warm_discarded
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            async fn models(
+                &self,
+            ) -> Result<Vec<cielon_proto::Model>, cielon_harness::HarnessError> {
+                Ok(vec![])
+            }
+            async fn run(
+                &self,
+                _request: RunRequest,
+                controls: RunControls,
+            ) -> Result<
+                futures::stream::BoxStream<'static, Result<AgentEvent, cielon_harness::HarnessError>>,
+                cielon_harness::HarnessError,
+            > {
+                let feed = self
+                    .feed
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("ParkedLeaseHarness serves one run");
+                let interrupt = controls.interrupt;
+                Ok(futures::stream::unfold(
+                    (feed, interrupt),
+                    |(mut feed, interrupt)| async move {
+                        tokio::select! {
+                            biased;
+                            _ = interrupt.cancelled() => None,
+                            event = feed.recv() => event.map(|e| (Ok(e), (feed, interrupt))),
+                        }
+                    },
+                )
+                .boxed())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let repo_dir = root.join("repo");
+        let wt_dir = root.join("trees").join("wt-release");
+        let engine_dir = root.join("engine");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(wt_dir.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&engine_dir).unwrap();
+
+        let run_git = |cwd: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args(["-c", "core.hooksPath=/dev/null"])
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("git runs");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&repo_dir, &["init", "-b", "main"]);
+        std::fs::write(repo_dir.join("README.md"), "# Test\n").unwrap();
+        run_git(&repo_dir, &["add", "."]);
+        run_git(&repo_dir, &["commit", "-m", "init"]);
+        run_git(
+            &repo_dir,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat/wt-release",
+                wt_dir.to_str().unwrap(),
+                "main",
+            ],
+        );
+
+        let (feed, rx) = mpsc::unbounded_channel();
+        let warm_discarded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(ParkedLeaseHarness {
+            feed: Mutex::new(Some(rx)),
+            warm_discarded: warm_discarded.clone(),
+        }));
+        let core =
+            crate::EngineCore::assemble(&engine_dir, Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+
+        let wt_id = core
+            .repos
+            .storage()
+            .register_ephemeral(&repo_dir, &wt_dir, "feat/wt-release", "main")
+            .await
+            .unwrap();
+        let lease_path = engine_dir
+            .join("worktree-storage")
+            .join(format!("{wt_id}.lease"));
+
+        let chat = "chat-parked-wt-lease";
+        let mut req = request();
+        req.cwd = wt_dir.to_string_lossy().into_owned();
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, req, None)
+            .await
+            .unwrap();
+        feed.send(started()).unwrap();
+        feed.send(AgentEvent::TextDelta {
+            text: "finished".into(),
+        })
+        .unwrap();
+        feed.send(done(DoneStatus::Completed)).unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if core
+                    .sessions
+                    .session_status(chat)
+                    .is_some_and(|s| s.status == SessionStatus::Idle)
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("steerable run should park in Idle");
+        assert!(
+            core.sessions.has_run(chat),
+            "parked steerable run should remain live while idle"
+        );
+
+        let lease_file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&lease_path)
+            .unwrap();
+        assert!(
+            lease_file.try_lock().is_err(),
+            "parked run must still hold shared flock lease before stop_for_worktree_release"
+        );
+
+        core.sessions.stop_for_worktree_release(chat).await;
+
+        assert!(
+            !core.sessions.has_run(chat),
+            "stop_for_worktree_release must terminate the parked run"
+        );
+        lease_file
+            .try_lock()
+            .expect("exclusive flock must succeed immediately after stop_for_worktree_release");
+        drop(lease_file);
+
+        assert!(
+            core.repos
+                .storage()
+                .hibernate_ephemeral(&wt_dir, false)
+                .await
+                .unwrap(),
+            "worktree must hibernate cleanly once parked run lease is released"
+        );
+        assert!(!wt_dir.exists(), "hibernated worktree should be removed");
+
+        // Also verify parked warm-started child processes are stopped.
+        let mut warm_req = request();
+        warm_req.cwd = repo_dir.to_string_lossy().into_owned();
+        let warm_outcome = core
+            .sessions
+            .warm_start("chat-warm-wt-release", HarnessId::Mock, warm_req, false)
+            .await
+            .unwrap();
+        assert_eq!(warm_outcome, WarmOutcome::Started);
+        assert!(
+            core.sessions
+                .warm_chats()
+                .iter()
+                .any(|c| c == "chat-warm-wt-release")
+        );
+        core.sessions
+            .stop_for_worktree_release("chat-warm-wt-release")
+            .await;
+        assert!(
+            !core
+                .sessions
+                .warm_chats()
+                .iter()
+                .any(|c| c == "chat-warm-wt-release")
+        );
+        assert!(
+            warm_discarded.load(std::sync::atomic::Ordering::Acquire),
+            "stop_for_worktree_release must discard warm-started child"
+        );
+
+        core.shutdown().await;
     }
 }
