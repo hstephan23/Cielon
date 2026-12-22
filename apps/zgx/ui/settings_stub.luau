@@ -137,6 +137,245 @@ local engine: { [string]: any } = {
 	GetZeronMcpOnly = { supported = { "claude-code", "codex", "pi" }, on = {} },
 	GetBackgroundSettings = { keepRunningAfterQuit = true },
 }
+local function deep_clone(v: any): any
+	if type(v) ~= "table" then
+		return v
+	end
+	local out = {}
+	for k, val in v do
+		out[k] = deep_clone(val)
+	end
+	return out
+end
+local navigator_builtins: { any } = {
+	{
+		id = "auto-crew",
+		name = "Auto Crew",
+		scope = "builtin",
+		description = "Dynamically picks from connected harnesses with healthy rate-limit headroom; adaptive worktree isolation.",
+		requireReviewer = false,
+		crossHarnessReview = true,
+		allowHarnesses = {},
+		denyHarnesses = {},
+		defaultTarget = { kind = "sameHost" },
+		roles = {
+			{
+				role = "implementer",
+				description = "Writes code and tests in isolated worktrees when parallelized.",
+				preferred = {},
+				defaultIsolation = "auto",
+				enabled = true,
+			},
+			{
+				role = "scout",
+				description = "Read-only exploration and research on the shared checkout.",
+				preferred = {},
+				defaultIsolation = "shared",
+				enabled = true,
+			},
+			{
+				role = "reviewer",
+				description = "Read-only diff auditor verifying correctness and tests.",
+				preferred = {},
+				defaultIsolation = "shared",
+				enabled = true,
+			},
+			{
+				role = "integrator",
+				description = "Short-lived specialist resolving git merge conflicts.",
+				preferred = {},
+				defaultIsolation = "shared",
+				enabled = true,
+			},
+		},
+	},
+	{
+		id = "cross-review",
+		name = "Cross-Review Crew",
+		scope = "builtin",
+		description = "Requires an independent read-only Reviewer on a different harness than the Implementer before landing.",
+		requireReviewer = true,
+		crossHarnessReview = true,
+		allowHarnesses = {},
+		denyHarnesses = {},
+		defaultTarget = { kind = "sameHost" },
+		roles = {
+			{
+				role = "implementer",
+				description = "Primary implementation worker (prefers Codex, then Claude Code).",
+				preferred = {
+					{ harness = "codex", target = { kind = "sameHost" } },
+					{ harness = "claude-code", target = { kind = "sameHost" } },
+				},
+				defaultIsolation = "auto",
+				enabled = true,
+			},
+			{
+				role = "reviewer",
+				description = "Independent read-only reviewer (prefers Claude Code, then Antigravity/Codex).",
+				preferred = {
+					{ harness = "claude-code", target = { kind = "sameHost" } },
+					{ harness = "antigravity", target = { kind = "sameHost" } },
+					{ harness = "codex", target = { kind = "sameHost" } },
+				},
+				defaultIsolation = "shared",
+				enabled = true,
+			},
+			{
+				role = "scout",
+				description = "Fast read-only codebase scout.",
+				preferred = {
+					{ harness = "antigravity", target = { kind = "sameHost" } },
+					{ harness = "claude-code", target = { kind = "sameHost" } },
+				},
+				defaultIsolation = "shared",
+				enabled = true,
+			},
+		},
+	},
+	{
+		id = "cloud-parallel",
+		name = "Cloud Parallel Crew",
+		scope = "builtin",
+		description = "Dispatches heavy parallel implementation and testing onto Cloud sandboxes with verified patch-bundle landing.",
+		requireReviewer = false,
+		crossHarnessReview = true,
+		allowHarnesses = {},
+		denyHarnesses = {},
+		defaultTarget = { kind = "cloud" },
+		roles = {
+			{
+				role = "implementer",
+				description = "Parallel worker running on an isolated Cloud sandbox.",
+				preferred = {},
+				defaultIsolation = "cloud",
+				enabled = true,
+			},
+			{
+				role = "tester",
+				description = "Verification worker running suites on Cloud.",
+				preferred = {},
+				defaultIsolation = "cloud",
+				enabled = true,
+			},
+			{
+				role = "reviewer",
+				description = "Local read-only reviewer checking incoming patches.",
+				preferred = {},
+				defaultIsolation = "shared",
+				enabled = true,
+			},
+		},
+	},
+}
+local navigator_settings: { [string]: any } = {
+	defaultCrewPresetId = "auto-crew",
+	defaultAvatar = nil,
+	defaultWorkerAccess = "inherit",
+	defaultRequireReviewer = false,
+	maxConcurrentWorkers = 4,
+	maxRetriesPerTask = 3,
+	maxDepth = 1,
+	stallTimeoutSecs = 300,
+	errorLoopThreshold = 4,
+	softBudgetUsd = nil,
+	landMode = "merge",
+	defaultWritePolicy = "whenQuiescent",
+	presets = {},
+}
+local function navigator_all_presets(cfg: { [string]: any }): { any }
+	local out = deep_clone(navigator_builtins)
+	local by_id: { [string]: number } = {}
+	for i, preset in out do
+		by_id[preset.id] = i
+	end
+	for _, preset in (cfg.presets or {}) do
+		local copy = deep_clone(preset)
+		local idx = by_id[copy.id]
+		if idx then
+			copy.scope = "builtin"
+			out[idx] = copy
+		else
+			table.insert(out, copy)
+			by_id[copy.id] = #out
+		end
+	end
+	return out
+end
+local function navigator_settings_reply(): { [string]: any }
+	local s = deep_clone(navigator_settings)
+	return {
+		settings = s,
+		allPresets = navigator_all_presets(s),
+	}
+end
+local function navigator_crew_reply(): { [string]: any }
+	local all_presets = navigator_all_presets(navigator_settings)
+	local active_preset = all_presets[1]
+	for _, p in all_presets do
+		if p.id == navigator_settings.defaultCrewPresetId then
+			active_preset = p
+			break
+		end
+	end
+	return {
+		preset = deep_clone(active_preset),
+		availablePresets = all_presets,
+		harnesses = {
+			{
+				harness = "claude-code",
+				displayName = "Claude Code",
+				installed = true,
+				connected = true,
+				headroom = "healthy",
+				headroomNote = "Plenty of headroom",
+				models = { "claude-sonnet-4-6", "claude-opus-4-6" },
+				modelDetails = {
+					{ id = "claude-sonnet-4-6", label = "Claude Sonnet 4.6", reasoningLevels = { "low", "medium", "high" }, default = true },
+					{ id = "claude-opus-4-6", label = "Claude Opus 4.6", reasoningLevels = { "medium", "high", "max" }, default = false },
+				},
+				allowedByPreset = true,
+			},
+			{
+				harness = "codex",
+				displayName = "Codex",
+				installed = true,
+				connected = true,
+				headroom = "healthy",
+				headroomNote = "Healthy capacity",
+				models = { "gpt-5.3-codex", "gpt-5.4" },
+				modelDetails = {
+					{ id = "gpt-5.3-codex", label = "GPT-5.3 Codex", reasoningLevels = { "low", "medium", "high", "xhigh" }, default = true },
+					{ id = "gpt-5.4", label = "GPT-5.4", reasoningLevels = { "low", "medium", "high", "xhigh" }, default = false },
+				},
+				allowedByPreset = true,
+			},
+			{
+				harness = "antigravity",
+				displayName = "Antigravity",
+				installed = true,
+				connected = true,
+				headroom = "low",
+				headroomNote = "Low session headroom",
+				models = { "gemini-3.1-pro", "gemini-3-flash" },
+				modelDetails = {
+					{ id = "gemini-3.1-pro", label = "Gemini 3.1 Pro", reasoningLevels = { "low", "medium", "high" }, default = true },
+					{ id = "gemini-3-flash", label = "Gemini 3 Flash", reasoningLevels = { "minimal", "low", "medium", "high" }, default = false },
+				},
+				allowedByPreset = true,
+			},
+		},
+		workerAccess = navigator_settings.defaultWorkerAccess,
+		requireReviewer = navigator_settings.defaultRequireReviewer,
+		maxConcurrentWorkers = navigator_settings.maxConcurrentWorkers,
+		maxRetriesPerTask = navigator_settings.maxRetriesPerTask,
+		maxDepth = navigator_settings.maxDepth,
+		softBudgetUsd = navigator_settings.softBudgetUsd,
+		landMode = navigator_settings.landMode,
+		writePolicy = navigator_settings.defaultWritePolicy,
+		cloudAvailable = true,
+	}
+end
 local banners = { desktop = true, background_only = true, agent_updates = true }
 local error_reporting = { enabled = true, envDisabled = false }
 
@@ -301,6 +540,59 @@ local answers: { [string]: (arg: any) -> any } = {
 	end,
 	["settings.engine"] = function(arg: any)
 		local m = arg.method
+		if m == "GetNavigatorSettings" then
+			return settled(navigator_settings_reply())
+		elseif m == "SetNavigatorSettings" then
+			local r = change(nil)
+			if r.error then
+				return r
+			end
+			local incoming = deep_clone(arg.params or {})
+			if type(incoming.presets) ~= "table" then
+				incoming.presets = {}
+			end
+			incoming.maxConcurrentWorkers = math.clamp(tonumber(incoming.maxConcurrentWorkers) or 4, 1, 12)
+			incoming.maxRetriesPerTask = math.clamp(tonumber(incoming.maxRetriesPerTask) or 3, 1, 10)
+			incoming.maxDepth = math.clamp(tonumber(incoming.maxDepth) or 1, 1, 3)
+			incoming.stallTimeoutSecs = math.clamp(tonumber(incoming.stallTimeoutSecs) or 300, 60, 3600)
+			incoming.errorLoopThreshold = math.clamp(tonumber(incoming.errorLoopThreshold) or 4, 2, 12)
+			if type(incoming.defaultWorkerAccess) ~= "string" or incoming.defaultWorkerAccess == "" then
+				incoming.defaultWorkerAccess = "inherit"
+			end
+			if type(incoming.landMode) ~= "string" or incoming.landMode == "" then
+				incoming.landMode = "merge"
+			end
+			if incoming.defaultWritePolicy ~= "readOnly" and incoming.defaultWritePolicy ~= "whenQuiescent" then
+				incoming.defaultWritePolicy = "whenQuiescent"
+			end
+			local all = navigator_all_presets(incoming)
+			local has_default = false
+			for _, p in all do
+				if p.id == incoming.defaultCrewPresetId then
+					has_default = true
+					break
+				end
+			end
+			if not has_default then
+				incoming.defaultCrewPresetId = "auto-crew"
+			end
+			navigator_settings = incoming
+			return settled(navigator_settings_reply())
+		elseif m == "ListCrew" then
+			return settled(navigator_crew_reply())
+		elseif m == "ContinueNavigator" then
+			log(`settings.engine:ContinueNavigator:{ui.json.encode(arg.params or {})}`)
+			return settled({ ok = true, status = "active" })
+		elseif m == "LandMissionTask" then
+			log(`settings.engine:LandMissionTask:{ui.json.encode(arg.params or {})}`)
+			return settled({ status = "landed" })
+		elseif m == "DiscardMissionTask" then
+			log(`settings.engine:DiscardMissionTask:{ui.json.encode(arg.params or {})}`)
+			return settled({ ok = true })
+		elseif m == "RestoreMissionWorktree" then
+			log(`settings.engine:RestoreMissionWorktree:{ui.json.encode(arg.params or {})}`)
+			return settled({ ok = true })
+		end
 		if m == "WorktreeStorage" then
 			local p = arg.params
 			local value = table.clone(engine[m])
@@ -431,6 +723,10 @@ local answers: { [string]: (arg: any) -> any } = {
 	["wallpaper.keep"] = function(arg: any)
 		local name = string.match(arg.path, "[^/]+$") or arg.path
 		return settled({ path = arg.path, name = name, w = 512, h = 512 })
+	end,
+	["sessions.set_navigator"] = function(arg: any)
+		log(`sessions.set_navigator:{ui.json.encode(arg or {})}`)
+		return settled({ ok = true })
 	end,
 }
 
