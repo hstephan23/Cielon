@@ -1,4 +1,4 @@
--- Shared by the Home controls and the default icon popover in Settings.
+-- Shared by Home, Settings and the Mission Board.
 local ds = require("@ds")
 local navigator = require("@account/navigator")
 
@@ -8,11 +8,12 @@ export type Props = {
 	value: () -> string?,
 	include_random: boolean?,
 	compact: boolean?,
+	columns: number?,
 	on_select: (avatar_id: string?) -> (),
 }
 
 M.Picker = ui.component(function(props: Props): Node
-	local columns = if props.compact then 8 else 4
+	local columns = props.columns or (if props.compact then 8 else 4)
 	local thumb = if props.compact then 30 else 48
 	local first = if props.include_random == false then 1 else 0
 	local refs: { [number]: Ref } = {}

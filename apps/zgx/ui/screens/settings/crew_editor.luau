@@ -791,7 +791,7 @@ local RoleCard = ui.component(function(props: RoleCardProps): Node
 		table.insert(chain, {
 			_uid = alloc_uid(),
 			harness = chosen,
-			target = execution_target(props.default_target:peek()),
+			target = execution_target(if isolation:peek() == "cloud" then "cloud" else props.default_target:peek()),
 		})
 		update("preferred", chain)
 	end
@@ -913,6 +913,32 @@ local RoleCard = ui.component(function(props: RoleCardProps): Node
 		local role = props.role_state:get()
 		return if role then role.preferred else {}
 	end
+	local function isolation_warning(): string?
+		local mode = isolation:get()
+		if mode ~= "cloud" and mode ~= "remote" then
+			return nil
+		end
+		local label = if mode == "cloud" then "Cloud sandbox" else "Remote"
+		local required = if mode == "cloud" then "Cloud" else "a device"
+		local function conflicts_with(target: navigator.ExecutionTarget): boolean
+			return if mode == "cloud" then target.kind ~= "cloud"
+				else target.kind ~= "device" or trim(target.deviceId) == ""
+		end
+		local targets = chain()
+		if #targets == 0 then
+			if conflicts_with(execution_target(props.default_target:get())) then
+				return `{label} isolation requires {required}. Change the crew default or pin a target.`
+			end
+			return nil
+		end
+		local conflicts = {}
+		for i, t in targets do
+			if conflicts_with(t.target) then
+				table.insert(conflicts, `#{i}`)
+			end
+		end
+		return if #conflicts > 0 then `Set {table.concat(conflicts, ", ")} to {required} for {label} isolation.` else nil
+	end
 	local function summary(): string
 		local primary = chain()[1]
 		if not primary then
@@ -990,6 +1016,16 @@ local RoleCard = ui.component(function(props: RoleCardProps): Node
 				end,
 			},
 		},
+		ui.presence(isolation_warning, function(message: string): Node
+			return ui.row {
+				w_full = true, items = "center", gap = "$space.2",
+				ds.Icon { name = "danger-triangle", size = 14, color = "$zeron.tone.warning.ink" },
+				ui.text {
+					message, literal = true, text_size = "$font.size.sm", color = "$zeron.tone.warning.ink",
+					grow = 1, min_w = 0, wrap = true,
+				},
+			}
+		end, { w_full = true }),
 		ui.show(expanded, body),
 	}
 end)
@@ -1265,12 +1301,12 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 	end
 
 	local function commit(restoring: boolean)
-		if pending or navigator.saving:peek() or not navigator.loaded:peek() then
+		if pending or navigator.save_disabled() or not navigator.loaded:peek() then
 			return
 		end
 		local preset = snapshot()
 		if not restoring then
-			if editing and ui.json.encode(preset) == baseline then
+			if editing and navigator.preset_by_id(initial.id) and ui.json.encode(preset) == baseline then
 				props.on_close()
 				return
 			end
@@ -1385,7 +1421,7 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 				},
 				ds.Settings.Row {
 					label = "Cross-harness review",
-					description = "Prefer a different harness for the reviewer.",
+					description = "When multiple allowed providers are connected, the Reviewer must use a different harness than the Implementer before landing.",
 					control = ds.Switch { value = cross, label = "Cross-harness review" },
 				},
 			},
@@ -1404,6 +1440,13 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 		end,
 		back(),
 		error_banner(true),
+		ui.show(function(): boolean
+			return editing and not saving() and not navigator.preset_by_id(initial.id)
+		end, ds.Callout {
+			title = "Crew removed in another window",
+			body = "Save to recreate this crew with your changes, or go back to discard them.",
+			tone = "warning",
+		}),
 		ds.Settings.Page {
 			title = function(): string
 				if editing then
@@ -1414,7 +1457,7 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 			trail = ui.show(function(): boolean
 				return builtin and navigator.is_customized_builtin(initial.id)
 			end, ds.Button {
-				tone = "secondary", size = "sm", disabled = saving,
+				tone = "secondary", size = "sm", disabled = navigator.save_disabled,
 				on_click = function() reset:set(true) end,
 				"Reset to default",
 			}),
@@ -1453,7 +1496,7 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 						on_click = function() leave(nil) end, "Cancel",
 					},
 					ds.Button {
-						tone = "primary", disabled = saving, busy = saving,
+						tone = "primary", disabled = navigator.save_disabled, busy = saving,
 						on_click = function() commit(false) end, "Save Crew",
 					},
 				},
@@ -1481,7 +1524,7 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 			body = "This removes saved customizations and discards unsaved changes to this crew.",
 			tone = "danger",
 			confirm = {
-				label = "Reset to default", disabled = saving,
+				label = "Reset to default", disabled = navigator.save_disabled,
 				on_click = function() commit(true) end,
 			},
 		},
@@ -1501,6 +1544,9 @@ M.View = ui.component(function(props: Props): Node
 		return navigator.preset_by_id(props.preset_id or navigator.new_crew:peek())
 	end
 
+	-- Once mounted, Form owns the draft and decides whether a refresh can
+	-- replace it. A removed preset must not unmount a dirty or resumed form.
+	local opened = false
 	return ui.column {
 		id = "navigator-crew-editor",
 		w_full = true,
@@ -1508,12 +1554,12 @@ M.View = ui.component(function(props: Props): Node
 			if not navigator.loaded:get() then
 				return "loading"
 			end
-			return if preset() then "ready" else "missing"
+			return if opened or interrupted or preset() then "ready" else "missing"
 		end, function(state: string): Node
 			if state == "loading" then
 				return ui.column { w_full = true, gap = "$space.3", back(), props.status() }
 			end
-			local initial = preset()
+			local initial = if interrupted then interrupted.draft else preset()
 			if not initial then
 				return ui.column {
 					w_full = true, gap = "$space.3", back(),
@@ -1523,6 +1569,7 @@ M.View = ui.component(function(props: Props): Node
 					},
 				}
 			end
+			opened = true
 			return Form { initial = initial, mode = props.mode, on_close = props.on_close }
 		end, { w_full = true }),
 	}

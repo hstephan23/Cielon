@@ -1,3 +1,4 @@
+use serde_json::json;
 use zgx::{
     scene::Rect,
     input::{InputEvent, Modifiers, PointerButton},
@@ -1440,6 +1441,363 @@ fn stub_calls_json(app: &TestApp) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn state_json(app: &TestApp, name: &str) -> serde_json::Value {
+    let suffix = format!("::{name}");
+    let (_, state) = app.host.states().into_iter()
+        .find(|(n, _)| n == name || n.ends_with(&suffix))
+        .unwrap_or_else(|| panic!("missing state {name}"));
+    serde_json::from_str(&state.to_json()).unwrap()
+}
+
+fn set_json_state(app: &TestApp, name: &str, value: serde_json::Value) {
+    app.host.set_state(name, zgx_script::Value::from_json(&value.to_string()).unwrap()).unwrap();
+}
+
+fn assert_navigator_clean(app: &TestApp) {
+    assert_eq!(app.error(), None);
+    let lint: Vec<_> = app.host.warnings().into_iter().filter(|w| w.contains("design lint")).collect();
+    assert!(lint.is_empty(), "Navigator design lint warnings:\n{}", lint.join("\n"));
+}
+
+#[test]
+fn navigator_home_inherits_the_profile_until_a_choice_is_made() {
+    let mut app = mount();
+    let config = |app: &TestApp| -> serde_json::Value {
+        assert!(app.host.run_command("settings_stub.navigator_config"));
+        let calls = stub_calls_json(app);
+        let payload = calls.last().unwrap().strip_prefix("navigator.new_config:").unwrap();
+        serde_json::from_str(payload).unwrap()
+    };
+    let mut profile = state_json(&app, "settings_stub_navigator");
+    profile["defaultCrewPresetId"] = json!("cross-review");
+    profile["defaultAvatar"] = json!("navigator_agent_01_glacier_blue");
+    set_json_state(&app, "settings_stub_navigator", profile);
+
+    // No settings reply yet. Omitting these fields lets the engine apply its defaults.
+    assert_eq!(state_json(&app, "navigator_loaded"), false);
+    let cold = config(&app);
+    assert!(cold.get("crewPresetId").is_none() && cold.get("avatar").is_none(), "{cold}");
+
+    app.click("#home-kind-switch >> \"Navigator\"");
+    app.frames(15);
+    assert_eq!(config(&app)["crewPresetId"], "cross-review");
+    app.click("#home-navigator-controls >> \"Icon: Glacier Blue\"");
+    app.frames(10);
+    app.click("#home-avatar-picker >> role:radio \"Random (default)\"");
+    app.frames(10);
+    for _ in 0..2 {
+        let choice = config(&app);
+        assert!(choice["avatar"].as_str().unwrap().starts_with("navigator_agent_"), "{choice}");
+        assert_eq!(state_json(&app, "navigator_new_avatar"), "random");
+    }
+    set_json_state(&app, "navigator_new_crew", json!(""));
+    set_json_state(&app, "navigator_new_avatar", json!(""));
+    let unset = config(&app);
+    assert_eq!(unset["crewPresetId"], "cross-review");
+    assert!(unset.get("avatar").is_none());
+    assert_navigator_clean(&app);
+}
+
+#[test]
+fn navigator_revisits_refresh_presets_and_connections_without_replacing_a_dirty_draft() {
+    const GENERAL: &str = "#settings-nav >> role:tab \"General\"";
+    const NAVIGATOR: &str = "#settings-nav >> role:tab \"Navigator\"";
+    const NAME: &str = "#navigator-crew-editor >> role:textbox \"Crew name\"";
+    let mut app = mount();
+    open_navigator_settings(&mut app);
+    app.click(GENERAL);
+    app.frames(15);
+    let mut profile = state_json(&app, "settings_stub_navigator");
+    profile["presets"] = json!([{"id": "external", "name": "External crew", "roles": []}]);
+    set_json_state(&app, "settings_stub_navigator", profile.clone());
+    set_json_state(&app, "settings_stub_navigator_harnesses", json!([
+        {"harness": "cursor", "displayName": "New connection", "connected": true}
+    ]));
+    app.click(NAVIGATOR);
+    app.frames(20);
+    assert!(app.find("#settings >> \"External crew\"").is_some());
+    let configure = "#settings >> role:button \"Configure\"[4]";
+    scroll_into_view(&mut app, "#settings-navigator-tabs", configure);
+    app.click(configure);
+    app.frames(20);
+    assert_eq!(app.text(NAME), "External crew");
+    assert!(app.find("#navigator-crew-editor >> role:checkbox \"New connection\"").is_some());
+    app.fill(NAME, "Local draft");
+    app.frames(10);
+
+    // The sidebar routes a dirty editor back through Navigator and asks whether to discard.
+    profile["presets"] = json!([
+        {"id": "external", "name": "External rename", "roles": []},
+        {"id": "second", "name": "Other window", "roles": []}
+    ]);
+    set_json_state(&app, "settings_stub_navigator", profile);
+    app.click(GENERAL);
+    app.frames(25);
+    app.click("role:dialog \"Discard unsaved changes?\" >> \"Keep editing\"");
+    app.frames(20);
+    assert_eq!(state_json(&app, "navigator_settings")["presets"][0]["name"], "External rename");
+    assert_eq!(app.text(NAME), "Local draft");
+    let save = "#navigator-crew-editor >> \"Save Crew\"";
+    scroll_into_view(&mut app, "#navigator-crew-editor", save);
+    app.click(save);
+    app.frames(20);
+    let saved = state_json(&app, "settings_stub_navigator");
+    assert_eq!(saved["presets"][0]["name"], "Local draft");
+    assert_eq!(saved["presets"][1]["name"], "Other window");
+    assert_navigator_clean(&app);
+}
+
+#[test]
+fn navigator_revisit_ignores_late_settings_and_harness_replies() {
+    let mut app = mount();
+    open_navigator_settings(&mut app);
+    let revisit = |app: &mut TestApp| {
+        app.click("#settings-nav >> role:tab \"General\"");
+        app.frames(15);
+        app.click("#settings-nav >> role:tab \"Navigator\"");
+        app.frames(20);
+    };
+    set_json_state(&app, "settings_stub_hold_navigator_reads", json!(true));
+    revisit(&mut app);
+    let choice = "#settings >> role:button \"Choose default crew\"";
+    let button = app.target(choice).unwrap();
+    assert!(app.ui.semantics.borrow().get(button).unwrap().disabled, "cannot save a stale snapshot");
+
+    let mut profile = state_json(&app, "settings_stub_navigator");
+    profile["presets"] = json!([{"id": "latest", "name": "Latest crew"}]);
+    set_json_state(&app, "settings_stub_navigator", profile);
+    set_json_state(&app, "settings_stub_navigator_harnesses", json!([{"harness": "cursor", "connected": true}]));
+    set_json_state(&app, "settings_stub_hold_navigator_reads", json!(false));
+    revisit(&mut app);
+    let button = app.target(choice).unwrap();
+    assert!(!app.ui.semantics.borrow().get(button).unwrap().disabled);
+    assert!(app.host.run_command("settings_stub.release_mutations_ok"));
+    app.frames(15);
+    assert!(app.find("#settings >> \"Latest crew\"").is_some());
+    assert_eq!(state_json(&app, "navigator_crew")["harnesses"][0]["harness"], "cursor");
+    assert_navigator_clean(&app);
+}
+
+#[test]
+fn navigator_keeps_a_dirty_draft_if_another_window_removes_the_preset() {
+    let mut app = mount();
+    let original = state_json(&app, "settings_stub_navigator");
+    let mut profile = original.clone();
+    profile["presets"] = json!([{"id": "external", "name": "External crew"}]);
+    set_json_state(&app, "settings_stub_navigator", profile);
+    open_navigator_settings(&mut app);
+    let configure = "#settings >> role:button \"Configure\"[4]";
+    scroll_into_view(&mut app, "#settings-navigator-tabs", configure);
+    app.click(configure);
+    app.frames(20);
+    let name = "#navigator-crew-editor >> role:textbox \"Crew name\"";
+    app.fill(name, "Keep my edits");
+    set_json_state(&app, "settings_stub_navigator", original);
+    app.click("#settings-nav >> role:tab \"General\"");
+    app.frames(25);
+    app.click("role:dialog \"Discard unsaved changes?\" >> \"Keep editing\"");
+    app.frames(20);
+    assert!(app.find("#navigator-crew-editor >> \"Crew removed in another window\"").is_some());
+    assert_eq!(app.text(name), "Keep my edits");
+    let save = "#navigator-crew-editor >> \"Save Crew\"";
+    scroll_into_view(&mut app, "#navigator-crew-editor", save);
+    app.click(save);
+    app.frames(20);
+    assert_eq!(state_json(&app, "settings_stub_navigator")["presets"][0]["name"], "Keep my edits");
+    assert_navigator_clean(&app);
+}
+
+#[test]
+fn navigator_revisit_does_not_race_an_outstanding_save() {
+    let mut app = mount();
+    open_navigator_settings(&mut app);
+    assert!(app.host.run_command("settings_stub.hold_mutations"));
+    app.click("#settings >> role:button \"Choose default crew\"");
+    app.frames(10);
+    app.click("role:menuitem \"Cross-Review Crew\"");
+    app.frames(10);
+    assert_eq!(state_json(&app, "navigator_saving"), true);
+    let reads = |app: &TestApp| stub_calls_json(app).iter()
+        .filter(|c| matches!(c.as_str(), "settings.engine:GetNavigatorSettings" | "settings.engine:ListCrew"))
+        .count();
+    let before = reads(&app);
+    assert!(before >= 2);
+    app.click("#settings-nav >> role:tab \"General\"");
+    app.frames(15);
+    app.click("#settings-nav >> role:tab \"Navigator\"");
+    app.frames(20);
+    assert_eq!(reads(&app), before);
+    assert!(app.host.run_command("settings_stub.release_mutations_ok"));
+    app.frames(15);
+    assert_eq!(state_json(&app, "navigator_saving"), false);
+    assert_eq!(state_json(&app, "navigator_settings")["defaultCrewPresetId"], "cross-review");
+    assert_navigator_clean(&app);
+}
+
+#[test]
+fn navigator_crew_isolation_guides_primary_and_fallback_destinations() {
+    const ROLE: &str = "#crew-role-implementer";
+    const ISOLATION: &str = "#crew-role-implementer >> role:button \"Isolation\"";
+    const PRIMARY: &str = "#crew-role-implementer >> role:button \"Destination\"[1]";
+    const FALLBACK: &str = "#crew-role-implementer >> role:button \"Destination\"[2]";
+    let mut app = mount();
+    assert!(app.host.run_command("fixture.box_online"));
+    open_navigator_settings(&mut app);
+    app.click("#settings >> role:button \"Configure\"[1]");
+    app.frames(20);
+    let choose = |app: &mut TestApp, selector: &str, value: &str| {
+        scroll_into_view(app, ROLE, selector);
+        app.click(selector);
+        app.frames(10);
+        app.click(&format!("role:menuitem \"{value}\""));
+        app.frames(12);
+    };
+    choose(&mut app, ISOLATION, "Cloud sandbox");
+    for label in ["+ Pin harness & model", "+ Add fallback"] {
+        let button = format!("{ROLE} >> \"{label}\"");
+        scroll_into_view(&mut app, ROLE, &button);
+        app.click(&button);
+        app.frames(12);
+    }
+    assert_eq!(app.text(PRIMARY), "Cloud");
+    assert_eq!(app.text(FALLBACK), "Cloud");
+    let cloud_warning = "#crew-role-implementer >> \"Set #2 to Cloud for Cloud sandbox isolation.\"";
+    choose(&mut app, FALLBACK, "Local host");
+    assert!(app.find(cloud_warning).is_some());
+    choose(&mut app, FALLBACK, "Cloud");
+    assert!(app.find(cloud_warning).is_none());
+
+    choose(&mut app, ISOLATION, "Remote");
+    choose(&mut app, PRIMARY, "Local host");
+    choose(&mut app, FALLBACK, "devbox");
+    let remote_warning = "#crew-role-implementer >> \"Set #1 to a device for Remote isolation.\"";
+    assert!(app.find(remote_warning).is_some());
+    choose(&mut app, PRIMARY, "devbox");
+    assert!(app.find(remote_warning).is_none());
+    let save = "#navigator-crew-editor >> \"Save Crew\"";
+    scroll_into_view(&mut app, ROLE, save);
+    app.click(save);
+    app.frames(20);
+    let profile = state_json(&app, "settings_stub_navigator");
+    let role = &profile["presets"][0]["roles"][0];
+    assert_eq!(role["defaultIsolation"], "remote");
+    assert_eq!(role["preferred"].as_array().unwrap().len(), 2);
+    for entry in role["preferred"].as_array().unwrap() {
+        assert_eq!(entry["target"], json!({"kind": "device", "deviceId": "box"}));
+    }
+    assert_navigator_clean(&app);
+}
+
+fn show_mission(app: &mut TestApp, navigator: serde_json::Value, mission: serde_json::Value) {
+    set_json_state(app, "chat.session", json!({
+        "id": "a1", "title": "Fix the build", "state": "idle", "kind": "navigator",
+        "navigator": navigator, "mission": mission
+    }));
+    app.frames(40);
+}
+
+#[test]
+fn navigator_mission_avatar_grid_fits_narrow_panels() {
+    let mut app = mount();
+    app.click("#shell-sidebar >> role:button \"Fix the build\"");
+    app.frames(15);
+    show_mission(&mut app, json!({}), json!({"status": "active", "tasks": []}));
+
+    for width in [360_f32, 280.] {
+        // Set the rendered pane directly so the shell's usual resize minimum cannot mask overflow.
+        app.host.set_state("shell_panel_right_now", zgx_script::Value::Num(width.into())).unwrap();
+        app.frames(45);
+        assert_eq!(app.bounds("#shell-files").width, width);
+        let panel = app.bounds("#mission-board-tab");
+        assert!((width - 2.0..=width).contains(&panel.width), "board inside the pane border: {panel:?}");
+        app.click("#mission-navigator-logo");
+        app.frames(20);
+        let popover = app.bounds("#mission-avatar-popover");
+        assert!(
+            popover.x > panel.x && popover.x + popover.width < panel.x + panel.width,
+            "popover {popover:?} must fit inside panel {panel:?}"
+        );
+        let inside = |b: Rect| {
+            assert!(
+                b.x > popover.x && b.x + b.width < popover.x + popover.width
+                    && b.y > popover.y && b.y + b.height < popover.y + popover.height,
+                "{b:?} must be strictly inside {popover:?} at {width} points"
+            );
+        };
+        inside(app.bounds("#mission-avatar-popover >> role:radiogroup"));
+        let radios = zgx_script::driver::parse("#mission-avatar-popover >> role:radio").unwrap();
+        let cells = zgx_script::driver::find_all(&app.ui, &app.handle, &radios).unwrap();
+        assert_eq!(cells.len(), 16);
+        let mut bounds: Vec<Rect> = Vec::new();
+        for (i, cell) in cells.into_iter().enumerate() {
+            let b = app.ui.scene.borrow().bounds(cell);
+            assert!(b.width >= 30. && b.height >= 30., "avatar {i} collapsed: {b:?}");
+            inside(b);
+            if i % 4 > 0 {
+                let left = bounds[i - 1];
+                assert!(b.y == left.y && b.x > left.x + left.width, "avatars overlap: {left:?}, {b:?}");
+            }
+            if i >= 4 {
+                let above = bounds[i - 4];
+                assert!(b.x == above.x && b.y > above.y + above.height, "avatars overlap: {above:?}, {b:?}");
+            }
+            bounds.push(b);
+        }
+        app.click("#mission-avatar-popover >> role:radio \"Matrix Green\"");
+        app.frames(15);
+        assert!(stub_calls_json(&app).last().unwrap().contains("navigator_agent_16_matrix_green"));
+    }
+    assert_navigator_clean(&app);
+}
+
+#[test]
+fn navigator_mission_reviewer_only_task_opens_its_side_chat() {
+    let mut app = mount();
+    app.click("#shell-sidebar >> role:button \"Fix the build\"");
+    app.frames(15);
+    show_mission(&mut app, json!({}), json!({
+        "status": "active",
+        "tasks": [{
+            "id": "review", "title": "Review changes", "role": "reviewer",
+            "status": "reviewing", "isolation": "shared", "reviewerChatId": "reviewer-1"
+        }]
+    }));
+    assert!(app.find("#mission-task-review >> \"Land\"").is_none());
+    app.click("#mission-task-review >> \"Review changes\"");
+    app.frames(20);
+    let panel = &state_json(&app, "panel_sessions")["chat:a1"];
+    let active = panel["tabs"].as_array().unwrap().iter().find(|t| t["id"] == panel["active"]).unwrap();
+    assert_eq!(active["kind"], "side_chat");
+    assert_eq!(active["chat"], "reviewer-1");
+    assert_navigator_clean(&app);
+}
+
+#[test]
+fn navigator_guardrail_extensions_stop_at_the_engine_limits() {
+    let mut app = mount();
+    app.click("#shell-sidebar >> role:button \"Fix the build\"");
+    app.frames(15);
+    for (reason, key, limit, available, capped) in [
+        (json!({"kind": "retryLimit", "taskId": "t1", "attempts": 3}), "maxRetriesPerTask", 10, "Add 1 retry", "At max (10 retries)"),
+        (json!({"kind": "concurrencyCap", "limit": 4}), "maxConcurrentWorkers", 12, "Allow +1 worker", "At max (12 workers)"),
+        (json!({"kind": "depthLimit", "maxDepth": 1}), "maxDepth", 3, "Allow deeper nesting", "At max depth (3)"),
+    ] {
+        let board = json!({"status": "pausedGuardrail", "pauseReason": reason, "tasks": []});
+        // The reason stays the same when only the effective limit changes.
+        show_mission(&mut app, json!({(key): limit - 1}), board.clone());
+        let button = app.target(&format!("#mission-shelf-needs >> role:button \"{available}\"")).unwrap();
+        assert!(!app.ui.semantics.borrow().get(button).unwrap().disabled);
+        show_mission(&mut app, json!({(key): limit}), board);
+        let selector = format!("#mission-shelf-needs >> role:button \"{capped}\"");
+        let button = app.target(&selector).unwrap();
+        assert!(app.ui.semantics.borrow().get(button).unwrap().disabled, "{key} at {limit} must be disabled");
+        app.click(&selector);
+        app.frames(5);
+        assert!(!stub_calls_json(&app).iter().any(|c| c.starts_with("settings.engine:ContinueNavigator:")));
+    }
+    assert_navigator_clean(&app);
+}
+
 #[test]
 fn navigator_crew_editor_fallback_chain_and_transactional_flows() {
     let mut app = mount();
@@ -1658,14 +2016,7 @@ fn navigator_crew_editor_fallback_chain_and_transactional_flows() {
     app.click(&format!("{remove_dialog} >> role:button \"Remove\""));
     app.frames(20);
     assert!(app.find("#settings >> \"QA Squad\"").is_none(), "Confirmed Remove deletes custom crew");
-    let lint: Vec<_> = app
-        .host
-        .warnings()
-        .into_iter()
-        .filter(|w| w.contains("design lint"))
-        .collect();
-    assert!(lint.is_empty(), "Crew Editor emitted design lint warnings:\n{}", lint.join("\n"));
-    assert_eq!(app.error(), None);
+    assert_navigator_clean(&app);
 }
 
 #[test]
@@ -1782,14 +2133,7 @@ fn navigator_settings_overview_avatar_and_guardrails() {
     assert!(app.find("#settings >> \"2 · Nested crews\"").is_some());
     assert!(app.find("#settings >> \"Always read-only\"").is_some());
     assert!(app.find("#settings >> \"Squash per task\"").is_some());
-    let lint: Vec<_> = app
-        .host
-        .warnings()
-        .into_iter()
-        .filter(|w| w.contains("design lint"))
-        .collect();
-    assert!(lint.is_empty(), "Settings -> Navigator emitted design lint warnings:\n{}", lint.join("\n"));
-    assert_eq!(app.error(), None);
+    assert_navigator_clean(&app);
 }
 
 #[test]
@@ -2114,12 +2458,5 @@ fn navigator_mission_board_activity_shelves_and_guardrails() {
         app.find("#navigator-crew-editor >> \"Cross-Review Crew\"").is_some(),
         "Mission Configure crew opens Crew Editor for Cross-Review Crew"
     );
-    let lint: Vec<_> = app
-        .host
-        .warnings()
-        .into_iter()
-        .filter(|w| w.contains("design lint"))
-        .collect();
-    assert!(lint.is_empty(), "Mission Board emitted design lint warnings:\n{}", lint.join("\n"));
-    assert_eq!(app.error(), None);
+    assert_navigator_clean(&app);
 }

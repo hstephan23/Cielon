@@ -19,7 +19,7 @@ local signing_keys = {
 }
 local signing_in: { ok: any, bad: any }? = nil
 local hold_mutations = false
-local held_mutations: { { ok: ((any) -> ())?, bad: ((any) -> ())?, value: any, word: string? } } = {}
+local held_replies: { { ok: ((any) -> ())?, bad: ((any) -> ())?, value: any, word: string? } } = {}
 local function waiting(): any
 	local p = {}
 	function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
@@ -63,11 +63,12 @@ local function settled(value: any, word: string?): any
 	return p
 end
 
-local function maybe_held(value: any, word: string?): any
-	if hold_mutations then
+local function maybe_held(value: any, word: string?, hold: boolean?): any
+	local defer = if hold == nil then hold_mutations else hold
+	if defer then
 		local p = { done = false, value = if word then nil else value, error = if word then { message = word } else nil }
 		function p.after(_self: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
-			table.insert(held_mutations, { ok = ok, bad = bad, value = value, word = word })
+			table.insert(held_replies, { ok = ok, bad = bad, value = value, word = word })
 		end
 		return p
 	end
@@ -268,7 +269,9 @@ local navigator_builtins: { any } = {
 		},
 	},
 }
-local navigator_settings: { [string]: any } = {
+-- Keep the simulated engine independent from the UI cache. Tests can update
+-- the profile or connections as another window would, without a local save.
+local navigator_profile = ui.state("settings_stub_navigator", {
 	defaultCrewPresetId = "auto-crew",
 	defaultAvatar = nil,
 	defaultWorkerAccess = "inherit",
@@ -282,7 +285,19 @@ local navigator_settings: { [string]: any } = {
 	landMode = "merge",
 	defaultWritePolicy = "whenQuiescent",
 	presets = {},
+} :: { [string]: any })
+local navigator_harnesses = ui.state("settings_stub_navigator_harnesses", nil :: { any }?)
+local hold_navigator_reads = ui.state("settings_stub_hold_navigator_reads", false)
+
+ui.command {
+	id = "settings_stub.navigator_config",
+	title = "Record the Navigator configuration for a new chat",
+	run = function()
+		local navigator = require("@account/navigator")
+		log(`navigator.new_config:{ui.json.encode(navigator.new_config())}`)
+	end,
 }
+
 local function navigator_all_presets(cfg: { [string]: any }): { any }
 	local out = deep_clone(navigator_builtins)
 	local by_id: { [string]: number } = {}
@@ -303,13 +318,14 @@ local function navigator_all_presets(cfg: { [string]: any }): { any }
 	return out
 end
 local function navigator_settings_reply(): { [string]: any }
-	local s = deep_clone(navigator_settings)
+	local s = deep_clone(navigator_profile:peek())
 	return {
 		settings = s,
 		allPresets = navigator_all_presets(s),
 	}
 end
 local function navigator_crew_reply(): { [string]: any }
+	local navigator_settings = navigator_profile:peek()
 	local all_presets = navigator_all_presets(navigator_settings)
 	local active_preset = all_presets[1]
 	for _, p in all_presets do
@@ -321,7 +337,7 @@ local function navigator_crew_reply(): { [string]: any }
 	return {
 		preset = deep_clone(active_preset),
 		availablePresets = all_presets,
-		harnesses = {
+		harnesses = navigator_harnesses:peek() or {
 			{
 				harness = "claude-code",
 				displayName = "Claude Code",
@@ -541,7 +557,7 @@ local answers: { [string]: (arg: any) -> any } = {
 	["settings.engine"] = function(arg: any)
 		local m = arg.method
 		if m == "GetNavigatorSettings" then
-			return settled(navigator_settings_reply())
+			return maybe_held(navigator_settings_reply(), nil, hold_navigator_reads:peek())
 		elseif m == "SetNavigatorSettings" then
 			local r = change(nil)
 			if r.error then
@@ -576,10 +592,10 @@ local answers: { [string]: (arg: any) -> any } = {
 			if not has_default then
 				incoming.defaultCrewPresetId = "auto-crew"
 			end
-			navigator_settings = incoming
-			return settled(navigator_settings_reply())
+			navigator_profile:set(incoming)
+			return maybe_held(navigator_settings_reply())
 		elseif m == "ListCrew" then
-			return settled(navigator_crew_reply())
+			return maybe_held(navigator_crew_reply(), nil, hold_navigator_reads:peek())
 		elseif m == "ContinueNavigator" then
 			log(`settings.engine:ContinueNavigator:{ui.json.encode(arg.params or {})}`)
 			return settled({ ok = true, status = "active" })
@@ -1241,11 +1257,11 @@ ui.command {
 
 ui.command {
 	id = "settings_stub.release_mutations_fail",
-	title = "Release held org mutations with refused error",
+	title = "Release held replies with refused error",
 	run = function()
 		hold_mutations = false
-		local items = held_mutations
-		held_mutations = {}
+		local items = held_replies
+		held_replies = {}
 		for _, item in items do
 			if item.bad then
 				item.bad({ message = item.word or "refused" })
@@ -1256,11 +1272,11 @@ ui.command {
 
 ui.command {
 	id = "settings_stub.release_mutations_ok",
-	title = "Release held org mutations with success",
+	title = "Release held replies with success",
 	run = function()
 		hold_mutations = false
-		local items = held_mutations
-		held_mutations = {}
+		local items = held_replies
+		held_replies = {}
 		for _, item in items do
 			if item.word then
 				if item.bad then
