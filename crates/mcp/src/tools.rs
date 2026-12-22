@@ -1905,11 +1905,11 @@ impl Tools {
                 })?;
             let board = self.fetch_mission_board(board_id).await?;
             let mut nav_cwds: Vec<&str> = Vec::new();
-            if let Some(c) = own_cwd.as_deref() {
-                nav_cwds.push(c);
+            if origin_chat.is_some() {
+                nav_cwds.push(own_cwd.as_deref().unwrap_or(""));
             }
-            if let Some(c) = parent_cwd.as_deref() {
-                nav_cwds.push(c);
+            if parent_chat.is_some() {
+                nav_cwds.push(parent_cwd.as_deref().unwrap_or(""));
             }
             let resolved =
                 navigator::resolve_reused_worktree(board.as_ref(), reuse_id, &nav_cwds)?;
@@ -1924,6 +1924,15 @@ impl Tools {
             .map(str::trim)
             .is_some_and(|c| !c.is_empty());
         let reusing_checkout = reused_worktree.is_some() || has_explicit_cwd;
+        let explicit_harness = args
+            .harness
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        let explicit_model = args.model.is_some();
+        let explicit_reasoning = args.reasoning.is_some();
+        let mut navigator_crew: Option<(navigator::DispatchCrew, Option<HarnessId>)> = None;
+        let mut pre_resolved_target: Option<(Option<Space>, String)> = None;
         if let Some(origin) = origin_chat {
             if origin.is_navigator() {
                 let mut implementer_harness = None;
@@ -1968,11 +1977,36 @@ impl Tools {
                 }
                 let crew: navigator::DispatchCrew = serde_json::from_value(self.list_crew().await?)?;
                 local_device_cache = self.zeron.local_device_id().await.ok();
-                crew.configure(
+                let has_explicit_device = args
+                    .device
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
+                let has_project = args
+                    .project
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
+                if (has_project || has_explicit_device)
+                    && !(args.isolation == Some(zeron_proto::TaskIsolation::Cloud)
+                        && has_explicit_device)
+                {
+                    pre_resolved_target = Some(
+                        self.zeron
+                            .resolve_target(args.project.as_deref(), args.device.as_deref())
+                            .await?,
+                    );
+                }
+                let device_before_configure = args.device.clone();
+                crew.configure_with_resolved_device(
                     &mut args,
                     implementer_harness,
                     local_device_cache.as_deref(),
+                    pre_resolved_target.as_ref().map(|(_, dev)| dev.as_str()),
                 )?;
+                if args.device != device_before_configure {
+                    pre_resolved_target = None;
+                }
                 max_depth = crew.max_depth.clamp(1, 3);
                 let navigator_access = origin.config.as_ref()
                     .map(|config| config.access)
@@ -1991,6 +2025,7 @@ impl Tools {
                 } else {
                     SandboxLevel::WorkspaceWrite
                 };
+                navigator_crew = Some((crew, implementer_harness));
             } else if let Some(config) = &origin.config {
                 ceiling = config.access;
                 sandbox_ceiling = config.sandbox;
@@ -2044,10 +2079,14 @@ impl Tools {
             args.cloud = Some(true);
         }
         let cloud = args.cloud.unwrap_or(false);
-        let (space, device_id) = self
-            .zeron
-            .resolve_target(args.project.as_deref(), args.device.as_deref())
-            .await?;
+        let (space, device_id) = match pre_resolved_target {
+            Some(resolved) => resolved,
+            None => {
+                self.zeron
+                    .resolve_target(args.project.as_deref(), args.device.as_deref())
+                    .await?
+            }
+        };
         let local_device = match local_device_cache {
             Some(id) => Some(id),
             None => self.zeron.local_device_id().await.ok(),
@@ -2083,7 +2122,80 @@ impl Tools {
             Some(id) if space.is_none() => self.zeron.spaces().await?.into_iter().find(|s| s.id == id),
             _ => space,
         };
-        let harnesses = self.zeron.harnesses_on(Some(&device_id)).await?;
+        let cloud_host: Option<String> = if cloud {
+            if zeron_proto::is_cloud_device(&device_id, "")
+                || device_id == zeron_proto::CLOUD_ACCOUNTS_DEVICE
+                || device_id == "org-cloud"
+            {
+                Some(device_id.clone())
+            } else {
+                self.zeron.devices().await.ok().and_then(|devices| {
+                    devices
+                        .iter()
+                        .find(|d| {
+                            d.capabilities
+                                .iter()
+                                .any(|c| c == zeron_proto::CLOUD_ACCOUNT_CAPABILITY)
+                        })
+                        .or_else(|| {
+                            devices
+                                .iter()
+                                .find(|d| zeron_proto::is_cloud_device(&d.id, &d.platform))
+                        })
+                        .map(|d| d.id.clone())
+                })
+            }
+        } else {
+            None
+        };
+        let harnesses = if cloud {
+            if let Some(cloud_device) = cloud_host.as_deref() {
+                self.zeron.harnesses_on(Some(cloud_device)).await?
+            } else {
+                Vec::new()
+            }
+        } else {
+            self.zeron.harnesses_on(Some(&device_id)).await?
+        };
+        if !explicit_harness
+            && (is_remote_target || cloud)
+            && !harnesses.is_empty()
+            && let Some((ref crew, implementer_harness)) = navigator_crew
+        {
+            let current_connected = args
+                .harness
+                .as_deref()
+                .and_then(|raw| parse_enum::<HarnessId>("harness", raw).ok())
+                .and_then(|id| harnesses.iter().find(|h| h.id == id))
+                .is_some_and(|info| {
+                    let remote_unverified_account = is_remote_target
+                        && !cloud
+                        && info.id.uses_agent_accounts()
+                        && info.signed_in != Some(true);
+                    info.connected() && !remote_unverified_account
+                });
+            if !current_connected {
+                if !explicit_model {
+                    args.model = None;
+                }
+                if !explicit_reasoning {
+                    args.reasoning = None;
+                }
+                let target_label = if let Some(cloud_device) = cloud_host.as_deref() {
+                    format!("Cloud device {cloud_device}")
+                } else {
+                    format!("device {device_id}")
+                };
+                crew.select_destination_harness(
+                    &mut args,
+                    implementer_harness,
+                    &harnesses,
+                    is_remote_target && !cloud,
+                    cloud,
+                    &target_label,
+                )?;
+            }
+        }
         let harness = match args.harness.as_deref() {
             Some(raw) if cloud => {
                 let id: HarnessId = parse_enum("harness", raw).map_err(anyhow::Error::msg)?;
@@ -2091,9 +2203,43 @@ impl Tools {
                     CLOUD_HARNESSES.contains(&id),
                     "Cloud doesn't run {raw}: it runs the built-in agents only"
                 );
+                if let Some(cloud_device) = cloud_host.as_deref() {
+                    let info = harnesses.iter().find(|h| h.id == id).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "harness {raw} is not available on Cloud device {cloud_device} (see list_harnesses with device)"
+                        )
+                    })?;
+                    anyhow::ensure!(
+                        info.connected(),
+                        "harness {raw} is not connected (signed out) on Cloud device {cloud_device}. Connect a Cloud account or choose a connected harness (see list_harnesses with device)."
+                    );
+                }
                 id
             }
-            None if cloud => CLOUD_HARNESSES[0],
+            None if cloud => {
+                if let Some(cloud_device) = cloud_host.as_deref() {
+                    let cloud_connected: Vec<HarnessInfo> = harnesses
+                        .iter()
+                        .filter(|h| CLOUD_HARNESSES.contains(&h.id) && h.connected())
+                        .cloned()
+                        .collect();
+                    default_harness(&cloud_connected).with_context(|| {
+                        format!(
+                            "Cloud device {cloud_device} (no connected Cloud harness; connect a Cloud account or check list_harnesses with device)"
+                        )
+                    })?
+                } else if let Some((ref crew, _)) = navigator_crew {
+                    CLOUD_HARNESSES
+                        .iter()
+                        .copied()
+                        .find(|id| crew.allows_harness(*id))
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("No Cloud harness allowed by active crew preset")
+                        })?
+                } else {
+                    CLOUD_HARNESSES[0]
+                }
+            }
             Some(raw) => {
                 let id: HarnessId = parse_enum("harness", raw).map_err(anyhow::Error::msg)?;
                 let info = harnesses
@@ -3183,6 +3329,9 @@ mod tests {
         steered_active_turn: Option<bool>,
         upsert_conflict_once: Mutex<Option<zeron_proto::MissionBoard>>,
         provision_worktree_reply: Option<(String, String)>,
+        cloud_device: bool,
+        cloud_harnesses: Option<Value>,
+        cloud_accounts: Option<Value>,
     }
 
     fn stream(item: Value) -> RpcReply {
@@ -3205,6 +3354,7 @@ mod tests {
                 }
             }
             let remote = params["targetDeviceId"] == "dev-remote";
+            let cloud_target = params["targetDeviceId"] == "cloud-acct";
             if remote && self.remote_dark && method != methods::LIST_HARNESSES {
                 self.reads
                     .lock()
@@ -3219,10 +3369,19 @@ mod tests {
                 methods::ENGINE_INFO => RpcReply::Value(json!({
                     "deviceId": "dev-local", "workspaceScope": "local"
                 })),
-                methods::WATCH_DEVICES => stream(json!([{
-                    "id": "dev-local", "name": "Laptop", "platform": "linux",
-                    "lastSeenAt": null
-                }, {"id": "dev-remote", "name": "Worker", "platform": "linux", "lastSeenAt": null}])),
+                methods::WATCH_DEVICES => {
+                    let mut devs = vec![
+                        json!({"id": "dev-local", "name": "Laptop", "platform": "linux", "lastSeenAt": null}),
+                        json!({"id": "dev-remote", "name": "Worker", "platform": "linux", "lastSeenAt": null}),
+                    ];
+                    if self.cloud_device {
+                        devs.push(json!({
+                            "id": "cloud-acct", "name": "Cloud", "platform": "cloud",
+                            "lastSeenAt": null, "capabilities": [zeron_proto::CLOUD_ACCOUNT_CAPABILITY]
+                        }));
+                    }
+                    stream(Value::Array(devs))
+                }
                 methods::WATCH_SPACES => stream(json!([{
                     "id": "space-1", "deviceId": "dev-local", "path": "/repo/comet",
                     "gitDetected": true, "createdAt": "2026-09-01T00:00:00Z"
@@ -3266,10 +3425,13 @@ mod tests {
                         .extend(self.extra_chats.clone());
                     stream(chats)
                 }
+                methods::LIST_AGENT_ACCOUNTS if cloud_target && self.cloud_accounts.is_some() => {
+                    RpcReply::Value(self.cloud_accounts.clone().unwrap())
+                }
                 methods::LIST_AGENT_ACCOUNTS if remote && self.remote_accounts.is_some() => {
                     RpcReply::Value(self.remote_accounts.clone().unwrap())
                 }
-                methods::LIST_AGENT_ACCOUNTS if self.accounts.is_some() && !remote => {
+                methods::LIST_AGENT_ACCOUNTS if self.accounts.is_some() && !remote && !cloud_target => {
                     RpcReply::Value(self.accounts.clone().unwrap())
                 }
                 methods::WATCH_SESSIONS => stream(json!(self.sessions)),
@@ -3378,6 +3540,9 @@ mod tests {
                     "maxDepth":2,"workerAccess":"inherit",
                     "harnesses":[{"harness":"claude-code","connected":true,"headroom":"healthy"}]
                 })),
+                methods::LIST_HARNESSES if cloud_target && self.cloud_harnesses.is_some() => {
+                    RpcReply::Value(self.cloud_harnesses.clone().unwrap())
+                }
                 methods::LIST_HARNESSES if remote => RpcReply::Value(json!([
                     {"id":"codex", "name":"Remote Codex", "installed":true},
                     {"id":"cursor", "name":"Disabled Cursor", "installed":true, "enabled":false}
@@ -4703,6 +4868,176 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cloud_created["harness"], "codex");
+    }
+
+    #[tokio::test]
+    async fn navigator_project_remote_and_cloud_connectivity_verification() {
+        let nav_chat = json!({
+            "id":"chat-nav","kind":"navigator","deviceId":"dev-local",
+            "archived":false,"spaceId":"space-1","createdAt":"2026-09-01T00:00:00Z",
+            "config":{"harness":"claude-code","sandbox":"read-only","access":"full-access"}
+        });
+
+        // 1. Project-only remote target (`space-unique` -> `dev-remote`) with EXPLICIT harness
+        //    and AUTOMATIC harness skips originating-host checks and enforces destination checks.
+        let world_remote_signed_in = Arc::new(World {
+            extra_chats: vec![nav_chat.clone()],
+            remote_accounts: Some(json!({"accounts": [{
+                "id": "remote-codex", "harness": "codex", "active": true,
+                "email": null, "planLabel": null
+            }], "warnings": []})),
+            ..Default::default()
+        });
+        let nav_remote_in = tools(
+            world_remote_signed_in,
+            Origin {
+                chat_id: Some("chat-nav".into()),
+                delegation: Delegation::Parent,
+                ..Default::default()
+            },
+        );
+        // Explicit `codex` via project-only (no `device` arg): codex is uninstalled locally,
+        // connected on `dev-remote` -> succeeds!
+        let explicit_proj = nav_remote_in
+            .call(
+                "create_chat",
+                json!({"project":"space-unique","harness":"codex","role":"implementer"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(explicit_proj["deviceId"], "dev-remote");
+        assert_eq!(explicit_proj["harness"], "codex");
+
+        // Automatic harness selection via project-only (no `device`, no `harness`):
+        // picks `codex` (connected on `dev-remote`) instead of local `claude-code`!
+        let auto_proj = nav_remote_in
+            .call(
+                "create_chat",
+                json!({"project":"space-unique","role":"implementer"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(auto_proj["deviceId"], "dev-remote");
+        assert_eq!(auto_proj["harness"], "codex");
+
+        // Project-only remote target when `codex` is signed out on `dev-remote` fails for BOTH!
+        let world_remote_signed_out = Arc::new(World {
+            extra_chats: vec![nav_chat.clone()],
+            remote_accounts: Some(json!({"accounts": [], "warnings": []})),
+            ..Default::default()
+        });
+        let nav_remote_out = tools(
+            world_remote_signed_out,
+            Origin {
+                chat_id: Some("chat-nav".into()),
+                delegation: Delegation::Parent,
+                ..Default::default()
+            },
+        );
+        let err_explicit = nav_remote_out
+            .call(
+                "create_chat",
+                json!({"project":"space-unique","harness":"codex","role":"implementer"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(err_explicit.contains("not connected"), "{err_explicit}");
+        let err_auto = nav_remote_out
+            .call(
+                "create_chat",
+                json!({"project":"space-unique","role":"implementer"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(err_auto.contains("No connected harness"), "{err_auto}");
+
+        // 2. Cloud host connectivity check via Cloud `list_harnesses` + `list_agent_accounts`.
+        let world_cloud_disconnected = Arc::new(World {
+            extra_chats: vec![nav_chat.clone()],
+            cloud_device: true,
+            cloud_harnesses: Some(json!([
+                {"id": "claude-code", "name": "Claude Code", "installed": true, "enabled": false},
+                {"id": "codex", "name": "Codex", "installed": true, "enabled": true}
+            ])),
+            cloud_accounts: Some(json!({"accounts": [], "warnings": []})),
+            ..Default::default()
+        });
+        let nav_cloud_out = tools(
+            world_cloud_disconnected,
+            Origin {
+                chat_id: Some("chat-nav".into()),
+                delegation: Delegation::Parent,
+                ..Default::default()
+            },
+        );
+        let cloud_err = nav_cloud_out
+            .call(
+                "create_chat",
+                json!({"cloud": true, "harness": "codex", "role": "implementer"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            cloud_err.contains("not connected") && cloud_err.contains("cloud-acct"),
+            "{cloud_err}"
+        );
+        let cloud_disabled_err = nav_cloud_out
+            .call(
+                "create_chat",
+                json!({"cloud": true, "harness": "claude-code", "role": "implementer"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            cloud_disabled_err.contains("not connected")
+                && cloud_disabled_err.contains("cloud-acct"),
+            "{cloud_disabled_err}"
+        );
+        let cloud_auto_err = nav_cloud_out
+            .call("create_chat", json!({"cloud": true, "role": "implementer"}))
+            .await
+            .unwrap_err();
+        assert!(
+            cloud_auto_err.contains("No connected harness"),
+            "{cloud_auto_err}"
+        );
+
+        // When Cloud reports `codex` connected (active account) and `claude-code` disabled,
+        // both explicit `codex` AND automatic Cloud dispatch select connected `codex`!
+        let world_cloud_connected = Arc::new(World {
+            extra_chats: vec![nav_chat],
+            cloud_device: true,
+            cloud_harnesses: Some(json!([
+                {"id": "claude-code", "name": "Claude Code", "installed": true, "enabled": false},
+                {"id": "codex", "name": "Codex", "installed": true, "enabled": true}
+            ])),
+            cloud_accounts: Some(json!({"accounts": [{
+                "id": "cloud-codex", "harness": "codex", "active": true,
+                "email": null, "planLabel": null
+            }], "warnings": []})),
+            ..Default::default()
+        });
+        let nav_cloud_in = tools(
+            world_cloud_connected,
+            Origin {
+                chat_id: Some("chat-nav".into()),
+                delegation: Delegation::Parent,
+                ..Default::default()
+            },
+        );
+        let cloud_ok = nav_cloud_in
+            .call(
+                "create_chat",
+                json!({"cloud": true, "harness": "codex", "role": "implementer"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cloud_ok["harness"], "codex");
+        let cloud_auto_ok = nav_cloud_in
+            .call("create_chat", json!({"cloud": true, "role": "implementer"}))
+            .await
+            .unwrap();
+        assert_eq!(cloud_auto_ok["harness"], "codex");
     }
 
     #[tokio::test]

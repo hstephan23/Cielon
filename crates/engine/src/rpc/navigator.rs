@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use zeron_proto::{
     AccessMode, Chat, ChatConfig, ChatKind, CrewHarnessEligibility, CrewPreset, HarnessId,
     MissionBoard, MissionPauseReason, MissionRole, MissionStatus, MissionTask, MissionTaskStatus,
-    NavigatorConfig, NavigatorSettings, ReviewVerdict, SandboxLevel,
+    NavigatorConfig, NavigatorSettings, ReviewVerdict, SandboxLevel, TaskIsolation,
 };
 use zeron_rpc::{RpcError, RpcReply, methods, parse_params};
 
@@ -173,27 +173,167 @@ fn path_matches_navigator_cwd_with_storage(
         .any(|cwd| checkout_overlaps_for_protection(candidate, Path::new(cwd), storage))
 }
 
-/// Collects the protected Navigator `cwd`s for a Navigator chat (both its own `cwd`
-/// and its root Navigator ancestor's `cwd`). Returns `None` (fail CLOSED) when the
-/// chat's own `cwd` is missing/blank, Navigator ancestry cannot be resolved, or the
-/// root Navigator has no valid `cwd`.
+/// Collects the protected Navigator `cwd`s for `chat_id` by walking the FULL
+/// `parent_chat_id` ancestor chain up to root (with cycle detection) and collecting
+/// `cwd` for every Navigator chat along the chain. Returns `None` (fail CLOSED) when
+/// `self_cwd` is blank, any referenced ancestor in `parent_chat_id` is missing from
+/// `chats`, a cycle is detected, no Navigator ancestor exists, or any Navigator chat
+/// along the chain has a missing/blank `cwd`.
 fn collect_protected_navigator_cwds<'a>(
     chats: &'a [Chat],
     chat_id: &str,
     self_cwd: Option<&'a str>,
 ) -> Option<Vec<&'a str>> {
-    let self_cwd = self_cwd.map(str::trim).filter(|s| !s.is_empty())?;
-    let root_nav = root_navigator_chat(chats, chat_id)?;
-    let root_cwd = root_nav
-        .cwd
+    let mut protected: Vec<&'a str> = Vec::new();
+    let mut push_unique = |cwd: &'a str| {
+        if !protected.contains(&cwd) {
+            protected.push(cwd);
+        }
+    };
+    if let Some(raw) = self_cwd {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        push_unique(trimmed);
+    }
+    let mut cur = chat_id;
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut saw_navigator = false;
+    loop {
+        if !seen.insert(cur) {
+            return None;
+        }
+        let chat = chats.iter().find(|c| c.id == cur)?;
+        if chat.is_navigator() {
+            saw_navigator = true;
+            let cwd = chat
+                .cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            push_unique(cwd);
+        }
+        match chat.parent_chat_id.as_deref() {
+            Some(parent) => cur = parent,
+            None => break,
+        }
+    }
+    if !saw_navigator || protected.is_empty() {
+        return None;
+    }
+    Some(protected)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LocalLandingSource {
+    InPlace,
+    Worktree(String),
+}
+
+/// Strictly resolves the local landing source for a Mission Task without silently
+/// falling back to `inPlace` when worktree metadata or worker chat lookup is missing.
+fn resolve_local_landing_source<F>(
+    task: &MissionTask,
+    target_cwd: &Path,
+    lookup_worker_cwd: F,
+) -> Result<LocalLandingSource, RpcError>
+where
+    F: FnOnce(&str) -> Result<Option<Option<String>>, RpcError>,
+{
+    let requires_worktree_path = task.isolation == TaskIsolation::Worktree
+        || task.branch.is_some()
+        || task.worktree_id.is_some();
+
+    let resolved_path: Option<String> = match task
+        .worktree_path
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    if root_cwd == self_cwd {
-        Some(vec![self_cwd])
-    } else {
-        Some(vec![self_cwd, root_cwd])
+        .filter(|s| !s.is_empty())
+    {
+        Some(path) => Some(path.to_owned()),
+        None => match task
+            .worker_chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(cid) => {
+                let worker_cwd = lookup_worker_cwd(cid)?.ok_or_else(|| {
+                    RpcError::Failed(format!(
+                        "Cannot land task '{}': worker chat '{}' was not found",
+                        task.id, cid
+                    ))
+                })?;
+                let cwd = worker_cwd
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        RpcError::Failed(format!(
+                            "Cannot land task '{}': worker chat '{}' has no recorded cwd",
+                            task.id, cid
+                        ))
+                    })?;
+                Some(cwd.to_owned())
+            }
+            None => None,
+        },
+    };
+
+    if requires_worktree_path {
+        let path = resolved_path.as_deref().ok_or_else(|| {
+            RpcError::Failed(format!(
+                "Cannot land isolated task '{}': missing worktree path",
+                task.id
+            ))
+        })?;
+        if !Path::new(path).exists() {
+            return Err(RpcError::Failed(format!(
+                "Cannot land isolated task '{}': worktree path '{}' does not exist",
+                task.id, path
+            )));
+        }
     }
+
+    match resolved_path {
+        Some(path) => {
+            if !Path::new(&path).exists() {
+                return Err(RpcError::Failed(format!(
+                    "Cannot land task '{}': worker checkout path '{}' does not exist",
+                    task.id, path
+                )));
+            }
+            if same_git_checkout(Path::new(&path), target_cwd) {
+                Ok(LocalLandingSource::InPlace)
+            } else {
+                Ok(LocalLandingSource::Worktree(path))
+            }
+        }
+        None => {
+            // Only reached when `!requires_worktree_path` and `worker_chat_id` is absent
+            // (e.g. a read-only or unassigned task with no isolated target/worker).
+            Ok(LocalLandingSource::InPlace)
+        }
+    }
+}
+
+/// Acquires `registration_lock` (when present) and `board_lock` in the global
+/// deadlock-free lock order (`registration_lock` -> `board_lock`), executes `f`,
+/// and releases `board_lock` before `registration_lock`.
+fn with_registration_and_board_lock<T>(
+    store: &NavigatorStore,
+    reg_lock: Option<&Arc<Mutex<()>>>,
+    board_chat_id: &str,
+    f: impl FnOnce() -> T,
+) -> T {
+    let _reg_guard =
+        reg_lock.map(|l| l.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let board_lock = store.board_lock(board_chat_id);
+    let _board_guard = board_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f()
 }
 
 #[cfg(test)]
@@ -690,6 +830,40 @@ impl EngineRpc {
         Ok((board, out))
     }
 
+    fn update_mission_board_atomic_clearing_retries<T>(
+        &self,
+        chat_id: &str,
+        task_id: &str,
+        f: impl FnOnce(&mut MissionBoard) -> Result<T, RpcError>,
+    ) -> Result<(MissionBoard, T), RpcError> {
+        let reg_lock = self.navigator_registration_lock(chat_id)?;
+        let store = self.navigator_store();
+        let (board, out) = with_registration_and_board_lock(
+            &store,
+            reg_lock.as_ref(),
+            chat_id,
+            || {
+                let mut board = self
+                    .doc_host
+                    .mission_board(chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .ok_or_else(|| {
+                        RpcError::Failed("No Mission Board recorded for this chat".into())
+                    })?;
+                let prev_updated_at = board.updated_at;
+                let out = f(&mut board)?;
+                board.updated_at = next_board_timestamp(Some(prev_updated_at));
+                self.doc_host
+                    .set_mission_board(chat_id, &board)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                store.clear_pending_retries_for_task(chat_id, task_id);
+                Ok::<_, RpcError>((board, out))
+            },
+        )?;
+        store.notify_mission_changed(chat_id);
+        Ok((board, out))
+    }
+
     fn navigator_write_unlocked(
         &self,
         root_nav_id: &str,
@@ -765,45 +939,45 @@ impl EngineRpc {
                 if board.mission_id.trim().is_empty() {
                     board.mission_id = format!("m-{}", &uuid::Uuid::new_v4().to_string()[..8]);
                 }
+                let reg_lock = self.navigator_registration_lock(&p.chat_id)?;
                 let store = self.navigator_store();
-                let lock = store.board_lock(&p.chat_id);
-                let _guard = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let existing = self
-                    .doc_host
-                    .mission_board(&p.chat_id)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                check_board_optimistic_lock(
-                    existing.as_ref(),
-                    p.expected_updated_at,
-                    p.expect_absent,
-                )?;
-                board.updated_at = next_board_timestamp(existing.as_ref().map(|b| b.updated_at));
-                self.doc_host
-                    .set_mission_board(&p.chat_id, &board)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                for task in &board.tasks {
-                    let prev_attempts = existing
-                        .as_ref()
-                        .and_then(|b| b.task(&task.id))
-                        .map_or(0, |t| t.attempts);
-                    if task.attempts > prev_attempts {
-                        let delta = (task.attempts - prev_attempts) as usize;
-                        store.release_pending_retries_for_task(&p.chat_id, &task.id, delta);
-                    }
-                    if task.status.is_terminal() {
-                        store.clear_pending_retries_for_task(&p.chat_id, &task.id);
-                    }
-                }
-                if let Some(prev_board) = existing.as_ref() {
-                    for prev_task in &prev_board.tasks {
-                        if board.task(&prev_task.id).is_none() {
-                            store.clear_pending_retries_for_task(&p.chat_id, &prev_task.id);
+                with_registration_and_board_lock(&store, reg_lock.as_ref(), &p.chat_id, || {
+                    let existing = self
+                        .doc_host
+                        .mission_board(&p.chat_id)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    check_board_optimistic_lock(
+                        existing.as_ref(),
+                        p.expected_updated_at,
+                        p.expect_absent,
+                    )?;
+                    board.updated_at =
+                        next_board_timestamp(existing.as_ref().map(|b| b.updated_at));
+                    self.doc_host
+                        .set_mission_board(&p.chat_id, &board)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    for task in &board.tasks {
+                        let prev_attempts = existing
+                            .as_ref()
+                            .and_then(|b| b.task(&task.id))
+                            .map_or(0, |t| t.attempts);
+                        if task.attempts > prev_attempts {
+                            let delta = (task.attempts - prev_attempts) as usize;
+                            store.release_pending_retries_for_task(&p.chat_id, &task.id, delta);
+                        }
+                        if task.status.is_terminal() {
+                            store.clear_pending_retries_for_task(&p.chat_id, &task.id);
                         }
                     }
-                }
-                drop(_guard);
+                    if let Some(prev_board) = existing.as_ref() {
+                        for prev_task in &prev_board.tasks {
+                            if board.task(&prev_task.id).is_none() {
+                                store.clear_pending_retries_for_task(&p.chat_id, &prev_task.id);
+                            }
+                        }
+                    }
+                    Ok::<_, RpcError>(())
+                })?;
                 store.notify_mission_changed(&p.chat_id);
                 Ok(Some(RpcReply::value(&json!({
                     "ok": true,
@@ -1057,29 +1231,10 @@ impl EngineRpc {
             let Some(root_nav) = root_navigator_chat(&chats, chat_id) else {
                 return;
             };
-            let Some(root_cwd) = root_nav
-                .cwd
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let Some(protected_cwds) = collect_protected_navigator_cwds(&chats, chat_id, None)
             else {
                 return;
             };
-            let mut protected_cwds: Vec<&str> = vec![root_cwd];
-            if let Some(pid) = chat.parent_chat_id.as_deref() {
-                let Some(parent_cwd) = chats
-                    .iter()
-                    .find(|c| c.id == pid)
-                    .and_then(|c| c.cwd.as_deref())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                else {
-                    return;
-                };
-                if parent_cwd != root_cwd {
-                    protected_cwds.push(parent_cwd);
-                }
-            }
             if path_matches_navigator_cwd_with_storage(
                 Path::new(wt_path),
                 &protected_cwds,
@@ -1367,69 +1522,80 @@ impl EngineRpc {
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
             (imported_ref, exported.head_sha, None)
         } else {
-            let wt_path = task_snapshot.worktree_path.clone().or_else(|| {
-                task_snapshot
-                    .worker_chat_id
-                    .as_deref()
-                    .and_then(|cid| self.workspace.chat(cid).ok().flatten())
-                    .and_then(|c| c.cwd)
-            });
-            let same_checkout = wt_path
-                .as_deref()
-                .is_none_or(|p| same_git_checkout(Path::new(p), Path::new(&target_cwd)));
-            if same_checkout {
-                // Single-writer edited target checkout directly — verify reviewer if required & mark landed.
-                let head = self
-                    .repos
-                    .head_sha(Path::new(&target_cwd))
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                if eff.require_reviewer
-                    && !p.skip_review_check
-                    && !task_snapshot.role.is_read_only()
-                {
-                    ensure_fresh_review(&task_snapshot, &head, enforce_cross_harness)?;
+            let landing_source = resolve_local_landing_source(
+                &task_snapshot,
+                Path::new(&target_cwd),
+                |cid| {
+                    self.workspace
+                        .chat(cid)
+                        .map_err(|e| {
+                            RpcError::Failed(format!(
+                                "Cannot land task '{}': failed to look up worker chat '{}': {e}",
+                                task_snapshot.id, cid
+                            ))
+                        })
+                        .map(|opt| opt.map(|c| c.cwd))
+                },
+            )?;
+            match landing_source {
+                LocalLandingSource::InPlace => {
+                    // Single-writer edited target checkout directly — verify reviewer if required & mark landed.
+                    let head = self
+                        .repos
+                        .head_sha(Path::new(&target_cwd))
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    if eff.require_reviewer
+                        && !p.skip_review_check
+                        && !task_snapshot.role.is_read_only()
+                    {
+                        ensure_fresh_review(&task_snapshot, &head, enforce_cross_harness)?;
+                    }
+                    let (board, _) = self.update_mission_board_atomic_clearing_retries(
+                        &p.chat_id,
+                        &p.task_id,
+                        |latest| {
+                            let task = latest.task_mut(&p.task_id).ok_or_else(|| {
+                                RpcError::Failed(format!("No mission task '{}'", p.task_id))
+                            })?;
+                            task.status = MissionTaskStatus::Landed;
+                            task.landed_commit = if head.is_empty() {
+                                None
+                            } else {
+                                Some(head.clone())
+                            };
+                            task.updated_at = Utc::now();
+                            Ok(())
+                        },
+                    )?;
+                    let write_unlocked =
+                        self.navigator_write_unlocked(&p.chat_id, eff.write_policy, &board);
+                    let mut reply = json!({
+                        "status": "landed",
+                        "mode": "inPlace",
+                        "commit": head,
+                        "hibernated": false,
+                        "navigatorWriteUnlocked": write_unlocked,
+                    });
+                    if write_unlocked {
+                        reply["note"] = json!(
+                            "All mission tasks are now landed on the target branch with no active workers. Direct write and verification access unlocks on your next turn."
+                        );
+                    }
+                    return Ok(reply);
                 }
-                let (board, _) = self.update_mission_board_atomic(&p.chat_id, |latest| {
-                    let task = latest.task_mut(&p.task_id).ok_or_else(|| {
-                        RpcError::Failed(format!("No mission task '{}'", p.task_id))
-                    })?;
-                    task.status = MissionTaskStatus::Landed;
-                    task.landed_commit = if head.is_empty() {
-                        None
-                    } else {
-                        Some(head.clone())
-                    };
-                    task.updated_at = Utc::now();
-                    Ok(())
-                })?;
-                store.clear_pending_retries_for_task(&p.chat_id, &p.task_id);
-                let write_unlocked =
-                    self.navigator_write_unlocked(&p.chat_id, eff.write_policy, &board);
-                let mut reply = json!({
-                    "status": "landed",
-                    "mode": "inPlace",
-                    "commit": head,
-                    "hibernated": false,
-                    "navigatorWriteUnlocked": write_unlocked,
-                });
-                if write_unlocked {
-                    reply["note"] = json!(
-                        "All mission tasks are now landed on the target branch with no active workers. Direct write and verification access unlocks on your next turn."
-                    );
+                LocalLandingSource::Worktree(wt_path) => {
+                    let head = self
+                        .repos
+                        .commit_all_if_dirty(Path::new(&wt_path), &commit_msg)
+                        .await
+                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    let branch = task_snapshot.branch.clone().unwrap_or_else(|| head.clone());
+                    (branch, head, Some(wt_path))
                 }
-                return Ok(reply);
             }
-            let wt_path = wt_path.unwrap();
-            let head = self
-                .repos
-                .commit_all_if_dirty(Path::new(&wt_path), &commit_msg)
-                .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
-            let branch = task_snapshot.branch.clone().unwrap_or_else(|| head.clone());
-            (branch, head, Some(wt_path))
         };
 
         // Enforce fresh Reviewer approval (and cross-harness check when enabled) against exact worker HEAD SHA.
@@ -1484,21 +1650,24 @@ impl EngineRpc {
                     }
                     _ => false,
                 };
-                let (board, _) = self.update_mission_board_atomic(&p.chat_id, |latest| {
-                    let task = latest.task_mut(&p.task_id).ok_or_else(|| {
-                        RpcError::Failed(format!("No mission task '{}'", p.task_id))
-                    })?;
-                    task.status = MissionTaskStatus::Landed;
-                    task.head_commit = Some(head_sha.clone());
-                    task.landed_commit = Some(commit_sha.clone());
-                    task.diff_added = diff_added;
-                    task.diff_removed = diff_removed;
-                    task.worktree_hibernated = hibernated;
-                    task.last_error = None;
-                    task.updated_at = Utc::now();
-                    Ok(())
-                })?;
-                store.clear_pending_retries_for_task(&p.chat_id, &p.task_id);
+                let (board, _) = self.update_mission_board_atomic_clearing_retries(
+                    &p.chat_id,
+                    &p.task_id,
+                    |latest| {
+                        let task = latest.task_mut(&p.task_id).ok_or_else(|| {
+                            RpcError::Failed(format!("No mission task '{}'", p.task_id))
+                        })?;
+                        task.status = MissionTaskStatus::Landed;
+                        task.head_commit = Some(head_sha.clone());
+                        task.landed_commit = Some(commit_sha.clone());
+                        task.diff_added = diff_added;
+                        task.diff_removed = diff_removed;
+                        task.worktree_hibernated = hibernated;
+                        task.last_error = None;
+                        task.updated_at = Utc::now();
+                        Ok(())
+                    },
+                )?;
                 let write_unlocked =
                     self.navigator_write_unlocked(&p.chat_id, eff.write_policy, &board);
                 let mut reply = json!({
@@ -1579,7 +1748,7 @@ impl EngineRpc {
             _ => false,
         };
         let reason = p.reason;
-        self.update_mission_board_atomic(&p.chat_id, |latest| {
+        self.update_mission_board_atomic_clearing_retries(&p.chat_id, &p.task_id, |latest| {
             let task = latest
                 .task_mut(&p.task_id)
                 .ok_or_else(|| RpcError::Failed(format!("No mission task '{}'", p.task_id)))?;
@@ -1591,8 +1760,6 @@ impl EngineRpc {
             task.updated_at = Utc::now();
             Ok(())
         })?;
-        self.navigator_store()
-            .clear_pending_retries_for_task(&p.chat_id, &p.task_id);
         Ok(json!({
             "ok": true,
             "hibernated": hibernated,
@@ -2666,6 +2833,303 @@ mod registration_tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn collect_protected_navigator_cwds_walks_full_ancestor_chain_and_fails_closed() {
+        let now = Utc::now();
+        let make_chat = |id: &str, parent: Option<&str>, cwd: Option<&str>, kind: ChatKind| Chat {
+            id: id.into(),
+            device_id: "d1".into(),
+            title: None,
+            archived: false,
+            cwd: cwd.map(str::to_owned),
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config: None,
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: now,
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: None,
+            last_seen_at: None,
+            room_gen: None,
+            parent_chat_id: parent.map(str::to_owned),
+            child_kind: None,
+            sleep: None,
+            api_usage: None,
+            kind,
+            navigator: None,
+        };
+
+        // 3-level Navigator hierarchy: root -> mid -> leaf -> worker.
+        let chats_3level = vec![
+            make_chat("root", None, Some("/repo/root"), ChatKind::Navigator),
+            make_chat("mid", Some("root"), Some("/repo/mid"), ChatKind::Navigator),
+            make_chat("leaf", Some("mid"), Some("/repo/leaf"), ChatKind::Navigator),
+            make_chat("worker", Some("leaf"), Some("/repo/wt-1"), ChatKind::Standard),
+        ];
+        // Leaf Navigator collects itself, mid, AND root.
+        assert_eq!(
+            collect_protected_navigator_cwds(&chats_3level, "leaf", Some("/repo/leaf")),
+            Some(vec!["/repo/leaf", "/repo/mid", "/repo/root"])
+        );
+        // Non-navigator worker child collects ALL Navigator ancestors (leaf, mid, root) without its own cwd.
+        assert_eq!(
+            collect_protected_navigator_cwds(&chats_3level, "worker", None),
+            Some(vec!["/repo/leaf", "/repo/mid", "/repo/root"])
+        );
+
+        // Missing middle ancestor in parent_chat_id chain -> fail CLOSED (None).
+        let chats_missing_mid = vec![
+            make_chat("root", None, Some("/repo/root"), ChatKind::Navigator),
+            make_chat("leaf", Some("mid"), Some("/repo/leaf"), ChatKind::Navigator),
+            make_chat("worker", Some("leaf"), Some("/repo/wt-1"), ChatKind::Standard),
+        ];
+        assert!(collect_protected_navigator_cwds(&chats_missing_mid, "leaf", Some("/repo/leaf")).is_none());
+        assert!(collect_protected_navigator_cwds(&chats_missing_mid, "worker", None).is_none());
+
+        // Middle Navigator ancestor with missing or blank cwd -> fail CLOSED (None).
+        let chats_mid_missing_cwd = vec![
+            make_chat("root", None, Some("/repo/root"), ChatKind::Navigator),
+            make_chat("mid", Some("root"), None, ChatKind::Navigator),
+            make_chat("leaf", Some("mid"), Some("/repo/leaf"), ChatKind::Navigator),
+        ];
+        assert!(collect_protected_navigator_cwds(&chats_mid_missing_cwd, "leaf", Some("/repo/leaf")).is_none());
+
+        let chats_mid_blank_cwd = vec![
+            make_chat("root", None, Some("/repo/root"), ChatKind::Navigator),
+            make_chat("mid", Some("root"), Some("   "), ChatKind::Navigator),
+            make_chat("leaf", Some("mid"), Some("/repo/leaf"), ChatKind::Navigator),
+        ];
+        assert!(collect_protected_navigator_cwds(&chats_mid_blank_cwd, "leaf", Some("/repo/leaf")).is_none());
+
+        // Cycle in parent_chat_id chain -> fail CLOSED (None).
+        let chats_cycle = vec![
+            make_chat("a", Some("b"), Some("/repo/a"), ChatKind::Navigator),
+            make_chat("b", Some("a"), Some("/repo/b"), ChatKind::Navigator),
+        ];
+        assert!(collect_protected_navigator_cwds(&chats_cycle, "a", Some("/repo/a")).is_none());
+
+        // Non-navigator chat with no Navigator ancestor -> fail CLOSED (None).
+        let chats_no_nav = vec![make_chat(
+            "plain",
+            None,
+            Some("/repo/plain"),
+            ChatKind::Standard,
+        )];
+        assert!(collect_protected_navigator_cwds(&chats_no_nav, "plain", None).is_none());
+    }
+
+    #[test]
+    fn resolve_local_landing_source_is_strict_without_in_place_fallback() {
+        let base = std::env::temp_dir().join(format!(
+            "zeron-land-strict-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let repo_dir = base.join("repo");
+        let repo_sub = repo_dir.join("sub");
+        let wt_dir = base.join("linked-wt");
+        let nested_wt = repo_dir.join(".worktrees/nested-wt");
+        std::fs::create_dir_all(&repo_sub).unwrap();
+
+        let run_git = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("git runs");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&repo_dir, &["init", "-b", "main"]);
+        std::fs::write(repo_sub.join("lib.rs"), "pub fn x() {}\n").unwrap();
+        run_git(&repo_dir, &["add", "."]);
+        run_git(&repo_dir, &["commit", "-m", "init"]);
+        run_git(
+            &repo_dir,
+            &["worktree", "add", "-b", "wt-1", wt_dir.to_str().unwrap()],
+        );
+        run_git(
+            &repo_dir,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "wt-nested",
+                nested_wt.to_str().unwrap(),
+            ],
+        );
+
+        let missing_wt = base.join("missing-wt");
+
+        // 1. Isolated task (Worktree / branch / worktree_id) with missing path MUST fail.
+        for task in [
+            MissionTask {
+                id: "iso-wt".into(),
+                isolation: TaskIsolation::Worktree,
+                ..Default::default()
+            },
+            MissionTask {
+                id: "iso-branch".into(),
+                branch: Some("feat/x".into()),
+                ..Default::default()
+            },
+            MissionTask {
+                id: "iso-wt-id".into(),
+                worktree_id: Some("wt-123".into()),
+                ..Default::default()
+            },
+            MissionTask {
+                id: "iso-nonexistent".into(),
+                isolation: TaskIsolation::Worktree,
+                worktree_path: Some(missing_wt.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        ] {
+            assert!(
+                resolve_local_landing_source(&task, &repo_dir, |_| Ok(None)).is_err(),
+                "task {} must fail instead of falling back to inPlace",
+                task.id
+            );
+        }
+
+        // 2. Task with worker_chat_id where lookup fails, chat is missing, or worker has no cwd MUST fail.
+        let worker_task = MissionTask {
+            id: "w-task".into(),
+            isolation: TaskIsolation::Shared,
+            worker_chat_id: Some("worker-1".into()),
+            ..Default::default()
+        };
+        assert!(
+            resolve_local_landing_source(&worker_task, &repo_dir, |_| {
+                Err(RpcError::Failed("db read failed".into()))
+            })
+            .is_err()
+        );
+        assert!(resolve_local_landing_source(&worker_task, &repo_dir, |_| Ok(None)).is_err());
+        assert!(resolve_local_landing_source(&worker_task, &repo_dir, |_| Ok(Some(None))).is_err());
+        assert!(
+            resolve_local_landing_source(&worker_task, &repo_dir, |_| Ok(Some(Some(
+                "   ".into()
+            ))))
+            .is_err()
+        );
+
+        // 3. Worker resolving explicitly to same git checkout (e.g. subdir) -> InPlace.
+        assert_eq!(
+            resolve_local_landing_source(&worker_task, &repo_dir, |_| Ok(Some(Some(
+                repo_sub.to_string_lossy().into_owned()
+            ))))
+            .unwrap(),
+            LocalLandingSource::InPlace
+        );
+
+        // 4. Distinct linked worktree and nested worktree -> Worktree (NOT InPlace).
+        let wt_str = wt_dir.to_string_lossy().into_owned();
+        let nested_str = nested_wt.to_string_lossy().into_owned();
+        let wt_task = MissionTask {
+            id: "wt-ok".into(),
+            isolation: TaskIsolation::Worktree,
+            worktree_path: Some(wt_str.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_local_landing_source(&wt_task, &repo_dir, |_| Ok(None)).unwrap(),
+            LocalLandingSource::Worktree(wt_str)
+        );
+        let nested_task = MissionTask {
+            id: "nested-ok".into(),
+            isolation: TaskIsolation::Worktree,
+            worktree_path: Some(nested_str.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_local_landing_source(&nested_task, &repo_dir, |_| Ok(None)).unwrap(),
+            LocalLandingSource::Worktree(nested_str)
+        );
+
+        // 5. Read-only / unassigned task with no isolated metadata or worker -> InPlace.
+        let unassigned = MissionTask {
+            id: "scout-1".into(),
+            role: MissionRole::Scout,
+            isolation: TaskIsolation::Shared,
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_local_landing_source(&unassigned, &repo_dir, |_| Ok(None)).unwrap(),
+            LocalLandingSource::InPlace
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn registration_and_board_lock_serializes_retry_clearing_against_concurrent_registration() {
+        use std::sync::Barrier;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = std::env::temp_dir().join(format!(
+            "zeron-nav-lock-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = NavigatorStore::open(&dir);
+        store.reserve_pending_retry("deleg-old", "nav-1", "t1", "worker-1");
+        assert_eq!(store.pending_retry_count("nav-1", "t1", None), 1);
+
+        let reg_lock = store.registration_lock("nav-1");
+        let barrier = Arc::new(Barrier::new(2));
+        let cleared_old = Arc::new(AtomicBool::new(false));
+
+        let store_b = store.clone();
+        let reg_b = reg_lock.clone();
+        let barrier_b = barrier.clone();
+        let cleared_b = cleared_old.clone();
+        let handle = std::thread::spawn(move || {
+            // Wait until Thread A is inside `with_registration_and_board_lock`.
+            barrier_b.wait();
+            // Simulate concurrent registration acquiring `registration_lock` -> `board_lock`.
+            with_registration_and_board_lock(&store_b, Some(&reg_b), "nav-1", || {
+                // Thread A MUST have finished clearing before Thread B could acquire the locks.
+                assert!(
+                    cleared_b.load(Ordering::SeqCst),
+                    "concurrent registration entered lock before retry clear completed"
+                );
+                assert_eq!(store_b.pending_retry_count("nav-1", "t1", None), 0);
+                store_b.reserve_pending_retry("deleg-new", "nav-1", "t1", "worker-2");
+            });
+        });
+
+        with_registration_and_board_lock(&store, Some(&reg_lock), "nav-1", || {
+            barrier.wait();
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            store.clear_pending_retries_for_task("nav-1", "t1");
+            cleared_old.store(true, Ordering::SeqCst);
+        });
+
+        handle.join().unwrap();
+        // Thread B's fresh post-clear reservation MUST survive intact!
+        assert_eq!(store.pending_retry_count("nav-1", "t1", None), 1);
+
+        // Also verify release_pending_retries_for_task inside the same lock helper.
+        with_registration_and_board_lock(&store, Some(&reg_lock), "nav-1", || {
+            assert_eq!(store.release_pending_retries_for_task("nav-1", "t1", 1), 1);
+        });
+        assert_eq!(store.pending_retry_count("nav-1", "t1", None), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

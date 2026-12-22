@@ -151,11 +151,16 @@ pub(super) fn resolve_reused_worktree(
             "Cannot reuse worktree of task '{reuse_id}': worktree path '{path}' does not exist or cannot be canonicalized ({err})"
         )
     })?;
-    for nav_cwd in navigator_cwds
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-    {
+    anyhow::ensure!(
+        !navigator_cwds.is_empty(),
+        "Cannot reuse worktree of task '{reuse_id}': Navigator checkout cwd is missing so distinctness cannot be verified"
+    );
+    for raw_nav_cwd in navigator_cwds {
+        let nav_cwd = raw_nav_cwd.trim();
+        anyhow::ensure!(
+            !nav_cwd.is_empty(),
+            "Cannot reuse worktree of task '{reuse_id}': Navigator checkout cwd is blank so distinctness cannot be verified"
+        );
         let nav_canon = std::path::Path::new(nav_cwd).canonicalize().map_err(|err| {
             anyhow::anyhow!(
                 "Cannot reuse worktree of task '{reuse_id}': cannot canonicalize Navigator checkout '{nav_cwd}' to verify distinctness ({err})"
@@ -992,11 +997,108 @@ impl DispatchCrew {
             .resolve(navigator_access)
     }
 
+    pub(super) fn allows_harness(&self, harness: HarnessId) -> bool {
+        harness != HarnessId::Mock && self.preset.allows_harness(harness)
+    }
+
+    pub(super) fn select_destination_harness(
+        &self,
+        args: &mut super::CreateChatArgs,
+        implementer_harness: Option<HarnessId>,
+        harnesses: &[crate::zeron::HarnessInfo],
+        is_remote_non_cloud: bool,
+        cloud: bool,
+        target_label: &str,
+    ) -> anyhow::Result<HarnessId> {
+        let (role, role_name) = args
+            .role
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(MissionRole::parse_with_name)
+            .unwrap_or((MissionRole::Implementer, None));
+        let effective_role = role_name.as_deref().unwrap_or(role.as_str());
+        let preferred = self
+            .preset
+            .role_spec(effective_role)
+            .map(|r| r.preferred.as_slice())
+            .unwrap_or_default();
+        let is_eligible = |h: &&crate::zeron::HarnessInfo| -> bool {
+            if !self.allows_harness(h.id) {
+                return false;
+            }
+            if cloud && !super::CLOUD_HARNESSES.contains(&h.id) {
+                return false;
+            }
+            let remote_unverified_account =
+                is_remote_non_cloud && h.id.uses_agent_accounts() && h.signed_in != Some(true);
+            h.connected() && !remote_unverified_account
+        };
+        let eligible: Vec<&crate::zeron::HarnessInfo> =
+            harnesses.iter().filter(is_eligible).collect();
+        let eligibilities: Vec<CrewHarnessEligibility> = eligible
+            .iter()
+            .map(|h| CrewHarnessEligibility {
+                harness: h.id,
+                installed: h.installed,
+                enabled: h.enabled.unwrap_or(true),
+                connected: true,
+            })
+            .collect();
+        let enforce_cross_harness = role == MissionRole::Reviewer
+            && self
+                .preset
+                .should_enforce_cross_harness_review(implementer_harness, &eligibilities);
+        let chosen = eligible
+            .into_iter()
+            .min_by_key(|h| {
+                let avoid_same =
+                    enforce_cross_harness && implementer_harness.is_some_and(|ih| ih == h.id);
+                let rank = preferred.iter().position(|t| t.harness == h.id);
+                (
+                    avoid_same,
+                    rank.is_none(),
+                    rank.unwrap_or(usize::MAX),
+                    h.id != HarnessId::ClaudeCode,
+                )
+            })
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "No connected harness allowed by {} on {target_label}. Connect a provider on {target_label} or edit the crew in Navigator settings.",
+                    self.preset.name
+                )
+            })?
+            .id;
+        args.harness = Some(chosen.as_str().to_owned());
+        if let Some(t) = preferred.iter().find(|t| t.harness == chosen) {
+            if args.model.is_none() {
+                args.model.clone_from(&t.model);
+            }
+            if args.reasoning.is_none() {
+                args.reasoning = t
+                    .reasoning
+                    .map(|level| format!("{level:?}").to_ascii_lowercase());
+            }
+        }
+        Ok(chosen)
+    }
+
+    #[cfg(test)]
     pub(super) fn configure(
         &self,
         args: &mut super::CreateChatArgs,
         implementer_harness: Option<HarnessId>,
         local_device: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.configure_with_resolved_device(args, implementer_harness, local_device, None)
+    }
+
+    pub(super) fn configure_with_resolved_device(
+        &self,
+        args: &mut super::CreateChatArgs,
+        implementer_harness: Option<HarnessId>,
+        local_device: Option<&str>,
+        resolved_device: Option<&str>,
     ) -> anyhow::Result<()> {
         use zeron_proto::ExecutionTarget;
         let (role, role_name) = args
@@ -1057,7 +1159,28 @@ impl DispatchCrew {
             && self
                 .preset
                 .should_enforce_cross_harness_review(implementer_harness, &eligibilities);
-        let (id, target_resolved) = if let Some(raw) = &args.harness {
+        let local_id = local_device.map(str::trim).filter(|s| !s.is_empty());
+        let pre_resolved_device = resolved_device.map(str::trim).filter(|s| !s.is_empty());
+        let target_is_local = |cloud_flag: Option<bool>, explicit_device: Option<&str>| -> bool {
+            if cloud_flag == Some(true) {
+                return false;
+            }
+            let effective_device = pre_resolved_device
+                .or_else(|| explicit_device.map(str::trim).filter(|s| !s.is_empty()));
+            effective_device.is_none() || effective_device == local_id
+        };
+        let target_is_remote_or_cloud = |target: &ExecutionTarget| -> bool {
+            match target {
+                ExecutionTarget::Cloud => true,
+                ExecutionTarget::Device { device_id } => {
+                    let dev = device_id.trim();
+                    !dev.is_empty() && Some(dev) != local_id
+                }
+                ExecutionTarget::SameHost => false,
+            }
+        };
+
+        let (selected_id, target_resolved) = if let Some(raw) = &args.harness {
             let id = super::parse_enum("harness", raw).map_err(anyhow::Error::msg)?;
             anyhow::ensure!(
                 self.preset.allows_harness(id),
@@ -1081,25 +1204,17 @@ impl DispatchCrew {
                             args.isolation = Some(TaskIsolation::Cloud);
                         }
                     }
-                    ExecutionTarget::Device { device_id } => {
+                    ExecutionTarget::Device { device_id } if pre_resolved_device.is_none() => {
                         args.device = Some(device_id.clone());
                     }
-                    ExecutionTarget::SameHost => {}
+                    ExecutionTarget::Device { .. } | ExecutionTarget::SameHost => {}
                 }
             }
             // Only validate explicit harness connectivity against the local `crew.harnesses`
             // snapshot when the resolved execution target is the originating/local host.
-            // Remote device and Cloud dispatches rely on the destination host's check.
-            let resolved_cloud = args.cloud == Some(true);
-            let resolved_device = args
-                .device
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let local_id = local_device.map(str::trim).filter(|s| !s.is_empty());
-            let targets_local_host =
-                !resolved_cloud && (resolved_device.is_none() || resolved_device == local_id);
-            if targets_local_host {
+            // Remote device (including project-resolved remote targets) and Cloud dispatches
+            // rely on the destination host's check.
+            if target_is_local(args.cloud, args.device.as_deref()) {
                 let status = self
                     .harnesses
                     .iter()
@@ -1127,9 +1242,33 @@ impl DispatchCrew {
                     self.preset.name
                 );
             }
-            (id, true)
+            (Some(id), true)
+        } else if !target_is_local(args.cloud, args.device.as_deref()) {
+            // Remote device (explicit or resolved via `project`) or Cloud target:
+            // skip originating-host connectivity checks and select from preset-allowed
+            // preferred harnesses (or defer to destination host's connected harnesses).
+            let resolved_cloud = args.cloud == Some(true);
+            let picked = preferred
+                .iter()
+                .filter(|t| {
+                    t.harness != HarnessId::Mock
+                        && self.preset.allows_harness(t.harness)
+                        && (!resolved_cloud || super::CLOUD_HARNESSES.contains(&t.harness))
+                })
+                .min_by_key(|t| {
+                    let avoid_same = role == MissionRole::Reviewer
+                        && self.preset.cross_harness_review
+                        && implementer_harness.is_some_and(|ih| ih == t.harness);
+                    let rank = preferred
+                        .iter()
+                        .position(|p| p.harness == t.harness)
+                        .unwrap_or(usize::MAX);
+                    (avoid_same, rank)
+                })
+                .map(|t| t.harness);
+            (picked, true)
         } else {
-            let id = self
+            let local_pick = self
                 .harnesses
                 .iter()
                 .filter(|h| self.preset.is_eligible_crew_harness(h.eligibility()))
@@ -1152,17 +1291,61 @@ impl DispatchCrew {
                         headroom,
                     )
                 })
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
+                .map(|h| h.harness);
+            if let Some(id) = local_pick {
+                (Some(id), false)
+            } else {
+                let remote_preferred = preferred
+                    .iter()
+                    .filter(|t| {
+                        t.harness != HarnessId::Mock && self.preset.allows_harness(t.harness)
+                    })
+                    .filter(|t| {
+                        let eff_target = match &t.target {
+                            ExecutionTarget::SameHost => &self.preset.default_target,
+                            other => other,
+                        };
+                        if !target_is_remote_or_cloud(eff_target) {
+                            return false;
+                        }
+                        if matches!(eff_target, ExecutionTarget::Cloud)
+                            && (args.cloud == Some(false)
+                                || !super::CLOUD_HARNESSES.contains(&t.harness))
+                        {
+                            return false;
+                        }
+                        true
+                    })
+                    .min_by_key(|t| {
+                        let avoid_same = role == MissionRole::Reviewer
+                            && self.preset.cross_harness_review
+                            && implementer_harness.is_some_and(|ih| ih == t.harness);
+                        let rank = preferred
+                            .iter()
+                            .position(|p| p.harness == t.harness)
+                            .unwrap_or(usize::MAX);
+                        (avoid_same, rank)
+                    })
+                    .map(|t| t.harness);
+                if let Some(id) = remote_preferred {
+                    (Some(id), false)
+                } else if target_is_remote_or_cloud(&self.preset.default_target)
+                    && !(matches!(self.preset.default_target, ExecutionTarget::Cloud)
+                        && args.cloud == Some(false))
+                {
+                    (None, false)
+                } else {
+                    anyhow::bail!(
                         "No connected harness allowed by {}. Connect a provider or edit the crew in Navigator settings.",
                         self.preset.name
-                    )
-                })?
-                .harness;
-            (id, false)
+                    );
+                }
+            }
         };
-        args.harness = Some(id.as_str().to_owned());
-        let target = preferred.iter().find(|t| t.harness == id);
+        if let Some(id) = selected_id {
+            args.harness = Some(id.as_str().to_owned());
+        }
+        let target = selected_id.and_then(|id| preferred.iter().find(|t| t.harness == id));
         if let Some(t) = target {
             if args.model.is_none() {
                 args.model.clone_from(&t.model);
@@ -1184,8 +1367,10 @@ impl DispatchCrew {
                         args.isolation = Some(TaskIsolation::Cloud);
                     }
                 }
-                ExecutionTarget::Device { device_id } => args.device = Some(device_id.clone()),
-                ExecutionTarget::SameHost => {}
+                ExecutionTarget::Device { device_id } if pre_resolved_device.is_none() => {
+                    args.device = Some(device_id.clone());
+                }
+                ExecutionTarget::Device { .. } | ExecutionTarget::SameHost => {}
             }
         }
         if args.isolation == Some(TaskIsolation::Remote) {
@@ -1193,12 +1378,14 @@ impl DispatchCrew {
                 args.cloud != Some(true),
                 "isolation 'remote' cannot be combined with cloud=true."
             );
-            anyhow::ensure!(
+            let final_device = pre_resolved_device.or_else(|| {
                 args.device
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .is_some(),
+            });
+            anyhow::ensure!(
+                final_device.is_some(),
                 "isolation 'remote' requires a target remote device (pass `device` or configure an ExecutionTarget::Device in the active crew preset)."
             );
         }
@@ -1746,6 +1933,24 @@ mod routing_tests {
             .to_string();
         assert!(sub_err.contains("same checkout"), "{sub_err}");
 
+        // Fail-closed: empty, blank, or uncanonicalizable Navigator CWDs MUST refuse reuse!
+        let empty_err = resolve_reused_worktree(Some(&board), "ok", &[])
+            .unwrap_err()
+            .to_string();
+        assert!(empty_err.contains("missing"), "{empty_err}");
+        let blank_err = resolve_reused_worktree(Some(&board), "ok", &[""])
+            .unwrap_err()
+            .to_string();
+        assert!(blank_err.contains("blank"), "{blank_err}");
+        let mixed_blank_err = resolve_reused_worktree(Some(&board), "ok", &[nav_str, "   "])
+            .unwrap_err()
+            .to_string();
+        assert!(mixed_blank_err.contains("blank"), "{mixed_blank_err}");
+        let bad_nav_err = resolve_reused_worktree(Some(&board), "ok", &[nav_str, missing_str])
+            .unwrap_err()
+            .to_string();
+        assert!(bad_nav_err.contains("canonicalize"), "{bad_nav_err}");
+
         // Distinct sibling worktree AND nested Git worktree inside repo are accepted!
         let resolved = resolve_reused_worktree(Some(&board), "ok", &[nav_str]).unwrap();
         assert_eq!(
@@ -1907,6 +2112,98 @@ mod routing_tests {
                 .unwrap_err()
                 .to_string()
                 .contains("disallowed")
+        );
+    }
+
+    #[test]
+    fn project_resolved_remote_device_skips_local_connectivity_for_explicit_and_auto_harness() {
+        // Originating host has NO connected harnesses at all.
+        let crew_with_pref: DispatchCrew = serde_json::from_value(json!({
+            "preset":{
+                "id":"remote-pref","name":"RemotePref","denyHarnesses":["grok"],
+                "roles":[{"role":"implementer","preferred":[{"harness":"codex","model":"gpt-5"}]}]
+            },
+            "maxDepth":1,"workerAccess":"inherit","harnesses":[
+                {"harness":"codex","installed":true,"enabled":true,"connected":false,"headroom":"unknown"},
+                {"harness":"claude-code","installed":true,"enabled":true,"connected":false,"headroom":"unknown"}
+            ]
+        }))
+        .unwrap();
+
+        // Explicit harness + project-resolved remote device (no args.device) skips local check.
+        let mut explicit_project =
+            serde_json::from_value(json!({"harness":"codex","project":"space-unique"})).unwrap();
+        crew_with_pref
+            .configure_with_resolved_device(
+                &mut explicit_project,
+                None,
+                Some("dev-local"),
+                Some("dev-remote"),
+            )
+            .unwrap();
+        assert_eq!(explicit_project.harness.as_deref(), Some("codex"));
+
+        // Automatic harness + project-resolved remote device selects preferred harness without local check.
+        let mut auto_project =
+            serde_json::from_value(json!({"project":"space-unique","isolation":"remote"})).unwrap();
+        crew_with_pref
+            .configure_with_resolved_device(
+                &mut auto_project,
+                None,
+                Some("dev-local"),
+                Some("dev-remote"),
+            )
+            .unwrap();
+        assert_eq!(auto_project.harness.as_deref(), Some("codex"));
+        assert_eq!(auto_project.model.as_deref(), Some("gpt-5"));
+
+        // Automatic harness + empty preferred + project-resolved remote device leaves harness unset
+        // for destination-host selection instead of failing on originating-host connectivity.
+        let crew_no_pref: DispatchCrew = serde_json::from_value(json!({
+            "preset":{"id":"auto-crew","name":"Auto","roles":[{"role":"implementer"}]},
+            "maxDepth":1,"workerAccess":"inherit","harnesses":[
+                {"harness":"codex","installed":true,"enabled":true,"connected":false,"headroom":"unknown"}
+            ]
+        }))
+        .unwrap();
+        let mut auto_no_pref = serde_json::from_value(json!({"project":"space-unique"})).unwrap();
+        crew_no_pref
+            .configure_with_resolved_device(
+                &mut auto_no_pref,
+                None,
+                Some("dev-local"),
+                Some("dev-remote"),
+            )
+            .unwrap();
+        assert_eq!(auto_no_pref.harness, None);
+
+        // Project resolving to LOCAL device STILL enforces local connectivity for both explicit & auto!
+        let mut local_explicit =
+            serde_json::from_value(json!({"harness":"codex","project":"space-1"})).unwrap();
+        assert!(
+            crew_with_pref
+                .configure_with_resolved_device(
+                    &mut local_explicit,
+                    None,
+                    Some("dev-local"),
+                    Some("dev-local"),
+                )
+                .unwrap_err()
+                .to_string()
+                .contains("not connected")
+        );
+        let mut local_auto = serde_json::from_value(json!({"project":"space-1"})).unwrap();
+        assert!(
+            crew_with_pref
+                .configure_with_resolved_device(
+                    &mut local_auto,
+                    None,
+                    Some("dev-local"),
+                    Some("dev-local"),
+                )
+                .unwrap_err()
+                .to_string()
+                .contains("No connected harness")
         );
     }
 }
