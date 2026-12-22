@@ -349,6 +349,13 @@ local function card_name(): string
 	return if c then c.first_name else "—"
 end
 
+local function card_title(): string
+	if title_touched:get() then
+		return trimmed(title_draft:get())
+	end
+	return saved_title()
+end
+
 local function preview(): Node
 	return ui.column {
 		w = CARD_W,
@@ -368,6 +375,7 @@ local function preview(): Node
 				end
 				local f = api.member(c) :: any
 				f.name = card_name
+				f.title = card_title
 				return ds.MemberCard(f)
 			end),
 		},

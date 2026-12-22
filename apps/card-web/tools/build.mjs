@@ -8,6 +8,7 @@ export async function copyAssets(into) {
   await mkdir(into, { recursive: true });
   for (const f of ["card.js", "card-page.js", "card.css"]) await cp(join(root, "site", f), join(into, f));
   await cp(join(root, "site", "fonts"), join(into, "fonts"), { recursive: true });
+  await cp(join(root, "navigators"), join(into, "navigators"), { recursive: true });
   await cp(join(root, "art"), join(into, "art"), { recursive: true });
 }
 
@@ -31,7 +32,7 @@ export async function build({ site = "" } = {}) {
   await mkdir(join(dist, "cards"), { recursive: true });
   await copyAssets(join(dist, "card"));
   for (const m of members) {
-    const card = publicCard(m);
+    const card = publicCard({ ...m, firstName: m.firstName ?? m.displayName ?? null });
     const urls = urlsFor(card, site);
     const dir = join(dist, `@${m.username}`);
     await mkdir(join(dir, "player"), { recursive: true });
@@ -68,6 +69,8 @@ export async function build({ site = "" } = {}) {
   Cache-Control: public, max-age=300
 /card/fonts/*
   Cache-Control: public, max-age=31536000, immutable
+/card/navigators/*
+  Cache-Control: public, max-age=86400
 /card/art/*
   Cache-Control: public, max-age=86400
 `);
