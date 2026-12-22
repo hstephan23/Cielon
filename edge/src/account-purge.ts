@@ -21,7 +21,7 @@ import { AUTH_USER_HEADER, ROOM_KIND_HEADER, type Env } from "./env";
 import { deleteOwnedSharedPrefix, deletePrefix, PURGE_INVENTORY_PATH, PURGE_PATH } from "./room-purge";
 import { userDirectoryStub, type AccountDeletionSource } from "./user-directory";
 import { deleteUserBlobs } from "./user-images";
-import { orgRoomName } from "./org-room";
+import { orgRoomName, orgRoomStub } from "./org-room";
 
 export interface AccountPurgeParams {
   readonly deletionId: string;
@@ -161,6 +161,24 @@ export const purgeDevices = async (
   return { purged, skipped };
 };
 
+/** Mark a purged user's local & personal-cloud shares deleted in every org
+ * (while transferring any Org Cloud shares to an admin before room purges run). */
+export const purgeOrgShares = async (
+  env: PurgeEnv,
+  userId: string,
+  orgIds: readonly string[]
+): Promise<number> => {
+  if (!env.ORG_ROOMS) return 0;
+  let processed = 0;
+  for (const orgId of orgIds) {
+    const stub = orgRoomStub(env, orgId);
+    if (!stub) continue;
+    await stub.onMemberRevoked(userId, { accountPurged: true });
+    processed += 1;
+  }
+  return processed;
+};
+
 /** Tear down Cloud for every org. Returns how many sessions are still being deleted. */
 export const destroyCloud = async (env: PurgeEnv, userId: string, orgIds: readonly string[]): Promise<number> => {
   const ns = env.CLOUD_ACCOUNTS;
@@ -254,6 +272,7 @@ export class AccountPurgeWorkflow extends WorkflowEntrypoint<Env, AccountPurgePa
       });
       report.orgs = orgIds.length;
       const inventory = await step.do("inventory", STEP, () => purgeInventory(env, userId, orgIds));
+      await step.do("org-shares", STEP, () => purgeOrgShares(env, userId, orgIds));
 
       report.cloudSessionsLeft = await step.do("cloud", STEP, () => destroyCloud(env, userId, orgIds));
       for (let round = 1; report.cloudSessionsLeft > 0 && round <= CLOUD_WAIT_ROUNDS; round++) {

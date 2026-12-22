@@ -506,8 +506,22 @@ const routeFixture = async (request: Request, env: Env, ctx: ExecutionContext, u
     const deviceRouted = await handleDeviceRoute(request, env, ctx, auth, url);
     if (deviceRouted) return deviceRouted;
     if (parts[0] === "registry" && parts[1] === auth.orgId) {
-      const room = `reg1/${parts[1]}/${auth.userId}`;
-      if (parts[2] === "ws") return forward(env.REGISTRY_ROOMS, room, request, auth, "/ws", `?${deviceParam(url).replace(/^&/, "")}`);
+      const orgId = parts[1];
+      const room = `reg1/${orgId}/${auth.userId}`;
+      if (parts[2] === "ws") {
+        return forward(
+          env.REGISTRY_ROOMS,
+          room,
+          request,
+          auth,
+          "/ws",
+          `?${deviceParam(url).replace(/^&/, "")}`,
+          undefined,
+          undefined,
+          undefined,
+          { orgId }
+        );
+      }
       if (parts[2] === "rows" || parts[2] === "push" || parts[2] === "stats") {
         return forward(
           env.REGISTRY_ROOMS,
@@ -520,8 +534,8 @@ const routeFixture = async (request: Request, env: Env, ctx: ExecutionContext, u
           undefined,
           undefined,
           parts[2] === "rows" && request.method === "GET"
-            ? { safeToRetry: isRegistryRowsSafeToRetry(url, auth) }
-            : undefined
+            ? { safeToRetry: isRegistryRowsSafeToRetry(url, auth), orgId }
+            : { orgId }
         );
       }
     }

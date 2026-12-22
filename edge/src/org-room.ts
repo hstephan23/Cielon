@@ -136,6 +136,7 @@ interface ShareRow {
   local_write_opt_in: number;
   owner_only_approvals: number;
   frozen: number;
+  archived?: number;
   acl_version: number;
   updated_at: number;
   deleted_at: number | null;
@@ -319,6 +320,7 @@ const toShareRecord = (
   localWriteOptIn: row.local_write_opt_in !== 0,
   ownerOnlyApprovals: row.owner_only_approvals !== 0,
   frozen: row.frozen !== 0,
+  archived: (row.archived ?? 0) !== 0,
   aclVersion: row.acl_version,
   updatedAt: row.updated_at,
   role,
@@ -441,6 +443,7 @@ export class OrgRoom extends DurableObject<Env> {
         local_write_opt_in INTEGER NOT NULL,
         owner_only_approvals INTEGER NOT NULL,
         frozen INTEGER NOT NULL DEFAULT 0,
+        archived INTEGER NOT NULL DEFAULT 0,
         acl_version INTEGER NOT NULL DEFAULT 1,
         updated_at INTEGER NOT NULL,
         deleted_at INTEGER,
@@ -448,6 +451,10 @@ export class OrgRoom extends DurableObject<Env> {
         owner_driven_reason TEXT
       )`
     );
+    try {
+      ctx.storage.sql.exec("ALTER TABLE shares ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+    } catch {
+    }
     try {
       ctx.storage.sql.exec(
         "ALTER TABLE shares ADD COLUMN supports_control_grants INTEGER NOT NULL DEFAULT 0"
@@ -1695,7 +1702,11 @@ export class OrgRoom extends DurableObject<Env> {
     orgId: string,
     beforeRoles: Map<string, ShareRole | null>,
     afterShare: ShareRow | undefined,
-    afterMembers: readonly ShareMemberRecord[]
+    afterMembers: readonly ShareMemberRecord[],
+    removeMeta?: {
+      readonly reason?: "chat_deleted" | "unshared";
+      readonly childChatIds?: readonly string[];
+    }
   ): void {
     for (const ws of this.ctx.getWebSockets()) {
       if (ws.readyState !== WebSocket.OPEN) continue;
@@ -1719,7 +1730,9 @@ export class OrgRoom extends DurableObject<Env> {
             JSON.stringify({
               type: "share_remove",
               chatId,
-              ...(afterShare ? { aclVersion: afterShare.acl_version } : {})
+              ...(afterShare ? { aclVersion: afterShare.acl_version } : {}),
+              ...(removeMeta?.reason ? { reason: removeMeta.reason } : {}),
+              ...(removeMeta?.childChatIds ? { childChatIds: [...removeMeta.childChatIds] } : {})
             })
           );
         }
@@ -1818,10 +1831,44 @@ export class OrgRoom extends DurableObject<Env> {
     );
   }
 
+  private async purgeChatRooms(
+    targets: ReadonlyArray<{ readonly chatId: string; readonly ownerUserId: string }>,
+    orgId: string,
+    reason = "chat_deleted"
+  ): Promise<void> {
+    if (!this.env.CHAT_ROOMS || targets.length === 0) return;
+    const seen = new Set<string>();
+    const unique: Array<{ readonly chatId: string; readonly ownerUserId: string }> = [];
+    for (const t of targets) {
+      if (seen.has(t.chatId)) continue;
+      seen.add(t.chatId);
+      unique.push(t);
+    }
+    await Promise.allSettled(
+      unique.map(async ({ chatId: targetChatId, ownerUserId }) => {
+        const stub = this.env.CHAT_ROOMS.get(this.env.CHAT_ROOMS.idFromName(`chat2/${targetChatId}`));
+        const res = await stub.fetch(
+          `https://chat${PURGE_PATH}?chatId=${encodeURIComponent(targetChatId)}`,
+          {
+            method: "POST",
+            headers: {
+              [AUTH_USER_HEADER]: ownerUserId,
+              ...(orgId ? { [AUTH_ORG_HEADER]: orgId } : {}),
+              "content-type": "application/json"
+            },
+            body: JSON.stringify({ ownerUserId, reason })
+          }
+        );
+        await res.arrayBuffer().catch(() => {});
+      })
+    );
+  }
+
   private syncPayloadForShare(
     share: ShareRow,
     members: readonly ShareMemberRecord[],
-    revokedUserId?: string
+    revokedUserId?: string,
+    deleteReason?: string
   ): Omit<AclSyncPayload, "chatId" | "orgId"> {
     const effectiveOrgRole: OrgShareRole = this.readPolicies().allowWholeOrgShare ? share.org_role : "none";
     return {
@@ -1830,8 +1877,10 @@ export class OrgRoom extends DurableObject<Env> {
       hostKind: share.host_kind,
       orgRole: effectiveOrgRole,
       frozen: share.frozen !== 0,
+      archived: (share.archived ?? 0) !== 0,
       aclVersion: share.acl_version,
       deleted: share.deleted_at !== null,
+      ...(deleteReason ? { deleteReason } : {}),
       members: members.map((m) => ({ userId: m.userId, role: m.role })),
       ...(revokedUserId ? { revokedUserId } : {}),
       revokedUserIds: this.listRevokedUserIds(),
@@ -1890,18 +1939,20 @@ export class OrgRoom extends DurableObject<Env> {
     }
     const supportsControlGrants = (share.supports_control_grants ?? 0) !== 0;
     const ownerDrivenReason = shareOwnerDrivenReason(share);
+    const archived = (share.archived ?? 0) !== 0;
     const policyPermitsGrant =
       ownerDrivenReason === null &&
       (share.host_kind !== "local" || policies.allowLocalHostDrivers) &&
       (policies.allowWholeOrgShare || members.some((m) => m.userId === userId));
     let activeControlGrant: ControlGrant | null =
-      role === "viewer" && !share.frozen && supportsControlGrants && policyPermitsGrant
+      role === "viewer" && !share.frozen && !archived && supportsControlGrants && policyPermitsGrant
         ? this.readActiveControlGrantForUser(share.chat_id, userId, now, share)
         : null;
     // Existing cloud grants must pass the same isolation check on first use.
     if (
       (role === "driver" || activeControlGrant !== null) &&
       !share.frozen &&
+      !archived &&
       share.host_kind !== "local" &&
       this.isolated.get(share.chat_id) !== share.host_device_id
     ) {
@@ -1926,6 +1977,7 @@ export class OrgRoom extends DurableObject<Env> {
         orgRole: effectiveOrgRole,
         role,
         frozen: share.frozen !== 0,
+        archived,
         localTerminalOptIn: share.local_terminal_opt_in !== 0,
         localWriteOptIn: share.local_write_opt_in !== 0,
         ownerOnlyApprovals: share.owner_only_approvals !== 0,
@@ -1949,7 +2001,7 @@ export class OrgRoom extends DurableObject<Env> {
     const detail = await this.resolveChatAccessDetail(chatId, userId);
     if (detail.revoked || !detail.access) return null;
     const access = detail.access;
-    if (access.frozen) return null;
+    if (access.frozen || (access.archived && access.role !== "owner")) return null;
     const grant = access.activeControlGrant ?? null;
     const grantedCloudDriver =
       access.role === "viewer" &&
@@ -2014,6 +2066,7 @@ export class OrgRoom extends DurableObject<Env> {
     const share = this.resolveRootShareForChat(input.chatId);
     if (!share || share.deleted_at !== null) return { active: false, reason: "share_deleted" };
     if (share.frozen !== 0) return { active: false, reason: "session_frozen" };
+    if ((share.archived ?? 0) !== 0) return { active: false, reason: "share_archived" };
     if (share.host_kind === "local") return { active: false, reason: "policy_denied" };
     if (shareOwnerDrivenReason(share) !== null) return { active: false, reason: "policy_denied" };
     if ((share.supports_control_grants ?? 0) === 0) return { active: false, reason: "incompatible_host" };
@@ -2140,6 +2193,7 @@ export class OrgRoom extends DurableObject<Env> {
     const activeGrant =
       detail.access.role === "viewer" &&
       !detail.access.frozen &&
+      !detail.access.archived &&
       detail.access.supportsControlGrants &&
       !detail.access.ownerDrivenReason
         ? this.readActiveControlGrantForUser(rootChatId, userId, now, {
@@ -2200,8 +2254,13 @@ export class OrgRoom extends DurableObject<Env> {
     if (!detail.access) return { ok: false, status: 403, error: "forbidden", message: "You do not have access to this shared thread." };
     const access = detail.access;
     const orgId = access.orgId || input.orgId;
-    if (access.frozen) {
-      return { ok: false, status: 403, error: "session_frozen", message: "Session is frozen (read-only)." };
+    if (access.frozen || (access.archived && access.role !== "owner")) {
+      return {
+        ok: false,
+        status: 403,
+        error: "session_frozen",
+        message: access.archived ? "Session is archived (read-only)." : "Session is frozen (read-only)."
+      };
     }
     if (access.role === "owner" || access.role === "driver") {
       return { ok: false, status: 409, error: "already_has_control", message: "You already have control of this shared thread." };
@@ -2418,8 +2477,13 @@ export class OrgRoom extends DurableObject<Env> {
     }
 
     if (input.action === "approve") {
-      if (share.frozen !== 0) {
-        return { ok: false, status: 403, error: "session_frozen", message: "Session is frozen (read-only)." };
+      if (share.frozen !== 0 || (share.archived ?? 0) !== 0) {
+        return {
+          ok: false,
+          status: 403,
+          error: "session_frozen",
+          message: (share.archived ?? 0) !== 0 ? "Session is archived (read-only)." : "Session is frozen (read-only)."
+        };
       }
       const ownerDrivenReason = shareOwnerDrivenReason(share);
       if (ownerDrivenReason !== null) {
@@ -2534,6 +2598,7 @@ export class OrgRoom extends DurableObject<Env> {
         if (
           currentShare.acl_version !== share.acl_version ||
           currentShare.frozen !== 0 ||
+          (currentShare.archived ?? 0) !== 0 ||
           (currentShare.supports_control_grants ?? 0) === 0 ||
           currentShare.host_device_id !== share.host_device_id ||
           currentShare.host_kind !== share.host_kind ||
@@ -2876,6 +2941,9 @@ export class OrgRoom extends DurableObject<Env> {
     if (baseRole === null) {
       return deny(403, "forbidden", "No active access to this shared thread.");
     }
+    if (baseRole !== "owner" && (share.archived ?? 0) !== 0) {
+      return deny(403, "session_frozen", "Session is archived (read-only).");
+    }
     const isOwner = baseRole === "owner";
     const isOrgCloud = share.host_kind === "org_cloud";
     const ownerOnlyApprovals = share.host_kind === "local" || share.owner_only_approvals !== 0;
@@ -3031,7 +3099,7 @@ export class OrgRoom extends DurableObject<Env> {
     const tx = this.ctx.storage.transactionSync(() => {
       const synced: ControlGrant[] = this.expireElapsedControlGrantsInTx(share.chat_id, now);
       const liveShare = this.readShareRow(share.chat_id);
-      if (!liveShare || liveShare.deleted_at !== null || liveShare.frozen !== 0) {
+      if (!liveShare || liveShare.deleted_at !== null || liveShare.frozen !== 0 || (liveShare.archived ?? 0) !== 0) {
         return { kind: "deny" as const, status: 403, reason: "session_frozen", message: "Session is no longer writable.", synced };
       }
       if (shareOwnerDrivenReason(liveShare) !== null) {
@@ -3603,7 +3671,7 @@ export class OrgRoom extends DurableObject<Env> {
     if (this.checkPurged()) return 0;
     const orgId = this.getMeta(ORG_ID_META_KEY) ?? "";
     const live = this.resolveLiveShareForChat(input.chatId);
-    if (!live || live.share.frozen !== 0) return 0;
+    if (!live || live.share.frozen !== 0 || (live.share.archived ?? 0) !== 0) return 0;
     const { share, members } = live;
     // Caller must still have live access to the chat.
     if (!(await this.resolveChatAccess(input.chatId, input.actorUserId))) return 0;
@@ -3700,7 +3768,7 @@ export class OrgRoom extends DurableObject<Env> {
     if (this.checkPurged()) return 0;
     const orgId = this.getMeta(ORG_ID_META_KEY) ?? "";
     const live = this.resolveLiveShareForChat(input.chatId);
-    if (!live || live.share.frozen !== 0) return 0;
+    if (!live || live.share.frozen !== 0 || (live.share.archived ?? 0) !== 0) return 0;
     const { share, members } = live;
 
     if (!callerIsRunner) {
@@ -3885,8 +3953,121 @@ export class OrgRoom extends DurableObject<Env> {
     return next;
   }
 
-  async onMemberRevoked(userId: string): Promise<number> {
+  async isSessionAbandoned(
+    chatId: string,
+    ownerUserId: string
+  ): Promise<{ readonly abandoned: boolean; readonly frozen: boolean; readonly ownerRevoked: boolean }> {
+    if (this.checkPurged()) {
+      return { abandoned: true, frozen: true, ownerRevoked: true };
+    }
+    const orgId = this.getMeta(ORG_ID_META_KEY) ?? "";
+    let ownerRevoked = Boolean(ownerUserId) && this.isRevoked(ownerUserId);
+    if (!ownerRevoked && ownerUserId && orgId) {
+      const membership = await this.directoryMembership(orgId, ownerUserId);
+      if (
+        membership &&
+        (membership.orgDeleted ||
+          (membership.anyMembersRecorded && (membership.memberDeleted || membership.memberStatus !== "active")))
+      ) {
+        ownerRevoked = true;
+      }
+    }
+    const share = this.resolveRootShareForChat(chatId);
+    const frozen = Boolean(share && share.frozen !== 0);
+    return { abandoned: frozen || ownerRevoked, frozen, ownerRevoked };
+  }
+
+  private collectCascadeChildIds(rootChatId: string): string[] {
+    const visited = new Set<string>([rootChatId]);
+    const queue: string[] = [rootChatId];
+    for (const cid of this.listChildIdsForRoot(rootChatId)) {
+      if (!visited.has(cid)) {
+        visited.add(cid);
+        queue.push(cid);
+      }
+    }
+    let idx = 0;
+    while (idx < queue.length && visited.size < 2048) {
+      const current = queue[idx++]!;
+      const rows = this.ctx.storage.sql
+        .exec("SELECT child_chat_id FROM share_children WHERE parent_chat_id = ?", current)
+        .toArray() as Array<{ child_chat_id: string }>;
+      for (const r of rows) {
+        if (!visited.has(r.child_chat_id)) {
+          visited.add(r.child_chat_id);
+          queue.push(r.child_chat_id);
+        }
+      }
+    }
+    visited.delete(rootChatId);
+    return [...visited];
+  }
+
+  private collectChildDescendants(chatId: string): string[] {
+    const visited = new Set<string>([chatId]);
+    const queue: string[] = [chatId];
+    let idx = 0;
+    while (idx < queue.length && visited.size < 2048) {
+      const current = queue[idx++]!;
+      const rows = this.ctx.storage.sql
+        .exec("SELECT child_chat_id FROM share_children WHERE parent_chat_id = ?", current)
+        .toArray() as Array<{ child_chat_id: string }>;
+      for (const r of rows) {
+        if (!visited.has(r.child_chat_id)) {
+          visited.add(r.child_chat_id);
+          queue.push(r.child_chat_id);
+        }
+      }
+    }
+    visited.delete(chatId);
+    return [...visited];
+  }
+
+  private purgeChatStateInTx(
+    chatIds: readonly string[],
+    now: number
+  ): {
+    readonly purgedUsers: Set<string>;
+    readonly deletedGrantsByChat: Map<string, ControlGrant[]>;
+  } {
+    const purgedUsers = new Set<string>();
+    const deletedGrantsByChat = new Map<string, ControlGrant[]>();
+    for (const cid of chatIds) {
+      const terminated = this.terminateControlGrantsInTx({
+        chatId: cid,
+        status: "expired",
+        reason: "share_deleted",
+        now
+      });
+      if (terminated.updated.length > 0) {
+        deletedGrantsByChat.set(cid, terminated.updated);
+      }
+      for (const uid of terminated.clearedUsers) purgedUsers.add(uid);
+
+      const noteUsers = this.ctx.storage.sql
+        .exec("SELECT DISTINCT recipient_user_id FROM org_notifications WHERE chat_id = ?", cid)
+        .toArray() as Array<{ recipient_user_id: string }>;
+      for (const r of noteUsers) purgedUsers.add(r.recipient_user_id);
+      this.ctx.storage.sql.exec("DELETE FROM org_notifications WHERE chat_id = ?", cid);
+
+      const visitUsers = this.ctx.storage.sql
+        .exec("SELECT DISTINCT user_id FROM org_chat_visits WHERE chat_id = ?", cid)
+        .toArray() as Array<{ user_id: string }>;
+      for (const r of visitUsers) purgedUsers.add(r.user_id);
+      this.ctx.storage.sql.exec("DELETE FROM org_chat_visits WHERE chat_id = ?", cid);
+
+      this.ctx.storage.sql.exec("DELETE FROM org_pending_decisions WHERE chat_id = ?", cid);
+      this.ctx.storage.sql.exec("DELETE FROM share_members WHERE chat_id = ?", cid);
+    }
+    return { purgedUsers, deletedGrantsByChat };
+  }
+
+  async onMemberRevoked(
+    userId: string,
+    options?: { readonly accountPurged?: boolean }
+  ): Promise<number> {
     if (this.checkPurged()) return this.getRevocationEpoch();
+    const accountPurged = options?.accountPurged === true;
     const now = Date.now();
     const orgId = this.getMeta(ORG_ID_META_KEY) ?? "";
 
@@ -3900,7 +4081,66 @@ export class OrgRoom extends DurableObject<Env> {
       }
     }
 
-    const { nextEpoch, modifiedChatIds, allAffectedChatIds, grantSyncsByChat } = this.ctx.storage.transactionSync(() => {
+    type PurgedShareSnapshot = {
+      readonly share: ShareRow;
+      readonly childIds: string[];
+      readonly beforeRoles: Map<string, ShareRole | null>;
+      readonly childSnapshots: Array<{
+        readonly share: ShareRow;
+        readonly beforeRoles: Map<string, ShareRole | null>;
+      }>;
+    };
+    const purgedSnapshots: PurgedShareSnapshot[] = [];
+    if (accountPurged) {
+      const ownedLocalRows = this.ctx.storage.sql
+        .exec(
+          "SELECT * FROM shares WHERE owner_user_id = ? AND deleted_at IS NULL AND host_kind IN ('local', 'personal_cloud')",
+          userId
+        )
+        .toArray() as unknown as ShareRow[];
+      for (const ownedShare of ownedLocalRows) {
+        const childIds = this.collectCascadeChildIds(ownedShare.chat_id);
+        const members = this.readShareMembers(ownedShare.chat_id);
+        const beforeRoles = this.snapshotSocketRoles(ownedShare, members);
+        const childSnapshots: Array<{ share: ShareRow; beforeRoles: Map<string, ShareRole | null> }> = [];
+        for (const cid of childIds) {
+          const childShare = this.readShareRow(cid);
+          if (childShare && childShare.deleted_at === null) {
+            childSnapshots.push({
+              share: childShare,
+              beforeRoles: this.snapshotSocketRoles(childShare, this.readShareMembers(cid))
+            });
+          }
+        }
+        purgedSnapshots.push({ share: ownedShare, childIds, beforeRoles, childSnapshots });
+      }
+    }
+
+    const txResult = this.ctx.storage.transactionSync(() => {
+      const memberChats = this.ctx.storage.sql
+        .exec("SELECT DISTINCT chat_id FROM share_members WHERE user_id = ?", userId)
+        .toArray()
+        .map((r) => r.chat_id as string);
+      const ownedRows = this.ctx.storage.sql
+        .exec("SELECT chat_id, host_kind FROM shares WHERE owner_user_id = ? AND deleted_at IS NULL", userId)
+        .toArray() as Array<{ chat_id: string; host_kind: HostKind }>;
+
+      if (accountPurged && this.isRevoked(userId) && memberChats.length === 0 && ownedRows.length === 0) {
+        return {
+          skipped: true as const,
+          nextEpoch: this.getRevocationEpoch(),
+          modifiedChatIds: [] as string[],
+          allAffectedChatIds: [] as string[],
+          grantSyncsByChat: [] as Array<[string, { ownerUserId: string; grants: ControlGrant[] }]>,
+          purgedShareResults: [] as Array<{
+            readonly snapshot: PurgedShareSnapshot;
+            readonly updatedRoot: ShareRow;
+            readonly updatedChildren: Map<string, ShareRow>;
+            readonly purgedUsers: Set<string>;
+          }>
+        };
+      }
+
       const epoch = this.getRevocationEpoch() + 1;
       this.setMeta(REVOCATION_EPOCH_META_KEY, String(epoch));
       this.ctx.storage.sql.exec(
@@ -3911,13 +4151,6 @@ export class OrgRoom extends DurableObject<Env> {
         epoch
       );
 
-      const memberChats = this.ctx.storage.sql
-        .exec("SELECT DISTINCT chat_id FROM share_members WHERE user_id = ?", userId)
-        .toArray()
-        .map((r) => r.chat_id as string);
-      const ownedRows = this.ctx.storage.sql
-        .exec("SELECT chat_id, host_kind FROM shares WHERE owner_user_id = ? AND deleted_at IS NULL", userId)
-        .toArray() as Array<{ chat_id: string; host_kind: HostKind }>;
       const wholeOrgChats = this.ctx.storage.sql
         .exec("SELECT chat_id FROM shares WHERE org_role != 'none' AND deleted_at IS NULL")
         .toArray()
@@ -3928,7 +4161,86 @@ export class OrgRoom extends DurableObject<Env> {
       this.ctx.storage.sql.exec("DELETE FROM org_chat_visits WHERE user_id = ?", userId);
 
       const modified = new Set<string>(memberChats);
+      const deletedRootIds = new Set<string>();
+      const grantSyncsByChat = new Map<string, { ownerUserId: string; grants: ControlGrant[] }>();
+      const pushGrantUpdate = (chatId: string, ownerUserId: string, list: readonly ControlGrant[]) => {
+        if (list.length === 0) return;
+        const entry = grantSyncsByChat.get(chatId) ?? { ownerUserId, grants: [] };
+        entry.grants.push(...list);
+        grantSyncsByChat.set(chatId, entry);
+      };
+
+      const purgedShareResults: Array<{
+        readonly snapshot: PurgedShareSnapshot;
+        readonly updatedRoot: ShareRow;
+        readonly updatedChildren: Map<string, ShareRow>;
+        readonly purgedUsers: Set<string>;
+      }> = [];
+
+      if (accountPurged) {
+        const snapshotByChat = new Map(purgedSnapshots.map((s) => [s.share.chat_id, s]));
+        for (const owned of ownedRows) {
+          if (owned.host_kind !== "local" && owned.host_kind !== "personal_cloud") continue;
+          const liveRow = this.readShareRow(owned.chat_id);
+          if (!liveRow || liveRow.deleted_at !== null) continue;
+          const snap = snapshotByChat.get(owned.chat_id) ?? {
+            share: liveRow,
+            childIds: this.collectCascadeChildIds(owned.chat_id),
+            beforeRoles: new Map<string, ShareRole | null>(),
+            childSnapshots: []
+          };
+          const allTargets = [owned.chat_id, ...snap.childIds];
+          const rootAclVersion = this.nextAclVersionFor(owned.chat_id, liveRow);
+          this.recordMaxAclVersion(owned.chat_id, rootAclVersion);
+          this.ctx.storage.sql.exec(
+            "UPDATE shares SET deleted_at = ?, acl_version = ?, updated_at = ? WHERE chat_id = ?",
+            now,
+            rootAclVersion,
+            now,
+            owned.chat_id
+          );
+          const updatedChildren = new Map<string, ShareRow>();
+          for (const cid of snap.childIds) {
+            const childRow = this.readShareRow(cid);
+            if (childRow && childRow.deleted_at === null) {
+              const childAclVersion = Math.max(this.nextAclVersionFor(cid, childRow), rootAclVersion);
+              this.recordMaxAclVersion(cid, childAclVersion);
+              this.ctx.storage.sql.exec(
+                "UPDATE shares SET deleted_at = ?, acl_version = ?, updated_at = ? WHERE chat_id = ?",
+                now,
+                childAclVersion,
+                now,
+                cid
+              );
+              const freshChild = this.readShareRow(cid);
+              if (freshChild) updatedChildren.set(cid, freshChild);
+              deletedRootIds.add(cid);
+            }
+          }
+          const { purgedUsers, deletedGrantsByChat } = this.purgeChatStateInTx(allTargets, now);
+          for (const [gChatId, grants] of deletedGrantsByChat) {
+            pushGrantUpdate(gChatId, userId, grants);
+          }
+          for (const cid of allTargets) {
+            this.ctx.storage.sql.exec(
+              "DELETE FROM share_children WHERE root_chat_id = ? OR parent_chat_id = ? OR child_chat_id = ?",
+              cid,
+              cid,
+              cid
+            );
+          }
+          deletedRootIds.add(owned.chat_id);
+          purgedShareResults.push({
+            snapshot: snap,
+            updatedRoot: this.readShareRow(owned.chat_id)!,
+            updatedChildren,
+            purgedUsers
+          });
+        }
+      }
+
       for (const owned of ownedRows) {
+        if (deletedRootIds.has(owned.chat_id)) continue;
         modified.add(owned.chat_id);
         if (owned.host_kind === "local" || owned.host_kind === "personal_cloud") {
           this.ctx.storage.sql.exec(
@@ -3959,7 +4271,7 @@ export class OrgRoom extends DurableObject<Env> {
         }
       }
       for (const chatId of memberChats) {
-        if (ownedRows.some((o) => o.chat_id === chatId)) continue;
+        if (ownedRows.some((o) => o.chat_id === chatId) || deletedRootIds.has(chatId)) continue;
         this.ctx.storage.sql.exec(
           "UPDATE shares SET acl_version = acl_version + 1, updated_at = ? WHERE chat_id = ? AND deleted_at IS NULL",
           now,
@@ -3968,13 +4280,11 @@ export class OrgRoom extends DurableObject<Env> {
       }
 
       const allAffected = new Set<string>([...modified, ...wholeOrgChats]);
-      const grantSyncsByChat = new Map<string, { ownerUserId: string; grants: ControlGrant[] }>();
-      const pushGrantUpdate = (chatId: string, ownerUserId: string, list: readonly ControlGrant[]) => {
-        if (list.length === 0) return;
-        const entry = grantSyncsByChat.get(chatId) ?? { ownerUserId, grants: [] };
-        entry.grants.push(...list);
-        grantSyncsByChat.set(chatId, entry);
-      };
+      for (const deletedId of deletedRootIds) {
+        modified.delete(deletedId);
+        allAffected.delete(deletedId);
+      }
+
       const revokedUserGrants = this.terminateControlGrantsInTx({
         userId,
         status: "revoked",
@@ -3985,15 +4295,17 @@ export class OrgRoom extends DurableObject<Env> {
         const s = this.readShareRow(g.chatId);
         if (s) pushGrantUpdate(g.chatId, s.owner_user_id, [g]);
       }
-      for (const owned of ownedRows) {
-        if (owned.host_kind === "local" || owned.host_kind === "personal_cloud") {
-          const frozenGrants = this.terminateControlGrantsInTx({
-            chatId: owned.chat_id,
-            status: "expired",
-            reason: "share_frozen",
-            now
-          });
-          pushGrantUpdate(owned.chat_id, userId, frozenGrants.updated);
+      if (!accountPurged) {
+        for (const owned of ownedRows) {
+          if (owned.host_kind === "local" || owned.host_kind === "personal_cloud") {
+            const frozenGrants = this.terminateControlGrantsInTx({
+              chatId: owned.chat_id,
+              status: "expired",
+              reason: "share_frozen",
+              now
+            });
+            pushGrantUpdate(owned.chat_id, userId, frozenGrants.updated);
+          }
         }
       }
       for (const affectedChatId of modified) {
@@ -4001,12 +4313,20 @@ export class OrgRoom extends DurableObject<Env> {
         if (updatedRow) this.recordMaxAclVersion(affectedChatId, updatedRow.acl_version);
       }
       return {
+        skipped: false as const,
         nextEpoch: epoch,
         modifiedChatIds: [...modified],
         allAffectedChatIds: [...allAffected],
-        grantSyncsByChat: [...grantSyncsByChat.entries()]
+        grantSyncsByChat: [...grantSyncsByChat.entries()],
+        purgedShareResults
       };
     });
+
+    if (txResult.skipped) {
+      return txResult.nextEpoch;
+    }
+
+    const { nextEpoch, modifiedChatIds, allAffectedChatIds, grantSyncsByChat, purgedShareResults } = txResult;
 
     for (const ws of this.ctx.getWebSockets()) {
       const state = ws.deserializeAttachment() as OrgSocketState | null;
@@ -4038,6 +4358,93 @@ export class OrgRoom extends DurableObject<Env> {
     }
 
     const syncTasks: Promise<void>[] = [];
+    const peerRevocations: Array<{
+      readonly deviceId?: string;
+      readonly chatId?: string;
+      readonly childChatIds?: readonly string[];
+      readonly ownerUserId: string;
+      readonly body: {
+        readonly userId?: string;
+        readonly chatId?: string;
+        readonly reason?: string;
+        readonly allForUser?: boolean;
+      };
+    }> = [];
+    const chatPurgeTargets: Array<{ readonly chatId: string; readonly ownerUserId: string }> = [];
+
+    for (const purged of purgedShareResults) {
+      const { snapshot, updatedRoot, updatedChildren, purgedUsers } = purged;
+      const rootChatId = updatedRoot.chat_id;
+      const childIds = snapshot.childIds;
+      const allTargets = [rootChatId, ...childIds];
+      for (const cid of allTargets) this.isolated.delete(cid);
+
+      this.broadcastShareDelta(rootChatId, orgId, snapshot.beforeRoles, updatedRoot, [], {
+        reason: "chat_deleted",
+        childChatIds: childIds
+      });
+      for (const childSnap of snapshot.childSnapshots) {
+        const updatedChild = updatedChildren.get(childSnap.share.chat_id);
+        if (updatedChild) {
+          this.broadcastShareDelta(childSnap.share.chat_id, orgId, childSnap.beforeRoles, updatedChild, [], {
+            reason: "chat_deleted",
+            childChatIds: []
+          });
+        }
+      }
+
+      const notifyUsers = new Set<string>([...purgedUsers, ...snapshot.beforeRoles.keys()]);
+      for (const childSnap of snapshot.childSnapshots) {
+        for (const uid of childSnap.beforeRoles.keys()) notifyUsers.add(uid);
+      }
+      for (const uid of notifyUsers) {
+        if (this.isRevoked(uid)) continue;
+        const unreadCount = this.countUnreadNotifications(uid);
+        for (const cid of allTargets) {
+          this.sendNotificationsSyncToUser(uid, { unreadCount, clearedChatId: cid });
+        }
+      }
+
+      const rootSyncTargets = [rootChatId, ...childIds.filter((cid) => !updatedChildren.has(cid))];
+      syncTasks.push(
+        this.pushChatAclSync(
+          rootSyncTargets,
+          orgId,
+          this.syncPayloadForShare(updatedRoot, [], userId, "chat_deleted")
+        )
+      );
+      for (const [cid, updatedChild] of updatedChildren) {
+        syncTasks.push(
+          this.pushChatAclSync([cid], orgId, this.syncPayloadForShare(updatedChild, [], userId, "chat_deleted"))
+        );
+      }
+
+      peerRevocations.push({
+        ...(updatedRoot.host_device_id ? { deviceId: updatedRoot.host_device_id } : {}),
+        chatId: rootChatId,
+        childChatIds: childIds,
+        ownerUserId: updatedRoot.owner_user_id,
+        body: { chatId: updatedRoot.root_chat_id, reason: "chat_deleted" }
+      });
+      for (const [, updatedChild] of updatedChildren) {
+        if (updatedChild.host_device_id && updatedChild.host_device_id !== updatedRoot.host_device_id) {
+          peerRevocations.push({
+            deviceId: updatedChild.host_device_id,
+            ownerUserId: updatedChild.owner_user_id,
+            body: { chatId: updatedChild.root_chat_id, reason: "chat_deleted" }
+          });
+        }
+      }
+
+      for (const cid of allTargets) {
+        const childShare = updatedChildren.get(cid);
+        chatPurgeTargets.push({
+          chatId: cid,
+          ownerUserId: childShare?.owner_user_id ?? updatedRoot.owner_user_id
+        });
+      }
+    }
+
     if (orgId && this.env.VAULT) {
       syncTasks.push(
         this.env.VAULT.revokeUserDevices(orgId, userId)
@@ -4110,18 +4517,6 @@ export class OrgRoom extends DurableObject<Env> {
       );
     }
 
-    const peerRevocations: Array<{
-      readonly deviceId?: string;
-      readonly chatId?: string;
-      readonly childChatIds?: readonly string[];
-      readonly ownerUserId: string;
-      readonly body: {
-        readonly userId?: string;
-        readonly chatId?: string;
-        readonly reason?: string;
-        readonly allForUser?: boolean;
-      };
-    }> = [];
     for (const chatId of allAffectedChatIds) {
       const share = this.readShareRow(chatId);
       if (!share || share.deleted_at !== null) continue;
@@ -4148,6 +4543,9 @@ export class OrgRoom extends DurableObject<Env> {
     }
     syncTasks.push(this.revokePeerSockets(peerRevocations, orgId));
     await Promise.allSettled(syncTasks);
+    if (chatPurgeTargets.length > 0) {
+      await this.purgeChatRooms(chatPurgeTargets, orgId, "chat_deleted");
+    }
 
     return nextEpoch;
   }
@@ -4411,6 +4809,14 @@ export class OrgRoom extends DurableObject<Env> {
       return json({ grant });
     }
 
+    if (url.pathname === "/internal/chat-deleted" && request.method === "POST") {
+      return this.handleInternalChatDeleted(request, userId, orgId);
+    }
+
+    if (url.pathname === "/internal/chat-archived" && request.method === "POST") {
+      return this.handleInternalChatArchived(request, userId, orgId);
+    }
+
     if (url.pathname === "/shares" && request.method === "GET") {
       if (!isRunner) await this.repairViewerInvites(request, orgId, userId);
       return json({ shares: this.listVisibleShares(userId, orgId) });
@@ -4418,6 +4824,11 @@ export class OrgRoom extends DurableObject<Env> {
 
     if (url.pathname === "/shares/children" && request.method === "POST") {
       return this.handleRegisterChild(request, userId, orgId);
+    }
+
+    const shareChildDeleteMatch = url.pathname.match(/^\/shares\/children\/([A-Za-z0-9_-]{1,128})$/);
+    if (shareChildDeleteMatch && request.method === "DELETE") {
+      return this.handleDeleteChild(request, url, shareChildDeleteMatch[1]!, userId, orgId);
     }
 
     const shareMemberMatch = url.pathname.match(/^\/shares\/([A-Za-z0-9_-]{1,128})\/members\/([A-Za-z0-9_.:-]{1,128})$/);
@@ -4462,7 +4873,7 @@ export class OrgRoom extends DurableObject<Env> {
         return this.handlePutShare(request, chatId, userId, orgId);
       }
       if (request.method === "DELETE") {
-        return this.handleDeleteShare(chatId, userId, orgId);
+        return this.handleDeleteShare(request, url, chatId, userId, orgId, hintedAdmin);
       }
     }
 
@@ -5046,7 +5457,7 @@ export class OrgRoom extends DurableObject<Env> {
     }
     const orgRole: OrgShareRole = (raw.orgRole as OrgShareRole | undefined) ?? activeExisting?.org_role ?? "none";
 
-    for (const key of ["localTerminalOptIn", "localWriteOptIn", "ownerOnlyApprovals", "frozen"] as const) {
+    for (const key of ["localTerminalOptIn", "localWriteOptIn", "ownerOnlyApprovals", "frozen", "archived"] as const) {
       if (raw[key] !== undefined && typeof raw[key] !== "boolean") {
         return json({ error: "invalid", message: `Invalid ${key}.` }, 400);
       }
@@ -5063,6 +5474,8 @@ export class OrgRoom extends DurableObject<Env> {
       ((raw.ownerOnlyApprovals as boolean | undefined) ?? (activeExisting ? activeExisting.owner_only_approvals !== 0 : false));
     const frozen =
       (raw.frozen as boolean | undefined) ?? (activeExisting ? activeExisting.frozen !== 0 : false);
+    const archived =
+      (raw.archived as boolean | undefined) ?? (activeExisting ? (activeExisting.archived ?? 0) !== 0 : false);
     const hostChanged = Boolean(
       activeExisting &&
         (activeExisting.host_device_id !== hostDeviceId || activeExisting.host_kind !== hostKind)
@@ -5216,9 +5629,9 @@ export class OrgRoom extends DurableObject<Env> {
            chat_id, root_chat_id, owner_user_id, host_device_id, host_kind,
            space_id, repo_id, github_repo, branch, title, org_role,
            local_terminal_opt_in, local_write_opt_in, owner_only_approvals,
-           frozen, acl_version, updated_at, deleted_at, supports_control_grants,
+           frozen, archived, acl_version, updated_at, deleted_at, supports_control_grants,
            owner_driven_reason
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
          ON CONFLICT (chat_id) DO UPDATE SET
            root_chat_id = excluded.root_chat_id,
            host_device_id = excluded.host_device_id,
@@ -5233,6 +5646,7 @@ export class OrgRoom extends DurableObject<Env> {
            local_write_opt_in = excluded.local_write_opt_in,
            owner_only_approvals = excluded.owner_only_approvals,
            frozen = excluded.frozen,
+           archived = excluded.archived,
            acl_version = excluded.acl_version,
            updated_at = excluded.updated_at,
            deleted_at = NULL,
@@ -5253,6 +5667,7 @@ export class OrgRoom extends DurableObject<Env> {
         localWriteOptIn ? 1 : 0,
         ownerOnlyApprovals ? 1 : 0,
         frozen ? 1 : 0,
+        archived ? 1 : 0,
         nextAclVersion,
         now,
         supportsControlGrants ? 1 : 0,
@@ -5311,6 +5726,15 @@ export class OrgRoom extends DurableObject<Env> {
           chatId,
           status: "expired",
           reason: "share_frozen",
+          now
+        });
+        grantUpdates.push(...res.updated);
+        for (const u of res.clearedUsers) grantClearedUsers.add(u);
+      } else if ((saved.archived ?? 0) !== 0) {
+        const res = this.terminateControlGrantsInTx({
+          chatId,
+          status: "expired",
+          reason: "share_archived",
           now
         });
         grantUpdates.push(...res.updated);
@@ -5417,19 +5841,23 @@ export class OrgRoom extends DurableObject<Env> {
         };
       }> = [];
       const becameFrozen = activeExisting.frozen === 0 && saved.frozen !== 0;
+      const becameArchived = (activeExisting.archived ?? 0) === 0 && (saved.archived ?? 0) !== 0;
       const tightenedNonCloud =
         saved.host_kind !== "org_cloud" &&
         ((activeExisting.local_write_opt_in !== 0 && !localWriteOptIn) ||
           (activeExisting.local_terminal_opt_in !== 0 && !localTerminalOptIn) ||
           (activeExisting.owner_only_approvals === 0 && ownerOnlyApprovals));
 
-      if (becameFrozen) {
+      if (becameFrozen || becameArchived) {
         revocations.push({
           ...(saved.host_device_id ? { deviceId: saved.host_device_id } : {}),
           chatId,
           childChatIds: childIds,
           ownerUserId: saved.owner_user_id,
-          body: { chatId: saved.root_chat_id }
+          body: {
+            chatId: saved.root_chat_id,
+            ...(becameArchived && !becameFrozen ? { reason: "share_archived" } : {})
+          }
         });
       } else {
         if (tightenedNonCloud && saved.host_device_id) {
@@ -5524,17 +5952,80 @@ export class OrgRoom extends DurableObject<Env> {
     return json({ share: toShareRecord(saved, orgId, savedMembers, "owner") });
   }
 
-  private async handleDeleteShare(
-    chatId: string,
-    userId: string,
-    orgId: string
-  ): Promise<Response> {
-    const share = this.readShareRow(chatId);
-    if (!share || share.deleted_at !== null) return json({ error: "not_found" }, 404);
-    if (share.owner_user_id !== userId) return json({ error: "forbidden" }, 403);
+  private async parseDeleteShareOptions(
+    request: Request,
+    url: URL
+  ): Promise<
+    | { readonly ok: true; readonly reason: "chat_deleted" | "unshared"; readonly purgeRoom: boolean }
+    | { readonly ok: false; readonly response: Response }
+  > {
+    let rawReason: unknown = url.searchParams.get("reason") ?? undefined;
+    const rawPurgeParam = url.searchParams.get("purgeRoom");
+    let purgeRoom: boolean | undefined;
+    if (rawPurgeParam !== null) {
+      if (rawPurgeParam === "1" || rawPurgeParam === "true") purgeRoom = true;
+      else if (rawPurgeParam === "0" || rawPurgeParam === "false") purgeRoom = false;
+      else return { ok: false, response: json({ error: "invalid", message: "Invalid purgeRoom query param." }, 400) };
+    }
+    const rawText = await request.text();
+    if (rawText.trim().length > 0) {
+      if (rawText.length > 4096) {
+        return { ok: false, response: json({ error: "too_large" }, 413) };
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        return { ok: false, response: json({ error: "invalid", message: "Malformed JSON body." }, 400) };
+      }
+      if (!isPlainObject(parsed)) {
+        return { ok: false, response: json({ error: "invalid", message: "Expected JSON object." }, 400) };
+      }
+      if (parsed.reason !== undefined && rawReason === undefined) {
+        rawReason = parsed.reason;
+      }
+      if (parsed.purgeRoom !== undefined) {
+        if (typeof parsed.purgeRoom !== "boolean") {
+          return { ok: false, response: json({ error: "invalid", message: "purgeRoom must be boolean." }, 400) };
+        }
+        if (purgeRoom === undefined) purgeRoom = parsed.purgeRoom;
+      }
+    }
+    let reason: "chat_deleted" | "unshared" = "unshared";
+    if (rawReason !== undefined) {
+      if (rawReason !== "chat_deleted" && rawReason !== "unshared") {
+        return { ok: false, response: json({ error: "invalid", message: "Invalid reason." }, 400) };
+      }
+      reason = rawReason;
+    }
+    return { ok: true, reason, purgeRoom: Boolean(purgeRoom) };
+  }
 
+  private async executeDeleteShareCascade(
+    share: ShareRow,
+    orgId: string,
+    opts: { readonly reason: "chat_deleted" | "unshared"; readonly purgeRoom: boolean }
+  ): Promise<{ readonly aclVersion: number; readonly childIds: string[] }> {
+    const chatId = share.chat_id;
     const existingMembers = this.readShareMembers(chatId);
     const beforeRoles = this.snapshotSocketRoles(share, existingMembers);
+    const childIds = this.collectCascadeChildIds(chatId);
+    const allTargets = [chatId, ...childIds];
+
+    const childSnapshots: Array<{
+      readonly share: ShareRow;
+      readonly beforeRoles: Map<string, ShareRole | null>;
+    }> = [];
+    for (const cid of childIds) {
+      const childShare = this.readShareRow(cid);
+      if (childShare && childShare.deleted_at === null) {
+        childSnapshots.push({
+          share: childShare,
+          beforeRoles: this.snapshotSocketRoles(childShare, this.readShareMembers(cid))
+        });
+      }
+    }
+
     const now = Date.now();
     const nextAclVersion = this.nextAclVersionFor(chatId, share);
 
@@ -5547,53 +6038,470 @@ export class OrgRoom extends DurableObject<Env> {
         now,
         chatId
       );
-      this.ctx.storage.sql.exec("DELETE FROM share_members WHERE chat_id = ?", chatId);
-      for (const cid of [chatId, ...this.listChildIdsForRoot(chatId)]) {
-        this.ctx.storage.sql.exec("DELETE FROM org_pending_decisions WHERE chat_id = ?", cid);
+      const updatedChildren = new Map<string, ShareRow>();
+      for (const cid of childIds) {
+        const childShare = this.readShareRow(cid);
+        if (childShare && childShare.deleted_at === null) {
+          const childNextVer = Math.max(this.nextAclVersionFor(cid, childShare), nextAclVersion);
+          this.recordMaxAclVersion(cid, childNextVer);
+          this.ctx.storage.sql.exec(
+            "UPDATE shares SET deleted_at = ?, acl_version = ?, updated_at = ? WHERE chat_id = ?",
+            now,
+            childNextVer,
+            now,
+            cid
+          );
+          const freshChild = this.readShareRow(cid);
+          if (freshChild) updatedChildren.set(cid, freshChild);
+        }
       }
-      const deletedGrants = this.terminateControlGrantsInTx({
-        chatId,
-        status: "expired",
-        reason: "share_deleted",
-        now
-      });
-      const updatedRow = this.readShareRow(chatId)!;
-      return {
-        purgedUsers: this.purgeInaccessibleDataForChat(chatId, updatedRow, []),
-        deletedGrants: deletedGrants.updated
-      };
+      const { purgedUsers, deletedGrantsByChat } = this.purgeChatStateInTx(allTargets, now);
+      for (const cid of allTargets) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM share_children WHERE root_chat_id = ? OR parent_chat_id = ? OR child_chat_id = ?",
+          cid,
+          cid,
+          cid
+        );
+      }
+      return { purgedUsers, deletedGrantsByChat, updatedChildren };
     });
 
     const updated = this.readShareRow(chatId)!;
-    this.isolated.delete(chatId);
-    this.broadcastShareDelta(chatId, orgId, beforeRoles, updated, []);
+    for (const cid of allTargets) this.isolated.delete(cid);
+
+    this.broadcastShareDelta(chatId, orgId, beforeRoles, updated, [], {
+      reason: opts.reason,
+      childChatIds: childIds
+    });
+    for (const childSnap of childSnapshots) {
+      const updatedChild = deleteOutcome.updatedChildren.get(childSnap.share.chat_id);
+      if (updatedChild) {
+        this.broadcastShareDelta(childSnap.share.chat_id, orgId, childSnap.beforeRoles, updatedChild, [], {
+          reason: opts.reason,
+          childChatIds: []
+        });
+      }
+    }
+
     const notifyUsers = new Set<string>([...deleteOutcome.purgedUsers, ...beforeRoles.keys()]);
+    for (const childSnap of childSnapshots) {
+      for (const uid of childSnap.beforeRoles.keys()) notifyUsers.add(uid);
+    }
     for (const uid of notifyUsers) {
+      const unreadCount = this.countUnreadNotifications(uid);
+      for (const cid of allTargets) {
+        this.sendNotificationsSyncToUser(uid, {
+          unreadCount,
+          clearedChatId: cid
+        });
+      }
+    }
+
+    const rootSyncTargets = [chatId, ...childIds.filter((cid) => !deleteOutcome.updatedChildren.has(cid))];
+    await this.pushChatAclSync(
+      rootSyncTargets,
+      orgId,
+      this.syncPayloadForShare(updated, [], undefined, opts.reason)
+    );
+    for (const [cid, updatedChild] of deleteOutcome.updatedChildren) {
+      await this.pushChatAclSync(
+        [cid],
+        orgId,
+        this.syncPayloadForShare(updatedChild, [], undefined, opts.reason)
+      );
+    }
+
+    for (const [gChatId, grants] of deleteOutcome.deletedGrantsByChat) {
+      const ownerForGrant =
+        deleteOutcome.updatedChildren.get(gChatId)?.owner_user_id ?? updated.owner_user_id;
+      await this.pushControlGrantSync(gChatId, orgId, ownerForGrant, grants);
+    }
+
+    const peerReason = opts.reason === "chat_deleted" ? "chat_deleted" : "peer_access_revoked";
+    const peerRevocations: Array<{
+      readonly deviceId?: string;
+      readonly chatId?: string;
+      readonly childChatIds?: readonly string[];
+      readonly ownerUserId: string;
+      readonly body: { readonly chatId?: string; readonly reason?: string };
+    }> = [
+      {
+        ...(updated.host_device_id ? { deviceId: updated.host_device_id } : {}),
+        chatId,
+        childChatIds: childIds,
+        ownerUserId: updated.owner_user_id,
+        body: { chatId: updated.root_chat_id, reason: peerReason }
+      }
+    ];
+    for (const [, updatedChild] of deleteOutcome.updatedChildren) {
+      if (updatedChild.host_device_id && updatedChild.host_device_id !== updated.host_device_id) {
+        peerRevocations.push({
+          deviceId: updatedChild.host_device_id,
+          ownerUserId: updatedChild.owner_user_id,
+          body: { chatId: updatedChild.root_chat_id, reason: peerReason }
+        });
+      }
+    }
+    await this.revokePeerSockets(peerRevocations, orgId);
+
+    if (opts.reason === "chat_deleted" || opts.purgeRoom) {
+      await this.purgeChatRooms(
+        allTargets.map((cid) => ({
+          chatId: cid,
+          ownerUserId: deleteOutcome.updatedChildren.get(cid)?.owner_user_id ?? updated.owner_user_id
+        })),
+        orgId,
+        "chat_deleted"
+      );
+    }
+
+    return { aclVersion: nextAclVersion, childIds };
+  }
+
+  private async handleDeleteShare(
+    request: Request,
+    url: URL,
+    chatId: string,
+    userId: string,
+    orgId: string,
+    hintedAdmin?: boolean
+  ): Promise<Response> {
+    const share = this.readShareRow(chatId);
+    if (!share || share.deleted_at !== null) return json({ error: "not_found" }, 404);
+    if (share.owner_user_id !== userId) {
+      if (share.frozen === 0) return json({ error: "forbidden" }, 403);
+      const { active, isAdmin } = await this.resolveIsAdmin(orgId, userId, hintedAdmin);
+      if (!active || !isAdmin) return json({ error: "forbidden" }, 403);
+    }
+
+    const parsedOpts = await this.parseDeleteShareOptions(request, url);
+    if (!parsedOpts.ok) return parsedOpts.response;
+
+    const { aclVersion } = await this.executeDeleteShareCascade(share, orgId, {
+      reason: parsedOpts.reason,
+      purgeRoom: parsedOpts.purgeRoom
+    });
+
+    return json({ ok: true, aclVersion });
+  }
+
+  private async executeDeleteChild(
+    childChatId: string,
+    userId: string,
+    orgId: string,
+    opts: { readonly reason: "chat_deleted" | "unshared"; readonly purgeRoom: boolean }
+  ): Promise<Response> {
+    const childLink = this.ctx.storage.sql
+      .exec("SELECT parent_chat_id, root_chat_id FROM share_children WHERE child_chat_id = ?", childChatId)
+      .toArray()[0] as { parent_chat_id: string; root_chat_id: string } | undefined;
+    const directShare = this.readShareRow(childChatId);
+    const liveDirectShare = directShare && directShare.deleted_at === null ? directShare : undefined;
+    const rootShare = childLink ? this.readShareRow(childLink.root_chat_id) : undefined;
+    const liveRootShare = rootShare && rootShare.deleted_at === null ? rootShare : undefined;
+
+    if (!liveRootShare && !liveDirectShare) {
+      return json({ error: "not_found" }, 404);
+    }
+
+    const ownerUserId = liveRootShare?.owner_user_id ?? liveDirectShare!.owner_user_id;
+    if (ownerUserId !== userId) {
+      return json({ error: "forbidden" }, 403);
+    }
+
+    const descendants = this.collectChildDescendants(childChatId);
+    const targets = [childChatId, ...descendants];
+
+    const rootBeforeRoles = liveRootShare
+      ? this.snapshotSocketRoles(liveRootShare, this.readShareMembers(liveRootShare.chat_id))
+      : new Map<string, ShareRole | null>();
+    const directSnapshots: Array<{
+      readonly share: ShareRow;
+      readonly beforeRoles: Map<string, ShareRole | null>;
+    }> = [];
+    for (const cid of targets) {
+      const row = this.readShareRow(cid);
+      if (row && row.deleted_at === null) {
+        directSnapshots.push({
+          share: row,
+          beforeRoles: this.snapshotSocketRoles(row, this.readShareMembers(cid))
+        });
+      }
+    }
+
+    const now = Date.now();
+    const minAclVersion = Math.max(liveRootShare?.acl_version ?? 0, liveDirectShare?.acl_version ?? 0) + 1;
+
+    const outcome = this.ctx.storage.transactionSync(() => {
+      const updatedDirect = new Map<string, ShareRow>();
+      const aclVersionByChat = new Map<string, number>();
+      for (const cid of targets) {
+        const row = this.readShareRow(cid);
+        const nextVer = Math.max(this.nextAclVersionFor(cid, row), minAclVersion);
+        this.recordMaxAclVersion(cid, nextVer);
+        aclVersionByChat.set(cid, nextVer);
+        if (row && row.deleted_at === null) {
+          this.ctx.storage.sql.exec(
+            "UPDATE shares SET deleted_at = ?, acl_version = ?, updated_at = ? WHERE chat_id = ?",
+            now,
+            nextVer,
+            now,
+            cid
+          );
+          const fresh = this.readShareRow(cid);
+          if (fresh) updatedDirect.set(cid, fresh);
+        }
+      }
+      const { purgedUsers, deletedGrantsByChat } = this.purgeChatStateInTx(targets, now);
+      for (const cid of targets) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM share_children WHERE child_chat_id = ? OR parent_chat_id = ?",
+          cid,
+          cid
+        );
+      }
+      return { purgedUsers, deletedGrantsByChat, updatedDirect, aclVersionByChat };
+    });
+
+    for (const cid of targets) this.isolated.delete(cid);
+
+    for (const snap of directSnapshots) {
+      const updated = outcome.updatedDirect.get(snap.share.chat_id);
+      if (updated) {
+        this.broadcastShareDelta(snap.share.chat_id, orgId, snap.beforeRoles, updated, [], {
+          reason: opts.reason,
+          childChatIds: snap.share.chat_id === childChatId ? descendants : []
+        });
+      }
+    }
+
+    const notifyUsers = new Set<string>([...outcome.purgedUsers, ...rootBeforeRoles.keys()]);
+    for (const snap of directSnapshots) {
+      for (const uid of snap.beforeRoles.keys()) notifyUsers.add(uid);
+    }
+    for (const uid of notifyUsers) {
+      const unreadCount = this.countUnreadNotifications(uid);
+      for (const cid of targets) {
+        this.sendNotificationsSyncToUser(uid, { unreadCount, clearedChatId: cid });
+      }
+    }
+
+    const hostKind = liveRootShare?.host_kind ?? liveDirectShare!.host_kind;
+    const hostDeviceId = liveRootShare?.host_device_id ?? liveDirectShare!.host_device_id;
+    const rootChatIdForSync = liveRootShare?.root_chat_id ?? liveDirectShare!.root_chat_id;
+
+    for (const cid of targets) {
+      const updatedDirect = outcome.updatedDirect.get(cid);
+      const aclPayload = updatedDirect
+        ? this.syncPayloadForShare(updatedDirect, [], undefined, opts.reason)
+        : {
+            rootChatId: rootChatIdForSync,
+            ownerUserId,
+            hostKind,
+            orgRole: "none" as const,
+            frozen: false,
+            archived: false,
+            aclVersion: outcome.aclVersionByChat.get(cid) ?? minAclVersion,
+            deleted: true,
+            deleteReason: opts.reason,
+            members: [],
+            revokedUserIds: this.listRevokedUserIds(),
+            supportsControlGrants: false,
+            ownerDrivenReason: null
+          };
+      await this.pushChatAclSync([cid], orgId, aclPayload);
+    }
+
+    for (const [gChatId, grants] of outcome.deletedGrantsByChat) {
+      await this.pushControlGrantSync(gChatId, orgId, ownerUserId, grants);
+    }
+
+    const peerReason = opts.reason === "chat_deleted" ? "chat_deleted" : "peer_access_revoked";
+    const peerRevocations: Array<{
+      readonly deviceId?: string;
+      readonly chatId?: string;
+      readonly childChatIds?: readonly string[];
+      readonly ownerUserId: string;
+      readonly body: { readonly chatId?: string; readonly reason?: string };
+    }> = [];
+    for (const cid of targets) {
+      const directDevice = outcome.updatedDirect.get(cid)?.host_device_id;
+      const devId = directDevice || hostDeviceId;
+      peerRevocations.push({
+        ...(devId ? { deviceId: devId } : {}),
+        chatId: cid,
+        ownerUserId,
+        body: { chatId: cid, reason: peerReason }
+      });
+    }
+    await this.revokePeerSockets(peerRevocations, orgId);
+
+    if (opts.reason === "chat_deleted" || opts.purgeRoom) {
+      await this.purgeChatRooms(
+        targets.map((cid) => ({
+          chatId: cid,
+          ownerUserId: outcome.updatedDirect.get(cid)?.owner_user_id ?? ownerUserId
+        })),
+        orgId,
+        "chat_deleted"
+      );
+    }
+
+    return json({ ok: true, childChatId, removedChatIds: targets });
+  }
+
+  private async handleDeleteChild(
+    request: Request,
+    url: URL,
+    childChatId: string,
+    userId: string,
+    orgId: string
+  ): Promise<Response> {
+    const parsedOpts = await this.parseDeleteShareOptions(request, url);
+    if (!parsedOpts.ok) return parsedOpts.response;
+    return this.executeDeleteChild(childChatId, userId, orgId, {
+      reason: parsedOpts.reason,
+      purgeRoom: parsedOpts.purgeRoom
+    });
+  }
+
+  private async setShareArchived(
+    share: ShareRow,
+    orgId: string,
+    archived: boolean
+  ): Promise<ShareRecord> {
+    const chatId = share.chat_id;
+    const existingMembers = this.readShareMembers(chatId);
+    const beforeRoles = this.snapshotSocketRoles(share, existingMembers);
+    const now = Date.now();
+    const nextAclVersion = this.nextAclVersionFor(chatId, share);
+    const becameArchived = (share.archived ?? 0) === 0 && archived;
+
+    const grantUpdates: ControlGrant[] = [];
+    const grantClearedUsers = new Set<string>();
+    this.ctx.storage.transactionSync(() => {
+      this.recordMaxAclVersion(chatId, nextAclVersion);
+      this.ctx.storage.sql.exec(
+        "UPDATE shares SET archived = ?, acl_version = ?, updated_at = ? WHERE chat_id = ?",
+        archived ? 1 : 0,
+        nextAclVersion,
+        now,
+        chatId
+      );
+      if (archived && share.frozen === 0) {
+        const res = this.terminateControlGrantsInTx({
+          chatId,
+          status: "expired",
+          reason: "share_archived",
+          now
+        });
+        grantUpdates.push(...res.updated);
+        for (const uid of res.clearedUsers) grantClearedUsers.add(uid);
+      }
+    });
+
+    const saved = this.readShareRow(chatId)!;
+    const savedMembers = this.readShareMembers(chatId);
+    if (!this.hasDirectDrivers(chatId)) this.isolated.delete(chatId);
+
+    this.broadcastShareDelta(chatId, orgId, beforeRoles, saved, savedMembers);
+    for (const uid of grantClearedUsers) {
       this.sendNotificationsSyncToUser(uid, {
         unreadCount: this.countUnreadNotifications(uid),
         clearedChatId: chatId
       });
     }
+
     const childIds = this.listChildIdsForRoot(chatId);
     const targets = [chatId, ...childIds];
-    await this.pushChatAclSync(targets, orgId, this.syncPayloadForShare(updated, []));
-    if (deleteOutcome.deletedGrants.length > 0) {
-      await this.pushControlGrantSync(chatId, orgId, updated.owner_user_id, deleteOutcome.deletedGrants);
+    await this.pushChatAclSync(targets, orgId, this.syncPayloadForShare(saved, savedMembers));
+    if (grantUpdates.length > 0) {
+      await this.pushControlGrantSync(chatId, orgId, saved.owner_user_id, grantUpdates);
     }
-    await this.revokePeerSockets(
-      [
-        {
-          ...(updated.host_device_id ? { deviceId: updated.host_device_id } : {}),
-          chatId,
-          childChatIds: childIds,
-          ownerUserId: updated.owner_user_id,
-          body: { chatId: updated.root_chat_id }
-        }
-      ],
-      orgId
-    );
 
-    return json({ ok: true, aclVersion: nextAclVersion });
+    if (becameArchived) {
+      await this.revokePeerSockets(
+        [
+          {
+            ...(saved.host_device_id ? { deviceId: saved.host_device_id } : {}),
+            chatId,
+            childChatIds: childIds,
+            ownerUserId: saved.owner_user_id,
+            body: { chatId: saved.root_chat_id, reason: "share_archived" }
+          }
+        ],
+        orgId
+      );
+    }
+
+    return toShareRecord(saved, orgId, savedMembers, "owner");
+  }
+
+  private async handleInternalChatDeleted(
+    request: Request,
+    userId: string,
+    orgId: string
+  ): Promise<Response> {
+    const raw = await readJsonBody(request, 8 * 1024);
+    if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
+    const chatId = typeof raw.chatId === "string" ? raw.chatId : "";
+    if (!ID_RE.test(chatId)) return json({ error: "invalid", message: "Invalid chatId." }, 400);
+    const reason = raw.reason === "unshared" ? "unshared" : "chat_deleted";
+    const purgeRoom = typeof raw.purgeRoom === "boolean" ? raw.purgeRoom : reason === "chat_deleted";
+
+    const childLink = this.ctx.storage.sql
+      .exec("SELECT root_chat_id FROM share_children WHERE child_chat_id = ?", chatId)
+      .toArray()[0] as { root_chat_id: string } | undefined;
+    if (childLink) {
+      const rootShare = this.readShareRow(childLink.root_chat_id);
+      if (!rootShare || rootShare.deleted_at !== null) {
+        return json({ ok: true, handled: false });
+      }
+      if (rootShare.owner_user_id !== userId) {
+        return json({ error: "forbidden" }, 403);
+      }
+      const res = await this.executeDeleteChild(chatId, userId, orgId, { reason, purgeRoom });
+      if (!res.ok) return res;
+      return json({ ok: true, handled: true, scope: "child", chatId });
+    }
+
+    const share = this.readShareRow(chatId);
+    if (!share || share.deleted_at !== null) {
+      return json({ ok: true, handled: false });
+    }
+    if (share.owner_user_id !== userId) {
+      return json({ error: "forbidden" }, 403);
+    }
+    const { aclVersion, childIds } = await this.executeDeleteShareCascade(share, orgId, {
+      reason,
+      purgeRoom
+    });
+    return json({ ok: true, handled: true, scope: "root", chatId, aclVersion, childChatIds: childIds });
+  }
+
+  private async handleInternalChatArchived(
+    request: Request,
+    userId: string,
+    orgId: string
+  ): Promise<Response> {
+    const raw = await readJsonBody(request, 8 * 1024);
+    if (!isPlainObject(raw)) return json({ error: "invalid" }, 400);
+    const chatId = typeof raw.chatId === "string" ? raw.chatId : "";
+    if (!ID_RE.test(chatId) || typeof raw.archived !== "boolean") {
+      return json({ error: "invalid", message: "Expected { chatId, archived: boolean }." }, 400);
+    }
+    const share = this.readShareRow(chatId);
+    if (!share || share.deleted_at !== null) {
+      return json({ ok: true, handled: false });
+    }
+    if (share.owner_user_id !== userId) {
+      return json({ error: "forbidden" }, 403);
+    }
+    if (((share.archived ?? 0) !== 0) === raw.archived) {
+      return json({ ok: true, handled: false, archived: raw.archived });
+    }
+    const updated = await this.setShareArchived(share, orgId, raw.archived);
+    return json({ ok: true, handled: true, share: updated });
   }
 
   // Older pickers saved a WorkOS membership key as the recipient. Only the
@@ -6096,8 +7004,8 @@ export class OrgRoom extends DurableObject<Env> {
     if (this.checkPurged()) return json({ error: "gone" }, 410);
     const live = this.resolveLiveShareForChat(chatId);
     if (!live) return json({ error: "not_found" }, 404);
-    if (live.share.frozen !== 0) {
-      return json({ error: "frozen", message: "Share is frozen." }, 403);
+    if (live.share.frozen !== 0 || (live.share.archived ?? 0) !== 0) {
+      return json({ error: "frozen", message: (live.share.archived ?? 0) !== 0 ? "Share is archived." : "Share is frozen." }, 403);
     }
     if (!isRunner) {
       const access = await this.resolveChatAccess(chatId, userId);

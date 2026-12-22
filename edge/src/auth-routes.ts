@@ -682,7 +682,9 @@ const deleteMe = async (request: Request, env: Env, apiKey: string, userId: stri
     }
     for (const org of orgs) {
       if (aloneSet.has(org.organizationId) || !env.ORG_ROOMS) continue;
-      await callOrgRoom(env, org.organizationId, (r) => r.onMemberRevoked(userId), { safeToRetry: false }).catch(
+      await callOrgRoom(env, org.organizationId, (r) => r.onMemberRevoked(userId, { accountPurged: true }), {
+        safeToRetry: false
+      }).catch(
         (e: unknown) => console.warn("auth/me: org room revocation failed", String(e))
       );
     }
@@ -786,7 +788,9 @@ const finishDeleted = async (env: Env, userId: string, confirm: string): Promise
   }
   if (env.ORG_ROOMS) {
     for (const orgId of orgIds) {
-      await callOrgRoom(env, orgId, (r) => r.onMemberRevoked(userId), { safeToRetry: false }).catch(() => undefined);
+      await callOrgRoom(env, orgId, (r) => r.onMemberRevoked(userId, { accountPurged: true }), {
+        safeToRetry: false
+      }).catch(() => undefined);
     }
   }
   await ensureAccountPurge(env, { userId, orgIds: [], source: "self", requestedBy: "self" }).catch((e) =>
@@ -982,7 +986,9 @@ const deleteNativeMe = async (request: Request, env: Env, userId: string): Promi
     }).catch(() => undefined);
     for (const org of orgs) {
       if (aloneSet.has(org.organizationId) || !env.ORG_ROOMS) continue;
-      await callOrgRoom(env, org.organizationId, (r) => r.onMemberRevoked(userId), { safeToRetry: false }).catch(
+      await callOrgRoom(env, org.organizationId, (r) => r.onMemberRevoked(userId, { accountPurged: true }), {
+        safeToRetry: false
+      }).catch(
         (e: unknown) => console.warn("auth/me: org room revocation failed", String(e))
       );
     }
