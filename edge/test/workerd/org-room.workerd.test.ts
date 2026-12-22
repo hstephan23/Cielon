@@ -188,6 +188,41 @@ describe("OrgRoom DO and /org/:orgId routes", () => {
     secondConn.ws!.close();
   });
 
+  it("broadcasts policy_update over OrgRoom WS when setOrgCloudEnabled toggles orgCloudEnabled", async () => {
+    const orgId = newId("org");
+    const adminId = newId("user");
+    const memberId = newId("user");
+    await seedOrgMembers(orgId, adminId, memberId);
+
+    const conn = await connectOrgWs(`${memberId}@${orgId}`, orgId, "laptop-1");
+    expect(conn.status).toBe(101);
+    const stub = env.ORG_ROOMS.get(env.ORG_ROOMS.idFromName(`org1/${orgId}`));
+
+    try {
+      const enabled = await stub.setOrgCloudEnabled(true, adminId);
+      expect(enabled).toEqual({ ...DEFAULT_ORG_POLICIES, orgCloudEnabled: true });
+
+      await expect.poll(() => conn.messages!.filter((m) => m.type === "policy_update").length).toBe(1);
+      expect(conn.messages!.some((m) => m.type === "policy_updated")).toBe(false);
+      expect(conn.messages!.find((m) => m.type === "policy_update")).toEqual({
+        type: "policy_update",
+        policies: { ...DEFAULT_ORG_POLICIES, orgCloudEnabled: true }
+      });
+
+      const disabled = await stub.setOrgCloudEnabled(false, adminId);
+      expect(disabled).toEqual({ ...DEFAULT_ORG_POLICIES, orgCloudEnabled: false });
+
+      await expect.poll(() => conn.messages!.filter((m) => m.type === "policy_update").length).toBe(2);
+      expect(conn.messages!.some((m) => m.type === "policy_updated")).toBe(false);
+      expect(conn.messages!.filter((m) => m.type === "policy_update")[1]).toEqual({
+        type: "policy_update",
+        policies: { ...DEFAULT_ORG_POLICIES, orgCloudEnabled: false }
+      });
+    } finally {
+      conn.ws!.close();
+    }
+  });
+
   it("supports dev-mode OrgRoom connections without UserDirectory rows while still blocking revoked users and unverified policy writes", async () => {
     const orgId = newId("org_dev");
     const devUser = newId("user_dev");

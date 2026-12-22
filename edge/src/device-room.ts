@@ -79,7 +79,7 @@ export const NUDGE_MAX_BACKOFF_MS = 15 * 60_000;
 const MAX_STORED_NUDGE_RETRIES = 12;
 const NUDGE_RETRIES_META_KEY = "nudge_retries";
 const NUDGE_TAIL_CURSOR_META_KEY = "nudge_tail_cursor";
-const CHAT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const CHAT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
 interface RetryTailCursor {
   queuedAt: number;
