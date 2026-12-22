@@ -12,6 +12,7 @@ pub(crate) enum Request {
     Restore { id: String },
     Recover { id: String },
     Apply { token: String },
+    SweepEphemeral,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -47,7 +48,7 @@ fn volume(path: &Path) -> Option<(u64, u64)> {
 fn cleanup_target(total: u64, cap: u64, space: Option<(u64, u64)>) -> u64 {
     let budget = if total > cap { cap * 9 / 10 } else { total };
     let shortage = space.map_or(0, |(capacity, free)| {
-        (capacity / 50).min(2 * GB).saturating_sub(free)
+        (capacity / 20).min(15 * GB).saturating_sub(free)
     });
     budget.min(total.saturating_sub(shortage))
 }
@@ -154,7 +155,12 @@ impl Storage {
             .join(key(&e.common.join(&e.owner)))
     }
 
-    pub(super) fn compiler_env(&self, e: &Entry, env: &mut BTreeMap<String, String>) -> Result<()> {
+    pub(super) fn compiler_env(
+        &self,
+        e: &Entry,
+        has_incremental: bool,
+        env: &mut BTreeMap<String, String>,
+    ) -> Result<()> {
         // Never override a developer wrapper or inherit an external backend.
         if !cfg!(unix)
             || std::env::vars_os().any(|(k, _)| {
@@ -220,6 +226,9 @@ impl Storage {
         }
         env.insert("SCCACHE_CACHE_SIZE".into(), cache_size);
         env.insert("SCCACHE_IDLE_TIMEOUT".into(), idle_timeout.into());
+        if e.ephemeral && !has_incremental && std::env::var_os("CARGO_INCREMENTAL").is_none() {
+            env.insert("CARGO_INCREMENTAL".into(), "0".into());
+        }
         Ok(())
     }
 
@@ -534,7 +543,119 @@ impl Storage {
         })
     }
 
+    fn maintain_pending_ephemeral(&self) -> Result<()> {
+        for e in self.entries()? {
+            if !e.ephemeral || e.phase != Phase::Ready || e.pinned || e.owner != self.owner() {
+                continue;
+            }
+            let Some(pending) = e.pending_hibernate.as_ref() else {
+                continue;
+            };
+            match self.hibernate_entry_ephemeral_sync(&e.id, None, pending.allow_unmerged, false) {
+                Ok(true) => {
+                    tracing::info!(
+                        worktree = %e.id,
+                        "Completed deferred ephemeral worktree hibernation"
+                    );
+                }
+                Ok(false) => (),
+                Err(err) => {
+                    tracing::info!(
+                        %err,
+                        worktree = %e.id,
+                        "Skipped deferred ephemeral worktree hibernation"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn has_pending_hibernate(&self) -> bool {
+        if !self.db_path().exists() {
+            return false;
+        }
+        self.entries().is_ok_and(|entries| {
+            entries.iter().any(|e| {
+                e.ephemeral
+                    && e.phase == Phase::Ready
+                    && !e.pinned
+                    && e.owner == self.owner()
+                    && e.pending_hibernate.is_some()
+            })
+        })
+    }
+
+    fn sweep_ephemeral_sync(&self) -> Result<Value> {
+        const MAX_ERRORS: usize = 20;
+        let mut swept = 0usize;
+        let mut skipped = 0usize;
+        let mut reclaimed_bytes = 0u64;
+        let mut errors: Vec<String> = Vec::new();
+        for e in self.entries()? {
+            if !e.ephemeral || e.phase != Phase::Ready || e.pinned || e.owner != self.owner() {
+                continue;
+            }
+            let unlocked = self
+                .lease_file(&e)
+                .and_then(|f| {
+                    f.try_lock()?;
+                    Ok(())
+                })
+                .is_ok();
+            if !unlocked {
+                skipped += 1;
+                continue;
+            }
+            let eligible = e.pending_hibernate.is_some() || e.is_merged_into_base(&e.path);
+            if !eligible {
+                skipped += 1;
+                continue;
+            }
+            let checkout_bytes = tally(&e.path, false).unwrap_or_default();
+            let cache_bytes = if e.allocation.is_some() {
+                tally(&self.allocation(&e, e.generation), false).unwrap_or_default()
+            } else {
+                0
+            };
+            let measured = checkout_bytes.saturating_add(cache_bytes);
+            let allow_unmerged = e
+                .pending_hibernate
+                .as_ref()
+                .is_some_and(|p| p.allow_unmerged);
+            let require_merged = e.pending_hibernate.is_none();
+            match self.hibernate_entry_ephemeral_sync(&e.id, None, allow_unmerged, require_merged) {
+                Ok(true) => {
+                    swept += 1;
+                    reclaimed_bytes = reclaimed_bytes.saturating_add(measured);
+                }
+                Ok(false) => {
+                    skipped += 1;
+                }
+                Err(err) => {
+                    skipped += 1;
+                    if errors.len() < MAX_ERRORS {
+                        errors.push(format!("{}: {err:#}", e.path.display()));
+                    }
+                }
+            }
+        }
+        Ok(json!({
+            "settings": self.settings()?,
+            "compilerAvailable": compiler_exe().is_some(),
+            "supported": cfg!(unix),
+            "recovered": Value::Null,
+            "swept": swept,
+            "skipped": skipped,
+            "reclaimedBytes": reclaimed_bytes,
+            "errors": errors,
+        }))
+    }
+
     pub(super) fn scan(&self, root: &Path, automatic: bool) -> Result<Value> {
+        if automatic && let Err(err) = self.maintain_pending_ephemeral() {
+            tracing::warn!(%err, "Ephemeral worktree maintenance skipped");
+        }
         let settings = self.settings()?;
         if automatic && !settings.enabled {
             return Ok(Value::Null);
@@ -552,6 +673,9 @@ impl Storage {
     ) -> Result<Value> {
         let mut total = 0u64;
         let mut shared = 0u64;
+        let mut total_checkout_bytes = 0u64;
+        let mut ephemeral_sweep_count = 0usize;
+        let mut ephemeral_sweep_bytes = 0u64;
         let mut dirs = BTreeSet::new();
         let mut known = BTreeSet::new();
         let mut items = Vec::new();
@@ -590,7 +714,26 @@ impl Storage {
                 "stagedAt": e.staged, "chats": e.bindings.keys().collect::<Vec<_>>()
             });
             if !automatic {
-                row["checkoutBytes"] = json!(tally(&e.current(), false).ok());
+                let checkout_bytes = tally(&e.current(), false).ok();
+                row["checkoutBytes"] = json!(checkout_bytes);
+                total_checkout_bytes =
+                    total_checkout_bytes.saturating_add(checkout_bytes.unwrap_or(0));
+                if e.ephemeral && e.phase == Phase::Ready && !e.pinned {
+                    let unlocked = self
+                        .lease_file(&e)
+                        .and_then(|f| {
+                            f.try_lock()?;
+                            Ok(())
+                        })
+                        .is_ok();
+                    if unlocked && (e.pending_hibernate.is_some() || e.is_merged_into_base(&e.path))
+                    {
+                        ephemeral_sweep_count += 1;
+                        ephemeral_sweep_bytes = ephemeral_sweep_bytes
+                            .saturating_add(checkout_bytes.unwrap_or(0))
+                            .saturating_add(bytes);
+                    }
+                }
             }
             match self.inspect(&e.id, &settings, pressure, bytes, automatic, &mut row) {
                 Ok(plan) => {
@@ -634,9 +777,12 @@ impl Storage {
                                 .symlink_metadata()
                                 .is_ok_and(|m| m.is_file())
                         {
+                            let checkout_bytes = tally(&path, false).ok();
+                            total_checkout_bytes =
+                                total_checkout_bytes.saturating_add(checkout_bytes.unwrap_or(0));
                             rows.push(json!({
                                 "path": path, "phase": "Unmanaged",
-                                "checkoutBytes": tally(&path, false).ok(),
+                                "checkoutBytes": checkout_bytes,
                                 "reason": "Existing checkout · report only"
                             }));
                         }
@@ -646,7 +792,11 @@ impl Storage {
         }
         Ok(json!({
             "settings": settings, "bytes": total, "shared": shared,
-            "projectedBytes": projected, "rows": rows,
+            "projectedBytes": projected,
+            "totalCheckoutBytes": total_checkout_bytes,
+            "ephemeralSweepCount": ephemeral_sweep_count,
+            "ephemeralSweepBytes": ephemeral_sweep_bytes,
+            "rows": rows,
             "compilerAvailable": compiler_exe().is_some(), "supported": cfg!(unix)
         }))
     }
@@ -670,6 +820,7 @@ impl Storage {
                     s.execute(plan)?;
                 }
                 Request::Preview => return s.scan(&root, false),
+                Request::SweepEphemeral => return s.sweep_ephemeral_sync(),
             }
             Ok(json!({
                 "settings": s.settings()?,
@@ -692,9 +843,19 @@ impl Storage {
                     _ = shutdown.cancelled() => break,
                     _ = tokio::time::sleep(delay) => (),
                     _ = s.0.changed.notified() => {
+                        let manager = s.clone();
+                        let pending =
+                            tokio::task::spawn_blocking(move || manager.has_pending_hibernate())
+                                .await
+                                .unwrap_or(false);
+                        let debounce = if pending {
+                            Duration::from_secs(5)
+                        } else {
+                            Duration::from_secs(60)
+                        };
                         tokio::select! {
                             _ = shutdown.cancelled() => break,
-                            _ = tokio::time::sleep(Duration::from_secs(60)) => ()
+                            _ = tokio::time::sleep(debounce) => ()
                         }
                     }
                 }
@@ -852,11 +1013,18 @@ fn compiler_exe() -> Option<PathBuf> {
 #[cfg(test)]
 #[test]
 fn budget_and_low_space_only_evict_to_the_needed_target() {
-    assert_eq!(cleanup_target(40 * GB, 40 * GB, None), 40 * GB);
-    assert_eq!(cleanup_target(41 * GB, 40 * GB, None), 36 * GB);
+    assert_eq!(cleanup_target(30 * GB, 30 * GB, None), 30 * GB);
+    assert_eq!(cleanup_target(31 * GB, 30 * GB, None), 27 * GB);
     assert_eq!(
-        cleanup_target(10 * GB, 40 * GB, Some((500 * GB, GB))),
+        cleanup_target(10 * GB, 30 * GB, Some((500 * GB, 14 * GB))),
         9 * GB
     );
-    assert_eq!(cleanup_target(GB, 40 * GB, Some((25 * GB, GB / 2))), GB);
+    assert_eq!(
+        cleanup_target(10 * GB, 30 * GB, Some((100 * GB, 3 * GB))),
+        8 * GB
+    );
+    assert_eq!(
+        cleanup_target(10 * GB, 30 * GB, Some((100 * GB, 5 * GB))),
+        10 * GB
+    );
 }

@@ -1,6 +1,108 @@
 //! This path must never call Repos::delete_worktree. A refusal by Git is final.
 use super::*;
+use std::collections::BTreeSet;
+use std::path::Component;
 use std::process::{Command, Stdio};
+
+const IN_PROGRESS_GIT_FILES: &[&str] = &[
+    "index.lock",
+    "MERGE_HEAD",
+    "REBASE_HEAD",
+    "rebase-apply",
+    "rebase-merge",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_START",
+    "sequencer",
+    "config.worktree",
+];
+
+const DISPOSABLE_CACHE_DIRS: &[&str] = &[
+    "target",
+    ".cargo-build",
+    "node_modules",
+    ".next",
+    ".nuxt",
+    ".turbo",
+    ".vite",
+    ".parcel-cache",
+    ".svelte-kit",
+    ".astro",
+    ".angular",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".build",
+    ".gradle",
+    ".cxx",
+    "DerivedData",
+    "CMakeFiles",
+];
+
+fn disposable_cache_prefix(rel: &str) -> Option<PathBuf> {
+    let trimmed = rel.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(name) => parts.push(name),
+            Component::CurDir => continue,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    for (idx, part) in parts.iter().enumerate() {
+        if let Some(name) = part.to_str() {
+            if DISPOSABLE_CACHE_DIRS.contains(&name) {
+                return Some(parts[..=idx].iter().collect());
+            }
+            if name == ".wrangler"
+                && parts.get(idx + 1).and_then(|next| next.to_str()) == Some("tmp")
+            {
+                return Some(parts[..=idx + 1].iter().collect());
+            }
+        }
+    }
+    None
+}
+
+fn verify_disposable_tree(root: &Path, #[cfg(unix)] root_dev: u64) -> Result<()> {
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for item in fs::read_dir(dir)? {
+            let item = item?;
+            let item_path = item.path();
+            let meta = fs::symlink_metadata(&item_path)?;
+            ensure!(
+                !meta.file_type().is_symlink(),
+                "Symlink inside disposable cache directory"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                ensure!(
+                    meta.dev() == root_dev,
+                    "Mount inside disposable cache directory"
+                );
+            }
+            if meta.is_dir() {
+                dirs.push(item_path);
+            } else {
+                ensure!(
+                    meta.is_file(),
+                    "Special file inside disposable cache directory"
+                );
+            }
+        }
+    }
+    Ok(())
+}
 
 fn text(p: &Path) -> Result<&str> {
     p.to_str().context("Non-UTF8 worktree path")
@@ -117,6 +219,8 @@ impl Entry {
             revision: new_id(),
             foreign_use: false,
             ephemeral: false,
+            pending_hibernate: None,
+            branch_pruned: false,
         };
         entry.verify(&entry.path)?;
         Ok(entry)
@@ -172,25 +276,33 @@ impl Entry {
         Ok(())
     }
 
-    pub(super) fn clean_head(&self, path: &Path) -> Result<String> {
-        self.verify(path)?;
-        for f in [
-            "index.lock",
-            "MERGE_HEAD",
-            "REBASE_HEAD",
-            "rebase-apply",
-            "rebase-merge",
-            "CHERRY_PICK_HEAD",
-            "REVERT_HEAD",
-            "BISECT_START",
-            "sequencer",
-            "config.worktree",
-        ] {
+    fn check_in_progress_git_files(&self) -> Result<()> {
+        for f in IN_PROGRESS_GIT_FILES {
             ensure!(
                 !self.admin.join(f).try_exists()?,
                 "Git operation or private worktree configuration"
             );
         }
+        Ok(())
+    }
+
+    fn verify_clean_index(&self, path: &Path) -> Result<Vec<PathBuf>> {
+        let index = git(path, &["ls-files", "-v", "--stage", "-z"])?;
+        let mut tracked = Vec::new();
+        for line in index.split_terminator('\0') {
+            ensure!(
+                line.starts_with("H 100") || line.starts_with("H 120000"),
+                "Submodule, sparse or hidden index entries"
+            );
+            let (_, rel) = line.split_once('\t').context("Invalid git index entry")?;
+            tracked.push(PathBuf::from(rel));
+        }
+        Ok(tracked)
+    }
+
+    pub(super) fn clean_head(&self, path: &Path) -> Result<String> {
+        self.verify(path)?;
+        self.check_in_progress_git_files()?;
         ensure!(
             git(
                 path,
@@ -206,14 +318,99 @@ impl Entry {
             .is_empty(),
             "Modified, untracked or ignored files"
         );
-        let index = git(path, &["ls-files", "-v", "--stage", "-z"])?;
-        ensure!(
-            index
-                .split_terminator('\0')
-                .all(|line| line.starts_with("H 100") || line.starts_with("H 120000")),
-            "Submodule, sparse or hidden index entries"
-        );
+        self.verify_clean_index(path)?;
         hex_head(path, "HEAD")
+    }
+
+    pub(super) fn clean_head_for_ephemeral(&self, path: &Path) -> Result<String> {
+        self.verify(path)?;
+        self.check_in_progress_git_files()?;
+        let tracked = self.verify_clean_index(path)?;
+        let status = git(
+            path,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--ignored=matching",
+                "--ignore-submodules=none",
+            ],
+        )?;
+        let mut candidates = BTreeSet::new();
+        for entry in status.split_terminator('\0') {
+            let Some(rel) = entry.strip_prefix("!! ") else {
+                bail!("Modified or untracked files");
+            };
+            let Some(prefix) = disposable_cache_prefix(rel) else {
+                bail!("Ignored non-cache files present");
+            };
+            candidates.insert(prefix);
+        }
+        if !candidates.is_empty() {
+            let mut ordered: Vec<PathBuf> = candidates.into_iter().collect();
+            ordered.sort_by(|a, b| {
+                a.components()
+                    .count()
+                    .cmp(&b.components().count())
+                    .then(a.cmp(b))
+            });
+            let mut deduped: Vec<PathBuf> = Vec::new();
+            for rel_dir in ordered {
+                if !deduped.iter().any(|existing| rel_dir.starts_with(existing)) {
+                    deduped.push(rel_dir);
+                }
+            }
+            #[cfg(unix)]
+            let root_dev = {
+                use std::os::unix::fs::MetadataExt;
+                path.metadata()?.dev()
+            };
+            let mut to_remove = Vec::with_capacity(deduped.len());
+            for rel_dir in &deduped {
+                ensure!(
+                    !tracked.iter().any(|p| p.starts_with(rel_dir)),
+                    "Tracked files inside disposable cache directory"
+                );
+                let mut cur = path.to_path_buf();
+                for comp in rel_dir.components() {
+                    cur.push(comp);
+                    let meta = fs::symlink_metadata(&cur)?;
+                    ensure!(
+                        !meta.file_type().is_symlink() && meta.is_dir(),
+                        "Symlink or non-directory in disposable cache path"
+                    );
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        ensure!(
+                            meta.dev() == root_dev,
+                            "Filesystem boundary in disposable cache path"
+                        );
+                    }
+                }
+                let canonical = cur.canonicalize()?;
+                ensure!(
+                    canonical.starts_with(path) && canonical == cur,
+                    "Disposable cache path escaped worktree"
+                );
+                verify_disposable_tree(
+                    &cur,
+                    #[cfg(unix)]
+                    root_dev,
+                )?;
+                to_remove.push(cur);
+            }
+            #[cfg(unix)]
+            {
+                let refs: Vec<&Path> = to_remove.iter().map(PathBuf::as_path).collect();
+                policy::unused(&refs)?;
+            }
+            for candidate in &to_remove {
+                fs::remove_dir_all(candidate)?;
+            }
+        }
+        self.clean_head(path)
     }
 
     pub(super) fn clean_merged(&self, path: &Path) -> Result<String> {
@@ -233,14 +430,52 @@ impl Entry {
         Ok(head)
     }
 
+    pub(super) fn clean_merged_for_ephemeral(&self, path: &Path) -> Result<String> {
+        self.verify(path)?;
+        ensure!(
+            (self.base.starts_with("refs/heads/") || self.base.starts_with("refs/remotes/"))
+                && self.base != format!("refs/heads/{}", self.branch),
+            "No integration branch"
+        );
+        ensure!(
+            git(path, &["rev-parse", "--is-shallow-repository"])? == "false",
+            "Incomplete Git history"
+        );
+        let current = hex_head(path, "HEAD")?;
+        git(path, &["merge-base", "--is-ancestor", &current, &self.base])
+            .context("Branch is not merged")?;
+        let head = self.clean_head_for_ephemeral(path)?;
+        git(path, &["merge-base", "--is-ancestor", &head, &self.base])
+            .context("Branch is not merged")?;
+        Ok(head)
+    }
+
+    pub(super) fn is_commit_merged_into_base(&self, path: &Path, head: &str) -> bool {
+        !self.base.is_empty()
+            && self.base != format!("refs/heads/{}", self.branch)
+            && git(path, &["merge-base", "--is-ancestor", head, &self.base]).is_ok()
+    }
+
+    pub(super) fn is_merged_into_base(&self, path: &Path) -> bool {
+        if !path.try_exists().unwrap_or(false) {
+            return false;
+        }
+        hex_head(path, "HEAD")
+            .map(|head| self.is_commit_merged_into_base(path, &head))
+            .unwrap_or(false)
+    }
+
     pub(super) fn recovery_conflict(&self) -> Result<bool> {
         self.check_repo()?;
         self.verify_ref()?;
-        let branch = format!("refs/heads/{}", self.branch);
-        if self.path.try_exists()?
-            || hex_head(&self.repo, &branch).ok().as_ref() != Some(&self.head)
-        {
+        if self.path.try_exists()? {
             return Ok(true);
+        }
+        let branch = format!("refs/heads/{}", self.branch);
+        match hex_head(&self.repo, &branch) {
+            Ok(actual) if actual == self.head => (),
+            Err(_) if self.branch_pruned => (),
+            _ => return Ok(true),
         }
         let line = format!("branch {branch}");
         Ok(git(&self.repo, &["worktree", "list", "--porcelain", "-z"])?
@@ -375,7 +610,7 @@ impl Storage {
         self.hibernate_entry_ephemeral_sync(id, expected_path, false, true)
     }
 
-    fn hibernate_entry_ephemeral_sync(
+    pub(super) fn hibernate_entry_ephemeral_sync(
         &self,
         id: &str,
         expected_path: Option<&Path>,
@@ -400,11 +635,20 @@ impl Storage {
             }
         }
         if e.phase == Phase::Sleeping {
+            if e.pending_hibernate.is_some() {
+                e.pending_hibernate = None;
+                self.save(&mut e)?;
+            }
             return Ok(true);
         }
         let file = self.lease_file(&e)?;
         if file.try_lock().is_err() {
-            // Active terminal/run still holds a lease — skip without disrupting live work.
+            // Active terminal/run still holds a lease — defer hibernation so the
+            // maintenance pass retries automatically once the lease drops.
+            if e.pending_hibernate.is_none() {
+                e.pending_hibernate = Some(PendingHibernate { allow_unmerged });
+                self.save(&mut e)?;
+            }
             return Ok(false);
         }
         self.reconcile(&mut e)?;
@@ -413,23 +657,32 @@ impl Storage {
         let checkout_path = match e.phase {
             Phase::Ready => e.path.clone(),
             Phase::Staged => e.stage_path(),
-            Phase::Sleeping => return Ok(true),
+            Phase::Sleeping => {
+                if e.pending_hibernate.is_some() {
+                    e.pending_hibernate = None;
+                    self.save(&mut e)?;
+                }
+                return Ok(true);
+            }
             _ => return Ok(false),
         };
         if !checkout_path.try_exists()? {
             self.evict_allocation(&mut e);
             e.phase = Phase::Sleeping;
+            e.pending_hibernate = None;
             self.save(&mut e)?;
             return Ok(true);
         }
         let head = if require_merged {
-            e.clean_merged(&checkout_path)?
+            e.clean_merged_for_ephemeral(&checkout_path)?
         } else {
-            // Even when `allow_unmerged` is true, require a verified clean worktree so
-            // uncommitted or untracked work is NEVER destroyed by `--force`.
+            // Even when `allow_unmerged` is true, require a verified clean worktree
+            // (after removing allowlisted disposable build caches) so uncommitted or
+            // untracked work is NEVER destroyed by `--force`.
             let _ = allow_unmerged;
-            e.clean_head(&checkout_path)?
+            e.clean_head_for_ephemeral(&checkout_path)?
         };
+        let is_merged = e.is_commit_merged_into_base(&checkout_path, &head);
         let reference = e.recovery();
         let old = hex_head(&e.repo, &reference).unwrap_or_default();
         if old.is_empty() {
@@ -441,17 +694,28 @@ impl Storage {
         e.verify_ref()?;
         e.phase = Phase::Removing;
         self.save(&mut e)?;
-        if let Err(err) = git(&e.repo, &["worktree", "remove", "--", text(&checkout_path)?]) {
+        if let Err(err) = git(
+            &e.repo,
+            &["worktree", "remove", "--", text(&checkout_path)?],
+        ) {
             // Never invoke `--force`: restore prior phase and refuse deletion if Git rejects it.
             e.phase = prev_phase;
             let _ = self.save(&mut e);
             return Err(err);
         }
         let _ = fs::remove_dir(e.stage_dir());
+        e.branch_pruned = false;
+        if is_merged
+            && e.base != format!("refs/heads/{}", e.branch)
+            && git(&e.repo, &["branch", "-d", "--", &e.branch]).is_ok()
+        {
+            e.branch_pruned = true;
+        }
         // Evict disposable private build cache directory if owned by this entry.
         self.evict_allocation(&mut e);
         e.phase = Phase::Sleeping;
         e.staged = Some(now_ms());
+        e.pending_hibernate = None;
         self.save(&mut e)?;
         Ok(true)
     }
@@ -481,6 +745,10 @@ impl Storage {
         let mut e = self.get(&id)?;
         ensure!(e.owner == self.owner(), "Wrong profile");
         if e.phase == Phase::Ready && e.path.try_exists()? {
+            if e.pending_hibernate.is_some() {
+                e.pending_hibernate = None;
+                self.save(&mut e)?;
+            }
             return Ok(e.path);
         }
         let file = self.lease_file(&e)?;
@@ -549,12 +817,18 @@ impl Storage {
         e.phase = Phase::Ready;
         e.archived = None;
         e.staged = None;
+        e.branch_pruned = false;
+        e.pending_hibernate = None;
         self.save(e)
     }
 
     pub(super) fn wake(&self, e: &mut Entry) -> Result<()> {
         self.reconcile(e)?;
         if e.phase == Phase::Ready {
+            if e.pending_hibernate.is_some() {
+                e.pending_hibernate = None;
+                self.save(e)?;
+            }
             return Ok(());
         }
         let _repo = self.repo_lock(e)?;
@@ -567,11 +841,19 @@ impl Storage {
                     .is_some_and(|p| p.canonicalize().is_ok_and(|x| x == p)),
             "Restore path occupied or moved. Review the saved commit."
         );
-        ensure!(
-            hex_head(&e.repo, &format!("refs/heads/{}", e.branch))? == e.head,
-            "Branch changed. Recover the saved commit on a new branch."
-        );
         let staged = e.phase == Phase::Staged;
+        let branch_ref = format!("refs/heads/{}", e.branch);
+        let recreate_branch = match hex_head(&e.repo, &branch_ref) {
+            Ok(actual) => {
+                ensure!(
+                    actual == e.head,
+                    "Branch changed. Recover the saved commit on a new branch."
+                );
+                false
+            }
+            Err(_) if !staged && e.phase == Phase::Sleeping && e.branch_pruned => true,
+            Err(_) => bail!("Branch changed. Recover the saved commit on a new branch."),
+        };
         if staged {
             e.verify(&e.stage_path())?;
         } else {
@@ -593,6 +875,19 @@ impl Storage {
                     "--",
                     text(&e.stage_path())?,
                     text(&e.path)?,
+                ],
+            )?;
+        } else if recreate_branch {
+            git(
+                &e.repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-b",
+                    &e.branch,
+                    "--",
+                    text(&e.path)?,
+                    &e.recovery(),
                 ],
             )?;
         } else {
@@ -629,6 +924,9 @@ impl Storage {
                 if matches!(e.phase, Phase::Removing | Phase::Restoring)
                     && !e.admin.try_exists()? =>
             {
+                if e.phase == Phase::Removing {
+                    e.pending_hibernate = None;
+                }
                 e.phase = Phase::Sleeping;
             }
             _ => bail!("Conflicting worktree paths. Review required."),
