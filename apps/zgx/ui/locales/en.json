@@ -3853,7 +3853,11 @@
       "body": "A project is a folder on one of your devices.",
       "action": "Add a project",
       "headline": "Start a session anywhere",
-      "navigator_headline": "Chart a mission with your fleet"
+      "navigator_headline": "Chart a mission with your fleet",
+      "horizon_active": "{agent} — Choose model",
+      "horizon_active_model": "{agent} · {model} — Choose model",
+      "horizon_switch": "Switch to {agent}",
+      "horizon_add": "Add agent"
     },
     "link_notice": {
       "offline_intent": "Offline — messages will send when you're back online.",

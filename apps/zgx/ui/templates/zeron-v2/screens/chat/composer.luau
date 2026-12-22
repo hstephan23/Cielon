@@ -140,7 +140,7 @@ local function Composer(): Node
 		return nil
 	end
 
-	local model = ui.state("chat_model", nil :: string?)
+	local model = shared.model
 	local effort = ui.state("chat_effort", nil :: string?)
 	local fast = ui.state("chat_fast", false)
 	local options = ui.state("chat_options", {} :: { [string]: string })

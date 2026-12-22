@@ -106,6 +106,7 @@ end)
 local kept = ui.shared("chat.composer.drafts", {} :: { [string]: any })
 local here = ui.shared("chat.composer.here", "")
 M.focus = ui.state("chat_focus", 0)
+M.model = ui.state("chat_model", nil :: string?)
 
 export type IdentityScope = {
 	org_id: string?,
