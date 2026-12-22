@@ -11629,6 +11629,28 @@ mod send_while_running_tests {
         assert!(app.find("#script-error").is_none(), "unexpected script error:\n{}", app.tree());
         assert!(app.error().is_none(), "unexpected host error: {:?}", app.error());
     }
+
+    #[test]
+    fn cmd_enter_queue_and_delegated_tray_luau_suites_pass() {
+        let ui = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+        for filter in [
+            "While agent is working setting controls Queue, Steer, and Wait modes",
+            "⌘↩ sends under \"mod_enter\", where ↩ breaks the line",
+            "⌘↩ with an empty draft steers the newest queued message",
+            "⌘↩ queues a drafted message in a side chat when default while-running mode is steer",
+            "child chats a Zeron chat started run in the Subagents tray",
+            "a queued or booting delegated worker referenced in parent waiting stays active in the Subagents tray",
+        ] {
+            let report = zgx_script::test_runner::run(&ui, Some(filter), |outcome| {
+                if let Some(failure) = &outcome.failure {
+                    eprintln!("FAIL {}: {failure}", outcome.name);
+                }
+            })
+            .expect("luau tests run");
+            assert!(!report.outcomes.is_empty(), "no test matched {filter:?}");
+            assert_eq!(report.failed(), 0, "{filter}: {report:?}");
+        }
+    }
 }
 
 #[cfg(test)]

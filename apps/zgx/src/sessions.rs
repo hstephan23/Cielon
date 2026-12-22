@@ -332,23 +332,65 @@ fn deleted_with(chats: &[Json], root: &str) -> (u32, u32) {
 struct Kids {
     ids: Vec<String>,
     value: Value,
-    working: u32,
 }
 
 impl Kids {
     fn sort(&mut self, rows: &HashMap<String, Row>) {
         let mut list: Vec<(f64, Value)> = Vec::with_capacity(self.ids.len());
-        self.working = 0;
         for id in &self.ids {
             let Some(row) = rows.get(id) else { continue };
-            if matches!(row.with.status, Some("working" | "waiting")) {
-                self.working += 1;
-            }
             list.push((row.updated, row.value.clone()));
         }
         list.sort_by(|a, b| b.0.total_cmp(&a.0));
         self.value = Value::List(list.into_iter().map(|(_, row)| row).collect());
     }
+}
+
+fn active_delegates(
+    layout: &Layout,
+    rows: &HashMap<String, Row>,
+    root: &str,
+    session: Option<&Session>,
+    at: chrono::DateTime<chrono::Utc>,
+) -> u32 {
+    let mut visited: HashSet<&str> = HashSet::from([root]);
+    let mut stack: Vec<&str> = vec![root];
+    let mut counted: HashSet<&str> = HashSet::new();
+    while let Some(parent) = stack.pop() {
+        let Some(&idx) = layout.parent_at.get(parent) else { continue };
+        for id in &layout.kids[idx].ids {
+            if !visited.insert(id.as_str()) {
+                continue;
+            }
+            if let Some(row) = rows.get(id)
+                && (matches!(row.with.status, Some("working" | "waiting" | "input"))
+                    || row.with.running_subagents > 0)
+            {
+                counted.insert(id.as_str());
+            }
+            stack.push(id.as_str());
+        }
+    }
+    let mut count = counted.len() as u32;
+    if let Some(waiting) = zeron_proto::view::waiting(session, at) {
+        for item in &waiting.on {
+            if item.kind != zeron_proto::WaitingKind::SubagentChat {
+                continue;
+            }
+            match item.child_chat_id.as_deref() {
+                Some(cid) => {
+                    if cid != root
+                        && !matches!(layout.place.get(cid), Some(Place::Hidden | Place::Gone))
+                        && counted.insert(cid)
+                    {
+                        count += 1;
+                    }
+                }
+                None => count += 1,
+            }
+        }
+    }
+    count
 }
 
 struct Layout {
@@ -408,7 +450,7 @@ impl Layout {
                 child_row(rows, c, id, parent, live(id), at);
                 let i = *layout.parent_at.entry(parent.clone()).or_insert_with(|| {
                     layout.parents.push(parent.clone());
-                    layout.kids.push(Kids { ids: Vec::new(), value: Value::Nil, working: 0 });
+                    layout.kids.push(Kids { ids: Vec::new(), value: Value::Nil });
                     layout.kids.len() - 1
                 });
                 layout.kids[i].ids.push(id.to_owned());
@@ -419,14 +461,19 @@ impl Layout {
             kids.sort(rows);
         }
         layout.children = layout.children_value();
-        let counts = |layout: &Layout, id: &str| layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working));
+        let counts = |layout: &Layout, rows: &HashMap<String, Row>, id: &str, session: Option<&Session>| {
+            let side_chats = layout.parent_at.get(id).map_or(0, |&i| layout.kids[i].ids.len());
+            let working = active_delegates(layout, rows, id, session, at);
+            (side_chats, working)
+        };
         let mut gone: Vec<(i64, &Json)> = Vec::new();
         for c in all {
             let Some(id) = c["id"].as_str() else { continue };
             match place_of(c) {
                 Place::Top => {
-                    let (side_chats, working) = counts(&layout, id);
-                    let value = top_row(rows, c, id, known, live(id), at, side_chats, working);
+                    let session = live(id);
+                    let (side_chats, working) = counts(&layout, rows, id, session);
+                    let value = top_row(rows, c, id, known, session, at, side_chats, working);
                     layout.top_at.insert(id.to_owned(), layout.top.len());
                     layout.top.push(value);
                 }
@@ -437,8 +484,9 @@ impl Layout {
         gone.sort_by_key(|(moved, _)| std::cmp::Reverse(*moved));
         for (_, c) in gone {
             let id = c["id"].as_str().unwrap_or_default();
-            let (side_chats, working) = counts(&layout, id);
-            let value = top_row(rows, c, id, known, live(id), at, side_chats, working);
+            let session = live(id);
+            let (side_chats, working) = counts(&layout, rows, id, session);
+            let value = top_row(rows, c, id, known, session, at, side_chats, working);
             layout.gone_at.insert(id.to_owned(), layout.gone.len());
             layout.gone.push(value);
         }
@@ -468,7 +516,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
             .map(|since| since.timestamp()),
         working_since: None,
         sleep: None,
-        running_subagents: 0,
+        running_subagents: zeron_proto::view::running_subagents(session, at),
         side_chats: 0,
         working_side_chats: 0,
         known_project: false,
@@ -1282,6 +1330,7 @@ impl Sessions {
         dirty.extend(layout.sleepers.iter().cloned());
         let entry = |id: &str, index: &mut lists::Index| index.find(all, "id", id).map(|i| &all[i]);
         let mut parents: Vec<String> = Vec::new();
+        let mut dirty_roots: Vec<String> = Vec::new();
         for id in &dirty {
             let Some(Place::Child(parent)) = layout.place.get(id) else { continue };
             let Some(c) = entry(id, &mut index) else { continue };
@@ -1289,25 +1338,46 @@ impl Sessions {
             if !parents.contains(parent) {
                 parents.push(parent.clone());
             }
+            let mut anc = parent.as_str();
+            let mut seen_anc: HashSet<&str> = HashSet::from([id.as_str()]);
+            while seen_anc.insert(anc) {
+                match layout.place.get(anc) {
+                    Some(Place::Child(next)) => anc = next.as_str(),
+                    Some(Place::Top | Place::Gone) => {
+                        dirty_roots.push(anc.to_owned());
+                        break;
+                    }
+                    _ => break,
+                }
+            }
         }
         for parent in &parents {
             let i = layout.parent_at[parent];
             layout.kids[i].sort(&rows);
             dirty.insert(parent.clone());
         }
+        dirty.extend(dirty_roots);
         if !parents.is_empty() {
             layout.children = layout.children_value();
         }
         let (mut top, mut gone) = (false, false);
         for id in &dirty {
-            let (list, pos, changed) = match layout.place.get(id) {
-                Some(Place::Top) => (&mut layout.top, layout.top_at[id], &mut top),
-                Some(Place::Gone) => (&mut layout.gone, layout.gone_at[id], &mut gone),
+            let Some(place) = layout.place.get(id) else { continue };
+            let is_top = match place {
+                Place::Top => true,
+                Place::Gone => false,
                 _ => continue,
             };
             let Some(c) = entry(id, &mut index) else { continue };
-            let (side_chats, working) = layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working));
-            let value = top_row(&mut rows, c, id, known, live(id), at, side_chats, working);
+            let session = live(id);
+            let side_chats = layout.parent_at.get(id).map_or(0, |&i| layout.kids[i].ids.len());
+            let working = active_delegates(layout, &rows, id, session, at);
+            let value = top_row(&mut rows, c, id, known, session, at, side_chats, working);
+            let (list, pos, changed) = if is_top {
+                (&mut layout.top, layout.top_at[id], &mut top)
+            } else {
+                (&mut layout.gone, layout.gone_at[id], &mut gone)
+            };
             if !matches!((&list[pos], &value), (Value::Map(a), Value::Map(b)) if Rc::ptr_eq(a, b)) {
                 list[pos] = value;
                 *changed = true;
@@ -2611,6 +2681,71 @@ mod tests {
         let flagged = chat(&v, "c_flag");
         assert_eq!(flagged.field("cloud"), Some(&zgx_script::Value::Bool(true)));
         assert_eq!(flagged.field("host_kind").map(crate::auth::text).as_deref(), Some("personal_cloud"));
+    }
+
+    #[test]
+    fn navigator_fleet_counts_awaiting_input_queued_delegates_and_nested_workers() {
+        use crate::engine::lists::{Changes, Frame};
+
+        let now = now_seconds();
+        let fresh = iso(now - 2);
+        let stale = iso(now - 120);
+        let s = Sessions::default();
+        let chats = json!([
+            { "id": "nav", "title": "Navigator", "kind": "navigator", "deviceId": "d", "createdAt": iso(now - 300) },
+            { "id": "w_run", "parentChatId": "nav", "childKind": "subagent", "deviceId": "d", "createdAt": iso(now - 200) },
+            { "id": "w_ask", "parentChatId": "nav", "childKind": "subagent", "deviceId": "d", "createdAt": iso(now - 190) },
+            { "id": "w_queued", "parentChatId": "nav", "childKind": "subagent", "deviceId": "cloud-1", "createdAt": iso(now - 180) },
+            { "id": "w_archived", "parentChatId": "nav", "childKind": "subagent", "archived": true, "deviceId": "d", "createdAt": iso(now - 170) },
+            { "id": "sub_nav", "parentChatId": "nav", "childKind": "subagent", "kind": "navigator", "deviceId": "d", "createdAt": iso(now - 160) },
+            { "id": "grand", "parentChatId": "sub_nav", "childKind": "subagent", "deviceId": "d", "createdAt": iso(now - 150) },
+        ]);
+        let mut live = json!([
+            {
+                "chatId": "nav",
+                "deviceId": "d",
+                "status": "idle",
+                "updatedAt": fresh,
+                "waiting": {
+                    "since": fresh,
+                    "on": [
+                        { "id": "t1", "kind": "subagentChat", "label": "Running worker", "childChatId": "w_run" },
+                        { "id": "t2", "kind": "subagentChat", "label": "Queued worker", "childChatId": "w_queued" },
+                        { "id": "t3", "kind": "subagentChat", "label": "Archived worker", "childChatId": "w_archived" },
+                        { "id": "p1", "kind": "process", "label": "cargo test" }
+                    ]
+                }
+            },
+            { "chatId": "w_run", "deviceId": "d", "status": "working", "updatedAt": fresh },
+            { "chatId": "w_ask", "deviceId": "d", "status": "awaitingInput", "updatedAt": fresh },
+            { "chatId": "sub_nav", "deviceId": "d", "status": "idle", "updatedAt": fresh },
+            { "chatId": "grand", "deviceId": "d", "status": "working", "updatedAt": fresh },
+        ]);
+        s.heard_list(Slot::Chats, &Frame::for_tests(&chats, None, "id"));
+        s.heard_list(Slot::Live, &Frame::for_tests(&live, None, "chatId"));
+        // Expected active fleet count = 4:
+        //   w_run (working, deduplicated with waiting.on),
+        //   w_ask (awaitingInput),
+        //   w_queued (from nav.waiting.on SubagentChat even without child live row),
+        //   grand (active grandchild under idle sub_nav).
+        // w_archived and process wait are NOT counted.
+        assert_eq!(chat(&s.value(), "nav").field("working_side_chats").and_then(|n| n.as_f64()), Some(4.));
+
+        // Incremental WatchSessions update settling grandchild propagates up to root Navigator.
+        let mut grand_done = live[4].clone();
+        grand_done["status"] = json!("idle");
+        live[4] = grand_done.clone();
+        let changes = Changes { changed: vec![grand_done], removed: vec![], reordered: false };
+        s.heard_list(Slot::Live, &Frame::for_tests(&live, Some(&changes), "chatId"));
+        assert_eq!(chat(&s.value(), "nav").field("working_side_chats").and_then(|n| n.as_f64()), Some(3.));
+
+        // Stale parent waiting drops w_queued once nav's session heartbeat expires.
+        let mut nav_stale = live[0].clone();
+        nav_stale["updatedAt"] = json!(stale);
+        live[0] = nav_stale.clone();
+        let changes = Changes { changed: vec![nav_stale], removed: vec![], reordered: false };
+        s.heard_list(Slot::Live, &Frame::for_tests(&live, Some(&changes), "chatId"));
+        assert_eq!(chat(&s.value(), "nav").field("working_side_chats").and_then(|n| n.as_f64()), Some(2.));
     }
 }
 

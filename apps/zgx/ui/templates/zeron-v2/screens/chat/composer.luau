@@ -883,7 +883,7 @@ local function Composer(): Node
 		end)
 	end)
 
-	local function send(text: string)
+	local function send(text: string, opts: { running_mode: string? }?)
 		local sid = session_id:peek()
 		if sid then
 			local s = store.session:peek()
@@ -910,7 +910,7 @@ local function Composer(): Node
 			ZeronCommands.run(zeron, session_id:peek())
 			return
 		end
-		local running_mode = prefs.send_while_running:peek()
+		local running_mode = (opts and opts.running_mode) or prefs.send_while_running:peek()
 		local kept_quotes = shared.quotes:peek()
 		local preview_draft = if shared.text:peek() ~= "" then shared.text:peek() else text
 		local preview_info = SendDestination.classify_mentions(preview_draft, ComposerAtoms.live(shared.atoms), kept_quotes)

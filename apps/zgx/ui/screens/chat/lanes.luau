@@ -129,6 +129,19 @@ function M.tasks(session: string?): { any }
 			table.insert(active, task)
 		end
 	end
+	local waiting_by_chat: { [string]: any } = {}
+	if session then
+		for _, parent in sessions.now:get().chats do
+			if parent.id == session then
+				for _, w in parent.waiting or {} do
+					if w.kind == "chat" and type(w.chat) == "string" and w.chat ~= "" then
+						waiting_by_chat[w.chat] = w
+					end
+				end
+				break
+			end
+		end
+	end
 	local children = table.clone(sessions.children(session))
 	table.sort(children, function(a: any, b: any): boolean
 		return (a.created or 0) < (b.created or 0)
@@ -142,6 +155,7 @@ function M.tasks(session: string?): { any }
 				detail = sessions.ran_on(c),
 			}
 			local st = c.status
+			local wait_item = waiting_by_chat[c.id]
 			if st == "working" or st == "waiting" or st == "input" then
 				task.since = c.since
 				task.stops = true
@@ -152,6 +166,11 @@ function M.tasks(session: string?): { any }
 					task.state = "waiting"
 				end
 				table.insert(if task.state == "approval" or task.state == "input" then asking else active, task)
+			elseif wait_item ~= nil then
+				task.since = wait_item.since
+				task.stops = true
+				task.state = "waiting"
+				table.insert(active, task)
 			else
 				task.ended = if st == "failed" then "failed" else "done"
 				task.failed = st == "failed" or nil

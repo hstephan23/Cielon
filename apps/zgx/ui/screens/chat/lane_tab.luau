@@ -887,7 +887,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				add.open()
 			end
 		end,
-		on_send = function(text: string)
+		on_send = function(text: string, opts: { running_mode: string? }?)
 			if not split then
 				Typing.stop(chat)
 			end
@@ -927,7 +927,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				notice:set({ tone = "danger", text = where.blocked:peek(), dismissable = true })
 				return
 			end
-			local running_mode = prefs.send_while_running:peek()
+			local running_mode = (opts and opts.running_mode) or prefs.send_while_running:peek()
 			local mention_info = SendDestination.classify_mentions(text, said_atoms, said_quotes)
 			if not is_unsent and running:peek() and running_mode == "wait" then
 				if not mention_info.human_only then
