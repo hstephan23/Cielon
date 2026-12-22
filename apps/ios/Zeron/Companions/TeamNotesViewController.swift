@@ -61,16 +61,21 @@ final class TeamNotesViewController: UIViewController, UICollectionViewDelegate,
         let archived = (source?.isArchived ?? false) || (shared?.archived ?? false)
         let removalReason = source?.shareRemovalReason
         let frozen = (source?.isFrozen ?? false) || (shared?.frozen ?? false)
+        let odr = MultiplayerFormat.normalizedOwnerDrivenReason(
+            source?.ownerDrivenReason ?? shared?.ownerDrivenReason
+        )
         let readOnly = (source?.isReadOnly ?? shared?.readOnly ?? false)
             || removalReason != nil
             || (archived && role != .owner)
+            || (odr != nil && role != .owner)
         return MultiplayerBannerState.resolve(
             shareRole: role,
             isReadOnly: readOnly,
             isFrozen: frozen,
             isArchived: archived,
             shareRemovalReason: removalReason,
-            canFork: app.orgFeatures.driving
+            canFork: app.orgFeatures.driving,
+            ownerDrivenReason: odr
         )
     }
 

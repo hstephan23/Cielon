@@ -78,13 +78,21 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
 
     private var isReadOnlySession: Bool {
         if let activeSource {
+            let ownerDrivenGuest = activeSource.shareRole != .owner
+                && MultiplayerFormat.normalizedOwnerDrivenReason(activeSource.ownerDrivenReason) != nil
             return activeSource.isReadOnly
                 || activeSource.isFrozen
                 || activeSource.shareRemovalReason != nil
                 || (activeSource.isArchived && activeSource.shareRole != .owner)
+                || ownerDrivenGuest
         }
         if let shared = app.sharedChat(chatId) {
-            return shared.readOnly || shared.frozen || (shared.archived && shared.role != .owner)
+            let ownerDrivenGuest = shared.role != .owner
+                && MultiplayerFormat.normalizedOwnerDrivenReason(shared.ownerDrivenReason) != nil
+            return shared.readOnly
+                || shared.frozen
+                || (shared.archived && shared.role != .owner)
+                || ownerDrivenGuest
         }
         return false
     }
@@ -512,7 +520,10 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         }
     }
 
-    static func forkError(_ error: Error) -> String {
+    static func forkError(_ error: Error, ownerDrivenReason: String? = nil) -> String {
+        if let tos = MultiplayerFormat.providerTosError(from: error, fallbackReason: ownerDrivenReason) {
+            return tos
+        }
         if case CoreError.HostUnavailable = error { return "Its computer isn't reachable right now" }
         if case CoreError.Unsupported = error { return "Its computer needs a newer Cielon to fork" }
         return "Couldn't fork this chat"

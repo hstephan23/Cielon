@@ -220,7 +220,10 @@ final class ForkSheetViewController: UIViewController, UICollectionViewDelegate 
             } catch {
                 self.activeItem = nil
                 self.reconfigure(item)
-                Toast.show(CloudStore.message(error), in: self.view.window)
+                Toast.show(
+                    MultiplayerFormat.errorMessage(error, fallbackReason: self.sharedItem?.ownerDrivenReason),
+                    in: self.view.window
+                )
             }
         }
     }

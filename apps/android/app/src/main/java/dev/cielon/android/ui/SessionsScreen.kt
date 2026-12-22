@@ -908,9 +908,14 @@ private fun SharedSessionItem(
         item.hostDeviceName?.takeIf { it.isNotBlank() },
         item.branch?.takeIf { it.isNotBlank() },
     ).joinToString(" · ")
+    val isOwnerDrivenGuest = item.role != ShareRole.OWNER && normalizedOwnerDrivenReason(item.ownerDrivenReason) != null
     val roleColors = when (item.role) {
         ShareRole.OWNER -> scheme.primaryContainer to scheme.onPrimaryContainer
-        ShareRole.DRIVER -> successColor().copy(alpha = 0.14f) to successColor()
+        ShareRole.DRIVER -> if (isOwnerDrivenGuest) {
+            chipContainer() to scheme.onSurfaceVariant
+        } else {
+            successColor().copy(alpha = 0.14f) to successColor()
+        }
         ShareRole.VIEWER, ShareRole.UNKNOWN -> chipContainer() to scheme.onSurfaceVariant
     }
     val hostIcon = if (item.hostKind == SessionHostKind.LOCAL) ZIcons.Laptop else ZIcons.Cloud
@@ -951,7 +956,9 @@ private fun SharedSessionItem(
                     if (item.frozen) {
                         MultiplayerBadge("Frozen", warningColor().copy(alpha = 0.16f), warningColor())
                     }
-                    if (item.readOnly) {
+                    if (isOwnerDrivenGuest) {
+                        MultiplayerBadge("Owner-driven", warningColor().copy(alpha = 0.16f), warningColor())
+                    } else if (item.readOnly) {
                         MultiplayerBadge("Read-only", chipContainer(), scheme.onSurfaceVariant)
                     }
                 }

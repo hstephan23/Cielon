@@ -48,6 +48,8 @@ struct SessionChrome: Equatable {
     var isFrozen = false
     var isArchived = false
     var shareRemovalReason: String?
+    var ownerDrivenReason: String?
+    var supportsControlGrants = false
     var hostKind: SessionHostKind = .local
     var presence: [PresenceMember] = []
     var commentsCount = 0
@@ -82,6 +84,7 @@ struct SessionChrome: Equatable {
             && a.isSharedSession == b.isSharedSession && a.shareRole == b.shareRole
             && a.isReadOnly == b.isReadOnly && a.isFrozen == b.isFrozen
             && a.isArchived == b.isArchived && a.shareRemovalReason == b.shareRemovalReason
+            && a.ownerDrivenReason == b.ownerDrivenReason && a.supportsControlGrants == b.supportsControlGrants
             && a.hostKind == b.hostKind && a.presence == b.presence && a.commentsCount == b.commentsCount
     }
 }
@@ -89,12 +92,15 @@ struct SessionChrome: Equatable {
 protocol SessionSource: AnyObject {
     var chrome: SessionChrome { get }
     var onChange: (() -> Void)? { get set }
+    var onProviderTosAlert: ((String) -> Void)? { get set }
     var isSharedSession: Bool { get }
     var shareRole: ShareRole { get }
     var isReadOnly: Bool { get }
     var isFrozen: Bool { get }
     var isArchived: Bool { get }
     var shareRemovalReason: String? { get }
+    var ownerDrivenReason: String? { get }
+    var supportsControlGrants: Bool { get }
     var hostKind: SessionHostKind { get }
     var presence: [PresenceMember] { get }
     var comments: [SessionComment] { get }
@@ -134,6 +140,7 @@ enum QueueAction {
 final class FixtureSessionSource: SessionSource {
     private(set) var chrome = SessionChrome()
     var onChange: (() -> Void)?
+    var onProviderTosAlert: ((String) -> Void)?
     private weak var engine: TranscriptView?
     private var entries: [DebugEntry] = []
     private var timer: Timer?
@@ -280,6 +287,12 @@ extension SessionSource {
     var isFrozen: Bool { false }
     var isArchived: Bool { false }
     var shareRemovalReason: String? { nil }
+    var ownerDrivenReason: String? { nil }
+    var supportsControlGrants: Bool { false }
+    var onProviderTosAlert: ((String) -> Void)? {
+        get { nil }
+        set {}
+    }
     var hostKind: SessionHostKind { .local }
     var presence: [PresenceMember] { [] }
     var comments: [SessionComment] { [] }

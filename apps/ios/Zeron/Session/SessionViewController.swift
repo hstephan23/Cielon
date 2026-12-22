@@ -266,6 +266,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         bottomRest = pinAboveKeyboard(bottom)
 
         source.onChange = { [weak self] in self?.render(animated: true) }
+        source.onProviderTosAlert = { [weak self] message in
+            self?.presentOwnerDrivenAlert(message)
+        }
         source.attach(engine)
         render(animated: false)
         app.markSeen(chatId)
@@ -402,6 +405,21 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     func openTeamNotes() {
         presentCompanion(TeamNotesViewController(app: app, chatId: chatId, source: source))
+    }
+
+    private func presentOwnerDrivenAlert(_ message: String) {
+        guard view.window != nil, presentedViewController == nil else { return }
+        let alert = UIAlertController(title: "Owner-driven session", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Team Notes", style: .default) { [weak self] _ in
+            self?.openTeamNotes()
+        })
+        if app.orgFeatures.driving && !currentBannerState.isRemoved {
+            alert.addAction(UIAlertAction(title: "Fork Session", style: .default) { [weak self] _ in
+                self?.presentForkSheet()
+            })
+        }
+        alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+        present(alert, animated: true)
     }
 
     func presentForkSheet(atMessageId: String? = nil) {
@@ -621,7 +639,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             isFrozen: shown.isFrozen,
             isArchived: shown.isArchived,
             shareRemovalReason: shown.shareRemovalReason,
-            canFork: app.orgFeatures.driving
+            canFork: app.orgFeatures.driving,
+            ownerDrivenReason: shown.ownerDrivenReason
         )
     }
 
@@ -840,7 +859,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let c = source.chrome
         let old = shown
         shown = c
-        if c.title != old.title || c.subtitle != old.subtitle || c.isReadOnly != old.isReadOnly || c.isFrozen != old.isFrozen || c.isArchived != old.isArchived || c.shareRemovalReason != old.shareRemovalReason || c.shareRole != old.shareRole || c.isSharedSession != old.isSharedSession || c.running != old.running || navigationItem.title == nil {
+        if c.title != old.title || c.subtitle != old.subtitle || c.isReadOnly != old.isReadOnly || c.isFrozen != old.isFrozen || c.isArchived != old.isArchived || c.shareRemovalReason != old.shareRemovalReason || c.ownerDrivenReason != old.ownerDrivenReason || c.shareRole != old.shareRole || c.isSharedSession != old.isSharedSession || c.running != old.running || navigationItem.title == nil {
             navigationItem.title = c.title
             menuItem.menu = sessionMenu(title: c.title, subtitle: c.subtitle)
         }
@@ -850,7 +869,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             isFrozen: c.isFrozen,
             isArchived: c.isArchived,
             shareRemovalReason: c.shareRemovalReason,
-            canFork: app.orgFeatures.driving
+            canFork: app.orgFeatures.driving,
+            ownerDrivenReason: c.ownerDrivenReason
         )
         let locked = bannerState.isLocked
         let shared = app.sharedChat(chatId)
@@ -904,6 +924,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             || old.isFrozen != c.isFrozen
             || old.isArchived != c.isArchived
             || old.shareRemovalReason != c.shareRemovalReason
+            || old.ownerDrivenReason != c.ownerDrivenReason
             || old.shareRole != c.shareRole
             || old.presence.filter { $0.state != .left }.count != activeMembers.count
         if (old.questions == nil) != (c.questions == nil) || !animated {
@@ -1026,7 +1047,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 openSideChat(id)
             } catch {
-                Toast.show(CompanionsViewController.forkError(error), in: view.window)
+                Toast.show(CompanionsViewController.forkError(error, ownerDrivenReason: shown.ownerDrivenReason), in: view.window)
             }
         }
     }

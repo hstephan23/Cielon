@@ -258,16 +258,118 @@ fun deleteSessionWarning(
     return "$base$sharedNote This can\u2019t be undone."
 }
 
+fun normalizedOwnerDrivenReason(reason: String?): String? =
+    reason?.trim()?.ifEmpty { null }
+
+fun ownerDrivenTitle(reason: String?): String = when (normalizedOwnerDrivenReason(reason)) {
+    "antigravity_consumer_oauth" -> "Owner-driven · Google Antigravity OAuth"
+    "codex_consumer_oauth" -> "Owner-driven · OpenAI Codex OAuth"
+    "claude_consumer_oauth" -> "Owner-driven · Claude OAuth"
+    else -> "Owner-driven session"
+}
+
+fun ownerDrivenNotice(reason: String?): String = when (normalizedOwnerDrivenReason(reason)) {
+    "antigravity_consumer_oauth" ->
+        "Google Antigravity's Terms of Service keep individual OAuth accounts owner-driven. Use Team Notes or Fork & Propose — shared Driver access requires GEMINI_API_KEY, Google Cloud enterprise auth (agent-platform), or an Org Cloud sandbox."
+    "codex_consumer_oauth" ->
+        "OpenAI's Terms of Use keep individual ChatGPT/Codex OAuth accounts owner-driven. Use Team Notes or Fork & Propose — shared Driver access requires OPENAI_API_KEY or an Org Cloud sandbox."
+    "claude_consumer_oauth" ->
+        "Anthropic's Consumer Terms keep individual Claude OAuth accounts owner-driven. Use Team Notes or Fork & Propose — shared Driver access requires ANTHROPIC_API_KEY, enterprise auth (Bedrock, Vertex, or Foundry), or an Org Cloud sandbox."
+    else ->
+        "This provider's Terms keep individual OAuth accounts owner-driven. Use Team Notes or Fork & Propose — shared Driver access requires an API key, enterprise auth, or an Org Cloud sandbox."
+}
+
+fun providerTosErrorMessage(reason: String?): String = when (normalizedOwnerDrivenReason(reason)) {
+    "antigravity_consumer_oauth" ->
+        "Antigravity individual OAuth accounts are owner-driven under Google Antigravity's Terms of Service. Use Team Notes or Fork & Propose, or switch to GEMINI_API_KEY, Google Cloud enterprise auth (agent-platform), or an Org Cloud sandbox."
+    "codex_consumer_oauth" ->
+        "Codex individual OAuth accounts are owner-driven under OpenAI's Terms of Use. Use Team Notes or Fork & Propose, or switch to OPENAI_API_KEY or an Org Cloud sandbox."
+    "claude_consumer_oauth" ->
+        "Claude individual OAuth accounts are owner-driven under Anthropic's Consumer Terms. Use Team Notes or Fork & Propose, or switch to ANTHROPIC_API_KEY, enterprise auth (Bedrock, Vertex, or Foundry), or an Org Cloud sandbox."
+    else ->
+        "Individual OAuth accounts on this provider are owner-driven under its Terms. Use Team Notes or Fork & Propose, or switch to an API key, enterprise auth, or an Org Cloud sandbox."
+}
+
+fun detectProviderTosReason(rawMessage: String?, fallbackReason: String? = null): String? {
+    val lower = rawMessage?.lowercase(Locale.US) ?: return null
+    if (
+        lower.contains("antigravity_consumer_oauth") ||
+        (lower.contains("antigravity") &&
+            (lower.contains("terms of service") || lower.contains("individual antigravity account")))
+    ) {
+        return "antigravity_consumer_oauth"
+    }
+    if (
+        lower.contains("codex_consumer_oauth") ||
+        (lower.contains("openai") && lower.contains("terms of use")) ||
+        lower.contains("individual chatgpt/codex account") ||
+        lower.contains("individual codex account") ||
+        lower.contains("individual chatgpt account")
+    ) {
+        return "codex_consumer_oauth"
+    }
+    if (
+        lower.contains("claude_consumer_oauth") ||
+        (lower.contains("anthropic") && lower.contains("consumer terms")) ||
+        lower.contains("individual claude account")
+    ) {
+        return "claude_consumer_oauth"
+    }
+    if (lower.contains("provider_tos_owner_only")) {
+        return normalizedOwnerDrivenReason(fallbackReason) ?: "provider_tos_owner_only"
+    }
+    return null
+}
+
+fun providerTosErrorFromMessage(rawMessage: String?, fallbackReason: String? = null): String? =
+    detectProviderTosReason(rawMessage, fallbackReason)?.let(::providerTosErrorMessage)
+
+fun providerTosError(e: Throwable, fallbackReason: String? = null): String? {
+    val primary = dev.cielon.android.core.CloudStore.message(e)
+    providerTosErrorFromMessage(primary, fallbackReason)?.let { return it }
+    val rawMessage = e.message
+    if (!rawMessage.isNullOrBlank() && rawMessage != primary) {
+        providerTosErrorFromMessage(rawMessage, fallbackReason)?.let { return it }
+    }
+    val described = e.toString()
+    if (described != primary && described != rawMessage) {
+        return providerTosErrorFromMessage(described, fallbackReason)
+    }
+    return null
+}
+
+fun formatSendError(e: Throwable, ownerDrivenReason: String? = null): String =
+    providerTosError(e, ownerDrivenReason) ?: "Couldn't send: ${dev.cielon.android.core.CloudStore.message(e)}"
+
+fun canRequestControl(
+    shareRole: ShareRole,
+    isFrozen: Boolean,
+    isArchived: Boolean,
+    shareRemovalReason: String?,
+    supportsControlGrants: Boolean,
+    ownerDrivenReason: String?,
+    drivingEnabled: Boolean = true,
+): Boolean =
+    drivingEnabled &&
+        shareRole == ShareRole.VIEWER &&
+        !isFrozen &&
+        !isArchived &&
+        shareRemovalReason.isNullOrBlank() &&
+        supportsControlGrants &&
+        normalizedOwnerDrivenReason(ownerDrivenReason) == null
+
 fun isSessionReadOnly(
     isReadOnly: Boolean,
     isFrozen: Boolean,
     isArchived: Boolean = false,
     shareRole: ShareRole = ShareRole.VIEWER,
     shareRemovalReason: String? = null,
+    ownerDrivenReason: String? = null,
 ): Boolean = isReadOnly ||
     isFrozen ||
     !shareRemovalReason.isNullOrBlank() ||
-    (isArchived && shareRole != ShareRole.OWNER)
+    (isArchived && shareRole != ShareRole.OWNER) ||
+    (shareRole != ShareRole.OWNER && normalizedOwnerDrivenReason(ownerDrivenReason) != null)
 
 fun readOnlyBannerText(
     isFrozen: Boolean,
@@ -276,29 +378,49 @@ fun readOnlyBannerText(
     isArchived: Boolean = false,
     shareRole: ShareRole = ShareRole.VIEWER,
     shareRemovalReason: String? = null,
-): String? = when {
-    shareRemovalReason == "chat_deleted" -> "This shared chat was deleted"
-    !shareRemovalReason.isNullOrBlank() -> "Access removed"
-    isArchived && shareRole != ShareRole.OWNER -> "This shared chat is archived (read-only)"
-    isFrozen -> if (canFork) "Frozen shared session — read-only. Fork to continue." else "Frozen shared session — read-only."
-    isReadOnly -> "Viewer — read-only"
-    else -> null
+    ownerDrivenReason: String? = null,
+): String? {
+    val odr = normalizedOwnerDrivenReason(ownerDrivenReason)
+    return when {
+        shareRemovalReason == "chat_deleted" -> "This shared chat was deleted"
+        !shareRemovalReason.isNullOrBlank() -> "Access removed"
+        isArchived && shareRole != ShareRole.OWNER -> "This shared chat is archived (read-only)"
+        isFrozen -> if (canFork) "Frozen shared session — read-only. Fork to continue." else "Frozen shared session — read-only."
+        shareRole != ShareRole.OWNER && odr != null -> ownerDrivenTitle(odr)
+        isReadOnly -> "Viewer — read-only"
+        else -> null
+    }
 }
 
-fun readOnlyBannerDetail(shareRemovalReason: String?): String? = when {
-    shareRemovalReason == "chat_deleted" -> "The owner permanently deleted this conversation."
-    !shareRemovalReason.isNullOrBlank() -> "You no longer have access to this shared chat."
-    else -> null
+fun readOnlyBannerDetail(
+    shareRemovalReason: String?,
+    isFrozen: Boolean = false,
+    isArchived: Boolean = false,
+    shareRole: ShareRole = ShareRole.VIEWER,
+    ownerDrivenReason: String? = null,
+): String? {
+    val odr = normalizedOwnerDrivenReason(ownerDrivenReason)
+    return when {
+        shareRemovalReason == "chat_deleted" -> "The owner permanently deleted this conversation."
+        !shareRemovalReason.isNullOrBlank() -> "You no longer have access to this shared chat."
+        isArchived && shareRole != ShareRole.OWNER -> null
+        isFrozen -> null
+        shareRole != ShareRole.OWNER && odr != null -> ownerDrivenNotice(odr)
+        else -> null
+    }
 }
 
 fun readOnlyComposerPlaceholder(
     isArchived: Boolean,
     shareRole: ShareRole,
     shareRemovalReason: String?,
+    ownerDrivenReason: String? = null,
 ): String = when {
     shareRemovalReason == "chat_deleted" -> "This shared chat was deleted"
     !shareRemovalReason.isNullOrBlank() -> "Access removed"
     isArchived && shareRole != ShareRole.OWNER -> "This shared chat is archived (read-only)"
+    shareRole != ShareRole.OWNER && normalizedOwnerDrivenReason(ownerDrivenReason) != null ->
+        "Owner-driven — use Team Notes or Fork"
     else -> "Read-only session"
 }
 
@@ -329,17 +451,27 @@ fun teamNotesLockNotice(reason: TeamNotesLockReason): String = when (reason) {
     TeamNotesLockReason.Unavailable -> "Team Notes are read-only."
 }
 
-fun controlGrantExpireMessage(reason: String?): String? = when (reason?.trim()?.ifEmpty { null }) {
-    null -> null
-    "turn_consumed" -> "Control ended after the turn finished"
-    "time_elapsed" -> "Control timed out"
-    "share_frozen" -> "Control ended — this shared chat was frozen"
-    "share_deleted" -> "Control ended — this shared chat was deleted"
-    "share_archived" -> "Control ended — this shared chat was archived"
-    "policy_denied" -> "Control ended by organization policy"
-    "host_incompatible" -> "Control ended — host doesn't support control grants"
-    "superseded" -> "Control transferred to another teammate"
-    else -> "Control ended"
+fun controlGrantExpireMessage(reason: String?, ownerDrivenReason: String? = null): String? {
+    val trimmed = reason?.trim()?.ifEmpty { null } ?: return null
+    detectProviderTosReason(trimmed, ownerDrivenReason)?.let { tosReason ->
+        return when (tosReason) {
+            "antigravity_consumer_oauth" -> "Control ended — Google Antigravity individual OAuth accounts are owner-driven"
+            "codex_consumer_oauth" -> "Control ended — OpenAI Codex individual OAuth accounts are owner-driven"
+            "claude_consumer_oauth" -> "Control ended — Claude individual OAuth accounts are owner-driven"
+            else -> "Control ended — individual OAuth accounts are owner-driven under provider Terms"
+        }
+    }
+    return when (trimmed) {
+        "turn_consumed" -> "Control ended after the turn finished"
+        "time_elapsed" -> "Control timed out"
+        "share_frozen" -> "Control ended — this shared chat was frozen"
+        "share_deleted" -> "Control ended — this shared chat was deleted"
+        "share_archived" -> "Control ended — this shared chat was archived"
+        "policy_denied" -> "Control ended by organization policy"
+        "host_incompatible" -> "Control ended — host doesn't support control grants"
+        "superseded" -> "Control transferred to another teammate"
+        else -> "Control ended"
+    }
 }
 
 fun formatRelativeTime(epochTimestamp: Long, nowMs: Long = System.currentTimeMillis()): String {

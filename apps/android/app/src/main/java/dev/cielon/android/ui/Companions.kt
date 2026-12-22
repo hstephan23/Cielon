@@ -129,7 +129,10 @@ fun rememberCompanions(model: AppModel, chatId: String, includeSideChats: Boolea
         val handle = model.client.value?.let { c -> c.session(chatId) ?: runCatching { c.openSession(chatId) }.getOrNull() }
         val (comments, isShared, readOnly) = handle?.use { h ->
             val list = runCatching { h.comments() }.getOrDefault(emptyList())
-            val shared = model.isSharedChat(chatId) || list.isNotEmpty() || runCatching {
+            val odr = normalizedOwnerDrivenReason(
+                runCatching { h.ownerDrivenReason() }.getOrNull() ?: model.ownerDrivenReason(chatId),
+            )
+            val shared = model.isSharedChat(chatId) || list.isNotEmpty() || odr != null || runCatching {
                 h.shareRole() != ShareRole.OWNER ||
                     h.isReadOnly() ||
                     h.isFrozen() ||
@@ -142,6 +145,7 @@ fun rememberCompanions(model: AppModel, chatId: String, includeSideChats: Boolea
                     isArchived = h.isArchived(),
                     shareRole = h.shareRole(),
                     shareRemovalReason = h.shareRemovalReason(),
+                    ownerDrivenReason = odr,
                 )
             }.getOrDefault(true)
             Triple(list, shared, ro)
@@ -436,10 +440,13 @@ fun CompanionsContent(
     }
 }
 
-fun forkError(e: Exception): String = when (e) {
-    is CoreException.HostUnavailable -> "Its computer isn't reachable right now"
-    is CoreException.Unsupported -> "Its computer needs a newer Cielon to fork"
-    else -> "Couldn't fork this chat"
+fun forkError(e: Exception, ownerDrivenReason: String? = null): String {
+    providerTosError(e, ownerDrivenReason)?.let { return it }
+    return when (e) {
+        is CoreException.HostUnavailable -> "Its computer isn't reachable right now"
+        is CoreException.Unsupported -> "Its computer needs a newer Cielon to fork"
+        else -> "Couldn't fork this chat"
+    }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

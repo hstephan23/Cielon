@@ -8,7 +8,9 @@ final class MultiplayerLifecycleTests: XCTestCase {
         frozen: Bool = false,
         readOnly: Bool = true,
         archived: Bool = false,
-        memberCount: UInt32 = 2
+        memberCount: UInt32 = 2,
+        supportsControlGrants: Bool = true,
+        ownerDrivenReason: String? = nil
     ) -> SharedChatItem {
         SharedChatItem(
             chatId: id,
@@ -36,8 +38,9 @@ final class MultiplayerLifecycleTests: XCTestCase {
             aclVersion: 1,
             lastActivityAt: 1_700_000_000_000,
             memberCount: memberCount,
-            supportsControlGrants: true,
-            archived: archived
+            supportsControlGrants: supportsControlGrants,
+            archived: archived,
+            ownerDrivenReason: ownerDrivenReason
         )
     }
 
@@ -277,5 +280,247 @@ final class MultiplayerLifecycleTests: XCTestCase {
             MultiplayerFormat.controlGrantExpireReasonLabel(nil),
             "Control grant expired"
         )
+        XCTAssertEqual(
+            MultiplayerFormat.controlGrantExpireReasonLabel("provider_tos_owner_only", ownerDrivenReason: "antigravity_consumer_oauth"),
+            "Control ended — Google Antigravity individual OAuth accounts are owner-driven"
+        )
+        XCTAssertEqual(
+            MultiplayerFormat.controlGrantExpireReasonLabel("provider_tos_owner_only", ownerDrivenReason: "codex_consumer_oauth"),
+            "Control ended — OpenAI Codex individual OAuth accounts are owner-driven"
+        )
+        XCTAssertEqual(
+            MultiplayerFormat.controlGrantExpireReasonLabel("provider_tos_owner_only", ownerDrivenReason: "claude_consumer_oauth"),
+            "Control ended — Claude individual OAuth accounts are owner-driven"
+        )
+        XCTAssertEqual(
+            MultiplayerFormat.controlGrantExpireReasonLabel("provider_tos_owner_only"),
+            "Control ended — individual OAuth accounts are owner-driven under provider Terms"
+        )
+    }
+
+    func testOwnerDrivenCopyCoversAllConsumerOAuthProvidersAndGenericFallback() {
+        XCTAssertEqual(
+            MultiplayerFormat.ownerDrivenTitle("antigravity_consumer_oauth"),
+            "Owner-driven · Google Antigravity OAuth"
+        )
+        XCTAssertTrue(
+            MultiplayerFormat.ownerDrivenNotice("antigravity_consumer_oauth").contains("Google Antigravity's Terms of Service")
+        )
+        XCTAssertTrue(
+            MultiplayerFormat.ownerDrivenNotice("antigravity_consumer_oauth").contains("Team Notes")
+        )
+        XCTAssertTrue(
+            MultiplayerFormat.ownerDrivenNotice("antigravity_consumer_oauth").contains("Fork & Propose")
+        )
+
+        XCTAssertEqual(
+            MultiplayerFormat.ownerDrivenTitle("codex_consumer_oauth"),
+            "Owner-driven · OpenAI Codex OAuth"
+        )
+        XCTAssertTrue(
+            MultiplayerFormat.ownerDrivenNotice("codex_consumer_oauth").contains("OpenAI's Terms of Use")
+        )
+        XCTAssertTrue(
+            MultiplayerFormat.ownerDrivenNotice("codex_consumer_oauth").contains("OPENAI_API_KEY")
+        )
+
+        XCTAssertEqual(
+            MultiplayerFormat.ownerDrivenTitle("claude_consumer_oauth"),
+            "Owner-driven · Claude OAuth"
+        )
+        XCTAssertTrue(
+            MultiplayerFormat.ownerDrivenNotice("claude_consumer_oauth").contains("Anthropic's Consumer Terms")
+        )
+        XCTAssertTrue(
+            MultiplayerFormat.ownerDrivenNotice("claude_consumer_oauth").contains("ANTHROPIC_API_KEY")
+        )
+
+        XCTAssertEqual(
+            MultiplayerFormat.ownerDrivenTitle("provider_tos_owner_only"),
+            "Owner-driven session"
+        )
+        XCTAssertTrue(
+            MultiplayerFormat.ownerDrivenNotice("future_provider_oauth").contains("This provider's Terms keep individual OAuth accounts owner-driven")
+        )
+        XCTAssertNil(MultiplayerFormat.normalizedOwnerDrivenReason("   "))
+    }
+
+    func testOwnerDrivenBannerAppliesToViewersAndPreservedDriversButNotOwners() {
+        let viewerState = MultiplayerBannerState.resolve(
+            shareRole: .viewer,
+            isReadOnly: true,
+            isFrozen: false,
+            isArchived: false,
+            shareRemovalReason: nil,
+            canFork: true,
+            ownerDrivenReason: "antigravity_consumer_oauth"
+        )
+        XCTAssertEqual(viewerState, .ownerDriven(reason: "antigravity_consumer_oauth"))
+        XCTAssertTrue(viewerState.isLocked)
+        XCTAssertTrue(viewerState.isOwnerDriven)
+        XCTAssertEqual(viewerState.bannerText, "Owner-driven · Google Antigravity OAuth")
+        XCTAssertTrue(viewerState.bannerDetail?.contains("Team Notes or Fork & Propose") == true)
+        XCTAssertEqual(viewerState.composerPlaceholder, "Owner-driven — use Team Notes or Fork")
+        XCTAssertNil(viewerState.teamNotesReadOnlyReason)
+
+        // Preserved permanent Driver sees owner-driven notice instead of misleading Driver mode.
+        let preservedDriverState = MultiplayerBannerState.resolve(
+            shareRole: .driver,
+            isReadOnly: false,
+            isFrozen: false,
+            isArchived: false,
+            shareRemovalReason: nil,
+            canFork: true,
+            ownerDrivenReason: "codex_consumer_oauth"
+        )
+        XCTAssertEqual(preservedDriverState, .ownerDriven(reason: "codex_consumer_oauth"))
+        XCTAssertTrue(preservedDriverState.isLocked)
+        XCTAssertEqual(preservedDriverState.bannerText, "Owner-driven · OpenAI Codex OAuth")
+        XCTAssertTrue(preservedDriverState.bannerDetail?.contains("OpenAI's Terms of Use") == true)
+        XCTAssertNil(preservedDriverState.teamNotesReadOnlyReason)
+
+        // Owner can still drive their own consumer OAuth session normally.
+        let ownerState = MultiplayerBannerState.resolve(
+            shareRole: .owner,
+            isReadOnly: false,
+            isFrozen: false,
+            isArchived: false,
+            shareRemovalReason: nil,
+            canFork: true,
+            ownerDrivenReason: "claude_consumer_oauth"
+        )
+        XCTAssertEqual(ownerState, .none)
+        XCTAssertFalse(ownerState.isLocked)
+
+        // Higher-severity lifecycle states still take priority over owner-driven.
+        XCTAssertEqual(
+            MultiplayerBannerState.resolve(
+                shareRole: .driver,
+                isReadOnly: true,
+                isFrozen: false,
+                isArchived: false,
+                shareRemovalReason: "chat_deleted",
+                canFork: true,
+                ownerDrivenReason: "antigravity_consumer_oauth"
+            ),
+            .deleted
+        )
+        XCTAssertEqual(
+            MultiplayerBannerState.resolve(
+                shareRole: .viewer,
+                isReadOnly: true,
+                isFrozen: true,
+                isArchived: false,
+                shareRemovalReason: nil,
+                canFork: true,
+                ownerDrivenReason: "antigravity_consumer_oauth"
+            ),
+            .frozen(canFork: true)
+        )
+    }
+
+    func testRequestControlDisabledWhenOwnerDrivenReasonPresent() {
+        XCTAssertTrue(
+            MultiplayerFormat.canRequestControl(
+                shareRole: .viewer,
+                isFrozen: false,
+                isArchived: false,
+                shareRemovalReason: nil,
+                supportsControlGrants: true,
+                ownerDrivenReason: nil,
+                drivingEnabled: true
+            )
+        )
+        XCTAssertFalse(
+            MultiplayerFormat.canRequestControl(
+                shareRole: .viewer,
+                isFrozen: false,
+                isArchived: false,
+                shareRemovalReason: nil,
+                supportsControlGrants: true,
+                ownerDrivenReason: "antigravity_consumer_oauth",
+                drivingEnabled: true
+            )
+        )
+        XCTAssertFalse(
+            MultiplayerFormat.canRequestControl(
+                shareRole: .viewer,
+                isFrozen: false,
+                isArchived: false,
+                shareRemovalReason: nil,
+                supportsControlGrants: false,
+                ownerDrivenReason: nil,
+                drivingEnabled: true
+            )
+        )
+        XCTAssertFalse(
+            MultiplayerFormat.canRequestControl(
+                shareRole: .driver,
+                isFrozen: false,
+                isArchived: false,
+                shareRemovalReason: nil,
+                supportsControlGrants: true,
+                ownerDrivenReason: nil,
+                drivingEnabled: true
+            )
+        )
+    }
+
+    func testProviderTosErrorMappingCoversTaggedJsonRawAndGenericFallback() {
+        let agyTagged = MultiplayerFormat.providerTosError(
+            fromMessage: "provider_tos_owner_only:antigravity_consumer_oauth"
+        )
+        XCTAssertTrue(agyTagged?.contains("Google Antigravity's Terms of Service") == true)
+
+        let codexJson = MultiplayerFormat.providerTosError(
+            fromMessage: #"HTTP 403 Forbidden: {"error":"provider_tos_owner_only","reason":"codex_consumer_oauth"}"#
+        )
+        XCTAssertTrue(codexJson?.contains("OpenAI's Terms of Use") == true)
+
+        let claudeRaw = MultiplayerFormat.providerTosError(
+            fromMessage: "Anthropic Consumer Terms do not allow sharing an individual Claude account across users."
+        )
+        XCTAssertTrue(claudeRaw?.contains("Anthropic's Consumer Terms") == true)
+
+        let bareWithFallback = MultiplayerFormat.providerTosError(
+            fromMessage: "provider_tos_owner_only",
+            fallbackReason: "claude_consumer_oauth"
+        )
+        XCTAssertTrue(bareWithFallback?.contains("Anthropic's Consumer Terms") == true)
+
+        let bareGeneric = MultiplayerFormat.providerTosError(fromMessage: "provider_tos_owner_only")
+        XCTAssertTrue(bareGeneric?.contains("Individual OAuth accounts on this provider are owner-driven") == true)
+
+        XCTAssertNil(MultiplayerFormat.providerTosError(fromMessage: "network timeout"))
+
+        let sendMapped = MultiplayerFormat.sendErrorMessage(
+            CoreError.HostError(message: "provider_tos_owner_only:codex_consumer_oauth")
+        )
+        XCTAssertTrue(sendMapped.contains("OpenAI's Terms of Use"))
+        XCTAssertFalse(sendMapped.contains("Couldn't send"))
+
+        let sendRegular = MultiplayerFormat.sendErrorMessage(
+            CoreError.Network(message: "offline")
+        )
+        XCTAssertEqual(sendRegular, "Couldn't send: offline")
+    }
+
+    func testSharedMetaPreservesNormalizedOwnerDrivenReason() {
+        let share = sharedItem(
+            id: "chat-agy",
+            role: .driver,
+            readOnly: false,
+            supportsControlGrants: false,
+            ownerDrivenReason: "  antigravity_consumer_oauth  "
+        )
+        let meta = AppModel.sharedMeta(share)
+        XCTAssertEqual(meta.ownerDrivenReason, "antigravity_consumer_oauth")
+
+        let blankShare = sharedItem(
+            id: "chat-blank",
+            role: .viewer,
+            ownerDrivenReason: "   "
+        )
+        XCTAssertNil(AppModel.sharedMeta(blankShare).ownerDrivenReason)
     }
 }

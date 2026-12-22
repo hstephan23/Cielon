@@ -137,23 +137,31 @@ private data class SessionMultiplayerState(
     val isFrozen: Boolean,
     val isArchived: Boolean,
     val shareRemovalReason: String?,
+    val ownerDrivenReason: String?,
+    val supportsControlGrants: Boolean,
     val hostKind: SessionHostKind,
     val presence: List<PresenceMember>,
     val comments: List<SessionComment>,
     val commentsState: SubscriptionState,
 )
 
-private fun readMultiplayerState(handle: SessionHandle): SessionMultiplayerState = SessionMultiplayerState(
-    shareRole = runCatching { handle.shareRole() }.getOrDefault(ShareRole.VIEWER),
-    isReadOnly = runCatching { handle.isReadOnly() }.getOrDefault(true),
-    isFrozen = runCatching { handle.isFrozen() }.getOrDefault(false),
-    isArchived = runCatching { handle.isArchived() }.getOrDefault(false),
-    shareRemovalReason = runCatching { handle.shareRemovalReason() }.getOrNull(),
-    hostKind = runCatching { handle.hostKind() }.getOrDefault(SessionHostKind.LOCAL),
-    presence = runCatching { handle.presence() }.getOrDefault(emptyList()),
-    comments = runCatching { handle.comments() }.getOrDefault(emptyList()),
-    commentsState = runCatching { handle.commentsState() }.getOrDefault(SubscriptionState.UNKNOWN),
-)
+private fun readMultiplayerState(handle: SessionHandle): SessionMultiplayerState {
+    val ownerDrivenReason = normalizedOwnerDrivenReason(runCatching { handle.ownerDrivenReason() }.getOrNull())
+    val supportsControlGrants = ownerDrivenReason == null && runCatching { handle.supportsControlGrants() }.getOrDefault(false)
+    return SessionMultiplayerState(
+        shareRole = runCatching { handle.shareRole() }.getOrDefault(ShareRole.VIEWER),
+        isReadOnly = runCatching { handle.isReadOnly() }.getOrDefault(true),
+        isFrozen = runCatching { handle.isFrozen() }.getOrDefault(false),
+        isArchived = runCatching { handle.isArchived() }.getOrDefault(false),
+        shareRemovalReason = runCatching { handle.shareRemovalReason() }.getOrNull(),
+        ownerDrivenReason = ownerDrivenReason,
+        supportsControlGrants = supportsControlGrants,
+        hostKind = runCatching { handle.hostKind() }.getOrDefault(SessionHostKind.LOCAL),
+        presence = runCatching { handle.presence() }.getOrDefault(emptyList()),
+        comments = runCatching { handle.comments() }.getOrDefault(emptyList()),
+        commentsState = runCatching { handle.commentsState() }.getOrDefault(SubscriptionState.UNKNOWN),
+    )
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -196,6 +204,8 @@ fun SessionScreen(
     val currentUserId = remember(workspace, sharedChats) { model.currentUserId() }
     val isArchived = multiplayer.isArchived || sharedChat?.archived == true || row?.archived == true
     val shareRemovalReason = multiplayer.shareRemovalReason
+    val ownerDrivenReason = normalizedOwnerDrivenReason(multiplayer.ownerDrivenReason ?: sharedChat?.ownerDrivenReason)
+    val isOwnerDrivenGuest = ownerDrivenReason != null && multiplayer.shareRole != ShareRole.OWNER
     val isRemoved = !shareRemovalReason.isNullOrBlank()
     val isArchivedGuest = isArchived && multiplayer.shareRole != ShareRole.OWNER
     val isShared = sharedChat != null ||
@@ -203,6 +213,7 @@ fun SessionScreen(
         multiplayer.isReadOnly ||
         multiplayer.isFrozen ||
         isRemoved ||
+        ownerDrivenReason != null ||
         multiplayer.presence.isNotEmpty() ||
         multiplayer.comments.isNotEmpty()
     val readOnlySession = isSessionReadOnly(
@@ -211,6 +222,7 @@ fun SessionScreen(
         isArchived = isArchived,
         shareRole = multiplayer.shareRole,
         shareRemovalReason = shareRemovalReason,
+        ownerDrivenReason = ownerDrivenReason,
     )
     val canForkSession = orgFeatures.driving && !isRemoved
 
@@ -319,6 +331,7 @@ fun SessionScreen(
     var showTeamNotes by remember { mutableStateOf(false) }
     var showFork by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var providerTosAlert by remember(chatId) { mutableStateOf<String?>(null) }
     val activePresence = remember(multiplayer.presence) { activePresenceMembers(multiplayer.presence) }
     val activeNotesCount = remember(multiplayer.comments) { multiplayer.comments.count { it.deletedAt == null } }
     val desiredPresence = when {
@@ -358,7 +371,7 @@ fun SessionScreen(
                 view.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
                 onOpenSideChat(id)
             } catch (e: Exception) {
-                model.toast(forkError(e))
+                model.toast(forkError(e, ownerDrivenReason))
             }
         }
     }
@@ -537,15 +550,23 @@ fun SessionScreen(
                     isArchived = isArchived,
                     shareRole = multiplayer.shareRole,
                     shareRemovalReason = shareRemovalReason,
+                    ownerDrivenReason = ownerDrivenReason,
                 )
                 if (readOnlyText != null) {
                     ReadOnlySessionBanner(
                         text = readOnlyText,
-                        detail = readOnlyBannerDetail(shareRemovalReason),
+                        detail = readOnlyBannerDetail(
+                            shareRemovalReason = shareRemovalReason,
+                            isFrozen = multiplayer.isFrozen,
+                            isArchived = isArchived,
+                            shareRole = multiplayer.shareRole,
+                            ownerDrivenReason = ownerDrivenReason,
+                        ),
                         frozen = multiplayer.isFrozen,
                         archived = isArchivedGuest,
                         removed = isRemoved,
                         deleted = shareRemovalReason == "chat_deleted",
+                        ownerDriven = isOwnerDrivenGuest && !isRemoved && !isArchivedGuest && !multiplayer.isFrozen,
                         notesCount = activeNotesCount,
                         onOpenNotes = ::openTeamNotes,
                         onFork = { showFork = true },
@@ -591,7 +612,14 @@ fun SessionScreen(
                         draft,
                         openModelPicker = openPicker,
                         readOnly = readOnlySession,
-                        readOnlyPlaceholder = readOnlyComposerPlaceholder(isArchived, multiplayer.shareRole, shareRemovalReason),
+                        readOnlyPlaceholder = readOnlyComposerPlaceholder(
+                            isArchived = isArchived,
+                            shareRole = multiplayer.shareRole,
+                            shareRemovalReason = shareRemovalReason,
+                            ownerDrivenReason = ownerDrivenReason,
+                        ),
+                        ownerDrivenReason = ownerDrivenReason,
+                        onProviderTosError = { providerTosAlert = it },
                         beforeSend = {
                             if (readOnlySession) return@Composer false
                             if (cloudOutOfCredits) nudges++
@@ -645,6 +673,36 @@ fun SessionScreen(
                 showFork = false
                 view.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
                 onOpenChat(forkedChatId)
+            },
+        )
+    }
+
+    providerTosAlert?.let { message ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { providerTosAlert = null },
+            icon = { ZIcon(ZIcons.Info, null) },
+            title = { Text("Owner-driven session") },
+            text = { Text(message) },
+            confirmButton = {
+                if (canForkSession) {
+                    TextButton(onClick = {
+                        providerTosAlert = null
+                        showFork = true
+                    }) { Text("Fork") }
+                } else {
+                    TextButton(onClick = { providerTosAlert = null }) { Text("OK") }
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        providerTosAlert = null
+                        openTeamNotes()
+                    }) { Text("Team Notes") }
+                    if (canForkSession) {
+                        TextButton(onClick = { providerTosAlert = null }) { Text("OK") }
+                    }
+                }
             },
         )
     }
@@ -871,6 +929,7 @@ private fun ReadOnlySessionBanner(
     archived: Boolean = false,
     removed: Boolean = false,
     deleted: Boolean = false,
+    ownerDriven: Boolean = false,
     notesCount: Int,
     onOpenNotes: () -> Unit,
     onFork: () -> Unit,
@@ -893,6 +952,11 @@ private fun ReadOnlySessionBanner(
             warningColor().copy(alpha = 0.14f),
             warningColor(),
             ZIcons.Warning,
+        )
+        ownerDriven -> Triple(
+            warningColor().copy(alpha = 0.14f),
+            warningColor(),
+            ZIcons.Info,
         )
         else -> Triple(
             scheme.secondaryContainer,
@@ -1050,7 +1114,7 @@ private fun ForkSessionSheet(
             result.onSuccess { forked ->
                 onForked(forked.chatId)
             }.onFailure { err ->
-                error = forkChatError(err)
+                error = forkChatError(err, sharedChat?.ownerDrivenReason)
             }
         }
     }

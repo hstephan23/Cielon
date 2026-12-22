@@ -211,6 +211,8 @@ pub struct SharedChatItem {
     pub supports_control_grants: bool,
     #[uniffi(default = false)]
     pub archived: bool,
+    #[uniffi(default = None)]
+    pub owner_driven_reason: Option<String>,
 }
 
 impl From<zeron_proto::SharedChatItem> for SharedChatItem {
@@ -244,8 +246,33 @@ impl From<zeron_proto::SharedChatItem> for SharedChatItem {
             member_count: item.member_count,
             supports_control_grants: false,
             archived: item.archived,
+            owner_driven_reason: None,
         }
     }
+}
+
+fn normalize_owner_driven_reason(reason: Option<String>) -> Option<String> {
+    reason.and_then(|raw| {
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    })
+}
+
+fn populate_shared_chat_item(
+    item: zeron_proto::SharedChatItem,
+    owner_driven_reason: Option<String>,
+    raw_supports_control_grants: bool,
+    has_active_control_grant: bool,
+) -> SharedChatItem {
+    let owner_driven_reason = normalize_owner_driven_reason(owner_driven_reason);
+    let supports_control_grants = owner_driven_reason.is_none() && raw_supports_control_grants;
+    let mut ffi: SharedChatItem = item.into();
+    ffi.owner_driven_reason = owner_driven_reason;
+    ffi.supports_control_grants = supports_control_grants;
+    if !ffi.frozen && !ffi.archived && supports_control_grants && has_active_control_grant {
+        ffi.read_only = false;
+    }
+    ffi
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -427,18 +454,16 @@ impl CoreClient {
             .shared_chats()
             .into_iter()
             .map(|item| {
-                let supports_control_grants =
+                let owner_driven_reason = self.client.share_owner_driven_reason(&item.chat_id);
+                let raw_supports_control_grants =
                     self.client.share_supports_control_grants(&item.chat_id);
-                let mut ffi: SharedChatItem = item.into();
-                ffi.supports_control_grants = supports_control_grants;
-                if !ffi.frozen
-                    && !ffi.archived
-                    && supports_control_grants
-                    && self.client.active_control_grant(&ffi.chat_id).is_some()
-                {
-                    ffi.read_only = false;
-                }
-                ffi
+                let has_active_grant = self.client.active_control_grant(&item.chat_id).is_some();
+                populate_shared_chat_item(
+                    item,
+                    owner_driven_reason,
+                    raw_supports_control_grants,
+                    has_active_grant,
+                )
             })
             .collect()
     }
@@ -492,8 +517,12 @@ impl SessionHandle {
         self.inner.share_removal_reason()
     }
 
+    pub fn owner_driven_reason(&self) -> Option<String> {
+        normalize_owner_driven_reason(self.inner.owner_driven_reason())
+    }
+
     pub fn supports_control_grants(&self) -> bool {
-        self.inner.supports_control_grants()
+        self.owner_driven_reason().is_none() && self.inner.supports_control_grants()
     }
 
     pub fn has_active_control_grant(&self) -> bool {
@@ -737,6 +766,7 @@ mod tests {
         assert_eq!(ffi_item.host_kind, SessionHostKind::Local);
         assert_eq!(ffi_item.member_count, 3);
         assert!(!ffi_item.supports_control_grants);
+        assert_eq!(ffi_item.owner_driven_reason, None);
 
         let member = zeron_proto::PresenceMember {
             user_id: "u1".into(),
@@ -778,11 +808,13 @@ mod tests {
         let shared = client.shared_chats();
         assert_eq!(shared.len(), 2);
         assert!(shared.iter().all(|item| item.supports_control_grants));
+        assert!(shared.iter().all(|item| item.owner_driven_reason.is_none()));
 
         let viewer = client
             .open_session("demo-shared-local-viewer".into())
             .unwrap();
         assert_eq!(viewer.share_role(), ShareRole::Viewer);
+        assert_eq!(viewer.owner_driven_reason(), None);
         assert!(viewer.supports_control_grants());
         assert!(!viewer.has_active_control_grant());
         assert!(viewer.is_read_only());
@@ -922,10 +954,463 @@ mod tests {
         assert!(!driver.is_read_only());
         assert!(!driver.is_archived());
         assert_eq!(driver.share_removal_reason(), None);
+        assert_eq!(driver.owner_driven_reason(), None);
         assert_eq!(driver.host_kind(), SessionHostKind::OrgCloud);
         assert!(shared.iter().all(|item| !item.archived));
 
         client.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn proto_shared_item(chat_id: &str, role: zeron_proto::ShareRole) -> zeron_proto::SharedChatItem {
+        zeron_proto::SharedChatItem {
+            chat_id: chat_id.into(),
+            root_chat_id: chat_id.into(),
+            org_id: "org-1".into(),
+            title: format!("Chat {chat_id}"),
+            owner_user_id: "user-owner".into(),
+            owner_name: Some("Maya".into()),
+            owner_avatar: None,
+            host_device_id: "dev-mac".into(),
+            host_device_name: Some("Maya's Mac".into()),
+            host_kind: zeron_proto::SessionHostKind::Local,
+            role,
+            org_role: zeron_proto::OrgShareRole::Viewer,
+            space_id: Some("sp-1".into()),
+            repo_id: None,
+            github_repo: Some("acme/app".into()),
+            branch: Some("main".into()),
+            status: Some("idle".into()),
+            frozen: false,
+            archived: false,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            acl_version: 2,
+            last_activity_at: 1_700_000_000_000,
+            member_count: 2,
+        }
+    }
+
+    #[test]
+    fn owner_driven_reason_populates_and_disables_control_grants_on_shared_chat_item() {
+        for reason in [
+            "antigravity_consumer_oauth",
+            "codex_consumer_oauth",
+            "claude_consumer_oauth",
+            "provider_tos_owner_only",
+        ] {
+            let viewer = populate_shared_chat_item(
+                proto_shared_item("chat-viewer", zeron_proto::ShareRole::Viewer),
+                Some(reason.to_owned()),
+                true,
+                true,
+            );
+            assert_eq!(viewer.owner_driven_reason.as_deref(), Some(reason));
+            assert!(
+                !viewer.supports_control_grants,
+                "owner_driven_reason={reason} must disable supports_control_grants"
+            );
+            assert!(
+                viewer.read_only,
+                "owner_driven_reason={reason} must prevent active grants from unlocking viewer read_only"
+            );
+
+            let driver = populate_shared_chat_item(
+                proto_shared_item("chat-driver", zeron_proto::ShareRole::Driver),
+                Some(reason.to_owned()),
+                true,
+                false,
+            );
+            assert_eq!(driver.role, ShareRole::Driver);
+            assert_eq!(driver.owner_driven_reason.as_deref(), Some(reason));
+            assert!(!driver.supports_control_grants);
+        }
+
+        // Blank/whitespace reason normalizes to None and keeps control grants enabled.
+        let unlocked = populate_shared_chat_item(
+            proto_shared_item("chat-normal", zeron_proto::ShareRole::Viewer),
+            Some("   ".into()),
+            true,
+            true,
+        );
+        assert_eq!(unlocked.owner_driven_reason, None);
+        assert!(unlocked.supports_control_grants);
+        assert!(!unlocked.read_only);
+    }
+
+    fn sha1_digest(data: &[u8]) -> [u8; 20] {
+        let mut h0: u32 = 0x67452301;
+        let mut h1: u32 = 0xEFCDAB89;
+        let mut h2: u32 = 0x98BADCFE;
+        let mut h3: u32 = 0x10325476;
+        let mut h4: u32 = 0xC3D2E1F0;
+
+        let mut msg = data.to_vec();
+        let bit_len = (data.len() as u64) * 8;
+        msg.push(0x80);
+        while msg.len() % 64 != 56 {
+            msg.push(0);
+        }
+        msg.extend_from_slice(&bit_len.to_be_bytes());
+
+        for chunk in msg.chunks_exact(64) {
+            let mut w = [0u32; 80];
+            for (i, word) in chunk.chunks_exact(4).enumerate() {
+                w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+            }
+            for i in 16..80 {
+                w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+            }
+            let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
+            for (i, &wi) in w.iter().enumerate() {
+                let (f, k) = match i {
+                    0..=19 => ((b & c) | ((!b) & d), 0x5A827999),
+                    20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                    40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                    _ => (b ^ c ^ d, 0xCA62C1D6),
+                };
+                let temp = a
+                    .rotate_left(5)
+                    .wrapping_add(f)
+                    .wrapping_add(e)
+                    .wrapping_add(k)
+                    .wrapping_add(wi);
+                e = d;
+                d = c;
+                c = b.rotate_left(30);
+                b = a;
+                a = temp;
+            }
+            h0 = h0.wrapping_add(a);
+            h1 = h1.wrapping_add(b);
+            h2 = h2.wrapping_add(c);
+            h3 = h3.wrapping_add(d);
+            h4 = h4.wrapping_add(e);
+        }
+
+        let mut out = [0u8; 20];
+        for (i, h) in [h0, h1, h2, h3, h4].iter().enumerate() {
+            out[i * 4..(i + 1) * 4].copy_from_slice(&h.to_be_bytes());
+        }
+        out
+    }
+
+    fn base64_encode(bytes: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                TABLE[((n >> 6) & 63) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[(n & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    fn encode_ws_text_frame(payload: &[u8]) -> Vec<u8> {
+        let mut frame = Vec::with_capacity(payload.len() + 10);
+        frame.push(0x81); // FIN + text frame
+        if payload.len() < 126 {
+            frame.push(payload.len() as u8);
+        } else if payload.len() <= u16::MAX as usize {
+            frame.push(126);
+            frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        } else {
+            frame.push(127);
+            frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+        }
+        frame.extend_from_slice(payload);
+        frame
+    }
+
+    #[test]
+    fn live_core_client_and_session_handle_expose_owner_driven_reason_and_disable_control_grants() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let (edge_url, server_task) = rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let hello = serde_json::json!({
+                "type": "hello",
+                "orgId": "org-1",
+                "policies": {
+                    "allowWholeOrgShare": true,
+                    "allowLocalHostDrivers": true,
+                    "allowLocalVaultLeases": false,
+                    "defaultLocalApprovalOwnerOnly": true,
+                    "orgCloudEnabled": true,
+                },
+                "features": {
+                    "multiplayer": true,
+                    "driving": true,
+                    "orgCloud": true,
+                    "orgCatalog": true,
+                },
+                "shares": [
+                    {
+                        "chatId": "chat-agy-viewer",
+                        "rootChatId": "chat-agy-viewer",
+                        "orgId": "org-1",
+                        "ownerUserId": "user-owner",
+                        "hostDeviceId": "mac-owner",
+                        "hostKind": "local",
+                        "title": "Antigravity OAuth session",
+                        "orgRole": "viewer",
+                        "localTerminalOptIn": false,
+                        "localWriteOptIn": false,
+                        "ownerOnlyApprovals": true,
+                        "frozen": false,
+                        "archived": false,
+                        "aclVersion": 1,
+                        "updatedAt": 1_700_000_000_000_i64,
+                        "role": "viewer",
+                        "members": [
+                            { "userId": "user-owner", "role": "owner", "invitedBy": "user-owner", "createdAt": 1000 },
+                            { "userId": "user-guest", "role": "viewer", "invitedBy": "user-owner", "createdAt": 2000 }
+                        ],
+                        "supportsControlGrants": true,
+                        "ownerDrivenReason": "antigravity_consumer_oauth"
+                    },
+                    {
+                        "chatId": "chat-codex-driver",
+                        "rootChatId": "chat-codex-driver",
+                        "orgId": "org-1",
+                        "ownerUserId": "user-owner",
+                        "hostDeviceId": "mac-owner",
+                        "hostKind": "local",
+                        "title": "Codex OAuth preserved driver",
+                        "orgRole": "viewer",
+                        "localTerminalOptIn": false,
+                        "localWriteOptIn": false,
+                        "ownerOnlyApprovals": true,
+                        "frozen": false,
+                        "archived": false,
+                        "aclVersion": 2,
+                        "updatedAt": 1_700_000_000_500_i64,
+                        "role": "driver",
+                        "members": [
+                            { "userId": "user-owner", "role": "owner", "invitedBy": "user-owner", "createdAt": 1000 },
+                            { "userId": "user-guest", "role": "driver", "invitedBy": "user-owner", "createdAt": 2000 }
+                        ],
+                        "supportsControlGrants": true,
+                        "ownerDrivenReason": "codex_consumer_oauth"
+                    },
+                    {
+                        "chatId": "chat-api-key-viewer",
+                        "rootChatId": "chat-api-key-viewer",
+                        "orgId": "org-1",
+                        "ownerUserId": "user-owner",
+                        "hostDeviceId": "mac-owner",
+                        "hostKind": "local",
+                        "title": "API key shared session",
+                        "orgRole": "viewer",
+                        "localTerminalOptIn": false,
+                        "localWriteOptIn": false,
+                        "ownerOnlyApprovals": true,
+                        "frozen": false,
+                        "archived": false,
+                        "aclVersion": 1,
+                        "updatedAt": 1_700_000_000_250_i64,
+                        "role": "viewer",
+                        "members": [
+                            { "userId": "user-owner", "role": "owner", "invitedBy": "user-owner", "createdAt": 1000 },
+                            { "userId": "user-guest", "role": "viewer", "invitedBy": "user-owner", "createdAt": 2000 }
+                        ],
+                        "supportsControlGrants": true
+                    }
+                ],
+                "revocationEpoch": 0,
+                "unreadNotifications": [],
+                "signingKeys": [],
+                "catalogItems": []
+            })
+            .to_string();
+
+            let task = tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let hello = hello.clone();
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 4096];
+                        let Ok(n) = socket.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let first_line = req.lines().next().unwrap_or("");
+                        let key = req.lines().find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("sec-websocket-key")
+                                .then(|| v.trim().to_owned())
+                        });
+                        if first_line.contains("/org/") && first_line.contains("/ws") {
+                            if let Some(ws_key) = key {
+                                let accept = base64_encode(&sha1_digest(
+                                    format!("{ws_key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+                                        .as_bytes(),
+                                ));
+                                let response = format!(
+                                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                                );
+                                if socket.write_all(response.as_bytes()).await.is_err() {
+                                    return;
+                                }
+                                let frame = encode_ws_text_frame(hello.as_bytes());
+                                if socket.write_all(&frame).await.is_err() {
+                                    return;
+                                }
+                                let mut sink = [0u8; 256];
+                                loop {
+                                    match socket.read(&mut sink).await {
+                                        Ok(0) | Err(_) => break,
+                                        Ok(_) => {}
+                                    }
+                                }
+                            }
+                        } else {
+                            let _ = socket
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                .await;
+                        }
+                    });
+                }
+            });
+            (format!("http://{addr}"), task)
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "zeron-mobile-mp-odr-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let client = CoreClient::new(
+            CoreConfig {
+                edge_url,
+                data_dir: dir.to_string_lossy().into_owned(),
+                device_id: "ios-live-odr-test".into(),
+                device_name: "Test iPhone".into(),
+                platform: "ios".into(),
+                app_version: "0.3.30".into(),
+                relay_layer: false,
+            },
+            Credentials::Dev {
+                user_id: "user-guest".into(),
+                org_id: "org-1".into(),
+            },
+            Arc::new(NoopListener),
+        )
+        .unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if client.shared_feed_state() == SubscriptionState::Ready
+                && client.shared_chats().len() == 3
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+
+        let shared = client.shared_chats();
+        assert_eq!(shared.len(), 3, "expected all 3 mock org shares to sync");
+
+        let agy_item = shared
+            .iter()
+            .find(|s| s.chat_id == "chat-agy-viewer")
+            .unwrap();
+        assert_eq!(
+            agy_item.owner_driven_reason.as_deref(),
+            Some("antigravity_consumer_oauth")
+        );
+        assert!(!agy_item.supports_control_grants);
+        assert!(agy_item.read_only);
+
+        let codex_item = shared
+            .iter()
+            .find(|s| s.chat_id == "chat-codex-driver")
+            .unwrap();
+        assert_eq!(codex_item.role, ShareRole::Driver);
+        assert_eq!(
+            codex_item.owner_driven_reason.as_deref(),
+            Some("codex_consumer_oauth")
+        );
+        assert!(!codex_item.supports_control_grants);
+
+        let normal_item = shared
+            .iter()
+            .find(|s| s.chat_id == "chat-api-key-viewer")
+            .unwrap();
+        assert_eq!(normal_item.owner_driven_reason, None);
+        assert!(normal_item.supports_control_grants);
+
+        let agy_session = client.open_session("chat-agy-viewer".into()).unwrap();
+        assert_eq!(
+            agy_session.owner_driven_reason().as_deref(),
+            Some("antigravity_consumer_oauth")
+        );
+        assert!(!agy_session.supports_control_grants());
+        assert!(agy_session.is_read_only());
+
+        // Even if an approved control grant is merged for an owner-driven share, it must stay blocked.
+        let grant = zeron_proto::ControlGrant {
+            seq: 1,
+            rev_seq: Some(1),
+            id: "cg-blocked".into(),
+            chat_id: "chat-agy-viewer".into(),
+            requester_user_id: "user-guest".into(),
+            scope: zeron_proto::ControlGrantScope::Session,
+            status: zeron_proto::ControlGrantStatus::Approved,
+            created_at: 100,
+            updated_at: 100,
+            ..Default::default()
+        };
+        assert!(agy_session.inner.merge_control_grants(vec![grant]));
+        assert!(!agy_session.has_active_control_grant());
+        assert!(agy_session.is_read_only());
+        assert!(
+            client
+                .shared_chats()
+                .iter()
+                .find(|s| s.chat_id == "chat-agy-viewer")
+                .is_some_and(|s| s.read_only && !s.supports_control_grants)
+        );
+
+        let codex_session = client.open_session("chat-codex-driver".into()).unwrap();
+        assert_eq!(codex_session.share_role(), ShareRole::Driver);
+        assert_eq!(
+            codex_session.owner_driven_reason().as_deref(),
+            Some("codex_consumer_oauth")
+        );
+        assert!(!codex_session.supports_control_grants());
+
+        client.shutdown();
+        server_task.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

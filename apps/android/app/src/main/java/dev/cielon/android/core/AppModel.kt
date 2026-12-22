@@ -721,6 +721,9 @@ class AppModel(private val app: Application) {
 
     fun isSharedChat(id: String): Boolean = sharedChat(id) != null
 
+    fun ownerDrivenReason(id: String): String? =
+        dev.cielon.android.ui.normalizedOwnerDrivenReason(sharedChat(id)?.ownerDrivenReason)
+
     fun chatDeviceId(id: String): String? = row(id)?.deviceId ?: sharedChat(id)?.hostDeviceId
 
     fun chatIsCloud(id: String): Boolean =
@@ -847,7 +850,7 @@ class AppModel(private val app: Application) {
         atMessageId: String? = null,
     ): String? {
         val res = forkChatResult(sourceChatId, target, atMessageId)
-        res.exceptionOrNull()?.let { toast(forkChatError(it)) }
+        res.exceptionOrNull()?.let { toast(forkChatError(it, ownerDrivenReason(sourceChatId))) }
         return res.getOrNull()?.chatId
     }
 
@@ -918,14 +921,17 @@ private val DEFAULT_ORG_FEATURES = OrgFeatures(
     orgCatalog = true,
 )
 
-fun forkChatError(e: Throwable): String = when (e) {
-    is CoreException.Closed -> "You're signed out."
-    is CoreException.NotFound -> "That session or project couldn't be found."
-    is CoreException.InvalidArgument -> e.reason.ifBlank { "Check your fork settings and try again." }
-    is CoreException.HostUnavailable -> "Its computer isn't reachable right now."
-    is CoreException.Unsupported -> "Its computer needs a newer Cielon to fork."
-    is CoreException.Auth -> "You don't have access to fork this session."
-    else -> CloudStore.message(e)
+fun forkChatError(e: Throwable, ownerDrivenReason: String? = null): String {
+    dev.cielon.android.ui.providerTosError(e, ownerDrivenReason)?.let { return it }
+    return when (e) {
+        is CoreException.Closed -> "You're signed out."
+        is CoreException.NotFound -> "That session or project couldn't be found."
+        is CoreException.InvalidArgument -> e.reason.ifBlank { "Check your fork settings and try again." }
+        is CoreException.HostUnavailable -> "Its computer isn't reachable right now."
+        is CoreException.Unsupported -> "Its computer needs a newer Cielon to fork."
+        is CoreException.Auth -> "You don't have access to fork this session."
+        else -> CloudStore.message(e)
+    }
 }
 
 class Toast(val message: String, val action: String? = null, val run: (() -> Unit)? = null)
