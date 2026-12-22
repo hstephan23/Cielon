@@ -171,17 +171,8 @@ impl Entry {
         Ok(())
     }
 
-    pub(super) fn clean_merged(&self, path: &Path) -> Result<String> {
+    pub(super) fn clean_head(&self, path: &Path) -> Result<String> {
         self.verify(path)?;
-        ensure!(
-            (self.base.starts_with("refs/heads/") || self.base.starts_with("refs/remotes/"))
-                && self.base != format!("refs/heads/{}", self.branch),
-            "No integration branch"
-        );
-        ensure!(
-            git(path, &["rev-parse", "--is-shallow-repository"])? == "false",
-            "Incomplete Git history"
-        );
         for f in [
             "index.lock",
             "MERGE_HEAD",
@@ -221,7 +212,21 @@ impl Entry {
                 .all(|line| line.starts_with("H 100") || line.starts_with("H 120000")),
             "Submodule, sparse or hidden index entries"
         );
-        let head = hex_head(path, "HEAD")?;
+        hex_head(path, "HEAD")
+    }
+
+    pub(super) fn clean_merged(&self, path: &Path) -> Result<String> {
+        self.verify(path)?;
+        ensure!(
+            (self.base.starts_with("refs/heads/") || self.base.starts_with("refs/remotes/"))
+                && self.base != format!("refs/heads/{}", self.branch),
+            "No integration branch"
+        );
+        ensure!(
+            git(path, &["rev-parse", "--is-shallow-repository"])? == "false",
+            "Incomplete Git history"
+        );
+        let head = self.clean_head(path)?;
         git(path, &["merge-base", "--is-ancestor", &head, &self.base])
             .context("Branch is not merged")?;
         Ok(head)
@@ -355,13 +360,43 @@ impl Storage {
         path: &Path,
         allow_unmerged: bool,
     ) -> Result<bool> {
-        let Some(id) = self.find(path)? else {
+        let Some(id) = self.find_exact(path)? else {
             return Ok(false);
         };
-        let _gate = self.gate(&id)?;
-        let mut e = self.get(&id)?;
+        self.hibernate_entry_ephemeral_sync(&id, None, allow_unmerged, false)
+    }
+
+    pub(super) fn reclaim_ephemeral_by_id_sync(
+        &self,
+        id: &str,
+        expected_path: Option<&Path>,
+    ) -> Result<bool> {
+        self.hibernate_entry_ephemeral_sync(id, expected_path, false, true)
+    }
+
+    fn hibernate_entry_ephemeral_sync(
+        &self,
+        id: &str,
+        expected_path: Option<&Path>,
+        allow_unmerged: bool,
+        require_merged: bool,
+    ) -> Result<bool> {
+        let _gate = self.gate(id)?;
+        let Ok(mut e) = self.get(id) else {
+            return Ok(false);
+        };
         if e.owner != self.owner() || e.pinned {
             return Ok(false);
+        }
+        if let Some(expected) = expected_path {
+            let matches = e.path == expected
+                || expected
+                    .canonicalize()
+                    .ok()
+                    .is_some_and(|canonical| e.path == canonical);
+            if !matches {
+                return Ok(false);
+            }
         }
         if e.phase == Phase::Sleeping {
             return Ok(true);
@@ -373,6 +408,7 @@ impl Storage {
         }
         self.reconcile(&mut e)?;
         let _repo = self.repo_lock(&e)?;
+        let prev_phase = e.phase.clone();
         let checkout_path = match e.phase {
             Phase::Ready => e.path.clone(),
             Phase::Staged => e.stage_path(),
@@ -386,9 +422,10 @@ impl Storage {
         }
         let head = if allow_unmerged {
             hex_head(&checkout_path, "HEAD")?
+        } else if require_merged {
+            e.clean_merged(&checkout_path)?
         } else {
-            e.clean_merged(&checkout_path)
-                .or_else(|_| hex_head(&checkout_path, "HEAD"))?
+            e.clean_head(&checkout_path)?
         };
         let reference = e.recovery();
         let old = hex_head(&e.repo, &reference).unwrap_or_default();
@@ -401,16 +438,16 @@ impl Storage {
         e.verify_ref()?;
         e.phase = Phase::Removing;
         self.save(&mut e)?;
-        let remove_args = if allow_unmerged {
-            vec!["worktree", "remove", "--force", "--", text(&checkout_path)?]
-        } else {
-            vec!["worktree", "remove", "--", text(&checkout_path)?]
-        };
-        if git(&e.repo, &remove_args).is_err() {
+        if allow_unmerged {
             git(
                 &e.repo,
                 &["worktree", "remove", "--force", "--", text(&checkout_path)?],
             )?;
+        } else if let Err(err) = git(&e.repo, &["worktree", "remove", "--", text(&checkout_path)?]) {
+            // Never fall back to `--force` when `allow_unmerged` is false: restore prior phase.
+            e.phase = prev_phase;
+            let _ = self.save(&mut e);
+            return Err(err);
         }
         let _ = fs::remove_dir(e.stage_dir());
         // Evict disposable private build cache directory if any.

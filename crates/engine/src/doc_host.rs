@@ -5325,9 +5325,35 @@ impl DocHost {
         config: Option<zeron_proto::ChatConfig>,
         proposal_apply: Option<zeron_proto::QueuedProposalApply>,
     ) -> Result<String, EngineError> {
+        self.queue_message_with_config_proposal_and_id(
+            chat_id,
+            text,
+            attachments,
+            hold_for_turn_end,
+            transfers,
+            config,
+            proposal_apply,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_message_with_config_proposal_and_id(
+        &self,
+        chat_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+        hold_for_turn_end: bool,
+        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        config: Option<zeron_proto::ChatConfig>,
+        proposal_apply: Option<zeron_proto::QueuedProposalApply>,
+        message_id: Option<String>,
+    ) -> Result<String, EngineError> {
         self.ensure_writable(chat_id)?;
         let handle = self.open(chat_id)?;
-        let id = new_id();
+        let id = message_id
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(new_id);
         let item = QueuedMessage {
             id: id.clone(),
             text: queued_row_text(text, !attachments.is_empty()).to_string(),

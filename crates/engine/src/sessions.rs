@@ -6202,11 +6202,14 @@ async fn drive_run(
             }
             let mut crew_harnesses = Vec::new();
             for info in inner.registry.descriptors() {
+                let enabled = info.enabled.unwrap_or(info.installed)
+                    && info.id != zeron_proto::HarnessId::Mock;
                 crew_harnesses.push(crate::navigator::CrewHarnessStatus {
                     harness: info.id,
                     display_name: info.name,
                     installed: info.installed,
-                    connected: info.installed,
+                    enabled,
+                    connected: info.installed && enabled,
                     headroom: crate::navigator::HeadroomTier::Unknown,
                     headroom_note: None,
                     models: Vec::new(),

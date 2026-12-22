@@ -184,6 +184,7 @@ impl Tools {
         wait: bool,
         wake: Wake,
         title: Option<&str>,
+        steer: bool,
     ) -> anyhow::Result<Option<Started>> {
         if !self.is_delegate(chat) {
             return Ok(None);
@@ -199,6 +200,7 @@ impl Tools {
                         "mode": if wait { DelegationMode::Wait } else { DelegationMode::Async },
                         "completionWake": wake.wire(),
                         "title": title,
+                        "steer": steer,
                     }),
                 )
                 .await?,

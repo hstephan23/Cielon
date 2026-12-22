@@ -181,6 +181,8 @@ struct QueueMessageParams {
     config: Option<ChatConfig>,
     #[serde(default)]
     proposal_apply: Option<zeron_proto::QueuedProposalApply>,
+    #[serde(default)]
+    message_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -337,6 +339,8 @@ struct RegisterDelegatedParams {
     mode: Option<zeron_proto::DelegationMode>,
     completion_wake: Option<zeron_proto::CompletionWake>,
     title: Option<String>,
+    #[serde(default)]
+    steer: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -810,7 +814,12 @@ enum MutateParams {
     #[serde(rename_all = "camelCase")]
     SetChatHost { chat_id: String, device_id: String },
     #[serde(rename_all = "camelCase")]
-    SetChatArchived { chat_id: String, archived: bool },
+    SetChatArchived {
+        chat_id: String,
+        archived: bool,
+        #[serde(default)]
+        reclaim_worktree_id: Option<String>,
+    },
     #[serde(rename_all = "camelCase")]
     ChangeSidebarPin {
         change: zeron_proto::SidebarPinChange,
@@ -875,6 +884,7 @@ pub struct EngineRpc {
     plugins: Option<crate::plugins::Plugins>,
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
     shared_targets: std::sync::Arc<std::sync::Mutex<SharedTargetCache>>,
+    provisioned_worktrees: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
     engine_info: EngineInfo,
 }
 
@@ -967,6 +977,7 @@ impl EngineRpc {
             plugins: None,
             mcp_servers: None,
             shared_targets: std::sync::Arc::default(),
+            provisioned_worktrees: std::sync::Arc::default(),
             engine_info,
         }
     }
@@ -2909,7 +2920,11 @@ impl EngineRpc {
                     .map_err(failed)
                     .map(drop)
             }
-            MutateParams::SetChatArchived { chat_id, archived } => self
+            MutateParams::SetChatArchived {
+                chat_id,
+                archived,
+                ..
+            } => self
                 .workspace
                 .set_chat_archived(&chat_id, archived)
                 .map_err(failed)
@@ -6080,7 +6095,7 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?
                     .filter(|child| child.parent_chat_id.as_deref() == Some(p.chat_id.as_str()))
                     .ok_or_else(|| RpcError::Failed("That chat isn't a child of this one".into()))?;
-                self.check_navigator_guardrails_on_register(&p.chat_id, &child.id)?;
+                self.check_navigator_guardrails_on_register(&p.chat_id, &child.id, p.steer)?;
                 let sessions = self.workspace.merged_sessions(&self.sessions.watch_sessions());
                 let title = [p.title.as_deref(), child.title.as_deref()]
                     .into_iter()
@@ -6976,7 +6991,7 @@ impl RpcService for EngineRpc {
                 }
                 let id = self
                     .doc_host
-                    .queue_message_with_config_and_proposal(
+                    .queue_message_with_config_proposal_and_id(
                         &p.chat_id,
                         &p.text,
                         p.attachments,
@@ -6984,6 +6999,7 @@ impl RpcService for EngineRpc {
                         p.transfers,
                         p.config,
                         p.proposal_apply,
+                        p.message_id,
                     )
                     .map_err(engine_rpc_error)?;
                 RpcReply::value(&serde_json::json!({ "id": id }))
@@ -7533,13 +7549,51 @@ impl RpcService for EngineRpc {
             methods::MUTATE => {
                 let mut p: MutateParams = parse_params(params)?;
                 let mut provisioned_worktree_id: Option<String> = None;
+                let mut provisioned_worktree_path: Option<String> = None;
                 let mut provisioned_base_commit: Option<String> = None;
                 let archive_sweep = match &p {
-                    MutateParams::SetChatArchived { chat_id, archived: true } => Some(chat_id.clone()),
+                    MutateParams::SetChatArchived {
+                        chat_id,
+                        archived: true,
+                        reclaim_worktree_id,
+                    } => Some((chat_id.clone(), reclaim_worktree_id.clone())),
                     _ => None,
                 };
+                // Enforce isolation consistency on CreateChat so Cloud/Remote tasks never
+                // silently execute against the shared local checkout.
+                if let MutateParams::CreateChat {
+                    device_id,
+                    cloud,
+                    isolation,
+                    ..
+                } = &p
+                {
+                    match isolation {
+                        Some(zeron_proto::TaskIsolation::Cloud) if !*cloud => {
+                            return Err(RpcError::BadParams(
+                                "isolation 'cloud' requires cloud=true".into(),
+                            ));
+                        }
+                        Some(zeron_proto::TaskIsolation::Remote) if *cloud => {
+                            return Err(RpcError::BadParams(
+                                "isolation 'remote' cannot be combined with cloud=true".into(),
+                            ));
+                        }
+                        Some(zeron_proto::TaskIsolation::Remote)
+                            if device_id
+                                .as_deref()
+                                .is_none_or(|d| d == self.doc_host.device_id()) =>
+                        {
+                            return Err(RpcError::BadParams(
+                                "isolation 'remote' requires a remote target deviceId".into(),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
                 // Adaptive worktree isolation for Navigator writing workers on the host device.
                 if let MutateParams::CreateChat {
+                    chat_id,
                     space_id,
                     device_id,
                     config,
@@ -7610,9 +7664,13 @@ impl RpcService for EngineRpc {
                                 )
                                 .await
                             {
-                                *cwd = Some(wt.path);
+                                *cwd = Some(wt.path.clone());
                                 *branch = Some(wt.branch);
-                                provisioned_worktree_id = managed_id;
+                                provisioned_worktree_path = Some(wt.path);
+                                if let Some(id) = managed_id {
+                                    self.record_provisioned_worktree(chat_id, &id);
+                                    provisioned_worktree_id = Some(id);
+                                }
                             }
                         }
                     }
@@ -7730,9 +7788,28 @@ impl RpcService for EngineRpc {
                     } => Some((chat_id.clone(), parent_chat_id.clone())),
                     _ => None,
                 };
-                self.mutate(p)?;
-                if let Some(archived_id) = archive_sweep {
-                    self.sweep_navigator_worktrees_on_archive(&archived_id).await;
+                if let Err(err) = self.mutate(p) {
+                    if let (Some((chat_id, _)), Some(wt_id)) =
+                        (created.as_ref(), provisioned_worktree_id.as_deref())
+                    {
+                        self.take_provisioned_worktree(chat_id, wt_id);
+                        let _ = self
+                            .repos
+                            .storage()
+                            .reclaim_ephemeral_by_id(
+                                wt_id,
+                                provisioned_worktree_path.as_deref().map(std::path::Path::new),
+                            )
+                            .await;
+                    }
+                    return Err(err);
+                }
+                if let Some((archived_id, reclaim_worktree_id)) = archive_sweep {
+                    self.sweep_navigator_worktrees_on_archive(
+                        &archived_id,
+                        reclaim_worktree_id.as_deref(),
+                    )
+                    .await;
                 }
                 if let Some((chat_id, parent_chat_id)) = created
                     && let Ok(Some(chat)) = self.workspace.chat(&chat_id)
@@ -7748,6 +7825,7 @@ impl RpcService for EngineRpc {
                         "cwd": chat.cwd,
                         "branch": chat.branch,
                         "worktreeId": provisioned_worktree_id,
+                        "newlyProvisionedWorktree": provisioned_worktree_id.is_some(),
                         "baseCommit": provisioned_base_commit,
                     }));
                 }

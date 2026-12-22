@@ -307,6 +307,13 @@ impl MissionRole {
         }
     }
 
+    pub fn is_builtin_slug(s: &str) -> bool {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "implementer" | "reviewer" | "scout" | "tester" | "integrator" | "custom"
+        )
+    }
+
     pub fn is_read_only(self) -> bool {
         matches!(self, MissionRole::Reviewer | MissionRole::Scout)
     }
@@ -847,6 +854,15 @@ pub fn is_builtin_preset_id(id: &str) -> bool {
     matches!(id, "auto-crew" | "cross-review" | "cloud-parallel")
 }
 
+/// Candidate harness availability for crew routing and cross-harness review checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrewHarnessEligibility {
+    pub harness: HarnessId,
+    pub installed: bool,
+    pub enabled: bool,
+    pub connected: bool,
+}
+
 impl CrewPreset {
     pub fn allows_harness(&self, harness: HarnessId) -> bool {
         !self.deny_harnesses.contains(&harness)
@@ -857,6 +873,42 @@ impl CrewPreset {
         self.roles
             .iter()
             .find(|r| r.role.eq_ignore_ascii_case(role))
+    }
+
+    /// Returns true if `role` is a built-in role slug or explicitly declared in this preset.
+    pub fn is_known_role(&self, role: &str) -> bool {
+        let trimmed = role.trim();
+        !trimmed.is_empty()
+            && (MissionRole::is_builtin_slug(trimmed) || self.role_spec(trimmed).is_some())
+    }
+
+    /// Single shared eligibility predicate for crew routing and cross-harness review:
+    /// excludes `Mock`, uninstalled, disabled, disconnected, and preset-disallowed harnesses.
+    pub fn is_eligible_crew_harness(&self, candidate: CrewHarnessEligibility) -> bool {
+        candidate.harness != HarnessId::Mock
+            && candidate.installed
+            && candidate.enabled
+            && candidate.connected
+            && self.allows_harness(candidate.harness)
+    }
+
+    /// Returns true when cross-harness review should be enforced for a task implemented by
+    /// `implementer_harness`, given the currently available harnesses.
+    pub fn should_enforce_cross_harness_review(
+        &self,
+        implementer_harness: Option<HarnessId>,
+        candidates: &[CrewHarnessEligibility],
+    ) -> bool {
+        if !self.cross_harness_review {
+            return false;
+        }
+        let Some(impl_harness) = implementer_harness else {
+            return false;
+        };
+        candidates
+            .iter()
+            .copied()
+            .any(|c| self.is_eligible_crew_harness(c) && c.harness != impl_harness)
     }
 
     pub fn sanitized(mut self) -> Self {
@@ -1378,5 +1430,113 @@ mod tests {
         .unwrap()
         .sanitized();
         assert_eq!(custom.default_crew_preset_id, "design-crew");
+    }
+
+    #[test]
+    fn crew_preset_known_role_validation_rejects_typos() {
+        let mut preset = NavigatorSettings::default().resolve_preset(None);
+        preset.roles.push(CrewRoleSpec {
+            enabled: true,
+            max_threads: Some(2),
+            worker_access: None,
+            role: "ui-specialist".into(),
+            description: "UI specialist".into(),
+            preferred: Vec::new(),
+            default_isolation: TaskIsolation::Worktree,
+        });
+        for builtin in [
+            "implementer",
+            "reviewer",
+            "scout",
+            "tester",
+            "integrator",
+            "custom",
+            "Reviewer",
+        ] {
+            assert!(preset.is_known_role(builtin), "{builtin} should be known");
+        }
+        assert!(preset.is_known_role("ui-specialist"));
+        assert!(preset.is_known_role("UI-Specialist"));
+        assert!(!preset.is_known_role("reveiwer"));
+        assert!(!preset.is_known_role("unknown-role"));
+        assert!(!preset.is_known_role("   "));
+    }
+
+    #[test]
+    fn cross_harness_eligibility_excludes_mock_disabled_uninstalled_and_disconnected() {
+        let mut preset = NavigatorSettings::default().resolve_preset(Some("cross-review"));
+        assert!(preset.cross_harness_review);
+
+        let single_provider_with_noise = [
+            CrewHarnessEligibility {
+                harness: HarnessId::Codex,
+                installed: true,
+                enabled: true,
+                connected: true,
+            },
+            CrewHarnessEligibility {
+                harness: HarnessId::Mock,
+                installed: true,
+                enabled: true,
+                connected: true,
+            },
+            CrewHarnessEligibility {
+                harness: HarnessId::ClaudeCode,
+                installed: true,
+                enabled: false,
+                connected: true,
+            },
+            CrewHarnessEligibility {
+                harness: HarnessId::Cursor,
+                installed: true,
+                enabled: true,
+                connected: false,
+            },
+            CrewHarnessEligibility {
+                harness: HarnessId::Grok,
+                installed: false,
+                enabled: true,
+                connected: true,
+            },
+        ];
+        assert!(
+            !preset.should_enforce_cross_harness_review(
+                Some(HarnessId::Codex),
+                &single_provider_with_noise
+            )
+        );
+
+        let two_real_providers = [
+            CrewHarnessEligibility {
+                harness: HarnessId::Codex,
+                installed: true,
+                enabled: true,
+                connected: true,
+            },
+            CrewHarnessEligibility {
+                harness: HarnessId::ClaudeCode,
+                installed: true,
+                enabled: true,
+                connected: true,
+            },
+        ];
+        assert!(
+            preset.should_enforce_cross_harness_review(Some(HarnessId::Codex), &two_real_providers)
+        );
+
+        // Denying the other provider disables cross-harness enforcement (no deadlock).
+        preset.deny_harnesses.push(HarnessId::ClaudeCode);
+        assert!(
+            !preset
+                .should_enforce_cross_harness_review(Some(HarnessId::Codex), &two_real_providers)
+        );
+
+        // Disabling cross_harness_review disables enforcement even with two providers.
+        preset.deny_harnesses.clear();
+        preset.cross_harness_review = false;
+        assert!(
+            !preset
+                .should_enforce_cross_harness_review(Some(HarnessId::Codex), &two_real_providers)
+        );
     }
 }

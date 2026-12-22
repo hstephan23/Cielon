@@ -548,3 +548,86 @@ async fn background_command_retains_lease_and_inherits_build_path() {
         cache.join("{workspace-path-hash}").to_str().unwrap()
     );
 }
+
+#[tokio::test]
+async fn hibernate_ephemeral_never_deletes_dirty_worktree_or_matches_subdirectory() {
+    let f = Fixture::new();
+    let sub = f.tree.join("nested/sub");
+    fs::create_dir_all(&sub).unwrap();
+    let dirty_file = f.tree.join("untracked-notes.txt");
+    fs::write(&dirty_file, "important uncommitted work").unwrap();
+
+    // Passing a subdirectory MUST NOT match or hibernate the enclosing worktree.
+    assert!(!f.storage.hibernate_ephemeral(&sub, false).await.unwrap());
+    assert!(!f.storage.hibernate_ephemeral(&sub, true).await.unwrap());
+    assert!(f.tree.exists());
+    assert!(dirty_file.exists());
+
+    // Dirty worktree with allow_unmerged=false MUST fail without --force deleting anything.
+    let err = f.storage.hibernate_ephemeral(&f.tree, false).await;
+    assert!(err.is_err(), "expected dirty worktree to refuse hibernation");
+    assert!(f.tree.exists());
+    assert_eq!(
+        fs::read_to_string(&dirty_file).unwrap(),
+        "important uncommitted work"
+    );
+    assert_eq!(f.entry().phase, Phase::Ready);
+}
+
+#[tokio::test]
+async fn reclaim_ephemeral_by_id_requires_clean_merged_exact_path_and_never_forces() {
+    let f = Fixture::new();
+    let id = f.entry().id.clone();
+
+    // Mismatched expected path must not touch the worktree.
+    let wrong = f.tree.with_file_name("other-worktree");
+    assert!(
+        !f.storage
+            .reclaim_ephemeral_by_id(&id, Some(&wrong))
+            .await
+            .unwrap()
+    );
+    assert!(f.tree.exists());
+
+    // Dirty file prevents reclamation (never uses --force).
+    let dirty = f.tree.join("wip.txt");
+    fs::write(&dirty, "draft").unwrap();
+    assert!(
+        f.storage
+            .reclaim_ephemeral_by_id(&id, Some(&f.tree))
+            .await
+            .is_err()
+    );
+    assert!(dirty.exists());
+    assert_eq!(f.entry().phase, Phase::Ready);
+    fs::remove_file(&dirty).unwrap();
+
+    // Unmerged commit prevents reclamation (require_merged=true).
+    fs::write(f.tree.join("committed.txt"), "unmerged").unwrap();
+    git(&f.tree, &["add", "committed.txt"]);
+    git(&f.tree, &["commit", "-m", "unmerged commit"]);
+    assert!(
+        f.storage
+            .reclaim_ephemeral_by_id(&id, Some(&f.tree))
+            .await
+            .is_err()
+    );
+    assert!(f.tree.exists());
+    assert_eq!(f.entry().phase, Phase::Ready);
+
+    // Reset back to main so the checkout is clean and merged -> reclaim succeeds cleanly.
+    git(&f.tree, &["reset", "--hard", "main"]);
+    assert!(
+        f.storage
+            .reclaim_ephemeral_by_id(&id, Some(&f.tree))
+            .await
+            .unwrap()
+    );
+    assert!(!f.tree.exists());
+    assert_eq!(f.entry().phase, Phase::Sleeping);
+
+    // Restoring from recovery ref brings the worktree back.
+    let restored = f.storage.restore_ephemeral(&f.tree).await.unwrap();
+    assert_eq!(restored, f.tree);
+    assert!(f.tree.exists());
+}
