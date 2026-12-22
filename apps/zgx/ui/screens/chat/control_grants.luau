@@ -227,7 +227,7 @@ function M.can_request_control(chat_id: string?): boolean
 		return false
 	end
 	local share = multiplayer.share_for(chat_id)
-	if not share or share.role ~= "viewer" or share.frozen == true then
+	if not share or share.role ~= "viewer" or share.frozen == true or share.archived == true then
 		return false
 	end
 	return true
@@ -238,7 +238,7 @@ function M.open_request_modal(chat_id: string)
 		return
 	end
 	local share = multiplayer.peek_share_for(chat_id)
-	if not share or share.role ~= "viewer" then
+	if not share or share.role ~= "viewer" or share.archived == true then
 		return
 	end
 	modal_used:set(true)
@@ -291,6 +291,10 @@ local function expired_title_for(reason: string?): string
 		return locale.s("multiplayer.control.expired_time_elapsed")
 	elseif reason == "share_frozen" then
 		return locale.s("multiplayer.control.expired_frozen")
+	elseif reason == "share_deleted" then
+		return "Control ended — this shared chat was deleted"
+	elseif reason == "share_archived" then
+		return "Control ended — this shared chat was archived"
 	elseif reason == "policy_denied" then
 		return locale.s("multiplayer.control.expired_policy")
 	elseif reason == "host_incompatible" then
@@ -665,6 +669,7 @@ function M.Banner(chat_id_fn: () -> string?): Node
 		local dismiss_key = `{identity_key_peek()}|{id}`
 		local dismiss_sig = `{latest.id}:{grant_watermark(latest)}:{eff_status}`
 		local can_retry = not share.frozen
+			and share.archived ~= true
 			and multiplayer.supports_control_grants(id)
 			and settings_store.features:get().driving == true
 			and not local_drivers_disallowed(share)
@@ -839,6 +844,22 @@ function M.Banner(chat_id_fn: () -> string?): Node
 end
 
 function M.Modal(): Node
+	ui.effect(function()
+		if not open:get() then
+			return
+		end
+		local cid = target_chat_id:get()
+		if cid == "" then
+			return
+		end
+		if multiplayer.state:get() == "ready" then
+			local share = multiplayer.share_for(cid)
+			if not share or share.archived == true then
+				wipe_modal_state()
+			end
+		end
+	end)
+
 	local function current_share(): multiplayer.ShareSummary?
 		local cid = target_chat_id:get()
 		if cid == "" then
@@ -853,7 +874,16 @@ function M.Modal(): Node
 			return locale.s("multiplayer.error.generic")
 		end
 		local share = current_share()
-		if not share or share.role ~= "viewer" then
+		if not share then
+			if multiplayer.removed_reason_for(cid) == "chat_deleted" then
+				return "This shared chat was deleted."
+			end
+			return locale.s("multiplayer.error.forbidden")
+		end
+		if share.archived == true then
+			return "This shared chat is archived and read-only."
+		end
+		if share.role ~= "viewer" then
 			return locale.s("multiplayer.control.error_already_has_control")
 		end
 		if share.frozen == true then
@@ -897,7 +927,17 @@ function M.Modal(): Node
 		end
 		local cid = target_chat_id:peek()
 		local share = multiplayer.peek_share_for(cid)
-		if not share or share.role ~= "viewer" then
+		if not share then
+			modal_error:set(if multiplayer.peek_removed_reason_for(cid) == "chat_deleted"
+				then "This shared chat was deleted."
+				else locale.s("multiplayer.error.forbidden"))
+			return
+		end
+		if share.archived == true then
+			modal_error:set("This shared chat is archived and read-only.")
+			return
+		end
+		if share.role ~= "viewer" then
 			modal_error:set(locale.s("multiplayer.control.error_already_has_control"))
 			return
 		end

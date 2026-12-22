@@ -39,6 +39,12 @@ function M.resolve(chat_id: string?, session: any): ds.ComposerOrigin?
 	end
 	local share = multiplayer.share_for(chat_id)
 	local current = if type(session) == "table" and session.id == chat_id then session else nil
+	if current ~= nil and (current.state == "deleted" or current.state == "revoked" or current.state == "missing") then
+		return nil
+	end
+	if share == nil and (multiplayer.is_former_non_owner_share(chat_id) or multiplayer.removed_reason_for(chat_id) ~= nil) then
+		return nil
+	end
 	local owner_user_id: string? = nil
 	local host_kind: string? = nil
 	local is_guest = false
@@ -54,10 +60,6 @@ function M.resolve(chat_id: string?, session: any): ds.ComposerOrigin?
 		is_guest = true
 		owner_user_id = current.owner_user_id
 		host_kind = current.host_kind
-	elseif multiplayer.is_former_non_owner_share(chat_id) then
-		is_guest = true
-		owner_user_id = if current then current.owner_user_id else nil
-		host_kind = if current then current.host_kind else nil
 	end
 
 	if not is_guest then

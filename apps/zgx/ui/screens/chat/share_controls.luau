@@ -209,9 +209,20 @@ function M.View(): Node
 		if not features:get().multiplayer then
 			return false
 		end
+		if multiplayer.is_former_non_owner_share(id) or multiplayer.removed_reason_for(id) == "chat_deleted" then
+			return false
+		end
 		local sess = chat_store.session:get()
-		if sess and sess.id == id and (sess.role == nil or sess.role == "owner") then
-			return true
+		if sess and sess.id == id then
+			if sess.state == "deleted" or sess.state == "revoked" or sess.state == "missing" then
+				return false
+			end
+			if sess.role ~= nil and sess.role ~= "owner" then
+				return false
+			end
+			if sess.role == "owner" then
+				return true
+			end
 		end
 		for _, c in sessions.now:get().chats do
 			if c.id == id then
@@ -674,7 +685,7 @@ function M.View(): Node
 				return false
 			end
 			local s = share:get()
-			return s ~= nil and s.frozen ~= true and (s.role == "owner" or s.role == "driver")
+			return s ~= nil and s.frozen ~= true and s.archived ~= true and (s.role == "owner" or s.role == "driver")
 		end
 
 		local function can_fork(): boolean
@@ -1341,6 +1352,7 @@ function M.View(): Node
 			local s = share:get()
 			return s ~= nil
 				and s.frozen ~= true
+				and s.archived ~= true
 				and (s.role == "owner" or s.role == "driver")
 				and multiplayer.is_open_door_mine(id)
 		end, function(): Node

@@ -699,6 +699,70 @@ function M.plugin_page(plugin: string, page: string)
 	go("plugin", { plugin = plugin, page = page })
 end
 
+function M.forget_chat(id: string)
+	if not id or id == "" then
+		return
+	end
+	local target_path = `/session/{id}`
+	local cur = at()
+	local cur_is_target = cur.name == "session" and cur.params.id == id
+	local held_now = held:peek()
+	local held_is_target = held_now.name == "session" and held_now.session == id
+	local h = history:peek()
+	local new_entries: { string } = {}
+	local new_at = 0
+	local had_target = false
+	for i, entry in h.entries do
+		if entry == target_path then
+			had_target = true
+		else
+			if new_entries[#new_entries] ~= entry then
+				table.insert(new_entries, entry)
+			end
+			if i <= h.at then
+				new_at = #new_entries
+			end
+		end
+	end
+	if cur_is_target then
+		while #new_entries > new_at do
+			table.remove(new_entries)
+		end
+		if new_entries[#new_entries] ~= "/" then
+			table.insert(new_entries, "/")
+		end
+		new_at = #new_entries
+	elseif #new_entries == 0 then
+		new_entries = { "/" }
+		new_at = 1
+	elseif new_at < 1 then
+		new_at = 1
+	end
+	ui.batch(function()
+		if last:peek() == target_path then
+			last:set("/")
+		end
+		if last_chat:peek() == id then
+			last_chat:set(nil)
+		end
+		if held_is_target then
+			held:set({ name = "home", project = chosen:peek() })
+		end
+		if had_target or cur_is_target then
+			local dest = if cur_is_target then "/" else cur.path
+			if new_entries[new_at] ~= dest then
+				table.insert(new_entries, dest)
+				new_at = #new_entries
+			end
+			history:set({ entries = new_entries, at = new_at })
+			kept:set(dest)
+			if router ~= nil then
+				M.make()
+			end
+		end
+	end)
+end
+
 function M.leave_settings()
 	if at().name ~= "settings" then
 		return

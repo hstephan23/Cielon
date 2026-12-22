@@ -991,6 +991,7 @@ struct Open {
     session_running_seen: bool,
     stream_activity: Option<(Instant, i64)>,
     stream_activity_published: Option<Instant>,
+    stream_end_reason: Option<&'static str>,
     published_live: bool,
     answers: Vec<(String, Vec<String>)>,
     answering: Option<String>,
@@ -1419,6 +1420,19 @@ impl Chats {
                 me.starting
                     .borrow_mut()
                     .retain(|id, sent| chats.get(id).is_none_or(|c| c["config"]["harness"] != sent["harness"]));
+                if let Some(changes) = frame.changes {
+                    if !changes.removed.is_empty() {
+                        me.let_go
+                            .borrow_mut()
+                            .retain(|held| !changes.removed.iter().any(|r| r == &held.id));
+                    }
+                } else {
+                    me.let_go.borrow_mut().retain(|held| {
+                        chats.contains_key(&held.id)
+                            || creating.contains_key(&held.id)
+                            || crate::multiplayer::share_for(&held.id).is_some()
+                    });
+                }
             }
             me.chats_heard.set(true);
             me.publish_views();
@@ -1659,7 +1673,7 @@ impl Chats {
     fn keep_let_go(self: &Rc<Self>, old: Option<Open>) {
         let Some(old) = old else { return };
         let mut kept = self.let_go.borrow_mut();
-        if old.rebuild {
+        if old.rebuild || old.stream_end_reason.is_some() {
             kept.retain(|held| held.id != old.id);
             return;
         }
@@ -1711,11 +1725,33 @@ impl Chats {
         })
     }
 
+    fn evict_let_go(&self, id: &str) {
+        self.let_go.borrow_mut().retain(|held| held.id != id);
+    }
+
+    fn on_chat_removed(&self, id: &str) {
+        self.evict_let_go(id);
+        for view in self.views() {
+            if view.open_id().as_deref() == Some(id) {
+                view.publish_session();
+            }
+        }
+    }
+
     fn publish_views(&self) {
         for view in self.views() {
             view.publish_session();
         }
     }
+}
+
+#[allow(dead_code)]
+pub(crate) fn evict_let_go(id: &str) {
+    CHATS.with(|c| c.evict_let_go(id));
+}
+
+pub(crate) fn on_chat_removed(id: &str) {
+    CHATS.with(|c| c.on_chat_removed(id));
 }
 
 pub(crate) fn refresh_sessions() {
@@ -3563,11 +3599,13 @@ impl View {
         }
         let generation = self.generation.get();
         let weak = Rc::downgrade(self);
+        let weak_end = weak.clone();
         let mut params = json!({ "chatId": id, "openingTail": true, "partPatches": true });
-        if let Some(open) = self.open.borrow().as_ref() {
+        if let Some(open) = self.open.borrow_mut().as_mut() {
+            open.stream_end_reason = None;
             params = with_known(params, open);
         }
-        let transcript = rpc.watch(
+        let transcript = rpc.watch_ending(
             "WatchDocMessages",
             params,
             move |item| {
@@ -3575,6 +3613,13 @@ impl View {
                     && view.generation.get() == generation
                 {
                     view.heard_frame(item);
+                }
+            },
+            move |why| {
+                if let Some(view) = weak_end.upgrade()
+                    && view.generation.get() == generation
+                {
+                    view.handle_doc_stream_end(&why);
                 }
             },
         );
@@ -3663,11 +3708,44 @@ impl View {
         self.subscribe();
     }
 
+    fn handle_doc_stream_end(&self, why: &str) {
+        let Some(reason) = stream_end_reason(why) else {
+            return;
+        };
+        let mut cleared_streaming = false;
+        {
+            let mut slot = self.open.borrow_mut();
+            let Some(open) = slot.as_mut() else {
+                return;
+            };
+            open.stream_end_reason = Some(reason);
+            open.stream_activity = None;
+            open.stream_activity_published = None;
+            open.published_live = false;
+            for entry in open.entries.iter_mut() {
+                if let Some(json) = entry.json.as_mut()
+                    && json["status"].as_str() == Some("streaming")
+                {
+                    json["status"] = Json::from("interrupted");
+                    open.built.remove(&entry.id);
+                    cleared_streaming = true;
+                }
+            }
+        }
+        if cleared_streaming {
+            self.publish_messages();
+        } else {
+            self.draft.set(draft_value("", ""));
+        }
+        self.publish_session();
+    }
+
     fn heard_frame(self: &Rc<Self>, mut frame: Json) {
         let mut forked_changed = false;
         let applied = 'applied: {
             let mut slot = self.open.borrow_mut();
             let Some(open) = slot.as_mut() else { return };
+            open.stream_end_reason = None;
             if let Some(usage) = frame.get("contextUsage").filter(|u| !u.is_null()) {
                 let (tokens, window) = (usage["tokens"].as_f64(), usage["window"].as_f64());
                 open.context = tokens.zip(window).filter(|(_, w)| *w > 0.).map(|(t, w)| (t / w).min(1.));
@@ -4059,13 +4137,14 @@ impl View {
         if chats.chat(id).is_some() {
             return false;
         }
-        if !crate::multiplayer::share_for(id).is_some_and(|s| !s.frozen) {
+        if !crate::multiplayer::share_for(id).is_some_and(|s| !s.frozen && !s.archived) {
             return false;
         }
-        self.open
-            .borrow()
-            .as_ref()
-            .is_some_and(|open| open.id == id && open.streaming_reply_id().is_some())
+        self.open.borrow().as_ref().is_some_and(|open| {
+            open.id == id
+                && open.stream_end_reason.is_none()
+                && open.streaming_reply_id().is_some()
+        })
     }
 
     fn publish_session(&self) {
@@ -7682,10 +7761,25 @@ fn chat_offline(no_connection: bool, unreachable: bool) -> bool {
     no_connection && unreachable
 }
 
+fn stream_end_reason(why: &str) -> Option<&'static str> {
+    let lower = why.to_ascii_lowercase();
+    if lower.contains("chat_deleted") || lower.contains("deleted") {
+        Some("chat_deleted")
+    } else if lower.contains("access_revoked")
+        || lower.contains("4403")
+        || lower.contains("forbidden")
+        || lower.contains("revoked")
+    {
+        Some("access_revoked")
+    } else {
+        None
+    }
+}
+
 fn is_read_only_share(id: &str) -> bool {
     match crate::multiplayer::share_for(id) {
         Some(s) => {
-            if s.frozen {
+            if s.frozen || (s.archived && s.role != "owner") {
                 return true;
             }
             if s.role == "viewer" {
@@ -7694,7 +7788,10 @@ fn is_read_only_share(id: &str) -> bool {
             }
             false
         }
-        None => crate::multiplayer::was_removed_non_owner_share(id),
+        None => {
+            crate::multiplayer::was_removed_non_owner_share(id)
+                || crate::multiplayer::removed_reason(id).as_deref() == Some("chat_deleted")
+        }
     }
 }
 
@@ -7758,15 +7855,51 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let chat = chats.chat(&open.id);
     let owned = chat.is_some();
     let share = crate::multiplayer::share_for(&open.id);
-    let state = if open.heard && (chat.is_some() || share.is_some() || !open.entries.is_empty() || !chats.chats_heard.get()) {
-        "ready"
-    } else if chats.chats_heard.get() && chat.is_none() && share.is_none() {
-        "missing"
-    } else if offline {
-        "offline"
+    let creating = chats.creating.borrow().contains_key(&open.id);
+    let removed_reason_raw = if !owned && share.is_none() {
+        crate::multiplayer::removed_reason(&open.id)
     } else {
-        "loading"
+        None
     };
+    let was_removed_non_owner = !owned
+        && share.is_none()
+        && crate::multiplayer::was_removed_non_owner_share(&open.id);
+
+    let default_role = || match (&share, owned) {
+        (Some(s), _) => s.role.as_str(),
+        (None, true) => "owner",
+        (None, false) if creating => "owner",
+        (None, false) => "none",
+    };
+    let default_frozen = || {
+        share
+            .as_ref()
+            .is_some_and(|s| s.frozen || (s.archived && s.role != "owner"))
+    };
+
+    let (state, role, shared, frozen, removed_reason) =
+        if open.stream_end_reason == Some("chat_deleted") {
+            ("deleted", "none", false, true, Some("chat_deleted"))
+        } else if open.stream_end_reason == Some("access_revoked") && !owned {
+            ("revoked", "none", false, true, Some("access_revoked"))
+        } else if chats.chats_heard.get() && !owned && share.is_none() && !creating {
+            if removed_reason_raw.as_deref() == Some("chat_deleted") {
+                ("deleted", "none", false, true, Some("chat_deleted"))
+            } else if was_removed_non_owner {
+                ("revoked", "none", false, true, Some("access_revoked"))
+            } else {
+                ("missing", "none", false, false, None)
+            }
+        } else if open.heard
+            && (owned || share.is_some() || creating || !chats.chats_heard.get())
+        {
+            ("ready", default_role(), share.is_some(), default_frozen(), None)
+        } else if offline {
+            ("offline", default_role(), share.is_some(), default_frozen(), None)
+        } else {
+            ("loading", default_role(), share.is_some(), default_frozen(), None)
+        };
+
     let chat = chat.unwrap_or_else(|| match &share {
         Some(share) => json!({
             "id": share.chat_id,
@@ -7775,9 +7908,12 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
             "deviceId": share.host_device_id,
             "branch": share.branch,
             "cloud": share.host_kind != "local",
+            "archived": share.archived,
         }),
         None => Json::Null,
     });
+    let archived =
+        share.as_ref().is_some_and(|s| s.archived) || chat["archived"].as_bool() == Some(true);
     let config = &chats.shown_config(&open.id, &chat);
     let s = |j: &Json| j.as_str().map(Value::from).unwrap_or(Value::Nil);
     let harness = config["harness"].as_str().unwrap_or("claude-code");
@@ -7800,9 +7936,12 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let answered = if open.answering.is_some() { open.answers.len() } else { 0 };
     let ask = asked(open.entries.iter().rev().filter_map(|e| e.json.as_ref())).and_then(|p| ask_value(p, answered)).unwrap_or(Value::Nil);
     let session = chats.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
-    let guest_streaming =
-        !owned && share.as_ref().is_some_and(|s| !s.frozen) && open.streaming_reply_id().is_some();
-    let live = chats.running(&open.id) || guest_streaming;
+    let guest_streaming = !owned
+        && open.stream_end_reason.is_none()
+        && share.as_ref().is_some_and(|s| !s.frozen && !s.archived)
+        && open.streaming_reply_id().is_some();
+    let live = matches!(state, "ready" | "loading" | "offline")
+        && (chats.running(&open.id) || guest_streaming);
     let stream_heard = (!explicit_turn_stop(&session))
         .then(|| open.has_fresh_stream_activity())
         .flatten();
@@ -7878,9 +8017,10 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("queue", Value::List(queue.into())),
         ("waiting", waiting_value(&open.waiting)),
         ("cloud", Value::Bool(chat["cloud"].as_bool() == Some(true))),
-        ("shared", Value::Bool(share.is_some())),
-        ("role", Value::from(share.as_ref().map_or("owner", |s| s.role.as_str()))),
-        ("frozen", Value::Bool(share.as_ref().is_some_and(|s| s.frozen))),
+        ("shared", Value::Bool(shared)),
+        ("role", Value::from(role)),
+        ("frozen", Value::Bool(frozen)),
+        ("archived", Value::Bool(archived)),
         ("todos", todos(open)),
         ("tasks", Value::List(tasks.into())),
         ("kind", s(&chat["kind"])),
@@ -7900,6 +8040,9 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
             },
         ),
     ];
+    if let Some(reason) = removed_reason {
+        fields.push(("removed_reason", Value::from(reason)));
+    }
     if let Some(at) = stream_heard {
         fields.push(("stream_heard", Value::Num(at as f64)));
     }
@@ -11223,11 +11366,13 @@ mod tests {
         open.entries = rows;
         assert_eq!(state(&chats, &open), "ready");
         chats.chats_heard.set(true);
-        assert_eq!(state(&chats, &open), "ready");
+        assert_eq!(state(&chats, &open), "missing");
+        assert_eq!(session_value(&chats, &open, false).field("role").map(text).as_deref(), Some("none"));
         open.entries.clear();
         assert_eq!(state(&chats, &open), "missing");
         chats.chats.borrow_mut().insert("c".into(), json!({ "id": "c", "config": {} }));
         assert_eq!(state(&chats, &open), "ready");
+        assert_eq!(session_value(&chats, &open, false).field("role").map(text).as_deref(), Some("owner"));
     }
 
     #[test]
@@ -12268,5 +12413,202 @@ mod turn_liveness_tests {
             chats.take_let_go("small-chat").is_some(),
             "normal chat remains kept"
         );
+    }
+
+    #[test]
+    fn let_go_cache_is_evicted_on_chat_removal_and_never_resurrects() {
+        let chats = Rc::new(Chats::default());
+        let make_open = |id: &str| Open {
+            id: id.into(),
+            entries: vec![Entry::new(json!({ "id": format!("{id}-m"), "role": "user", "parts": [] }))],
+            heard: true,
+            ..Open::default()
+        };
+        chats.keep_let_go(Some(make_open("c_del")));
+        chats.keep_let_go(Some(make_open("c_keep")));
+
+        chats.evict_let_go("c_del");
+        assert!(chats.take_let_go("c_del").is_none(), "evicted chat must not resurrect from let_go");
+        assert!(chats.take_let_go("c_keep").is_some(), "other cached chats remain");
+
+        // A chat whose doc stream ended due to deletion/revocation must never enter let_go.
+        let mut ended = make_open("c_ended");
+        ended.stream_end_reason = Some("chat_deleted");
+        chats.keep_let_go(Some(ended));
+        assert!(chats.take_let_go("c_ended").is_none(), "deleted stream-ended chat must not be cached");
+    }
+
+    #[test]
+    fn session_value_transitions_to_deleted_revoked_missing_with_role_none_even_with_entries() {
+        let id = "p0-removed-share-test";
+        let chats = Chats::default();
+        chats.chats_heard.set(true);
+
+        let mut open = Open {
+            id: id.into(),
+            heard: true,
+            entries: vec![Entry::new(json!({ "id": "u1", "role": "user", "parts": [] }))],
+            ..Open::default()
+        };
+
+        // 1. Neither owned chat nor share, never shared -> missing with role="none" (never stuck ready/owner).
+        crate::multiplayer::remove_share_for_test(id);
+        let missing = session_value(&chats, &open, false);
+        assert_eq!(missing.field("state"), Some(&Value::from("missing")));
+        assert_eq!(missing.field("role"), Some(&Value::from("none")));
+        assert_eq!(missing.field("shared"), Some(&Value::Bool(false)));
+
+        // 2. Non-owner share unshared -> revoked with role="none", frozen=true, removed_reason="access_revoked".
+        let viewer_share: crate::multiplayer::ShareSummary = serde_json::from_value(json!({
+            "chatId": id,
+            "orgId": "org_1",
+            "ownerUserId": "u_owner",
+            "hostKind": "org_cloud",
+            "role": "viewer",
+            "aclVersion": 2
+        }))
+        .unwrap();
+        crate::multiplayer::set_share_for_test(viewer_share.clone());
+        crate::multiplayer::remove_share_with_reason_for_test(id, Some(3), Some("unshared"), &[]);
+        let revoked = session_value(&chats, &open, false);
+        assert_eq!(revoked.field("state"), Some(&Value::from("revoked")));
+        assert_eq!(revoked.field("role"), Some(&Value::from("none")));
+        assert_eq!(revoked.field("shared"), Some(&Value::Bool(false)));
+        assert_eq!(revoked.field("frozen"), Some(&Value::Bool(true)));
+        assert_eq!(revoked.field("removed_reason"), Some(&Value::from("access_revoked")));
+        assert!(super::is_read_only_share(id));
+
+        // 3. Shared chat deleted -> deleted with role="none", frozen=true, removed_reason="chat_deleted".
+        crate::multiplayer::remove_share_for_test(id);
+        crate::multiplayer::set_share_for_test(viewer_share);
+        crate::multiplayer::remove_share_with_reason_for_test(id, Some(4), Some("chat_deleted"), &[]);
+        let deleted = session_value(&chats, &open, false);
+        assert_eq!(deleted.field("state"), Some(&Value::from("deleted")));
+        assert_eq!(deleted.field("role"), Some(&Value::from("none")));
+        assert_eq!(deleted.field("shared"), Some(&Value::Bool(false)));
+        assert_eq!(deleted.field("frozen"), Some(&Value::Bool(true)));
+        assert_eq!(deleted.field("removed_reason"), Some(&Value::from("chat_deleted")));
+        assert!(super::is_read_only_share(id));
+
+        // 4. Creating chat stays ready with role="owner" before WatchChats lists it.
+        crate::multiplayer::remove_share_for_test(id);
+        chats.creating.borrow_mut().insert(id.into(), json!({ "id": id }));
+        open.heard = true;
+        let creating_val = session_value(&chats, &open, false);
+        assert_eq!(creating_val.field("state"), Some(&Value::from("ready")));
+        assert_eq!(creating_val.field("role"), Some(&Value::from("owner")));
+    }
+
+    #[test]
+    fn session_value_archived_share_locks_non_owners_and_keeps_owner_writable() {
+        let id = "archived-share-ro-test";
+        let chats = Chats::default();
+        chats.chats_heard.set(true);
+        let open = Open {
+            id: id.into(),
+            heard: true,
+            entries: vec![Entry::new(json!({
+                "id": "a1",
+                "role": "assistant",
+                "status": "streaming",
+                "parts": [{ "kind": "text", "id": "t1", "text": "partial" }]
+            }))],
+            ..Open::default()
+        };
+
+        let driver_archived: crate::multiplayer::ShareSummary = serde_json::from_value(json!({
+            "chatId": id,
+            "orgId": "org_1",
+            "ownerUserId": "u_owner",
+            "hostKind": "org_cloud",
+            "role": "driver",
+            "frozen": false,
+            "archived": true,
+            "aclVersion": 2
+        }))
+        .unwrap();
+        crate::multiplayer::set_share_for_test(driver_archived);
+        let guest_val = session_value(&chats, &open, false);
+        assert_eq!(guest_val.field("state"), Some(&Value::from("ready")));
+        assert_eq!(guest_val.field("archived"), Some(&Value::Bool(true)));
+        assert_eq!(guest_val.field("frozen"), Some(&Value::Bool(true)));
+        assert_eq!(guest_val.field("role"), Some(&Value::from("driver")));
+        assert_eq!(guest_val.field("running"), Some(&Value::Bool(false)));
+        assert!(super::is_read_only_share(id));
+
+        let owner_archived: crate::multiplayer::ShareSummary = serde_json::from_value(json!({
+            "chatId": id,
+            "orgId": "org_1",
+            "ownerUserId": "u_me",
+            "hostKind": "org_cloud",
+            "role": "owner",
+            "frozen": false,
+            "archived": true,
+            "aclVersion": 2
+        }))
+        .unwrap();
+        crate::multiplayer::set_share_for_test(owner_archived);
+        let owner_val = session_value(&chats, &open, false);
+        assert_eq!(owner_val.field("archived"), Some(&Value::Bool(true)));
+        assert_eq!(owner_val.field("frozen"), Some(&Value::Bool(false)));
+        assert_eq!(owner_val.field("role"), Some(&Value::from("owner")));
+        assert!(!super::is_read_only_share(id));
+
+        crate::multiplayer::remove_share_for_test(id);
+    }
+
+    #[test]
+    fn watch_doc_messages_stream_end_clears_streaming_reply_and_republishes_deleted_or_revoked() {
+        use zgx_script::{ScriptHost, testing::TestApp};
+
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "stream_end_test", "return ui.text { \"ok\" }"));
+        let view = Rc::new(View {
+            is_main: true,
+            runtime: Some(app.ui.runtime.clone()),
+            session: app.host.shared("chat.session", Value::Nil),
+            messages: app.host.shared("chat.messages", Value::List(Rc::from([]))),
+            subagents: app.host.shared("chat.subagents", Value::List(Rc::from([]))),
+            draft: app.host.shared("chat.draft", draft_value("", "")),
+            rpc: RefCell::new(None),
+            open: RefCell::new(Some(Open {
+                id: "c_stream_end".into(),
+                heard: true,
+                stream_activity: Some((std::time::Instant::now(), now_seconds())),
+                entries: vec![Entry::new(json!({
+                    "id": "a1",
+                    "role": "assistant",
+                    "status": "streaming",
+                    "parts": [{ "kind": "text", "id": "t1", "text": "half streamed" }]
+                }))],
+                ..Open::default()
+            })),
+            pending: RefCell::default(),
+            generation: Cell::new(1),
+            snapshot: Cell::new(false),
+        });
+
+        view.handle_doc_stream_end("RPC error: chat_deleted");
+        {
+            let slot = view.open.borrow();
+            let open = slot.as_ref().unwrap();
+            assert_eq!(open.streaming_reply_id(), None, "streaming status must be cleared");
+            assert!(open.stream_activity.is_none());
+        }
+        let val = view.session.get();
+        assert_eq!(val.field("state"), Some(&Value::from("deleted")));
+        assert_eq!(val.field("role"), Some(&Value::from("none")));
+        assert_eq!(val.field("frozen"), Some(&Value::Bool(true)));
+        assert_eq!(val.field("running"), Some(&Value::Bool(false)));
+        assert_eq!(val.field("removed_reason"), Some(&Value::from("chat_deleted")));
+
+        // Verify 4403 / access_revoked transitions cleanly to revoked.
+        view.open.borrow_mut().as_mut().unwrap().stream_end_reason = None;
+        view.handle_doc_stream_end("4403 access_revoked");
+        let val2 = view.session.get();
+        assert_eq!(val2.field("state"), Some(&Value::from("revoked")));
+        assert_eq!(val2.field("role"), Some(&Value::from("none")));
+        assert_eq!(val2.field("frozen"), Some(&Value::Bool(true)));
+        assert_eq!(val2.field("running"), Some(&Value::Bool(false)));
+        assert_eq!(val2.field("removed_reason"), Some(&Value::from("access_revoked")));
     }
 }

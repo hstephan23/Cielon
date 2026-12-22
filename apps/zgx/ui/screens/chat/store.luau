@@ -39,6 +39,8 @@ export type Session = {
 	shared: boolean?,
 	role: string?,
 	frozen: boolean?,
+	archived: boolean?,
+	removed_reason: string?,
 	owner_user_id: string?,
 	host_kind: string?,
 	forked_from: any?,

@@ -442,6 +442,45 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 
 	local comments_state = multiplayer.comments_state
 
+	local notes_readonly_reason = ui.computed(function(): string?
+		local id = chat_id:get()
+		if not id or id == "" then
+			return nil
+		end
+		local sess = chat_store.session:get()
+		if sess and sess.id == id then
+			if sess.state == "deleted" then
+				return "deleted"
+			elseif sess.state == "revoked" then
+				return "revoked"
+			elseif sess.state == "missing" then
+				return "removed"
+			end
+		end
+		local share = multiplayer.share_for(id)
+		if share ~= nil then
+			if share.archived == true then
+				return "archived"
+			end
+			return nil
+		end
+		if multiplayer.removed_reason_for(id) == "chat_deleted" then
+			return "deleted"
+		end
+		if multiplayer.is_former_non_owner_share(id) then
+			return "revoked"
+		end
+		if sess and sess.id == id and sess.archived == true then
+			return "archived"
+		end
+		for _, c in sessions.now:get().archived or {} do
+			if c.id == id then
+				return "archived"
+			end
+		end
+		return nil
+	end)
+
 	local mention_index = ui.use_state(1)
 
 	local function ensure_members_loaded()
@@ -568,7 +607,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 	ui.effect(function()
 		local id = chat_id:get()
 		local typing = trim(draft:get()) ~= ""
-		local is_shared = id ~= nil and multiplayer.share_for(id) ~= nil
+		local is_shared = id ~= nil and multiplayer.share_for(id) ~= nil and notes_readonly_reason:get() == nil
 		if is_shared and id and typing ~= last_commenting:peek() then
 			last_commenting:set(typing)
 			pcall(multiplayer.set_presence, id, if typing then "commenting" else "viewing")
@@ -634,8 +673,12 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 		if not id or id == "" or body == "" or busy:peek() then
 			return
 		end
+		if notes_readonly_reason:peek() ~= nil then
+			error_msg:set(note_error_message("forbidden"))
+			return
+		end
 		local sh = multiplayer.peek_share_for(id)
-		if inline and (not sh or sh.frozen or sh.role ~= "viewer") then
+		if inline and (not sh or sh.frozen or sh.archived == true or sh.role ~= "viewer") then
 			error_msg:set(note_error_message("stale"))
 			return
 		end
@@ -720,7 +763,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 				end
 				anchor_key = `{comment.anchor.kind}:{comment.anchor.file_path or comment.anchor.url or comment.anchor.selector or ""}:{tostring(comment.anchor.start_line)}:{tostring(comment.anchor.end_line)}:{comment.anchor.revision or ""}:{live_prev}:{live_code}`
 			end
-			return `{if share then share.role else ""}:{tostring(share and share.frozen)}:{comment.id}:{tostring(comment.rev_seq)}:{tostring(editing_id:get() == comment.id)}:{tostring(comment.edited_at)}:{tostring(comment.resolved_at)}:{tostring(comment.resolved_by_user_id)}:{tostring(comment.reopened_at)}:{tostring(comment.reopened_by_user_id)}:{tostring(comment.reviewed_request_message_id)}:{tostring(comment.reviewed_result_message_id)}:{comment.body}:{anchor_key}`
+			return `{if share then share.role else ""}:{tostring(share and share.frozen)}:{notes_readonly_reason:get() or ""}:{comment.id}:{tostring(comment.rev_seq)}:{tostring(editing_id:get() == comment.id)}:{tostring(comment.edited_at)}:{tostring(comment.resolved_at)}:{tostring(comment.resolved_by_user_id)}:{tostring(comment.reopened_at)}:{tostring(comment.reopened_by_user_id)}:{tostring(comment.reviewed_request_message_id)}:{tostring(comment.reviewed_result_message_id)}:{comment.body}:{anchor_key}`
 		end, function(): Node
 			local members = settings_store.members:get()
 			local me: any = auth.user:get()
@@ -797,8 +840,9 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 				else nil
 
 			local share = multiplayer.share_for(chat_id:get())
+			local readonly_now = notes_readonly_reason:get() ~= nil
 			local resolved = Comments.is_resolved(comment)
-			local resolvable = Comments.can_resolve(comment, share, my_id)
+			local resolvable = not readonly_now and Comments.can_resolve(comment, share, my_id)
 			local actions: { comment_ds.Action } = {}
 			if resolvable then
 				local req_chat = comment.chat_id
@@ -830,7 +874,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 					end,
 				})
 			end
-			if not resolved and share and not share.frozen then
+			if not readonly_now and not resolved and share and not share.frozen and share.archived ~= true then
 				local req_chat = comment.chat_id
 				local req_org = current_org_id()
 				table.insert(actions, {
@@ -861,7 +905,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 					end,
 				})
 			end
-			if mine then
+			if not readonly_now and mine then
 				table.insert(actions, {
 					id = `team-note-edit-{comment.id}`,
 					icon = "pen",
@@ -904,7 +948,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 							end)
 					end,
 				})
-			elseif Comments.can_review(share) then
+			elseif not readonly_now and Comments.can_review(share) then
 				local org = current_org_id()
 				table.insert(actions, {
 					id = `team-note-review-{comment.id}`,
@@ -1348,6 +1392,34 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 			},
 		},
 	}
+	local readonly_notice = ui.presence(notes_readonly_reason, function(reason: string): Node
+		local tone: ds.BannerTone = if reason == "archived" then "neutral" else "warning"
+		local icon: any = if reason == "deleted"
+			then "trash-bin-minimalistic"
+			elseif reason == "revoked" then "shield-check"
+			elseif reason == "archived" then "archive-minimalistic"
+			else "info-circle"
+		local title = if reason == "deleted"
+			then "This shared chat was deleted. Team Notes are read-only."
+			elseif reason == "revoked" then "Your access to this shared chat was removed. Team Notes are read-only."
+			elseif reason == "archived" then "This chat is archived. Team Notes are read-only."
+			else "This chat is no longer available. Team Notes are read-only."
+		return ui.div {
+			id = "team-notes-readonly-banner",
+			w_full = true,
+			shrink = 0,
+			ds.Banner {
+				tone = tone,
+				icon = icon,
+				title = title,
+			},
+		}
+	end)
+
+	local composer_area = ui.show(function(): boolean
+		return notes_readonly_reason:get() == nil
+	end, input, readonly_notice)
+
 	if inline then
 		return ui.column {
 			id = "inline-comment-composer",
@@ -1357,7 +1429,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 			bg = "$surface.raised",
 			border = 1,
 			border_color = "$border.subtle",
-			input,
+			composer_area,
 		}
 	end
 
@@ -1559,7 +1631,7 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 					}),
 				},
 			},
-			input,
+			composer_area,
 		}),
 	}
 end

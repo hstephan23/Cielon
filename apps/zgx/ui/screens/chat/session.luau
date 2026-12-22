@@ -25,14 +25,18 @@ local LinkMenu = require("@app/screens/chat/link_menu")
 local Find = require("@app/screens/chat/find")
 local boundary = require("@app/screens/shell/boundary")
 
+local function unavailable_state(state: string?): boolean
+	return state == "missing" or state == "deleted" or state == "revoked"
+end
+
 local pictures = ReplyImages.for_session(function(): any
 	local s = store.session:get()
-	return if s and s.state ~= "missing" then s else nil
+	return if s and not unavailable_state(s.state) then s else nil
 end)
 local sessions = require("@account/sessions")
 local sent_pictures = ReplyImages.for_attachments(function(): any
 	local s = store.session:get()
-	if not s or s.state == "missing" then
+	if not s or unavailable_state(s.state) then
 		return nil
 	end
 	return { id = s.id, device = s.device, cwd = s.cwd, here = sessions.here:get() }
@@ -205,6 +209,48 @@ local function Session(id: Id?): Node
 				return ui.div { w_full = true, h_full = true }
 			elseif k == "loading" then
 				return loading()
+			elseif k == "deleted" then
+				return ds.EmptyState {
+					icon = "trash-bin-minimalistic",
+					title = "This shared chat was deleted",
+					body = "The owner permanently deleted this conversation.",
+					action = {
+						label = "Return home",
+						on_click = function()
+							local cur_id = which()
+							if cur_id then
+								local splits_mod: any = boundary.load("@app/screens/shell/split")
+								if splits_mod and splits_mod.evict_chat then
+									splits_mod.evict_chat(cur_id)
+								end
+								route.forget_chat(cur_id)
+							end
+							route.new_chat(nil)
+						end,
+					},
+					fill = true,
+				}
+			elseif k == "revoked" then
+				return ds.EmptyState {
+					icon = "shield-check",
+					title = "Access removed",
+					body = "You no longer have access to this shared chat.",
+					action = {
+						label = "Return home",
+						on_click = function()
+							local cur_id = which()
+							if cur_id then
+								local splits_mod: any = boundary.load("@app/screens/shell/split")
+								if splits_mod and splits_mod.evict_chat then
+									splits_mod.evict_chat(cur_id)
+								end
+								route.forget_chat(cur_id)
+							end
+							route.new_chat(nil)
+						end,
+					},
+					fill = true,
+				}
 			elseif k == "missing" then
 				return ds.EmptyState {
 					icon = "chat-round-line",
@@ -288,18 +334,23 @@ local function Session(id: Id?): Node
 					if not ro then
 						return nil
 					end
-					local is_frozen = (share ~= nil and share.frozen == true) or (s ~= nil and s.id == id and s.frozen == true)
+					local is_archived_guest = (share ~= nil and share.archived == true and share.role ~= "owner")
+						or (s ~= nil and s.id == id and s.archived == true and s.role ~= "owner")
+					local is_frozen = not is_archived_guest
+						and ((share ~= nil and share.frozen == true) or (s ~= nil and s.id == id and s.frozen == true))
 					local can_fork = settings_store.features:get().driving == true
-					local can_request = not is_frozen and can_fork and share ~= nil and share.role == "viewer"
-					return `{if is_frozen then "frozen" elseif share and share.host_kind == "local" then "local" else "viewer"}:{id}:{tostring(can_fork)}:{tostring(can_request)}`
+					local can_request = not is_archived_guest and not is_frozen and can_fork and share ~= nil and share.role == "viewer"
+					return `{if is_archived_guest then "archived" elseif is_frozen then "frozen" elseif share and share.host_kind == "local" then "local" else "viewer"}:{id}:{tostring(can_fork)}:{tostring(can_request)}`
 				end, function(mode: string): Node
+					local is_archived_guest = string.sub(mode, 1, 8) == "archived"
 					local is_frozen = string.sub(mode, 1, 6) == "frozen"
 					local can_fork = settings_store.features:peek().driving == true
 					local id_now = which()
 					local sh_now = if id_now then multiplayer.peek_share_for(id_now) else nil
-					local can_request = not is_frozen and can_fork and sh_now ~= nil and sh_now.role == "viewer"
-					local actions: { any } = {
-						{
+					local can_request = not is_archived_guest and not is_frozen and can_fork and sh_now ~= nil and sh_now.role == "viewer"
+					local actions: { any } = {}
+					if not is_archived_guest then
+						table.insert(actions, {
 							label = locale.t("multiplayer.notes.button"),
 							on_click = function()
 								local panel: any = boundary.load("@app/screens/panel")
@@ -307,8 +358,8 @@ local function Session(id: Id?): Node
 									panel.show_notes()
 								end
 							end,
-						},
-					}
+						})
+					end
 					if can_request then
 						table.insert(actions, {
 							label = locale.t("multiplayer.control.request_button"),
@@ -341,13 +392,14 @@ local function Session(id: Id?): Node
 						px = "$space.4",
 						pt = "$space.2",
 						ds.Banner {
-							tone = if is_frozen then "warning" else "info",
-							icon = if is_frozen then "shield-check" else "eye",
-							title = if is_frozen
-								then locale.t("multiplayer.readonly.frozen_banner")
+							tone = if is_archived_guest then "neutral" elseif is_frozen then "warning" else "info",
+							icon = if is_archived_guest then "archive-minimalistic" elseif is_frozen then "shield-check" else "eye",
+							title = if is_archived_guest
+								then "This shared chat is archived and read-only."
+								elseif is_frozen then locale.t("multiplayer.readonly.frozen_banner")
 								elseif string.sub(mode, 1, 5) == "local" then locale.t("multiplayer.readonly.local_banner")
 								else locale.t("multiplayer.readonly.viewer_banner"),
-							actions = actions,
+							actions = if #actions > 0 then actions else nil,
 						},
 					}
 				end),

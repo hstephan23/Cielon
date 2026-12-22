@@ -75,6 +75,8 @@ pub(crate) struct ShareSummary {
     #[serde(default)]
     pub frozen: bool,
     #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
     pub acl_version: i64,
     #[serde(default)]
     pub updated_at: Json,
@@ -635,6 +637,7 @@ struct Multiplayer {
     org_id: RefCell<Option<String>>,
     shares: RefCell<HashMap<String, ShareSummary>>,
     share_versions: RefCell<HashMap<String, ShareVersionState>>,
+    removed_share_reasons: RefCell<HashMap<String, String>>,
     shares_order: RefCell<Vec<String>>,
     shares_state: RefCell<&'static str>,
     shares_error: RefCell<Option<String>>,
@@ -698,6 +701,7 @@ impl Default for Multiplayer {
             org_id: RefCell::new(None),
             shares: RefCell::new(HashMap::new()),
             share_versions: RefCell::new(HashMap::new()),
+            removed_share_reasons: RefCell::new(HashMap::new()),
             shares_order: RefCell::new(Vec::new()),
             shares_state: RefCell::new("idle"),
             shares_error: RefCell::new(None),
@@ -854,6 +858,7 @@ pub(crate) fn share_value(share: &ShareSummary) -> Value {
         ("local_write_opt_in", Value::Bool(share.local_write_opt_in)),
         ("owner_only_approvals", Value::Bool(share.owner_only_approvals)),
         ("frozen", Value::Bool(share.frozen)),
+        ("archived", Value::Bool(share.archived)),
         ("acl_version", Value::from(share.acl_version as f64)),
         ("updated_at", json_scalar(&share.updated_at)),
         ("role", Value::from(share.role.as_str())),
@@ -1733,9 +1738,18 @@ impl Multiplayer {
                 items.push(share_value(share));
             }
         }
+        let removed_reasons = {
+            let reasons = self.removed_share_reasons.borrow();
+            Value::record(
+                reasons
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), Value::from(v.as_str()))),
+            )
+        };
         Value::record([
             ("org_id", opt_str(&self.org_id.borrow())),
             ("shares", Value::List(items.into())),
+            ("removed_reasons", removed_reasons),
             ("state", Value::from(*self.shares_state.borrow())),
             ("error", opt_str(&self.shares_error.borrow())),
         ])
@@ -1986,6 +2000,7 @@ impl Multiplayer {
         *self.org_id.borrow_mut() = org_id;
         self.shares.borrow_mut().clear();
         self.share_versions.borrow_mut().clear();
+        self.removed_share_reasons.borrow_mut().clear();
         self.shares_order.borrow_mut().clear();
         *self.shares_error.borrow_mut() = None;
         *self.shares_state.borrow_mut() = "loading";
@@ -2048,6 +2063,7 @@ impl Multiplayer {
         if *self.shares_state.borrow() != "ready" {
             self.shares.borrow_mut().clear();
             self.share_versions.borrow_mut().clear();
+            self.removed_share_reasons.borrow_mut().clear();
             self.shares_order.borrow_mut().clear();
         }
         *self.shares_error.borrow_mut() = None;
@@ -2121,6 +2137,7 @@ impl Multiplayer {
         *self.org_id.borrow_mut() = None;
         self.shares.borrow_mut().clear();
         self.share_versions.borrow_mut().clear();
+        self.removed_share_reasons.borrow_mut().clear();
         self.shares_order.borrow_mut().clear();
         *self.shares_error.borrow_mut() = None;
         *self.shares_state.borrow_mut() = "idle";
@@ -2190,6 +2207,7 @@ impl Multiplayer {
             if self.org_id.borrow().is_some() {
                 self.shares.borrow_mut().clear();
                 self.share_versions.borrow_mut().clear();
+                self.removed_share_reasons.borrow_mut().clear();
                 self.shares_order.borrow_mut().clear();
                 self.inbox_notifications.borrow_mut().clear();
                 self.inbox_unread_count.set(0);
@@ -2304,6 +2322,12 @@ impl Multiplayer {
         }
 
         Self::sort_shares_order(&mut order, &map);
+        {
+            let mut reasons = self.removed_share_reasons.borrow_mut();
+            for chat_id in map.keys() {
+                reasons.remove(chat_id);
+            }
+        }
         *self.shares.borrow_mut() = map;
         *self.shares_order.borrow_mut() = order;
         *self.shares_error.borrow_mut() = None;
@@ -2349,6 +2373,7 @@ impl Multiplayer {
                 },
             );
         }
+        self.removed_share_reasons.borrow_mut().remove(&id);
         {
             let mut shares = self.shares.borrow_mut();
             if let Some(existing) = shares.get(&id)
@@ -2371,11 +2396,17 @@ impl Multiplayer {
         crate::chat::refresh_sessions();
     }
 
-    fn remove_share(&self, chat_id: &str, acl_version: Option<i64>) {
+    fn remove_share(
+        &self,
+        chat_id: &str,
+        acl_version: Option<i64>,
+        reason: Option<&str>,
+        child_ids: &[String],
+    ) {
         if chat_id.is_empty() {
             return;
         }
-        {
+        let parent_last_non_owner = {
             let mut versions = self.share_versions.borrow_mut();
             let prev_version = versions.get(chat_id).copied();
             let current_share = self.shares.borrow().get(chat_id).cloned();
@@ -2409,19 +2440,107 @@ impl Multiplayer {
                     },
                 );
             }
+            for child_id in child_ids {
+                let child_id = child_id.trim();
+                if child_id.is_empty() || child_id == chat_id {
+                    continue;
+                }
+                let child_prev = versions.get(child_id).copied();
+                let child_share = self.shares.borrow().get(child_id).cloned();
+                let child_seen = child_prev
+                    .map(|v| v.max_acl_version)
+                    .or_else(|| child_share.as_ref().map(|s| s.acl_version));
+                let child_non_owner = child_share.as_ref().map_or(
+                    child_prev.map_or(last_non_owner, |v| v.last_non_owner),
+                    |s| s.role != "owner",
+                );
+                versions.insert(
+                    child_id.to_string(),
+                    ShareVersionState {
+                        max_acl_version: child_seen.unwrap_or(0).max(acl_version.unwrap_or(0)),
+                        removed: true,
+                        last_non_owner: child_non_owner,
+                    },
+                );
+            }
+            last_non_owner
+        };
+        let _ = parent_last_non_owner;
+
+        let mut affected: Vec<String> = Vec::with_capacity(1 + child_ids.len());
+        affected.push(chat_id.to_string());
+        for child_id in child_ids {
+            let trimmed = child_id.trim();
+            if !trimmed.is_empty() && !affected.iter().any(|id| id == trimmed) {
+                affected.push(trimmed.to_string());
+            }
         }
-        let removed = self.shares.borrow_mut().remove(chat_id).is_some();
-        if removed {
-            self.shares_order.borrow_mut().retain(|id| id != chat_id);
-            self.publish_shares();
-            crate::chat::refresh_sessions();
+
+        let resolved_reason = reason
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unshared");
+        let mut reason_changed = false;
+        {
+            let mut reasons = self.removed_share_reasons.borrow_mut();
+            for id in &affected {
+                if reasons.get(id).map(String::as_str) != Some(resolved_reason) {
+                    reasons.insert(id.clone(), resolved_reason.to_string());
+                    reason_changed = true;
+                }
+            }
         }
-        let removed_pane = self.pane_presence.borrow_mut().remove(chat_id).is_some();
-        if removed_pane {
-            self.pane_presence_order.borrow_mut().retain(|id| id != chat_id);
+
+        let mut removed_any_share = false;
+        {
+            let mut shares = self.shares.borrow_mut();
+            for id in &affected {
+                if shares.remove(id).is_some() {
+                    removed_any_share = true;
+                }
+            }
+        }
+        if removed_any_share {
+            self.shares_order
+                .borrow_mut()
+                .retain(|id| !affected.iter().any(|a| a == id));
+        }
+
+        let mut removed_any_pane = false;
+        {
+            let mut panes = self.pane_presence.borrow_mut();
+            for id in &affected {
+                if panes.remove(id).is_some() {
+                    removed_any_pane = true;
+                }
+            }
+        }
+        if removed_any_pane {
+            self.pane_presence_order
+                .borrow_mut()
+                .retain(|id| !affected.iter().any(|a| a == id));
             self.publish_pane_presence();
         }
-        self.purge_inbox_chat(chat_id);
+
+        let active_affected = self
+            .active_chat
+            .borrow()
+            .as_deref()
+            .is_some_and(|active| affected.iter().any(|id| id == active));
+        if active_affected {
+            self.clear_active_watches();
+        }
+
+        if removed_any_share || reason_changed {
+            self.publish_shares();
+        }
+        for id in &affected {
+            self.purge_inbox_chat(id);
+            crate::chat::on_chat_removed(id);
+        }
+        if removed_any_share || reason_changed {
+            crate::chat::refresh_sessions();
+        }
     }
 
     fn purge_inbox_chat(&self, chat_id: &str) {
@@ -2930,7 +3049,7 @@ impl Multiplayer {
             return None;
         }
         let share = self.shares.borrow().get(chat_id).cloned()?;
-        if share.frozen || share.role != "viewer" || !share.supports_control_grants {
+        if share.frozen || share.archived || share.role != "viewer" || !share.supports_control_grants {
             return None;
         }
         let now_ms = current_epoch_ms();
@@ -2968,7 +3087,25 @@ impl Multiplayer {
                     .get("aclVersion")
                     .or_else(|| item.get("acl_version"))
                     .and_then(Json::as_i64);
-                self.remove_share(chat_id, acl_version);
+                let reason = item
+                    .get("reason")
+                    .and_then(Json::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let child_ids: Vec<String> = item
+                    .get("childChatIds")
+                    .or_else(|| item.get("child_chat_ids"))
+                    .and_then(Json::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Json::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.remove_share(chat_id, acl_version, reason, &child_ids);
             }
             return;
         }
@@ -4049,6 +4186,15 @@ pub(crate) fn share_for(chat_id: &str) -> Option<ShareSummary> {
 #[cfg(test)]
 pub(crate) fn set_share_for_test(share: ShareSummary) {
     MULTIPLAYER.with(|m| {
+        m.removed_share_reasons.borrow_mut().remove(&share.chat_id);
+        m.share_versions.borrow_mut().insert(
+            share.chat_id.clone(),
+            ShareVersionState {
+                max_acl_version: share.acl_version,
+                removed: false,
+                last_non_owner: share.role != "owner",
+            },
+        );
         m.shares.borrow_mut().insert(share.chat_id.clone(), share);
     });
 }
@@ -4057,6 +4203,20 @@ pub(crate) fn set_share_for_test(share: ShareSummary) {
 pub(crate) fn remove_share_for_test(chat_id: &str) {
     MULTIPLAYER.with(|m| {
         m.shares.borrow_mut().remove(chat_id);
+        m.share_versions.borrow_mut().remove(chat_id);
+        m.removed_share_reasons.borrow_mut().remove(chat_id);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn remove_share_with_reason_for_test(
+    chat_id: &str,
+    acl_version: Option<i64>,
+    reason: Option<&str>,
+    child_ids: &[String],
+) {
+    MULTIPLAYER.with(|m| {
+        m.remove_share(chat_id, acl_version, reason, child_ids);
     });
 }
 
@@ -4075,6 +4235,15 @@ pub(crate) fn set_presence_state_for_test(state: &'static str) {
 #[cfg(test)]
 pub(crate) fn presence_state_for_test() -> &'static str {
     MULTIPLAYER.with(|m| *m.presence_state.borrow())
+}
+
+pub(crate) fn removed_reason(chat_id: &str) -> Option<String> {
+    MULTIPLAYER.with(|m| {
+        if m.shares.borrow().contains_key(chat_id) {
+            return None;
+        }
+        m.removed_share_reasons.borrow().get(chat_id).cloned()
+    })
 }
 
 pub(crate) fn was_removed_non_owner_share(chat_id: &str) -> bool {
@@ -4363,7 +4532,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 .get("aclVersion")
                 .or_else(|| answer.get("acl_version"))
                 .and_then(Json::as_i64);
-            m.remove_share(&chat_id, acl_version);
+            m.remove_share(&chat_id, acl_version, Some("unshared"), &[]);
             Ok(Value::record([("ok", Value::Bool(true))]))
         }
     });
@@ -5385,6 +5554,7 @@ mod tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 1,
             updated_at: Json::Null,
             role: "owner".into(),
@@ -6533,7 +6703,7 @@ return ui.row {{
         );
 
         // Removing share c_2 purges its inbox notifications, records cleared_chat_id, and decrements unread_count.
-        mp.remove_share("c_2", Some(2));
+        mp.remove_share("c_2", Some(2), Some("unshared"), &[]);
         assert_eq!(mp.inbox_unread_count.get(), 0);
         assert!(
             mp.inbox_notifications
@@ -6744,7 +6914,7 @@ return ui.row {{
         assert!(mp.pane_presence.borrow().contains_key("c2"));
 
         // Revoking share purges pane presence immediately.
-        mp.remove_share("c2", Some(2));
+        mp.remove_share("c2", Some(2), Some("unshared"), &[]);
         assert!(!mp.pane_presence.borrow().contains_key("c2"));
         assert!(!mp.pane_presence_order.borrow().iter().any(|id| id == "c2"));
     }
@@ -6912,6 +7082,7 @@ return ui.row {{
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 2,
             updated_at: Json::from(100),
             role: "viewer".into(),
@@ -6935,6 +7106,7 @@ return ui.row {{
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 2,
             updated_at: Json::from(100),
             role: "owner".into(),
@@ -6942,8 +7114,8 @@ return ui.row {{
             supports_control_grants: true,
         });
 
-        mp.remove_share("c_viewer", Some(3));
-        mp.remove_share("c_owner", Some(3));
+        mp.remove_share("c_viewer", Some(3), Some("unshared"), &[]);
+        mp.remove_share("c_owner", Some(3), Some("unshared"), &[]);
         assert!(mp
             .share_versions
             .borrow()
@@ -7129,5 +7301,197 @@ return ui.text {{ "ok" }}
             1,
             "clear_active_watches must flush all 5 signals in a single reactive batch"
         );
+    }
+
+    #[test]
+    fn share_archived_field_roundtrips_and_blocks_active_control_grants() {
+        let mp = Rc::new(Multiplayer::default());
+        mp.reset_for_connection_with_org(Some("org_1".into()));
+
+        let unarchived: ShareSummary = serde_json::from_value(json!({
+            "chatId": "c_arch",
+            "orgId": "org_1",
+            "ownerUserId": "u_owner",
+            "hostKind": "org_cloud",
+            "role": "viewer",
+            "aclVersion": 1,
+            "supportsControlGrants": true
+        }))
+        .unwrap();
+        assert!(!unarchived.archived, "archived defaults false");
+        assert_eq!(share_value(&unarchived).field("archived"), Some(&Value::Bool(false)));
+
+        let archived: ShareSummary = serde_json::from_value(json!({
+            "chatId": "c_arch",
+            "orgId": "org_1",
+            "ownerUserId": "u_owner",
+            "hostKind": "org_cloud",
+            "role": "viewer",
+            "archived": true,
+            "aclVersion": 2,
+            "supportsControlGrants": true
+        }))
+        .unwrap();
+        assert!(archived.archived);
+        assert_eq!(share_value(&archived).field("archived"), Some(&Value::Bool(true)));
+
+        // Even with an approved active grant, archived share must block active_control_grant_scope.
+        *mp.active_chat.borrow_mut() = Some("c_arch".into());
+        *mp.control_grants_state.borrow_mut() = "ready";
+        mp.control_grants_supports.set(true);
+        *mp.control_grants_active.borrow_mut() = Some(ChatControlGrant {
+            id: "cg_1".into(),
+            chat_id: "c_arch".into(),
+            requester_user_id: "u_guest".into(),
+            scope: "session".into(),
+            status: "approved".into(),
+            expires_at: Json::Null,
+            ..ChatControlGrant::default()
+        });
+        mp.upsert_share(unarchived);
+        assert_eq!(mp.active_control_grant_scope("c_arch").as_deref(), Some("session"));
+        mp.upsert_share(archived);
+        assert_eq!(mp.active_control_grant_scope("c_arch"), None);
+    }
+
+    #[test]
+    fn remove_share_tears_down_active_watches_purges_child_inbox_and_records_removed_reasons() {
+        let mp = Rc::new(Multiplayer::default());
+        mp.reset_for_connection_with_org(Some("org_1".into()));
+
+        let make_viewer = |chat_id: &str, acl: i64| -> ShareSummary {
+            serde_json::from_value(json!({
+                "chatId": chat_id,
+                "orgId": "org_1",
+                "ownerUserId": "u_owner",
+                "hostKind": "org_cloud",
+                "role": "viewer",
+                "aclVersion": acl
+            }))
+            .unwrap()
+        };
+        mp.upsert_share(make_viewer("c_parent", 2));
+        mp.upsert_share(make_viewer("c_child", 2));
+
+        // Seed pane presence, inbox notifications, and visits for both parent and child.
+        mp.pane_presence.borrow_mut().insert("c_parent".into(), PanePresenceSlot::default());
+        mp.pane_presence.borrow_mut().insert("c_child".into(), PanePresenceSlot::default());
+        *mp.pane_presence_order.borrow_mut() = vec!["c_parent".into(), "c_child".into()];
+        *mp.inbox_notifications.borrow_mut() = vec![
+            OrgNotificationItem {
+                id: "n_parent".into(),
+                chat_id: Some("c_parent".into()),
+                ..OrgNotificationItem::default()
+            },
+            OrgNotificationItem {
+                id: "n_child".into(),
+                chat_id: Some("c_child".into()),
+                ..OrgNotificationItem::default()
+            },
+            OrgNotificationItem {
+                id: "n_other".into(),
+                chat_id: Some("c_other".into()),
+                ..OrgNotificationItem::default()
+            },
+        ];
+        mp.inbox_unread_count.set(3);
+        *mp.inbox_visits.borrow_mut() = vec![
+            ChatVisitItem { chat_id: "c_parent".into(), ..ChatVisitItem::default() },
+            ChatVisitItem { chat_id: "c_child".into(), ..ChatVisitItem::default() },
+            ChatVisitItem { chat_id: "c_other".into(), ..ChatVisitItem::default() },
+        ];
+
+        // Mark c_child as the active watched chat to verify child teardown on parent deletion.
+        *mp.active_chat.borrow_mut() = Some("c_child".into());
+        *mp.watching_chat.borrow_mut() = Some("c_child".into());
+        *mp.presence_state.borrow_mut() = "ready";
+        *mp.comments_state.borrow_mut() = "ready";
+        *mp.reactions_state.borrow_mut() = "ready";
+        *mp.proposals_state.borrow_mut() = "ready";
+        *mp.control_grants_state.borrow_mut() = "ready";
+        mp.comments.borrow_mut().push(ChatComment {
+            id: "cm_1".into(),
+            chat_id: "c_child".into(),
+            body: "note".into(),
+            ..ChatComment::default()
+        });
+
+        mp.handle_shares_frame(
+            &json!({
+                "type": "share_removed",
+                "orgId": "org_1",
+                "chatId": "c_parent",
+                "aclVersion": 5,
+                "reason": "chat_deleted",
+                "childChatIds": ["c_child"]
+            }),
+            Some("org_1"),
+        );
+
+        assert!(!mp.shares.borrow().contains_key("c_parent"));
+        assert!(!mp.shares.borrow().contains_key("c_child"));
+        assert!(!mp.pane_presence.borrow().contains_key("c_parent"));
+        assert!(!mp.pane_presence.borrow().contains_key("c_child"));
+
+        // Active watches must be torn down cleanly.
+        assert_eq!(*mp.watching_chat.borrow(), None);
+        assert_eq!(*mp.presence_state.borrow(), "idle");
+        assert_eq!(*mp.comments_state.borrow(), "idle");
+        assert_eq!(*mp.reactions_state.borrow(), "idle");
+        assert_eq!(*mp.proposals_state.borrow(), "idle");
+        assert_eq!(*mp.control_grants_state.borrow(), "idle");
+        assert!(mp.comments.borrow().is_empty());
+
+        // Inbox notifications & visits for BOTH parent and child are purged, leaving c_other intact.
+        assert_eq!(mp.inbox_unread_count.get(), 1);
+        assert_eq!(mp.inbox_notifications.borrow().len(), 1);
+        assert_eq!(mp.inbox_notifications.borrow()[0].chat_id.as_deref(), Some("c_other"));
+        assert_eq!(mp.inbox_visits.borrow().len(), 1);
+        assert_eq!(mp.inbox_visits.borrow()[0].chat_id, "c_other");
+
+        // Removed reasons are recorded and published in shares_value().
+        assert_eq!(
+            mp.removed_share_reasons.borrow().get("c_parent").map(String::as_str),
+            Some("chat_deleted")
+        );
+        assert_eq!(
+            mp.removed_share_reasons.borrow().get("c_child").map(String::as_str),
+            Some("chat_deleted")
+        );
+        let published = mp.shares_value();
+        let reasons = published.field("removed_reasons").expect("removed_reasons field");
+        assert_eq!(reasons.field("c_parent"), Some(&Value::from("chat_deleted")));
+        assert_eq!(reasons.field("c_child"), Some(&Value::from("chat_deleted")));
+
+        // Re-sharing at a strictly higher aclVersion clears the removed reason.
+        mp.upsert_share(make_viewer("c_parent", 6));
+        assert!(!mp.removed_share_reasons.borrow().contains_key("c_parent"));
+    }
+
+    #[test]
+    fn part2_delete_and_archive_luau_regression_suites_pass() {
+        let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+        for filter in [
+            "multiplayer-control-grants:",
+            "sidebar sharing:",
+            "its menu opens it, restores it, or deletes it once asked",
+            "Delete all names how many and their Cloud machines, and deletes those still archived",
+            "Delete all's line for one session on Cloud",
+            "Delete all says how many it couldn't delete",
+            "the home says where the session runs: its device, project and branch, by name alone",
+            "each row opens what it says: browser, file viewer, terminal, side chat, fork",
+            "Back goes more than 100 places back, to where the window started",
+            "a side chat's tab shows its project's tile, not the side chat's glyph",
+            "a chat kept in two tabs stays in the first",
+        ] {
+            let report = zgx_script::test_runner::run(&ui, Some(filter), |outcome| {
+                if let Some(failure) = &outcome.failure {
+                    eprintln!("{}: {failure}", outcome.name);
+                }
+            })
+            .expect("luau tests run");
+            assert!(!report.outcomes.is_empty(), "no test matched {filter:?}");
+            assert_eq!(report.failed(), 0, "{filter}: {report:?}");
+        }
     }
 }

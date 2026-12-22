@@ -12,7 +12,9 @@ M.by_id = ui.computed(function(): { [string]: multiplayer.ShareSummary }
 	local indexed: { [string]: multiplayer.ShareSummary } = {}
 	if auth.signed_in:get() then
 		for _, share in multiplayer.sidebar_shares:get() do
-			if share.chat_id ~= "" then indexed[share.chat_id] = share end
+			if share.chat_id ~= "" and not (share.archived == true and share.role ~= "owner") then
+				indexed[share.chat_id] = share
+			end
 		end
 	end
 	return indexed
@@ -53,7 +55,7 @@ M.separate = ui.computed(function(): { multiplayer.ShareSummary }
 	for _, chat in now.chats do local_ids[chat.id] = true end
 	for _, chat in now.archived or {} do local_ids[chat.id] = true end
 	for _, share in multiplayer.sidebar_shares:get() do
-		if (share.role ~= "owner" or not local_ids[share.chat_id]) and matches(share) then
+		if share.archived ~= true and (share.role ~= "owner" or not local_ids[share.chat_id]) and matches(share) then
 			table.insert(out, share)
 		end
 	end
