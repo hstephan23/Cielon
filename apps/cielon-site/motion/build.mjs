@@ -76,7 +76,9 @@ for (const [source, output] of [
       '</body>',
       () =>
         (source === 'index.html'
-          ? ['site.js', 'motion.js'].map((f) => '<script>\n' + read(f) + '\n</script>\n').join('')
+          ? ['site.js', 'navigators.js', 'motion.js']
+              .map((f) => '<script>\n' + read(f) + '\n</script>\n')
+              .join('')
           : '') + '</body>',
     )
     .replace(
