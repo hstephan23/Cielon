@@ -786,7 +786,7 @@ mod tests {
 
     #[test]
     fn core_client_and_session_handle_multiplayer_demo_flows() {
-        let dir = std::env::temp_dir().join(format!("zeron-mobile-mp-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cielon-mobile-mp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let client = demo_core_client(&dir);
@@ -1303,7 +1303,7 @@ mod tests {
         });
 
         let dir = std::env::temp_dir().join(format!(
-            "zeron-mobile-mp-odr-{}",
+            "cielon-mobile-mp-odr-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);

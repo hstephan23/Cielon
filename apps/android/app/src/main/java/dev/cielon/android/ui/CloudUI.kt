@@ -50,7 +50,7 @@ import dev.cielon.android.core.CloudStore
 import dev.cielon.android.design.HarnessMark
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
-import uniffi.zeron_core.UsageWindowInfo
+import uniffi.cielon_core.UsageWindowInfo
 import kotlin.math.roundToInt
 
 sealed interface AccountsTarget {
@@ -77,7 +77,7 @@ sealed interface AccountsTarget {
                 "device" -> {
                     val id = parts.getOrNull(1) ?: return null
                     val harness = parts.getOrNull(2) ?: return null
-                    Device(id, deviceName(id), harness, uniffi.zeron_core.agentLoginRules(harness).name.ifEmpty { harness })
+                    Device(id, deviceName(id), harness, uniffi.cielon_core.agentLoginRules(harness).name.ifEmpty { harness })
                 }
                 else -> null
             }

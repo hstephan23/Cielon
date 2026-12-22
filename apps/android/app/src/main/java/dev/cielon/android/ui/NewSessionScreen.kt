@@ -45,12 +45,12 @@ import dev.cielon.android.core.AppModel
 import dev.cielon.android.design.HarnessMark
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
-import uniffi.zeron_core.ModelInfo
-import uniffi.zeron_core.fallbackHarnesses
-import uniffi.zeron_core.fallbackModels
-import uniffi.zeron_core.modelLabel
-import uniffi.zeron_core.harnessLabel
-import uniffi.zeron_core.reasoningLabel
+import uniffi.cielon_core.ModelInfo
+import uniffi.cielon_core.fallbackHarnesses
+import uniffi.cielon_core.fallbackModels
+import uniffi.cielon_core.modelLabel
+import uniffi.cielon_core.harnessLabel
+import uniffi.cielon_core.reasoningLabel
 
 private data class ModelChoice(val harness: String, val harnessLabel: String, val model: ModelInfo)
 
@@ -313,7 +313,7 @@ fun NewSessionScreen(
 @Composable
 private fun ProjectChip(
     draft: dev.cielon.android.core.NewSessionDraft,
-    projects: List<uniffi.zeron_core.ProjectView>,
+    projects: List<uniffi.cielon_core.ProjectView>,
     onPick: (dev.cielon.android.core.NewSessionDraft) -> Unit,
     onNewProject: () -> Unit,
     onNewCloudProject: (() -> Unit)? = null,
@@ -340,7 +340,7 @@ private fun ProjectChip(
 @Composable
 private fun ProjectSheet(
     draft: dev.cielon.android.core.NewSessionDraft,
-    projects: List<uniffi.zeron_core.ProjectView>,
+    projects: List<uniffi.cielon_core.ProjectView>,
     onDismiss: () -> Unit,
     onNewProject: () -> Unit,
     onNewCloudProject: (() -> Unit)?,
@@ -472,9 +472,9 @@ private fun ProjectRow(
 @Composable
 private fun HostChip(
     draft: dev.cielon.android.core.NewSessionDraft,
-    project: uniffi.zeron_core.ProjectView?,
-    projects: List<uniffi.zeron_core.ProjectView>,
-    hosts: List<uniffi.zeron_core.DeviceView>,
+    project: uniffi.cielon_core.ProjectView?,
+    projects: List<uniffi.cielon_core.ProjectView>,
+    hosts: List<uniffi.cielon_core.DeviceView>,
     onCloud: Boolean = false,
     cloudOffered: Boolean = false,
     credits: Double? = null,

@@ -75,9 +75,9 @@ import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
 import androidx.compose.foundation.border
 import dev.cielon.android.design.TranscriptPalette
-import uniffi.zeron_core.ColorRole
-import uniffi.zeron_core.Widget
-import uniffi.zeron_core.WidgetKind
+import uniffi.cielon_core.ColorRole
+import uniffi.cielon_core.Widget
+import uniffi.cielon_core.WidgetKind
 import kotlin.math.max
 
 @Composable

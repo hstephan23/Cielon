@@ -3,10 +3,10 @@ package dev.cielon.android.core
 import android.content.res.AssetManager
 import android.graphics.Paint
 import android.graphics.Typeface
-import uniffi.zeron_core.FaceData
-import uniffi.zeron_core.FaceRole
-import uniffi.zeron_core.PlatformMeasurer
-import uniffi.zeron_core.TextSystem
+import uniffi.cielon_core.FaceData
+import uniffi.cielon_core.FaceRole
+import uniffi.cielon_core.PlatformMeasurer
+import uniffi.cielon_core.TextSystem
 
 object Fonts {
     val files: List<Pair<FaceRole, String>> = listOf(

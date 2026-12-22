@@ -54,8 +54,8 @@ import dev.cielon.android.ui.TonalCircleButton
 import dev.cielon.android.ui.cardColor
 import dev.cielon.android.ui.segmentedShapes
 import dev.cielon.android.ui.successColor
-import uniffi.zeron_core.OrbPreset
-import uniffi.zeron_core.VoiceOrb
+import uniffi.cielon_core.OrbPreset
+import uniffi.cielon_core.VoiceOrb
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable

@@ -66,7 +66,7 @@ jobs:
           scope windows-package "${windows_package_paths[@]}"
           mobile_paths=("${toolchain_paths[@]}" crates/mobile crates/mobile-bindgen crates/client assets/fonts .github/actions/setup-sccache)
           scope ios "${mobile_paths[@]}" crates/text apps/ios scripts/ios .github/workflows/macos.yml
-          scope android "${mobile_paths[@]}" apps/android scripts/android apps/ios/Zeron/Fonts apps/ios/Zeron/Assets.xcassets .github/workflows/android.yml
+          scope android "${mobile_paths[@]}" apps/android scripts/android apps/ios/Cielon/Fonts apps/ios/Cielon/Assets.xcassets .github/workflows/android.yml
       - name: Run CI script tests
         if: steps.paths.outputs.ci-scripts == 'true'
         run: python3 -m unittest discover -s scripts/tests -p 'test_ci_*.py'

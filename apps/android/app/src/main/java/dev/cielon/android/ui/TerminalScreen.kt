@@ -84,10 +84,10 @@ import dev.cielon.android.design.LocalDarkTheme
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
 import dev.cielon.android.terminal.TerminalView
-import uniffi.zeron_core.CoreException
-import uniffi.zeron_core.KeyModifiers
-import uniffi.zeron_core.TerminalKey
-import uniffi.zeron_core.TerminalPhase
+import uniffi.cielon_core.CoreException
+import uniffi.cielon_core.KeyModifiers
+import uniffi.cielon_core.TerminalKey
+import uniffi.cielon_core.TerminalPhase
 
 enum class Latch { Off, Once, Locked }
 

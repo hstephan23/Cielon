@@ -8,10 +8,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.cielon.android.core.TextEngine
-import uniffi.zeron_core.LayoutFrame
-import uniffi.zeron_core.LayoutListener
-import uniffi.zeron_core.RowKind
-import uniffi.zeron_core.TranscriptView
+import uniffi.cielon_core.LayoutFrame
+import uniffi.cielon_core.LayoutListener
+import uniffi.cielon_core.RowKind
+import uniffi.cielon_core.TranscriptView
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
@@ -193,7 +193,7 @@ class TranscriptState {
         return out
     }
 
-    fun setVisualSource(client: uniffi.zeron_core.CoreClient, deviceId: String, pixelScale: Float) =
+    fun setVisualSource(client: uniffi.cielon_core.CoreClient, deviceId: String, pixelScale: Float) =
         engine.setVisualSource(client, deviceId, pixelScale)
 
     fun close() {

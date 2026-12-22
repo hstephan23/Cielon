@@ -15,9 +15,9 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import uniffi.zeron_core.FileMatch
-import uniffi.zeron_core.OutgoingAttachment
-import uniffi.zeron_core.fileMentionLink
+import uniffi.cielon_core.FileMatch
+import uniffi.cielon_core.OutgoingAttachment
+import uniffi.cielon_core.fileMentionLink
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import kotlin.math.max

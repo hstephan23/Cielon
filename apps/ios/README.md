@@ -1,8 +1,8 @@
 # Cielon for iOS
 
-The app uses `dev.cielon.ios` and the `cielon://` callback. Set `CIELON_DEFAULT_EDGE_URL` and `CIELON_DEFAULT_WORKOS_CLIENT_ID` in your private build configuration for sign-in. TestFlight also requires registering the app and its extension under your own Apple team and enabling `CIELON_TESTFLIGHT_ENABLED`. The Xcode project and scheme retain their internal names for build compatibility.
+The app uses `dev.cielon.ios` and the `cielon://` callback. Set `CIELON_DEFAULT_EDGE_URL` and `CIELON_DEFAULT_WORKOS_CLIENT_ID` in your private build configuration for sign-in. TestFlight also requires registering the app and its extension under your own Apple team and enabling `CIELON_TESTFLIGHT_ENABLED`.
 
-A UIKit viewport onto the zeron mesh, built on the Rust mobile core. The phone
+A UIKit viewport onto the Cielon mesh, built on the Rust mobile core. The phone
 is a **peer device**: it mirrors the workspace registry, joins per-chat session
 rooms, and drives remote engines through the durable command ledger. No agent
 runs on the phone.
@@ -18,25 +18,25 @@ Requires Xcode 26+ and a Rust toolchain with the iOS targets:
 ```sh
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 cd apps/ios
-xcodebuild -project Zeron.xcodeproj -scheme Zeron \
+xcodebuild -project Cielon.xcodeproj -scheme Cielon \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
 ```
 
-The Zeron target's **Rust core** build phase runs `scripts/ios/build-core.sh`,
+The Cielon target's **Rust core** build phase runs `scripts/ios/build-core.sh`,
 which builds `crates/mobile` for the active platform (always optimized — the
 `mobile` cargo profile) and refreshes the committed UniFFI bindings in
-`Zeron/Core/Generated/`. `ZERON_SKIP_CORE=1` reuses the last built library
+`Cielon/Core/Generated/`. `CIELON_SKIP_CORE=1` reuses the last built library
 when iterating on Swift only.
 
 ## Layout
 
 ```
-Zeron/
+Cielon/
   App/         AppDelegate, SceneDelegate, AppModel (owns CoreClient; maps
                workspace snapshots to view models; Keychain credentials)
   Core/        Generated UniFFI bindings; Fonts (the exact bytes Rust measures,
                registered with CoreText) + CoreText fallback measurer
-  Design/      Palette (Zeron color roles → light/dark), Glass helpers,
+  Design/      Palette (Cielon color roles → light/dark), Glass helpers,
                cell-grid status glyph, harness brand marks
   Transcript/  TranscriptListView (virtualized scroll host over LayoutFrame),
                RowView/RowModel (CoreText painter for Rust display lists,
@@ -54,10 +54,10 @@ Zeron/
   Shell/       Tab bar (Sessions, Settings, search; "New session" accessory
                with live summary), sign-in
   Debug/       Transcript lab + hitch meter
-ZeronLiveActivity/  Widget extension: the voice call's Live Activity (Dynamic
+CielonLiveActivity/  Widget extension: the voice call's Live Activity (Dynamic
                Island + Lock Screen), with the orb's states exported from
-               zeron-orb as vector assets
-ZeronShared/   Compiled into the app and the extension: the activity's
+               cielon-orb as vector assets
+CielonShared/  Compiled into the app and the extension: the activity's
                attributes and its mute/end App Intents
 ```
 
@@ -79,12 +79,12 @@ A session's subagents, side chats and terminals (`Companions/`):
 
 ### Transcript pipeline
 
-1. `zeron-client` applies session-doc updates incrementally (O(changed
+1. `cielon-client` applies session-doc updates incrementally (O(changed
    entries)) and publishes immutable snapshots.
 2. `TranscriptView.attach(client, chatId)` subscribes **in Rust**; the layout
    thread turns entries into rows (one per markdown block / user message / tool
    group), reparses streaming markdown incrementally, and measures every row
-   with `zeron-text` at the viewport width.
+   with `cielon-text` at the viewport width.
 3. Each pass publishes a `LayoutFrame`: exact heights + prefix-sum offsets.
    `rowsIn(y0, y1)` is a binary search; `display(i)` builds a display list
    (text runs at exact positions, boxes, links, scrollers, widgets).
@@ -122,22 +122,22 @@ A session's subagents, side chats and terminals (`Companions/`):
 
 ```sh
 # Rust
-cargo test -p zeron-text -p zeron-markdown -p zeron-client -p zeron-mobile
-cargo test --release -p zeron-mobile --lib bench_layout -- --ignored --nocapture
+cargo test -p cielon-text -p cielon-markdown -p cielon-client -p cielon-mobile
+cargo test --release -p cielon-mobile --lib bench_layout -- --ignored --nocapture
 
 # Line-break accuracy vs CoreText (same font bytes), flows, hitch benchmarks
-xcodebuild … -only-testing:ZeronTests/LineBreakAccuracyTests test
-xcodebuild … -only-testing:ZeronUITests/SessionFlowTests test
-xcodebuild … -only-testing:ZeronUITests/ScrollPerformanceTests test
+xcodebuild … -only-testing:CielonTests/LineBreakAccuracyTests test
+xcodebuild … -only-testing:CielonUITests/SessionFlowTests test
+xcodebuild … -only-testing:CielonUITests/ScrollPerformanceTests test
 ```
 
-Live stack (real edge + headless engine; see `ZeronUITests/LiveStackTests.swift`):
+Live stack (real edge + headless engine; see `CielonUITests/LiveStackTests.swift`):
 
 ```sh
 (cd edge && npx wrangler dev --port 27650 --var AUTH_MODE:dev) &
 CIELON_DATA_DIR=/tmp/e2e CIELON_IPC_PORT=27811 CIELON_EDGE_URL=http://localhost:27650 \
   CIELON_EDGE_TOKEN=alice@org1 CIELON_ORG_ID=org1 ZERON_HARNESS=mock target/debug/cielon headless &
-TEST_RUNNER_ZERON_LIVE_EDGE=http://localhost:27650 xcodebuild … -only-testing:ZeronUITests/LiveStackTests test
+TEST_RUNNER_CIELON_LIVE_EDGE=http://localhost:27650 xcodebuild … -only-testing:CielonUITests/LiveStackTests test
 ```
 
 The test launches the app with `-harness mock`: a chat's configured harness

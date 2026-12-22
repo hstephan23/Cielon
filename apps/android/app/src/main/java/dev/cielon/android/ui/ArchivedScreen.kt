@@ -43,7 +43,7 @@ import androidx.compose.ui.unit.dp
 import dev.cielon.android.core.AppModel
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
-import uniffi.zeron_core.SessionRow
+import uniffi.cielon_core.SessionRow
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable

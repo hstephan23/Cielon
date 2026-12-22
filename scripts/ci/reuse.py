@@ -31,7 +31,7 @@ SUITE_INPUTS: dict[str, list[str]] = {
     "macos": [".github/workflows/macos.yml", "dist/macos/**"] + NEXTEST,
     "ios": [".github/workflows/macos.yml", "apps/ios/**", "scripts/ios/**"],
     "android": [".github/workflows/android.yml", "apps/android/**", "scripts/android/**",
-                "apps/ios/Zeron/Fonts/**", "apps/ios/Zeron/Assets.xcassets/**"],
+                "apps/ios/Cielon/Fonts/**", "apps/ios/Cielon/Assets.xcassets/**"],
     "zgx": [".github/workflows/zgx-tests.yml", "scripts/ci/test-zgx.sh", "scripts/ci/zgx-known-failures.txt",
             "scripts/ci/fetch-zgx-cli.sh", "scripts/ci/ghostty-cache.sh", "apps/zgx/**"] + NEXTEST,
 }

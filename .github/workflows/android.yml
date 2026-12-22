@@ -40,8 +40,8 @@ permissions:
 
 env:
   NDK_VERSION: 29.0.14206865
-  ZERON_ANDROID_ABIS: arm64-v8a
-  ZERON_ANDROID_PROFILE: mobile-dist
+  CIELON_ANDROID_ABIS: arm64-v8a
+  CIELON_ANDROID_PROFILE: mobile-dist
 
 jobs:
   apk:
@@ -100,14 +100,14 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          keystore="$RUNNER_TEMP/zeron-release.jks"
+          keystore="$RUNNER_TEMP/cielon-release.jks"
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$keystore"
           chmod 600 "$keystore"
           {
-            echo "ZERON_ANDROID_KEYSTORE=$keystore"
-            echo "ZERON_ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
-            echo "ZERON_ANDROID_KEY_ALIAS=$KEY_ALIAS"
-            echo "ZERON_ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "CIELON_ANDROID_KEYSTORE=$keystore"
+            echo "CIELON_ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "CIELON_ANDROID_KEY_ALIAS=$KEY_ALIAS"
+            echo "CIELON_ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
           } >> "$GITHUB_ENV"
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
@@ -115,9 +115,9 @@ jobs:
         working-directory: apps/android
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            ./gradlew :app:assembleRelease -PzeronVersionCode="$BUILD_NUMBER" --console=plain --no-configuration-cache
+            ./gradlew :app:assembleRelease -PcielonVersionCode="$BUILD_NUMBER" --console=plain --no-configuration-cache
           else
-            ./gradlew :app:assembleRelease :app:bundleRelease -PzeronVersionCode="$BUILD_NUMBER" --console=plain --no-configuration-cache
+            ./gradlew :app:assembleRelease :app:bundleRelease -PcielonVersionCode="$BUILD_NUMBER" --console=plain --no-configuration-cache
           fi
 
       - name: package
@@ -163,7 +163,7 @@ jobs:
 
       - name: remove signing key
         if: always()
-        run: rm -f "$RUNNER_TEMP/zeron-release.jks"
+        run: rm -f "$RUNNER_TEMP/cielon-release.jks"
 
   play:
     name: Upload to Google Play testing

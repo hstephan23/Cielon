@@ -70,15 +70,15 @@ import dev.cielon.android.core.AppModel
 import dev.cielon.android.core.TerminalTab
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
-import uniffi.zeron_core.CoreException
-import uniffi.zeron_core.InputRequest
-import uniffi.zeron_core.SessionHandle
-import uniffi.zeron_core.SessionRow
-import uniffi.zeron_core.ShareRole
-import uniffi.zeron_core.SubagentRow
-import uniffi.zeron_core.SubagentState
-import uniffi.zeron_core.TerminalPhase
-import uniffi.zeron_core.UserInputAnswer
+import uniffi.cielon_core.CoreException
+import uniffi.cielon_core.InputRequest
+import uniffi.cielon_core.SessionHandle
+import uniffi.cielon_core.SessionRow
+import uniffi.cielon_core.ShareRole
+import uniffi.cielon_core.SubagentRow
+import uniffi.cielon_core.SubagentState
+import uniffi.cielon_core.TerminalPhase
+import uniffi.cielon_core.UserInputAnswer
 
 enum class CompanionSection(val title: String) {
     Agents("Agents"),

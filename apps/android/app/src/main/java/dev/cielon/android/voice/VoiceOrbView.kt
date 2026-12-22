@@ -23,10 +23,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.collectAsState
 import dev.cielon.android.design.LocalDarkTheme
-import uniffi.zeron_core.OrbFrame
-import uniffi.zeron_core.OrbPreset
-import uniffi.zeron_core.OrbRenderer
-import uniffi.zeron_core.VoiceOrb
+import uniffi.cielon_core.OrbFrame
+import uniffi.cielon_core.OrbPreset
+import uniffi.cielon_core.OrbRenderer
+import uniffi.cielon_core.VoiceOrb
 
 @Composable
 fun VoiceOrbView(

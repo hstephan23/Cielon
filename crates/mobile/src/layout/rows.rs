@@ -43,7 +43,7 @@ pub struct TranscriptInput {
     pub workspace: Option<Arc<cielon_client::workspace::WorkspaceSnapshot>>,
 }
 
-pub const OPEN_CHAT_SCHEME: &str = "zeron-chat";
+pub const OPEN_CHAT_SCHEME: &str = "cielon-chat";
 
 pub(crate) fn row_key(id: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -661,7 +661,7 @@ struct UserChip {
 }
 
 fn image_preview_link(reference: &str) -> String {
-    let mut out = String::from("zeron-preview://image?ref=");
+    let mut out = String::from("cielon-preview://image?ref=");
     for byte in reference.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
             out.push(byte as char);

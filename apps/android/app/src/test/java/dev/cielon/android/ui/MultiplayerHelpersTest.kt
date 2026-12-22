@@ -5,14 +5,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import uniffi.zeron_core.ConnectivityState
-import uniffi.zeron_core.CoreException
-import uniffi.zeron_core.OrgShareRole
-import uniffi.zeron_core.PresenceMember
-import uniffi.zeron_core.PresenceState
-import uniffi.zeron_core.SessionHostKind
-import uniffi.zeron_core.ShareRole
-import uniffi.zeron_core.SharedChatItem
+import uniffi.cielon_core.ConnectivityState
+import uniffi.cielon_core.CoreException
+import uniffi.cielon_core.OrgShareRole
+import uniffi.cielon_core.PresenceMember
+import uniffi.cielon_core.PresenceState
+import uniffi.cielon_core.SessionHostKind
+import uniffi.cielon_core.ShareRole
+import uniffi.cielon_core.SharedChatItem
 
 class MultiplayerHelpersTest {
     private fun sharedItem(

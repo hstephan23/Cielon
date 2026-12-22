@@ -83,15 +83,15 @@ import dev.cielon.android.design.LocalDarkTheme
 import dev.cielon.android.design.ProjectColors
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
-import uniffi.zeron_core.ChatIndicator
-import uniffi.zeron_core.ConnectivityState
-import uniffi.zeron_core.PullRequestState
-import uniffi.zeron_core.SessionHostKind
-import uniffi.zeron_core.SessionRow
-import uniffi.zeron_core.ShareRole
-import uniffi.zeron_core.SharedChatItem
-import uniffi.zeron_core.SubscriptionState
-import uniffi.zeron_core.WorkspaceSnapshot
+import uniffi.cielon_core.ChatIndicator
+import uniffi.cielon_core.ConnectivityState
+import uniffi.cielon_core.PullRequestState
+import uniffi.cielon_core.SessionHostKind
+import uniffi.cielon_core.SessionRow
+import uniffi.cielon_core.ShareRole
+import uniffi.cielon_core.SharedChatItem
+import uniffi.cielon_core.SubscriptionState
+import uniffi.cielon_core.WorkspaceSnapshot
 
 private val SEARCH_BAR_HEIGHT = 56.dp
 
@@ -198,7 +198,7 @@ fun SessionsScreen(
     var filter by rememberSaveable { mutableStateOf(Filter.All) }
     val scope = rememberCoroutineScope()
     var newSection by remember { mutableStateOf<String?>(null) }
-    var renameSection by remember { mutableStateOf<uniffi.zeron_core.SectionView?>(null) }
+    var renameSection by remember { mutableStateOf<uniffi.cielon_core.SectionView?>(null) }
     var reorder by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     val pull = rememberPullToRefreshState()

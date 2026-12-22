@@ -46,9 +46,9 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
-import uniffi.zeron_core.InputRequest
-import uniffi.zeron_core.UserInputAnswer
-import uniffi.zeron_core.UserInputQuestion
+import uniffi.cielon_core.InputRequest
+import uniffi.cielon_core.UserInputAnswer
+import uniffi.cielon_core.UserInputQuestion
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable

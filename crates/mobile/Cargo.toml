@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [lib]
-name = "zeron_mobile"
+name = "cielon_mobile"
 crate-type = ["lib", "staticlib", "cdylib"]
 
 [[bin]]

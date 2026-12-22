@@ -5,12 +5,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import uniffi.zeron_core.ChatIndicator
-import uniffi.zeron_core.InputRequest
-import uniffi.zeron_core.SessionRow
-import uniffi.zeron_core.SubagentRow
-import uniffi.zeron_core.SubagentState
-import uniffi.zeron_core.UserInputQuestion
+import uniffi.cielon_core.ChatIndicator
+import uniffi.cielon_core.InputRequest
+import uniffi.cielon_core.SessionRow
+import uniffi.cielon_core.SubagentRow
+import uniffi.cielon_core.SubagentState
+import uniffi.cielon_core.UserInputQuestion
 
 class CompanionsTest {
     private fun child(id: String, delegated: Boolean = false, archived: Boolean = false, waitingOn: List<String> = emptyList()) = SessionRow(

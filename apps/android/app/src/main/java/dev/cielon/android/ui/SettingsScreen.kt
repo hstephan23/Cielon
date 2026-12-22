@@ -49,7 +49,7 @@ import dev.cielon.android.core.AppModel
 import dev.cielon.android.design.ThemeMode
 import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
-import uniffi.zeron_core.coreVersion
+import uniffi.cielon_core.coreVersion
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

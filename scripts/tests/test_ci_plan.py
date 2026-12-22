@@ -79,7 +79,7 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(plan.plan(files("crates/sync/src/lib.rs", patch="+x"), "full")["android"])
 
     def test_renamed_from_counts(self):
-        f = [{"filename": "docs/x.md", "previous_filename": "apps/ios/Zeron/X.swift", "patch": ""}]
+        f = [{"filename": "docs/x.md", "previous_filename": "apps/ios/Cielon/X.swift", "patch": ""}]
         self.assertTrue(plan.plan(f, "fast")["ios"])
 
     def test_ci_changes_run_everything(self):

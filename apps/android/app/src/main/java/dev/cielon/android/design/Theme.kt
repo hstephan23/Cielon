@@ -24,7 +24,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-private val ZeronLight = lightColorScheme(
+private val CielonLight = lightColorScheme(
     primary = Color(0xFF5B43E8),
     onPrimary = Color.White,
     primaryContainer = Color(0xFFE5E0FF),
@@ -63,7 +63,7 @@ private val ZeronLight = lightColorScheme(
     scrim = Color.Black,
 )
 
-private val ZeronDark = darkColorScheme(
+private val CielonDark = darkColorScheme(
     primary = Color(0xFF8B7CF6),
     onPrimary = Color(0xFF1A0F5C),
     primaryContainer = Color(0xFF2F2670),
@@ -126,7 +126,7 @@ object LocalAssets {
 
 private fun TextStyle.geist() = copy(fontFamily = Geist)
 
-private fun zeronTypography(): Typography {
+private fun cielonTypography(): Typography {
     val base = Typography()
     fun TextStyle.w(weight: FontWeight, tracking: Float? = null) =
         geist().copy(fontWeight = weight, letterSpacing = tracking?.sp ?: letterSpacing)
@@ -172,7 +172,7 @@ val LocalDarkTheme = staticCompositionLocalOf { false }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun ZeronTheme(appearance: Appearance = Appearance(), content: @Composable () -> Unit) {
+fun CielonTheme(appearance: Appearance = Appearance(), content: @Composable () -> Unit) {
     val dark = when (appearance.mode) {
         ThemeMode.System -> isSystemInDarkTheme()
         ThemeMode.Light -> false
@@ -182,10 +182,10 @@ fun ZeronTheme(appearance: Appearance = Appearance(), content: @Composable () ->
     val scheme: ColorScheme = when {
         appearance.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
             if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        dark -> ZeronDark
-        else -> ZeronLight
+        dark -> CielonDark
+        else -> CielonLight
     }
-    val typography = remember { zeronTypography() }
+    val typography = remember { cielonTypography() }
     CompositionLocalProvider(LocalDarkTheme provides dark) {
         MaterialExpressiveTheme(
             colorScheme = scheme,

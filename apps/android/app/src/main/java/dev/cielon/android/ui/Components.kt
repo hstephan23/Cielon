@@ -33,14 +33,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cielon.android.design.LocalDarkTheme
 import dev.cielon.android.design.ProjectColors
-import uniffi.zeron_core.ChatIndicator
-import uniffi.zeron_core.PresenceMember
-import uniffi.zeron_core.PresenceState
-import uniffi.zeron_core.SessionHostKind
-import uniffi.zeron_core.SessionRow
-import uniffi.zeron_core.ShareRole
-import uniffi.zeron_core.SharedChatItem
-import uniffi.zeron_core.projectColorIndex
+import uniffi.cielon_core.ChatIndicator
+import uniffi.cielon_core.PresenceMember
+import uniffi.cielon_core.PresenceState
+import uniffi.cielon_core.SessionHostKind
+import uniffi.cielon_core.SessionRow
+import uniffi.cielon_core.ShareRole
+import uniffi.cielon_core.SharedChatItem
+import uniffi.cielon_core.projectColorIndex
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -135,7 +135,7 @@ fun StatusLabel(row: SessionRow) {
             Text(text, style = MaterialTheme.typography.labelLarge, color = color)
         }
     }
-    if (row.sendState == uniffi.zeron_core.SendState.FAILED) return label("Failed", MaterialTheme.colorScheme.error, dot = true)
+    if (row.sendState == uniffi.cielon_core.SendState.FAILED) return label("Failed", MaterialTheme.colorScheme.error, dot = true)
     when (row.indicator) {
         ChatIndicator.WORKING, ChatIndicator.WAITING -> LoadingIndicator(Modifier.size(26.dp))
         ChatIndicator.AWAITING_INPUT -> label("Input", MaterialTheme.colorScheme.primary, dot = true)

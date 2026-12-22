@@ -12,9 +12,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import uniffi.zeron_core.WallpaperEffect
-import uniffi.zeron_core.wallpaperRender
-import uniffi.zeron_core.wallpaperSafeOpacity
+import uniffi.cielon_core.WallpaperEffect
+import uniffi.cielon_core.wallpaperRender
+import uniffi.cielon_core.wallpaperSafeOpacity
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.max

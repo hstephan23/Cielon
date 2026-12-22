@@ -56,8 +56,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import dev.cielon.android.design.LocalDarkTheme
 import dev.cielon.android.design.ZIcons
 import dev.cielon.android.design.TranscriptPalette
-import uniffi.zeron_core.LayoutFrame
-import uniffi.zeron_core.RowPlacement
+import uniffi.cielon_core.LayoutFrame
+import uniffi.cielon_core.RowPlacement
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.floor

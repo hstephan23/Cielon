@@ -41,7 +41,7 @@ internal class VoicePeer(
     }
 
     companion object {
-        private const val TAG = "ZeronVoice"
+        private const val TAG = "CielonVoice"
         private const val MAX_SDP = 65_536
         private val main = Handler(Looper.getMainLooper())
 

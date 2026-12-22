@@ -269,7 +269,7 @@ fn work_handed_over_shows_a_line_per_chat() {
 
 #[test]
 fn work_handed_over_says_how_each_chat_stands() {
-    let dir = std::env::temp_dir().join(format!("zeron-layout-demo-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("cielon-layout-demo-{}", std::process::id()));
     let mut config = cielon_client::ClientConfig::new("https://edge.invalid", &dir);
     config.device_id = "layout-test".into();
     let client = cielon_client::Client::new(
@@ -759,7 +759,7 @@ fn synced_file_attachments_render_as_chips_and_name_pills() {
     assert!(d.text.contains("logs.zip") && !d.text.contains("ab12cd34-"), "{}", d.text);
     assert!(!d.text.contains("zeron-image") && !d.text.contains("zeron-attachment"), "{}", d.text);
     let links: Vec<&str> = d.links.iter().map(|l| l.url.as_str()).collect();
-    assert_eq!(links, ["zeron-preview://image?ref=%2Ftmp%2Fuploads%2Fab12cd34-Image_1.png"]);
+    assert_eq!(links, ["cielon-preview://image?ref=%2Ftmp%2Fuploads%2Fab12cd34-Image_1.png"]);
 }
 
 #[test]

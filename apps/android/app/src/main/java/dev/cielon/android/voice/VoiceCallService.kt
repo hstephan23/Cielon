@@ -27,7 +27,7 @@ import dev.cielon.android.R
 
 class VoiceCallService : Service() {
     companion object {
-        private const val TAG = "ZeronVoice"
+        private const val TAG = "CielonVoice"
         private const val CHANNEL = "voice-call"
         private const val NOTIFICATION = 0x766f
         private const val ACTION_MUTE = "dev.cielon.android.voice.MUTE"

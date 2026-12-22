@@ -56,8 +56,8 @@ import dev.cielon.android.ui.MenuChoice
 import dev.cielon.android.ui.MenuSection
 import dev.cielon.android.ui.cardColor
 import dev.cielon.android.ui.segmentedShapes
-import uniffi.zeron_core.DeviceView
-import uniffi.zeron_core.OrbPreset
+import uniffi.cielon_core.DeviceView
+import uniffi.cielon_core.OrbPreset
 
 @Composable
 fun VoiceNewSessionAccessory(

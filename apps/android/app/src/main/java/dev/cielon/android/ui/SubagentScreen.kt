@@ -55,9 +55,9 @@ import dev.cielon.android.transcript.Transcript
 import dev.cielon.android.transcript.TranscriptActions
 import dev.cielon.android.transcript.TranscriptState
 import dev.cielon.android.transcript.elapsed
-import uniffi.zeron_core.SubagentRow
-import uniffi.zeron_core.SubagentState
-import uniffi.zeron_core.modelLabel
+import uniffi.cielon_core.SubagentRow
+import uniffi.cielon_core.SubagentState
+import uniffi.cielon_core.modelLabel
 
 object SubagentFormat {
     fun model(id: String): String {
