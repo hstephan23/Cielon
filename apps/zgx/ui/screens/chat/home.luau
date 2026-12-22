@@ -216,8 +216,7 @@ local HomeKindSwitcher = ui.component(function(props: { value: State<any> }): No
 	}
 end)
 
--- Each trigger anchors the same picker to itself so that it can flip
--- on a short screen and return keyboard focus to the button that opened it.
+-- Anchor to the Captain so the picker can flip on short screens and return focus.
 local function avatar_picker(trigger: Node, picking_avatar: State<boolean>): Node
 	return ui.popover(ds.Menu.panel {
 		label = "Navigator icon",
@@ -247,39 +246,123 @@ local function avatar_picker(trigger: Node, picking_avatar: State<boolean>): Nod
 	})
 end
 
-local function avatar_control(): Node
-	local picking_avatar = ui.use_state(false)
+local function mission_summary(): string
+	local access = navigator.new_worker_access:get()
+	if access == "" then
+		local preset = navigator.preset_by_id(navigator.new_crew:get())
+		access = navigator.effective_worker_access_policy(nil, preset)
+	end
+	local summary = navigator.access_label(access)
+	if navigator.effective_new_reviewer() then
+		summary ..= " · Reviewer"
+	end
+	local threads = navigator.new_max_concurrent:get()
+	if threads > 0 then
+		summary ..= ` · {threads} threads`
+	end
+	return summary
+end
+
+local function option_row(label: string, control: Node): Node
+	return ui.row {
+		w_full = true,
+		items = "center",
+		gap = "$space.2",
+		ui.text {
+			label,
+			literal = true,
+			grow = 1,
+			min_w = 0,
+			text_size = "$font.size.sm",
+			color = "$text.primary",
+		},
+		control,
+	}
+end
+
+local function mission_options(open: State<boolean>): Node
 	local trigger = ds.Button {
+		id = "home-navigator-options",
 		size = "xs",
-		tone = function()
-			return if picking_avatar:get() then "secondary" else "ghost"
-		end :: any,
+		tone = "ghost",
+		label = "Mission options",
+		tooltip = "Mission options",
+		tooltip_side = "bottom",
+		expanded = open,
+		min_w = 0,
+		gap = "$space.1",
 		on_click = function()
-			picking_avatar:toggle()
+			open:toggle()
 		end,
-		ui.row {
-			items = "center",
-			gap = "$space.1",
-			ui.presence(function(): string
-				local av = navigator.new_avatar:get()
-				return if av and av ~= "" and av ~= "random" then navigator.avatar_src(av, nil) else ""
-			end, function(src: string): Node
-				if src == "" then
-					return ds.Icon { name = "star", size = 12, color = "$accent" }
-				end
-				local side = ui.raw(18, "icon chip preview")
-				return ui.image { src = src, w = side, h = side, fit = "cover", rounded = "$radius.full" }
-			end),
-			ui.text {
-				function(): string
-					return `Icon: {navigator.avatar_label(navigator.new_avatar:get())}`
-				end,
-				literal = true,
-				text_size = "$font.size.xs",
-			},
+		ds.FadeText { mission_summary, shrink = 1, text_size = "$font.size.sm" },
+		ds.Icon {
+			name = "alt-arrow-down",
+			size = 12,
+			color = function(): string
+				local active = navigator.effective_new_reviewer()
+					or navigator.new_reviewer:get() ~= ""
+					or navigator.new_worker_access:get() ~= ""
+					or navigator.new_max_concurrent:get() > 0
+				return if active then "$accent" else "$text.tertiary"
+			end,
 		},
 	}
-	return avatar_picker(trigger, picking_avatar)
+	return ui.popover(ds.Menu.panel {
+		id = "home-navigator-options-popover",
+		open = open,
+		anchor = trigger,
+		label = "Mission options",
+		placement = { side = "top", align = "center" },
+		w = ui.raw(272, "fit the worker access label and the longest policy choice side by side"),
+		p = "$zeron.space.snug",
+		build = function(): Node
+			local field_w = ui.raw(148, "align both selects with room for Auto-accept edits and the chevron")
+			local reviewer = ui.use_state(false)
+			ui.effect(function()
+				reviewer:set(navigator.effective_new_reviewer())
+			end)
+			return ui.column {
+				w_full = true,
+				gap = "$space.2",
+				option_row("Threads", ds.Select {
+					name = "Threads",
+					size = "sm",
+					w = field_w,
+					value = navigator.new_max_concurrent,
+					options = {
+						{ value = 0, label = "Auto" },
+						{ value = 2, label = "2" },
+						{ value = 4, label = "4" },
+						{ value = 6, label = "6" },
+						{ value = 8, label = "8" },
+						{ value = 12, label = "12" },
+					},
+				}),
+				option_row("Worker access", ds.Select {
+					name = "Worker access",
+					size = "sm",
+					w = field_w,
+					value = navigator.new_worker_access,
+					options = {
+						{ value = "", label = "Fleet default" },
+						{ value = "inherit", label = "Match Navigator" },
+						{ value = "supervised", label = "Supervised" },
+						{ value = "auto-accept-edits", label = "Auto-accept edits" },
+						{ value = "auto", label = "Auto" },
+						{ value = "full-access", label = "Full access" },
+					},
+				}),
+				ds.Menu.Rule(),
+				option_row("Reviewer gate", ds.Switch {
+					label = "Reviewer gate",
+					value = reviewer,
+					on_change = function(enabled: boolean)
+						navigator.new_reviewer:set(if enabled then "on" else "off")
+					end,
+				}),
+			}
+		end,
+	})
 end
 
 local home_pane_w = ui.state("chat_home_pane_w", 960)
@@ -293,23 +376,7 @@ local Home = ui.component(function(): Node
 	local headline_entered = home_headline_entered
 	local picking_avatar = ui.use_state(false)
 	local wave_trigger = ui.use_state(0)
-	local threads_state = ui.use_state(tostring(navigator.new_max_concurrent:peek() or 0))
-	local worker_access_state = ui.use_state(navigator.new_worker_access:peek() or "")
-
-	ui.effect(function()
-		local n = navigator.new_max_concurrent:get() or 0
-		local s = tostring(n)
-		if threads_state:peek() ~= s then
-			threads_state:set(s)
-		end
-	end)
-
-	ui.effect(function()
-		local wa = navigator.new_worker_access:get() or ""
-		if worker_access_state:peek() ~= wa then
-			worker_access_state:set(wa)
-		end
-	end)
+	local options_open = ui.use_state(false)
 
 	local on_home = ui.computed(function(): boolean
 		return route.current:get().name == "home"
@@ -328,6 +395,7 @@ local Home = ui.component(function(): Node
 			end
 		else
 			picking_avatar:set(false)
+			options_open:set(false)
 		end
 		was_nav_home = active
 	end)
@@ -386,7 +454,6 @@ local Home = ui.component(function(): Node
 	end)
 
 	-- Reserve 12 points above the hero and 8 before the headline.
-	-- Both Chat's Horizon Arc and Navigator's Captain share this exact slot.
 	local hero_size = ui.computed(function(): number
 		local h = pane_h:get()
 		local preferred = if h >= 560 then 156 elseif h >= 460 then 112 else 72
@@ -397,8 +464,18 @@ local Home = ui.component(function(): Node
 		return headline_top:get() - 8 - hero_size:get()
 	end
 
-	local function hero_side(): number
-		return ui.raw(hero_size:get(), "Navigator button matches the illustration square")
+	local navigator_hero_size = ui.computed(function(): number
+		local h = pane_h:get()
+		local preferred = if h >= 640 then 204 elseif h >= 520 then 164 elseif h >= 440 then 120 else 76
+		return math.min(preferred, headline_top:get() - 20)
+	end)
+
+	local function navigator_hero_top(): number
+		return headline_top:get() - 8 - navigator_hero_size:get()
+	end
+
+	local function navigator_hero_side(): number
+		return ui.raw(navigator_hero_size:get(), "Navigator button matches the illustration square")
 	end
 
 	local function activate_hero()
@@ -415,7 +492,8 @@ local Home = ui.component(function(): Node
 		if not drafting:get() then
 			return 0
 		end
-		return -math.min(16, hero_top() - 9)
+		local active_hero_top = if show_navigator:get() then navigator_hero_top() else hero_top()
+		return -math.min(16, math.max(0, active_hero_top - 9))
 	end), { stiffness = 240, damping = 28 })
 
 	return ui.overlay {
@@ -471,7 +549,7 @@ local Home = ui.component(function(): Node
 				left = ui.raw(0, "span the home pane to center the Captain"),
 				right = ui.raw(0, "span the home pane to center the Captain"),
 				top = function(): number
-					return ui.raw(hero_top(), "anchor the Captain above the headline")
+					return ui.raw(navigator_hero_top(), "anchor the Captain above the headline")
 				end,
 				justify = "center",
 				y = headline_y,
@@ -479,8 +557,8 @@ local Home = ui.component(function(): Node
 				pointer_events = "none",
 				avatar_picker(ui.div {
 					id = "home-navigator-logo",
-					w = hero_side,
-					h = hero_side,
+					w = navigator_hero_side,
+					h = navigator_hero_side,
 					shrink = 0,
 					cursor = "pointer",
 					pointer_events = "auto",
@@ -508,7 +586,7 @@ local Home = ui.component(function(): Node
 					ui.presence(navigator.home_avatar_id, function(id: string): Node
 						return NavigatorRobot.WavingRobot {
 							rig = navigator.waving_rig_for(id, nil),
-							size = hero_size,
+							size = navigator_hero_size,
 							drafting = drafting,
 							wave_trigger = wave_trigger,
 						}
@@ -581,7 +659,7 @@ local Home = ui.component(function(): Node
 				},
 			}
 		end),
-		-- Navigator fleet, reviewer, and avatar icon controls cleanly below the Composer
+		-- Keep the fleet and the current mission policy visible below the composer.
 		ui.show(show_navigator, function()
 			return ui.row {
 				id = "home-navigator-controls",
@@ -591,104 +669,43 @@ local Home = ui.component(function(): Node
 				top = function()
 					return nav_controls_top:get()
 				end,
-				px = "$space.6",
+				px = "$space.4",
 				justify = "center",
 				pointer_events = "none",
-				ui.column {
+				ui.row {
 					items = "center",
+					min_w = 0,
 					gap = "$space.2",
 					pointer_events = "auto",
-					ui.row {
-						items = "center",
-						justify = "center",
-						flex_wrap = true,
-						gap = "$space.2",
-						ds.Dropdown {
-							value = navigator.new_crew :: any,
-							label = "Fleet preset",
-							tone = "chip",
-							search = false,
-							items = function(): { any }
-								local items = {}
-								for _, p in navigator.presets:get() do
-									table.insert(items, { value = p.id, label = p.name })
-								end
-								return items
-							end,
-							on_choose = function(v: string)
-								navigator.select_new_crew(v)
-							end,
-						},
-						ds.Dropdown {
-							value = threads_state :: any,
-							tone = "chip",
-							search = false,
-							items = {
-								{ value = "0", label = "Threads: Auto" },
-								{ value = "2", label = "2 threads" },
-								{ value = "4", label = "4 threads" },
-								{ value = "6", label = "6 threads" },
-								{ value = "8", label = "8 threads" },
-								{ value = "12", label = "12 threads" },
-							},
-							on_choose = function(v: string)
-								navigator.new_max_concurrent:set(tonumber(v) or 0)
-							end,
-						},
-						ds.Dropdown {
-							value = worker_access_state :: any,
-							tone = "chip",
-							search = false,
-							say = function(): string
-								local explicit = worker_access_state:get() or ""
-								if explicit ~= "" then
-									return `Workers: {navigator.access_label(explicit)}`
-								end
-								local preset = navigator.preset_by_id(navigator.new_crew:get())
-								local eff = navigator.effective_worker_access_policy(nil, preset)
-								return `Workers: {navigator.access_label(eff)}`
-							end,
-							items = {
-								{ value = "", label = "Fleet default", description = "Follows selected Fleet & Navigator setting" },
-								{ value = "inherit", label = "Match Navigator", description = "Follows the chat's live Access pill" },
-								{ value = "supervised", label = "Supervised" },
-								{ value = "auto-accept-edits", label = "Auto-accept edits" },
-								{ value = "auto", label = "Auto" },
-								{ value = "full-access", label = "Full access" },
-							},
-							on_choose = function(v: string)
-								navigator.new_worker_access:set(v)
-							end,
-						},
-						ds.Button {
-							size = "xs",
-							tone = function()
-								return if navigator.effective_new_reviewer() then "primary" else "secondary"
-							end :: any,
-							on_click = function()
-								local eff = navigator.effective_new_reviewer()
-								navigator.new_reviewer:set(if eff then "off" else "on")
-							end,
-							function(): string
-								return if navigator.effective_new_reviewer() then "Reviewer: On" else "Reviewer: Off"
-							end,
-						},
-						avatar_control(),
-						ds.Button {
-							id = "home-navigator-configure",
-							size = "xs",
-							tone = "ghost",
-							on_click = function()
-								picking_avatar:set(false)
-								navigator.open_crew_settings(nil)
-							end,
-							ui.row {
-								items = "center",
-								gap = "$space.1",
-								ds.Icon { name = "tuning", size = 12 },
-								ui.text { "Configure", literal = true, text_size = "$font.size.xs" },
-							},
-						},
+					ds.Dropdown {
+						value = navigator.new_crew :: any,
+						label = "Fleet preset",
+						tone = "chip",
+						search = false,
+						items = function(): { any }
+							local items = {}
+							for _, p in navigator.presets:get() do
+								table.insert(items, { value = p.id, label = p.name })
+							end
+							return items
+						end,
+						on_choose = navigator.select_new_crew,
+					},
+					mission_options(options_open),
+					ds.Button {
+						id = "home-navigator-configure",
+						size = "xs",
+						tone = "ghost",
+						icon = true,
+						shrink = 0,
+						tooltip = "Configure fleet",
+						label = "Configure fleet",
+						on_click = function()
+							picking_avatar:set(false)
+							options_open:set(false)
+							navigator.open_crew_settings(nil)
+						end,
+						ds.Icon { name = "tuning", size = 13 },
 					},
 				},
 			}

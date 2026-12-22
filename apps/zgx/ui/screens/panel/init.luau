@@ -844,19 +844,6 @@ M.Panel = ui.component(function(props: Props): Node
 				end)
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
 			elseif tab.kind == "notes" then Icon { name = "chat-round-line", size = 14 }
-			elseif tab.kind == "mission" then ui.presence(function(): string
-					local s = if chat_store then chat_store.session:get() else nil
-					if s and s.id then
-						local nav = require("@account/navigator") :: any
-						return nav.avatar_src(s.navigator and s.navigator.avatar, s.id)
-					end
-					return ""
-				end, function(src: string): Node
-					if src == "" then
-						return Icon { name = "star", size = 14, color = "$accent" }
-					end
-					return ui.image { src = src, w = 18, h = 18, fit = "cover", rounded = "$radius.full" }
-				end)
 			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
 			else ui.presence(function(): string
 				if tab.kind == "files" then
@@ -874,6 +861,22 @@ M.Panel = ui.component(function(props: Props): Node
 		local function make_tile(): Node
 			if tab.kind == "side_chat" and Lanes then
 				return Lanes.tile(tab)
+			end
+			if tab.kind == "mission" then
+				return ui.presence(function(): string
+					local s = if chat_store then chat_store.session:get() else nil
+					if s and s.id then
+						local nav = require("@account/navigator") :: any
+						return nav.avatar_src(s.navigator and s.navigator.avatar, s.id)
+					end
+					return ""
+				end, function(src: string): Node
+					if src == "" then
+						return ds.Tile { size = SLOT, inside = Icon { name = "star", size = 14, color = "$accent" } }
+					end
+					local side = ui.raw(22, "leave three points above and below the Captain in the tab")
+					return ui.image { src = src, w = side, h = side, shrink = 0, fit = "cover", rounded = "$radius.full" }
+				end)
 			end
 			return ds.Tile { size = SLOT, inside = make_icon() }
 		end
