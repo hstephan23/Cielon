@@ -2122,28 +2122,45 @@ impl Tools {
             Some(id) if space.is_none() => self.zeron.spaces().await?.into_iter().find(|s| s.id == id),
             _ => space,
         };
+        let find_cloud_host = |devices: &[zeron_proto::Device]| -> Option<String> {
+            devices
+                .iter()
+                .find(|d| {
+                    d.capabilities
+                        .iter()
+                        .any(|c| c == zeron_proto::CLOUD_ACCOUNT_CAPABILITY)
+                })
+                .or_else(|| {
+                    devices
+                        .iter()
+                        .find(|d| zeron_proto::is_cloud_device(&d.id, &d.platform))
+                })
+                .map(|d| d.id.clone())
+        };
         let cloud_host: Option<String> = if cloud {
             if zeron_proto::is_cloud_device(&device_id, "")
                 || device_id == zeron_proto::CLOUD_ACCOUNTS_DEVICE
                 || device_id == "org-cloud"
             {
                 Some(device_id.clone())
+            } else if is_navigator_origin {
+                let devices = self
+                    .zeron
+                    .devices()
+                    .await
+                    .context("Failed to discover Cloud host via list_devices")?;
+                let host = find_cloud_host(&devices).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "No Cloud host device found (see list_devices). Connect a Cloud host before dispatching a Navigator Cloud chat."
+                    )
+                })?;
+                Some(host)
             } else {
-                self.zeron.devices().await.ok().and_then(|devices| {
-                    devices
-                        .iter()
-                        .find(|d| {
-                            d.capabilities
-                                .iter()
-                                .any(|c| c == zeron_proto::CLOUD_ACCOUNT_CAPABILITY)
-                        })
-                        .or_else(|| {
-                            devices
-                                .iter()
-                                .find(|d| zeron_proto::is_cloud_device(&d.id, &d.platform))
-                        })
-                        .map(|d| d.id.clone())
-                })
+                self.zeron
+                    .devices()
+                    .await
+                    .ok()
+                    .and_then(|devices| find_cloud_host(&devices))
             }
         } else {
             None
@@ -2152,6 +2169,10 @@ impl Tools {
             if let Some(cloud_device) = cloud_host.as_deref() {
                 self.zeron.harnesses_on(Some(cloud_device)).await?
             } else {
+                anyhow::ensure!(
+                    !is_navigator_origin,
+                    "No Cloud host device found (see list_devices). Connect a Cloud host before dispatching a Navigator Cloud chat."
+                );
                 Vec::new()
             }
         } else {
@@ -2159,13 +2180,13 @@ impl Tools {
         };
         if !explicit_harness
             && (is_remote_target || cloud)
-            && !harnesses.is_empty()
             && let Some((ref crew, implementer_harness)) = navigator_crew
         {
             let current_connected = args
                 .harness
                 .as_deref()
                 .and_then(|raw| parse_enum::<HarnessId>("harness", raw).ok())
+                .filter(|id| !cloud || CLOUD_HARNESSES.contains(id))
                 .and_then(|id| harnesses.iter().find(|h| h.id == id))
                 .is_some_and(|info| {
                     let remote_unverified_account = is_remote_target
@@ -2213,6 +2234,10 @@ impl Tools {
                         info.connected(),
                         "harness {raw} is not connected (signed out) on Cloud device {cloud_device}. Connect a Cloud account or choose a connected harness (see list_harnesses with device)."
                     );
+                } else if is_navigator_origin {
+                    anyhow::bail!(
+                        "No Cloud host device found (see list_devices). Cannot verify connectivity for Cloud harness {raw}."
+                    );
                 }
                 id
             }
@@ -2228,14 +2253,10 @@ impl Tools {
                             "Cloud device {cloud_device} (no connected Cloud harness; connect a Cloud account or check list_harnesses with device)"
                         )
                     })?
-                } else if let Some((ref crew, _)) = navigator_crew {
-                    CLOUD_HARNESSES
-                        .iter()
-                        .copied()
-                        .find(|id| crew.allows_harness(*id))
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("No Cloud harness allowed by active crew preset")
-                        })?
+                } else if is_navigator_origin {
+                    anyhow::bail!(
+                        "No Cloud host device found (see list_devices). Cannot select a connected Cloud harness."
+                    );
                 } else {
                     CLOUD_HARNESSES[0]
                 }
@@ -3329,6 +3350,7 @@ mod tests {
         steered_active_turn: Option<bool>,
         upsert_conflict_once: Mutex<Option<zeron_proto::MissionBoard>>,
         provision_worktree_reply: Option<(String, String)>,
+        devices_error: bool,
         cloud_device: bool,
         cloud_harnesses: Option<Value>,
         cloud_accounts: Option<Value>,
@@ -3370,6 +3392,9 @@ mod tests {
                     "deviceId": "dev-local", "workspaceScope": "local"
                 })),
                 methods::WATCH_DEVICES => {
+                    if self.devices_error {
+                        return Err(RpcError::Failed("device registry unavailable".into()));
+                    }
                     let mut devs = vec![
                         json!({"id": "dev-local", "name": "Laptop", "platform": "linux", "lastSeenAt": null}),
                         json!({"id": "dev-remote", "name": "Worker", "platform": "linux", "lastSeenAt": null}),
@@ -4839,6 +4864,15 @@ mod tests {
                 "id": "remote-codex", "harness": "codex", "active": true,
                 "email": null, "planLabel": null
             }], "warnings": []})),
+            cloud_device: true,
+            cloud_harnesses: Some(json!([
+                {"id": "claude-code", "name": "Claude Code", "installed": true, "enabled": true},
+                {"id": "codex", "name": "Codex", "installed": true, "enabled": true}
+            ])),
+            cloud_accounts: Some(json!({"accounts": [{
+                "id": "cloud-codex", "harness": "codex", "active": true,
+                "email": null, "planLabel": null
+            }], "warnings": []})),
             ..Default::default()
         });
         let nav_in = tools(
@@ -5038,6 +5072,151 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cloud_auto_ok["harness"], "codex");
+    }
+
+    #[tokio::test]
+    async fn navigator_cloud_dispatch_fails_closed_on_discovery_error_or_missing_cloud_host() {
+        let nav_chat = json!({
+            "id":"chat-nav","kind":"navigator","deviceId":"dev-local",
+            "archived":false,"spaceId":"space-1","createdAt":"2026-09-01T00:00:00Z",
+            "config":{"harness":"claude-code","sandbox":"read-only","access":"full-access"}
+        });
+        let nav_origin = || Origin {
+            chat_id: Some("chat-nav".into()),
+            delegation: Delegation::Parent,
+            ..Default::default()
+        };
+
+        // 1. Propagate list_devices (WATCH_DEVICES) failure instead of swallowing it.
+        let world_devices_err = Arc::new(World {
+            extra_chats: vec![nav_chat.clone()],
+            devices_error: true,
+            ..Default::default()
+        });
+        let nav_dev_err = tools(world_devices_err.clone(), nav_origin());
+        let err_explicit = nav_dev_err
+            .call(
+                "create_chat",
+                json!({"cloud": true, "harness": "codex", "role": "implementer"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err_explicit.contains("list_devices")
+                || err_explicit.contains("device registry unavailable"),
+            "{err_explicit}"
+        );
+        let err_auto = nav_dev_err
+            .call("create_chat", json!({"cloud": true, "role": "implementer"}))
+            .await
+            .unwrap_err();
+        assert!(
+            err_auto.contains("list_devices") || err_auto.contains("device registry unavailable"),
+            "{err_auto}"
+        );
+        assert!(
+            world_devices_err
+                .writes
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, w)| w["op"] != "createChat"),
+            "devices discovery error must prevent createChat"
+        );
+
+        // 2. Fail closed when no Cloud host device is discovered (cloud_host == None).
+        let world_no_cloud = Arc::new(World {
+            extra_chats: vec![nav_chat.clone()],
+            cloud_device: false,
+            ..Default::default()
+        });
+        let nav_no_cloud = tools(world_no_cloud.clone(), nav_origin());
+        for args in [
+            json!({"cloud": true, "harness": "codex", "role": "implementer"}),
+            json!({"isolation": "cloud", "harness": "claude-code", "role": "implementer"}),
+            json!({"cloud": true, "role": "implementer"}),
+            json!({"isolation": "cloud", "role": "implementer"}),
+        ] {
+            let err = nav_no_cloud.call("create_chat", args.clone()).await.unwrap_err();
+            assert!(
+                err.contains("No Cloud host device found"),
+                "args={args} must fail closed when cloud_host is None: {err}"
+            );
+        }
+        assert!(
+            world_no_cloud
+                .writes
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, w)| w["op"] != "createChat"),
+            "missing Cloud host must prevent createChat"
+        );
+
+        // 3. Fail closed when Cloud host reports empty harness catalog or catalog lookup error.
+        let world_empty_cloud_harnesses = Arc::new(World {
+            extra_chats: vec![nav_chat.clone()],
+            cloud_device: true,
+            cloud_harnesses: Some(json!([])),
+            cloud_accounts: Some(json!({"accounts": [], "warnings": []})),
+            ..Default::default()
+        });
+        let nav_empty = tools(world_empty_cloud_harnesses.clone(), nav_origin());
+        let err_empty_explicit = nav_empty
+            .call(
+                "create_chat",
+                json!({"cloud": true, "harness": "codex", "role": "implementer"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err_empty_explicit.contains("not available") && err_empty_explicit.contains("cloud-acct"),
+            "{err_empty_explicit}"
+        );
+        let err_empty_auto = nav_empty
+            .call("create_chat", json!({"cloud": true, "role": "implementer"}))
+            .await
+            .unwrap_err();
+        assert!(
+            err_empty_auto.contains("No connected harness") && err_empty_auto.contains("cloud-acct"),
+            "{err_empty_auto}"
+        );
+        assert!(
+            world_empty_cloud_harnesses
+                .writes
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, w)| w["op"] != "createChat"),
+            "empty Cloud harness catalog must prevent createChat"
+        );
+
+        let world_cloud_catalog_err = Arc::new(World {
+            extra_chats: vec![nav_chat],
+            cloud_device: true,
+            catalog_error: Some(methods::LIST_HARNESSES),
+            ..Default::default()
+        });
+        let nav_cat_err = tools(world_cloud_catalog_err.clone(), nav_origin());
+        for args in [
+            json!({"cloud": true, "harness": "codex", "role": "implementer"}),
+            json!({"cloud": true, "role": "implementer"}),
+        ] {
+            let err = nav_cat_err.call("create_chat", args.clone()).await.unwrap_err();
+            assert!(
+                err.contains("catalog unavailable") || err.contains("cloud-acct"),
+                "args={args} must fail closed on Cloud harnesses_on error: {err}"
+            );
+        }
+        assert!(
+            world_cloud_catalog_err
+                .writes
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, w)| w["op"] != "createChat"),
+            "Cloud harnesses_on error must prevent createChat"
+        );
     }
 
     #[tokio::test]
