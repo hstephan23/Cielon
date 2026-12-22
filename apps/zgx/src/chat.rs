@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::{Rc, Weak},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -1184,6 +1184,20 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             })
             .map_err(String::from)
         } }
+    });
+    host.async_action("chat.route_to_navigator", move |req| {
+        let allowed = crate::plugins::preview::refuse("chat.route_to_navigator");
+        async move {
+            allowed?;
+            route_to_navigator(req).await
+        }
+    });
+    host.async_action("chat.dispatch_fleet_role", move |req| {
+        let allowed = crate::plugins::preview::refuse("chat.dispatch_fleet_role");
+        async move {
+            allowed?;
+            dispatch_fleet_role(req).await
+        }
     });
     host.async_action("chat.interrupt", move |id| async move {
         let id = text(&id);
@@ -4260,78 +4274,22 @@ impl View {
         let cwd = field("cwd")
             .or_else(|| chat["cwd"].as_str().map(Into::into))
             .unwrap_or_else(|| "~".into());
-        let mut paths = Vec::new();
-        let mut images = 0;
-        let mut sent_as: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        let mut through_store = None;
-        let mut transfers: Vec<Json> = Vec::new();
-        for a in req.field("attachments").map(Value::list).unwrap_or_default() {
-            let path = a.field("path").map(text).unwrap_or_default();
-            let name = a.field("name").map(text).unwrap_or_else(|| path.clone());
-            if path.is_empty() {
-                continue;
-            }
-            let is_img = a.field("kind").map(text).as_deref() == Some("image") || is_image(&path);
-            if is_img {
-                images += 1;
-            }
-            if a.field("on_host").is_some_and(Value::truthy)
-                || use_local_path_directly(&path, is_img, Some(&cwd), target.as_deref())
-            {
-                paths.push(path);
-                continue;
-            }
-            let store = match through_store {
-                Some(store) => store,
-                None => {
-                    let store = goes_through_store(target.as_deref()).await;
-                    through_store = Some(store);
-                    store
+        let media = match prepare_media(&req, &cwd, target.as_deref()).await {
+            Ok(media) => media,
+            Err(why) => {
+                if fresh {
+                    chats.starting.borrow_mut().remove(&id);
+                    chats.publish_views();
                 }
-            };
-            let uploaded = if store {
-                stage(&path, &name).await.map(|(reference, transfer)| {
-                    transfers.push(transfer);
-                    reference
-                })
-            } else {
-                upload(&path, &name, target.as_deref()).await
-            };
-            match uploaded {
-                Ok(at) => {
-                    sent_as.insert(path.clone(), at.clone());
-                    paths.push(at)
-                }
-                Err(why) => {
-                    if fresh {
-                        chats.starting.borrow_mut().remove(&id);
-                        chats.publish_views();
-                    }
-                    self.forget_pending(&id, &message_id);
-                    self.publish_messages();
-                    return Err(why);
-                }
+                self.forget_pending(&id, &message_id);
+                self.publish_messages();
+                return Err(why);
             }
-        }
-        let shots: Vec<crate::appshots::Context> = req
-            .field("appshots")
-            .map(Value::list)
-            .unwrap_or_default()
-            .iter()
-            .map(|s| {
-                let field = |k: &str| s.field(k).map(text).filter(|v| !v.is_empty());
-                let path = field("path").unwrap_or_default();
-                crate::appshots::Context {
-                    app: field("app").unwrap_or_else(|| "Application".into()),
-                    bundle: field("bundle"),
-                    title: field("title"),
-                    image: sent_as.get(&path).cloned().unwrap_or(path),
-                    text: field("text").unwrap_or_default(),
-                    truncated: s.field("truncated").is_some_and(Value::truthy),
-                }
-            })
-            .collect();
-        let words = crate::appshots::with_appshots(&words, &shots);
+        };
+        let paths = media.paths;
+        let images = media.images;
+        let transfers = media.transfers;
+        let words = crate::appshots::with_appshots(&words, &media.shots);
         let prompt = with_attachments(&words, &paths, images);
         let config = merged_config(&chat["config"], &req);
         let running_mode = field("running_mode").unwrap_or_else(|| "queue".into());
@@ -5046,6 +5004,213 @@ fn queued_attachment(path: &str) -> Value {
         fields.push(("src", Value::from(path)));
     }
     Value::record(fields)
+}
+
+struct PreparedMedia {
+    paths: Vec<String>,
+    images: usize,
+    shots: Vec<crate::appshots::Context>,
+    appshots_json: Vec<Json>,
+    transfers: Vec<Json>,
+}
+
+async fn prepare_media(req: &Value, cwd: &str, target: Option<&str>) -> Result<PreparedMedia, Outcome> {
+    let mut paths = Vec::new();
+    let mut images = 0;
+    let mut sent_as: HashMap<String, String> = HashMap::new();
+    let mut through_store = None;
+    let mut transfers: Vec<Json> = Vec::new();
+    for a in req.field("attachments").map(Value::list).unwrap_or_default() {
+        let path = a.field("path").map(text).unwrap_or_default();
+        let name = a.field("name").map(text).unwrap_or_else(|| path.clone());
+        if path.is_empty() {
+            continue;
+        }
+        let is_img = a.field("kind").map(text).as_deref() == Some("image") || is_image(&path);
+        if is_img {
+            images += 1;
+        }
+        if a.field("on_host").is_some_and(Value::truthy)
+            || use_local_path_directly(&path, is_img, Some(cwd), target)
+        {
+            paths.push(path);
+            continue;
+        }
+        let store = match through_store {
+            Some(store) => store,
+            None => {
+                let store = goes_through_store(target).await;
+                through_store = Some(store);
+                store
+            }
+        };
+        let uploaded = if store {
+            stage(&path, &name).await.map(|(reference, transfer)| {
+                transfers.push(transfer);
+                reference
+            })
+        } else {
+            upload(&path, &name, target).await
+        };
+        match uploaded {
+            Ok(at) => {
+                sent_as.insert(path.clone(), at.clone());
+                paths.push(at);
+            }
+            Err(why) => return Err(why),
+        }
+    }
+    let mut shots = Vec::new();
+    let mut appshots_json = Vec::new();
+    for s in req.field("appshots").map(Value::list).unwrap_or_default() {
+        let field = |k: &str| s.field(k).map(text).filter(|v| !v.is_empty());
+        let path = field("path").unwrap_or_default();
+        let image = sent_as.get(&path).cloned().unwrap_or(path);
+        let app = field("app").unwrap_or_else(|| "Application".into());
+        let bundle = field("bundle");
+        let title = field("title");
+        let body = field("text").unwrap_or_default();
+        let truncated = s.field("truncated").is_some_and(Value::truthy);
+        appshots_json.push(json!({
+            "app": app,
+            "bundle": bundle,
+            "title": title,
+            "path": image,
+            "text": body,
+            "truncated": truncated,
+        }));
+        shots.push(crate::appshots::Context {
+            app,
+            bundle,
+            title,
+            image,
+            text: body,
+            truncated,
+        });
+    }
+    Ok(PreparedMedia { paths, images, shots, appshots_json, transfers })
+}
+
+async fn route_to_navigator(req: Value) -> Result<Value, String> {
+    let chats = CHATS.with(Rc::clone);
+    let from_chat_id = req
+        .field("from_chat_id")
+        .or_else(|| req.field("fromChatId"))
+        .map(text)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing".to_string())?;
+    if is_read_only_share(&from_chat_id) {
+        return Err("forbidden".into());
+    }
+    let from_chat = chat_or_share(&chats, &from_chat_id).unwrap_or(Json::Null);
+    let nav_chat = {
+        let all = chats.chats.borrow();
+        find_parent_chain(&all, &from_chat_id, &from_chat)
+            .parent_navigator_id
+            .and_then(|id| all.get(&id).cloned())
+    };
+    let ref_chat = nav_chat.as_ref().unwrap_or(&from_chat);
+    let ref_id = ref_chat["id"].as_str().unwrap_or(&from_chat_id);
+    let target = chats.send_target(ref_id, ref_chat);
+    let cwd = ref_chat["cwd"]
+        .as_str()
+        .or_else(|| from_chat["cwd"].as_str())
+        .unwrap_or("~")
+        .to_owned();
+    let media = prepare_media(&req, &cwd, target.as_deref())
+        .await
+        .map_err(String::from)?;
+    let raw_text = req.field("text").map(text).unwrap_or_default();
+    let text_out = crate::appshots::with_appshots(&raw_text, &media.shots);
+    let role_mentions: Vec<String> = req
+        .field("role_mentions")
+        .or_else(|| req.field("roleMentions"))
+        .map(Value::list)
+        .unwrap_or_default()
+        .into_iter()
+        .map(text)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let record_in_subagent = match req
+        .field("record_in_subagent")
+        .or_else(|| req.field("recordInSubagent"))
+    {
+        None | Some(Value::Nil) => true,
+        Some(v) => v.truthy(),
+    };
+    let params = json!({
+        "fromChatId": from_chat_id,
+        "text": text_out,
+        "attachments": media.paths,
+        "appshots": media.appshots_json,
+        "roleMentions": role_mentions,
+        "recordInSubagent": record_in_subagent,
+    });
+    let answer = engine::get()
+        .call("RouteToNavigator", params)
+        .await
+        .map_err(|e| send_error_outcome(&e).to_string())?;
+    let s = |j: &Json| j.as_str().map(Value::from).unwrap_or(Value::Nil);
+    Ok(Value::record([
+        ("navigator_chat_id", s(&answer["navigatorChatId"])),
+        ("navigator_title", s(&answer["navigatorTitle"])),
+        ("message_id", s(&answer["messageId"])),
+        ("delivery", s(&answer["delivery"])),
+    ]))
+}
+
+async fn dispatch_fleet_role(req: Value) -> Result<Value, String> {
+    let chats = CHATS.with(Rc::clone);
+    let parent_chat_id = req
+        .field("parent_chat_id")
+        .or_else(|| req.field("parentChatId"))
+        .map(text)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing".to_string())?;
+    let role = req
+        .field("role")
+        .map(text)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing".to_string())?;
+    if is_read_only_share(&parent_chat_id) {
+        return Err("forbidden".into());
+    }
+    let parent_chat = chat_or_share(&chats, &parent_chat_id).unwrap_or(Json::Null);
+    let target = chats.send_target(&parent_chat_id, &parent_chat);
+    let cwd = parent_chat["cwd"].as_str().unwrap_or("~").to_owned();
+    let media = prepare_media(&req, &cwd, target.as_deref())
+        .await
+        .map_err(String::from)?;
+    let raw_prompt = req
+        .field("prompt")
+        .or_else(|| req.field("text"))
+        .map(text)
+        .unwrap_or_default();
+    let prompt_out = crate::appshots::with_appshots(&raw_prompt, &media.shots);
+    let title = req.field("title").map(text).filter(|s| !s.is_empty());
+    let mut params = json!({
+        "parentChatId": parent_chat_id,
+        "role": role,
+        "prompt": prompt_out,
+        "attachments": media.paths,
+        "appshots": media.appshots_json,
+    });
+    if let Some(title) = title {
+        params["title"] = json!(title);
+    }
+    let answer = engine::get()
+        .call("DispatchFleetRole", params)
+        .await
+        .map_err(|e| send_error_outcome(&e).to_string())?;
+    let s = |j: &Json| j.as_str().map(Value::from).unwrap_or(Value::Nil);
+    Ok(Value::record([
+        ("child_chat_id", s(&answer["childChatId"])),
+        ("task_id", s(&answer["taskId"])),
+        ("role", s(&answer["role"])),
+        ("harness", s(&answer["harness"])),
+        ("model", s(&answer["model"])),
+        ("title", s(&answer["title"])),
+    ]))
 }
 
 async fn stop_task(args: Value) -> Result<Value, Outcome> {
@@ -7880,6 +8045,59 @@ fn delta_touches_streaming(frame: &Json, streaming_id: Option<&str>) -> bool {
     })
 }
 
+#[derive(Default)]
+struct ParentChainInfo {
+    parent_title: Option<String>,
+    parent_navigator_id: Option<String>,
+    parent_navigator_title: Option<String>,
+    parent_navigator_crew_preset_id: Option<String>,
+}
+
+fn find_parent_chain(chats: &HashMap<String, Json>, start_id: &str, chat: &Json) -> ParentChainInfo {
+    const MAX_HOPS: usize = 8;
+    let mut info = ParentChainInfo::default();
+    let Some(first_parent) = chat["parentChatId"].as_str().filter(|s| !s.is_empty()) else {
+        return info;
+    };
+    if let Some(direct) = chats.get(first_parent) {
+        info.parent_title = direct["title"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
+    let mut visited = HashSet::new();
+    visited.insert(start_id.to_owned());
+    let mut cursor = Some(first_parent.to_owned());
+    for _ in 0..MAX_HOPS {
+        let Some(cur_id) = cursor.take() else {
+            break;
+        };
+        if !visited.insert(cur_id.clone()) {
+            break;
+        }
+        let Some(anc) = chats.get(&cur_id) else {
+            break;
+        };
+        if anc["kind"].as_str() == Some("navigator") {
+            info.parent_navigator_id = Some(cur_id);
+            info.parent_navigator_title = anc["title"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            info.parent_navigator_crew_preset_id = anc["navigator"]["crewPresetId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            break;
+        }
+        cursor = anc["parentChatId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
+    info
+}
+
 fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let chat = chats.chat(&open.id);
     let owned = chat.is_some();
@@ -8019,6 +8237,11 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
             Value::record(fields)
         })
         .collect();
+    let parent_chain = {
+        let all = chats.chats.borrow();
+        find_parent_chain(&all, &open.id, &chat)
+    };
+    let opt_str = |v: &Option<String>| v.as_deref().map(Value::from).unwrap_or(Value::Nil);
     let mut fields = vec![
         ("id", Value::from(open.id.as_str())),
         ("state", Value::from(state)),
@@ -8053,6 +8276,15 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("todos", todos(open)),
         ("tasks", Value::List(tasks.into())),
         ("kind", s(&chat["kind"])),
+        ("parent_chat_id", s(&chat["parentChatId"])),
+        ("child_kind", s(&chat["childKind"])),
+        ("parent_title", opt_str(&parent_chain.parent_title)),
+        ("parent_navigator_id", opt_str(&parent_chain.parent_navigator_id)),
+        ("parent_navigator_title", opt_str(&parent_chain.parent_navigator_title)),
+        (
+            "parent_navigator_crew_preset_id",
+            opt_str(&parent_chain.parent_navigator_crew_preset_id),
+        ),
         (
             "navigator",
             if chat["navigator"].is_null() {
@@ -12680,5 +12912,124 @@ mod turn_liveness_tests {
         );
         assert_eq!(super::send_error_outcome("closed"), "offline");
         assert_eq!(super::send_error_outcome("random error"), "failed");
+    }
+
+    #[test]
+    fn session_value_exposes_parent_navigator_chain_across_hops_and_guards_cycles() {
+        let chats = Chats::default();
+        chats.chats_heard.set(true);
+        {
+            let mut map = chats.chats.borrow_mut();
+            map.insert(
+                "nav_root".into(),
+                json!({
+                    "id": "nav_root",
+                    "title": "Design Overhaul Mission",
+                    "kind": "navigator",
+                    "navigator": { "crewPresetId": "visual-polish-fleet" }
+                }),
+            );
+            map.insert(
+                "sub_mid".into(),
+                json!({
+                    "id": "sub_mid",
+                    "title": "Frontend Worker",
+                    "parentChatId": "nav_root",
+                    "childKind": "subagent"
+                }),
+            );
+            map.insert(
+                "sub_leaf".into(),
+                json!({
+                    "id": "sub_leaf",
+                    "title": "Spacing Helper",
+                    "parentChatId": "sub_mid",
+                    "childKind": "subagent"
+                }),
+            );
+            map.insert(
+                "regular_root".into(),
+                json!({
+                    "id": "regular_root",
+                    "title": "Regular Chat"
+                }),
+            );
+            map.insert(
+                "regular_side".into(),
+                json!({
+                    "id": "regular_side",
+                    "title": "Side Chat",
+                    "parentChatId": "regular_root",
+                    "childKind": "side"
+                }),
+            );
+            map.insert(
+                "cycle_a".into(),
+                json!({
+                    "id": "cycle_a",
+                    "title": "Cycle A",
+                    "parentChatId": "cycle_b",
+                    "childKind": "subagent"
+                }),
+            );
+            map.insert(
+                "cycle_b".into(),
+                json!({
+                    "id": "cycle_b",
+                    "title": "Cycle B",
+                    "parentChatId": "cycle_a",
+                    "childKind": "subagent"
+                }),
+            );
+        }
+
+        // Direct subagent child of Navigator
+        let mid_open = Open { id: "sub_mid".into(), heard: true, ..Open::default() };
+        let mid_val = session_value(&chats, &mid_open, false);
+        assert_eq!(mid_val.field("parent_chat_id"), Some(&Value::from("nav_root")));
+        assert_eq!(mid_val.field("child_kind"), Some(&Value::from("subagent")));
+        assert_eq!(mid_val.field("parent_title"), Some(&Value::from("Design Overhaul Mission")));
+        assert_eq!(mid_val.field("parent_navigator_id"), Some(&Value::from("nav_root")));
+        assert_eq!(
+            mid_val.field("parent_navigator_title"),
+            Some(&Value::from("Design Overhaul Mission"))
+        );
+        assert_eq!(
+            mid_val.field("parent_navigator_crew_preset_id"),
+            Some(&Value::from("visual-polish-fleet"))
+        );
+
+        // Multi-hop grandchild finds nearest Navigator ancestor while preserving direct parent_title
+        let leaf_open = Open { id: "sub_leaf".into(), heard: true, ..Open::default() };
+        let leaf_val = session_value(&chats, &leaf_open, false);
+        assert_eq!(leaf_val.field("parent_chat_id"), Some(&Value::from("sub_mid")));
+        assert_eq!(leaf_val.field("child_kind"), Some(&Value::from("subagent")));
+        assert_eq!(leaf_val.field("parent_title"), Some(&Value::from("Frontend Worker")));
+        assert_eq!(leaf_val.field("parent_navigator_id"), Some(&Value::from("nav_root")));
+        assert_eq!(
+            leaf_val.field("parent_navigator_title"),
+            Some(&Value::from("Design Overhaul Mission"))
+        );
+        assert_eq!(
+            leaf_val.field("parent_navigator_crew_preset_id"),
+            Some(&Value::from("visual-polish-fleet"))
+        );
+
+        // Side chat of a regular chat exposes direct parent info without a parent navigator
+        let side_open = Open { id: "regular_side".into(), heard: true, ..Open::default() };
+        let side_val = session_value(&chats, &side_open, false);
+        assert_eq!(side_val.field("parent_chat_id"), Some(&Value::from("regular_root")));
+        assert_eq!(side_val.field("child_kind"), Some(&Value::from("side")));
+        assert_eq!(side_val.field("parent_title"), Some(&Value::from("Regular Chat")));
+        assert_eq!(side_val.field("parent_navigator_id"), Some(&Value::Nil));
+        assert_eq!(side_val.field("parent_navigator_title"), Some(&Value::Nil));
+        assert_eq!(side_val.field("parent_navigator_crew_preset_id"), Some(&Value::Nil));
+
+        // Cycle in parentChatId terminates cleanly without finding a navigator
+        let cycle_open = Open { id: "cycle_a".into(), heard: true, ..Open::default() };
+        let cycle_val = session_value(&chats, &cycle_open, false);
+        assert_eq!(cycle_val.field("parent_chat_id"), Some(&Value::from("cycle_b")));
+        assert_eq!(cycle_val.field("parent_title"), Some(&Value::from("Cycle B")));
+        assert_eq!(cycle_val.field("parent_navigator_id"), Some(&Value::Nil));
     }
 }

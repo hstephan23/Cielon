@@ -3,10 +3,12 @@
 local auth = require("@account/auth")
 local files = require("@app/screens/files/api")
 local multiplayer = require("@account/multiplayer")
+local navigator = require("@account/navigator")
 local sessions = require("@account/sessions")
 local settings_store = require("@app/screens/settings/store")
 local Carried = require("@app/screens/chat/carried")
 local ChatLinks = require("@app/screens/chat/chat_links")
+local FleetLinks = require("@app/screens/chat/fleet_links")
 local locale = require("@ds/locale")
 local route = require("@app/screens/shell/route")
 local tokens = require("@ds/mention_tokens")
@@ -17,6 +19,111 @@ local store = require("@app/screens/chat/store")
 local ZeronCommands = require("@app/screens/chat/zeron_commands")
 
 local M = {}
+
+export type MentionAnalysis = {
+	human_only: boolean,
+	mentions: { string },
+	mentions_zeron: boolean,
+	mentions_navigator: boolean,
+	navigator_chat_id: string?,
+	role_mentions: { string },
+}
+
+-- Resolve the nearest ancestor Navigator for a chat: prefer fields supplied directly
+-- on `session` (from Rust `session_value`), falling back to walking `sessions.now`
+-- children/chats up to 8 hops (cycle-guarded).
+function M.parent_navigator(chat_id: string?, session: any?, reactive: boolean?): (string?, string?, string?)
+	if type(session) == "table" and type(session.parent_navigator_id) == "string" and session.parent_navigator_id ~= "" then
+		local title = if type(session.parent_navigator_title) == "string" and session.parent_navigator_title ~= ""
+			then session.parent_navigator_title
+			else nil
+		local preset = if type(session.parent_navigator_crew_preset_id) == "string" and session.parent_navigator_crew_preset_id ~= ""
+			then session.parent_navigator_crew_preset_id
+			else nil
+		return session.parent_navigator_id, title, preset
+	end
+	local cid = if type(chat_id) == "string" and chat_id ~= ""
+		then chat_id
+		elseif type(session) == "table" and type(session.id) == "string" and session.id ~= "" then session.id
+		else nil
+	local start_parent = if type(session) == "table" and type(session.parent_chat_id) == "string" and session.parent_chat_id ~= ""
+		then session.parent_chat_id
+		else nil
+	if not cid and not start_parent then
+		return nil, nil, nil
+	end
+	local now: any = if reactive then sessions.now:get() else sessions.now:peek()
+	if type(now) ~= "table" then
+		return nil, nil, nil
+	end
+	local by_id: { [string]: any } = {}
+	local parent_of: { [string]: string } = {}
+	for _, c in now.chats or {} do
+		if type(c) == "table" and type(c.id) == "string" and c.id ~= "" then
+			by_id[c.id] = c
+			if type(c.parent) == "string" and c.parent ~= "" then
+				parent_of[c.id] = c.parent
+			end
+		end
+	end
+	for _, c in now.archived or {} do
+		if type(c) == "table" and type(c.id) == "string" and c.id ~= "" and not by_id[c.id] then
+			by_id[c.id] = c
+		end
+	end
+	for pid, list in now.children or {} do
+		if type(list) == "table" then
+			for _, child in list do
+				if type(child) == "table" and type(child.id) == "string" and child.id ~= "" then
+					if not by_id[child.id] then
+						by_id[child.id] = child
+					end
+					local p = if type(child.parent) == "string" and child.parent ~= "" then child.parent else pid
+					if type(p) == "string" and p ~= "" then
+						parent_of[child.id] = p
+					end
+				end
+			end
+		end
+	end
+	local visited: { [string]: boolean } = {}
+	if cid then
+		visited[cid] = true
+	end
+	local cur: string? = start_parent or (if cid then parent_of[cid] else nil)
+	for _ = 1, 8 do
+		if not cur or cur == "" or visited[cur] then
+			break
+		end
+		visited[cur] = true
+		local anc = by_id[cur]
+		if type(anc) == "table" and anc.kind == "navigator" then
+			local title = if type(anc.title) == "string" and anc.title ~= "" then anc.title else nil
+			local preset = if type(anc.navigator) == "table" and type(anc.navigator.crewPresetId) == "string" and anc.navigator.crewPresetId ~= ""
+				then anc.navigator.crewPresetId
+				else nil
+			return cur, title, preset
+		end
+		cur = parent_of[cur]
+	end
+	return nil, nil, nil
+end
+
+function M.role_session_of(chat_id: string?, session: any?, reactive: boolean?): any
+	if type(session) == "table" then
+		if
+			(type(session.navigator) == "table" and type(session.navigator.crewPresetId) == "string" and session.navigator.crewPresetId ~= "")
+			or (type(session.parent_navigator_crew_preset_id) == "string" and session.parent_navigator_crew_preset_id ~= "")
+		then
+			return session
+		end
+	end
+	local _, _, nav_preset = M.parent_navigator(chat_id, session, reactive)
+	if nav_preset then
+		return { parent_navigator_crew_preset_id = nav_preset }
+	end
+	return session
+end
 
 function M.agent_of(chosen: string?, session: any): string?
 	if chosen then
@@ -43,6 +150,7 @@ export type Bind = {
 	run: (name: string) -> (),
 	cargo: (() -> { any })?,
 	chat: (() -> string?)?,
+	session: (() -> any?)?,
 }
 
 local SECTIONS = {
@@ -178,6 +286,56 @@ function M.bind(b: Bind): { [string]: any }
 		end
 		return out
 	end
+	local function current_session(): any
+		if b.session then
+			local s = b.session()
+			if s ~= nil then
+				return s
+			end
+		end
+		local here = if b.chat then b.chat() else nil
+		local open_s = store.session:get()
+		if open_s and here and open_s.id == here then
+			return open_s
+		end
+		return nil
+	end
+	local function fleet(): { any }
+		local here = if b.chat then b.chat() else nil
+		local sess = current_session()
+		local nav_id, nav_title, nav_preset = M.parent_navigator(here, sess, true)
+		local out: { any } = {}
+		if nav_id and FleetLinks.valid_chat_id(nav_id) then
+			table.insert(out, {
+				section = "fleet",
+				value = "navigator",
+				label = "Navigator",
+				detail = nav_title or locale.s("chat.fleet.parent_navigator"),
+				icon = FleetLinks.NAVIGATOR_ICON,
+				link = FleetLinks.navigator_link(nav_id),
+				fleet_kind = "navigator",
+				navigator_id = nav_id,
+			})
+		end
+		local role_sess = if nav_preset and (type(sess) ~= "table" or sess.parent_navigator_crew_preset_id == nil)
+			then { parent_navigator_crew_preset_id = nav_preset }
+			else sess
+		for _, role in navigator.roles_for_chat(role_sess) do
+			if FleetLinks.valid_role(role.role) then
+				table.insert(out, {
+					section = "fleet",
+					value = role.role,
+					label = FleetLinks.role_display_name(role.role),
+					detail = navigator.role_summary(role),
+					icon = FleetLinks.role_icon(role.role),
+					link = FleetLinks.role_link(role.role),
+					fleet_kind = "role",
+					role_slug = role.role,
+				})
+			end
+		end
+		return out
+	end
 	local at_typed = ui.computed(function(): boolean
 		return Draft.holds(b.text, "@")
 	end)
@@ -191,6 +349,9 @@ function M.bind(b: Bind): { [string]: any }
 			table.insert(at, item)
 		end
 		if at_typed:get() then
+			for _, fl in fleet() do
+				table.insert(at, fl)
+			end
 			for _, p in people() do
 				table.insert(at, p)
 			end
@@ -310,6 +471,11 @@ function M.bind(b: Bind): { [string]: any }
 		end)
 	end)
 	ui.effect(function()
+		if at_typed:get() then
+			navigator.ensure_settings_loaded()
+		end
+	end)
+	ui.effect(function()
 		if not auth.signed_in:get() then
 			return
 		end
@@ -324,13 +490,34 @@ function M.bind(b: Bind): { [string]: any }
 	for _, s in SECTIONS do
 		table.insert(base_sections, { id = s.id, label = ui.t(s.key) })
 	end
+	local fleet_section = { id = "fleet", label = ui.t("chat.composer.mention_sections.fleet") }
 	local people_section = { id = "people", label = ui.t("chat.composer.mention_sections.people") }
 	local function at_sections(): { { id: string, label: any } }
-		if not auth.signed_in:get() or #settings_store.members:get() == 0 then
+		local fleet_items = fleet()
+		local has_fleet = #fleet_items > 0
+		local has_people = auth.signed_in:get() and #settings_store.members:get() > 0
+		if not has_fleet and not has_people then
 			return base_sections
 		end
-		local out = table.clone(base_sections)
-		table.insert(out, people_section)
+		local here = if b.chat then b.chat() else nil
+		local sess = current_session()
+		local nav_id = M.parent_navigator(here, sess, true)
+		local fleet_first = nav_id ~= nil
+			or (type(sess) == "table" and sess.kind == "navigator")
+			or (here == nil and navigator.new_kind:get() == "navigator")
+		local out = {}
+		if has_fleet and fleet_first then
+			table.insert(out, fleet_section)
+		end
+		for _, sec in base_sections do
+			table.insert(out, sec)
+		end
+		if has_people then
+			table.insert(out, people_section)
+		end
+		if has_fleet and not fleet_first then
+			table.insert(out, fleet_section)
+		end
 		return out
 	end
 	return {
@@ -386,17 +573,42 @@ end
 
 function M.analyze_mentions(
 	text: string,
-	atoms: { any }?
-): { human_only: boolean, mentions: { string }, mentions_zeron: boolean }
+	atoms: { any }?,
+	opts: { session: any?, chat_id: string?, reactive: boolean? }?
+): MentionAnalysis
 	local agent = false
 	local mentions: { string } = {}
 	local seen: { [string]: boolean } = {}
+	local mentions_navigator = false
+	local navigator_chat_id: string? = nil
+	local role_mentions: { string } = {}
+	local seen_roles: { [string]: boolean } = {}
+
+	local session = if type(opts) == "table" then opts.session else nil
+	local chat_id = if type(opts) == "table" then opts.chat_id else nil
+	local reactive = type(opts) == "table" and opts.reactive == true
+	local parent_nav_id = M.parent_navigator(chat_id, session, reactive)
+	local role_sess = M.role_session_of(chat_id, session, reactive)
+	local known_roles: { [string]: string } = {}
+	for _, spec in navigator.roles_for_chat(role_sess) do
+		if FleetLinks.valid_role(spec.role) then
+			known_roles[string.lower(spec.role)] = spec.role
+		end
+	end
+
 	local function add_user(uid: string?)
 		if type(uid) == "string" and uid ~= "" and not seen[uid] then
 			seen[uid] = true
 			table.insert(mentions, uid)
 		end
 	end
+	local function add_role(slug: string?)
+		if type(slug) == "string" and FleetLinks.valid_role(slug) and not seen_roles[slug] then
+			seen_roles[slug] = true
+			table.insert(role_mentions, slug)
+		end
+	end
+
 	for _, atom in atoms or {} do
 		local d = if type(atom) == "table" then atom.data else nil
 		if type(d) == "table" then
@@ -404,9 +616,29 @@ function M.analyze_mentions(
 				agent = true
 			elseif d.kind == "person" then
 				add_user(d.user_id)
+			elseif d.kind == "navigator" then
+				mentions_navigator = true
+				if FleetLinks.valid_chat_id(d.navigator_id) then
+					navigator_chat_id = navigator_chat_id or d.navigator_id
+				elseif parent_nav_id then
+					navigator_chat_id = navigator_chat_id or parent_nav_id
+				end
+			elseif d.kind == "role" then
+				local slug = if type(d.role_slug) == "string" and d.role_slug ~= "" then d.role_slug else d.value
+				add_role(slug)
 			end
 		end
 	end
+
+	local link_nav_id, link_roles = FleetLinks.extract_links(text)
+	if link_nav_id then
+		mentions_navigator = true
+		navigator_chat_id = navigator_chat_id or link_nav_id
+	end
+	for _, slug in link_roles do
+		add_role(slug)
+	end
+
 	local handles = tokens.handles(text)
 	local by_handle: { [string]: string } = {}
 	if #handles > 0 and auth.signed_in:peek() then
@@ -428,15 +660,24 @@ function M.analyze_mentions(
 	for _, handle in handles do
 		if agent_handle(handle) then
 			agent = true
+		elseif handle == "navigator" and parent_nav_id ~= nil then
+			mentions_navigator = true
+			navigator_chat_id = navigator_chat_id or parent_nav_id
+		elseif known_roles[handle] then
+			add_role(known_roles[handle])
 		else
 			add_user(by_handle[handle])
 		end
 	end
+	local has_fleet = mentions_navigator or #role_mentions > 0
 	local is_slash = string.match(text, "^%s*/") ~= nil
 	return {
-		human_only = not is_slash and #mentions > 0 and not agent,
+		human_only = not is_slash and #mentions > 0 and not agent and not has_fleet,
 		mentions = mentions,
 		mentions_zeron = agent,
+		mentions_navigator = mentions_navigator,
+		navigator_chat_id = navigator_chat_id,
+		role_mentions = role_mentions,
 	}
 end
 

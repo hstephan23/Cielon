@@ -468,6 +468,35 @@ end
 stub.warm_taken = function(id: string)
 	note(`warm_taken:{id}`)
 end
+stub.route_to_navigator = function(req: any)
+	local roles = if type(req) == "table" and type(req.role_mentions) == "table" then table.concat(req.role_mentions, "+") else ""
+	note(`route_to_navigator:{req.from_chat_id or ""}:{roles}:{req.text or ""}`)
+	return {
+		after = function(_self: any, ok: (any) -> ())
+			ok({
+				navigator_chat_id = "nav1",
+				navigator_title = "Design Navigator",
+				message_id = store.new_id(),
+				delivery = "run",
+			})
+		end,
+	}
+end
+stub.dispatch_fleet_role = function(req: any)
+	note(`dispatch_fleet_role:{req.parent_chat_id or ""}:{req.role or ""}:{req.prompt or ""}`)
+	return {
+		after = function(_self: any, ok: (any) -> ())
+			ok({
+				child_chat_id = `child_{req.role or "role"}`,
+				task_id = `task_{req.role or "role"}`,
+				role = req.role or "",
+				harness = "claude-code",
+				model = "claude-opus-4-6",
+				title = `@{req.role or "role"} specialist`,
+			})
+		end,
+	}
+end
 stub.send = function(req: any)
 	note(`send:{req.session or "new"}:{req.text}`)
 	if req.running_mode then

@@ -539,6 +539,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		chat = function(): string?
 			return chat
 		end,
+		session = function(): any
+			return if unsent() then nil else session:get()
+		end,
 	}
 	local function is_disabled(): boolean
 		local s = session:get()
@@ -660,7 +663,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			if completions.command_of(raw) ~= nil then
 				return true
 			end
-			return SendDestination.is_human_only(raw, atoms:get(), quotes:get())
+			return SendDestination.bypasses_running_wait(raw, atoms:get(), quotes:get(), if unsent() then nil else session:get(), chat)
 		end,
 		on_escape = function(): boolean
 			return store.escape_chat(chat, running:peek())
@@ -771,13 +774,16 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				return
 			end
 			local running_mode = (opts and opts.running_mode) or prefs.send_while_running:peek()
-			local mention_info = SendDestination.classify_mentions(text, said_atoms, said_quotes)
+			local current_session = if is_unsent then nil else current
+			local mention_info = SendDestination.classify_mentions(text, said_atoms, said_quotes, current_session, chat)
+			local fleet_mode, parent_nav_id, parent_nav_title = SendDestination.fleet_route_mode(mention_info, current_session, chat, false, false)
+			local bypasses_current_turn = mention_info.human_only or fleet_mode == "route_navigator" or fleet_mode == "dispatch_role"
 			if not is_unsent and running:peek() and running_mode == "wait" then
-				if not mention_info.human_only then
+				if not bypasses_current_turn then
 					return false
 				end
 			end
-			if not is_unsent and not mention_info.human_only then
+			if not is_unsent and not bypasses_current_turn then
 				local guard = Comments.check_staged_proposal_send(chat, view.messages, nil, false)
 				if not guard.ok then
 					notice:set({ tone = "danger", text = guard.message or locale.s("multiplayer.proposals.error_stale_proposal"), dismissable = true })
@@ -794,6 +800,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local pack = Carried.pack(chips, words, words)
 			local typed = Carried.settle(Invocations.encode(pack.typed), chips)
 			local prompt = Carried.text(typed, pack)
+			if fleet_mode ~= nil then
+				prompt = SendDestination.canonicalize_fleet_text(prompt, mention_info, current_session, chat)
+				typed = SendDestination.canonicalize_fleet_text(typed, mention_info, current_session, chat)
+			end
 			local author_uid, author_name = Completions.current_author()
 			local queued = not is_unsent and not mention_info.human_only and running:peek()
 			local req: { [string]: any } = picks()
@@ -806,7 +816,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				req.running_mode = running_mode
 			end
 			local send_identity = Shared.current_identity()
-			local staged_review = if not is_unsent and not mention_info.human_only then Comments.take_staged_review(chat) else nil
+			local staged_review = if not is_unsent and not bypasses_current_turn then Comments.take_staged_review(chat) else nil
 			local function failed(err: any)
 				if Shared.current_identity().key ~= send_identity.key then
 					return
@@ -842,6 +852,29 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 						else locale.s("chat.lane_tab.didnt_send"),
 					dismissable = true,
 				})
+			end
+			if not is_unsent and (fleet_mode == "route_navigator" or fleet_mode == "dispatch_role") then
+				SendDestination.send_fleet {
+					mode = fleet_mode,
+					chat_id = chat,
+					text = prompt,
+					attachments = req.attachments,
+					appshots = req.appshots,
+					mention_info = mention_info,
+					parent_nav_id = parent_nav_id,
+					parent_nav_title = parent_nav_title,
+					open_child = function(child_id: string, _child_title: string)
+						route.open_session(child_id)
+					end,
+					on_success = function()
+						if Shared.current_identity().key ~= send_identity.key then
+							return
+						end
+						MentionAccess.sent(chat, invitation)
+					end,
+					on_error = failed,
+				}
+				return
 			end
 			if queued then
 				req.session, req.text = chat, prompt
@@ -1069,7 +1102,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		return if s then s.id else nil
 	end
 	local function open_link(target: string)
-		local other = string.match(target, "^zeron%-chat:([%w%-_]+)$")
+		local other = string.match(target, "^zeron%-chat:([%w%-_]+)$") or string.match(target, "^zeron%-navigator:([%w%-_]+)$")
 		if other then
 			route.open_session(other)
 			return

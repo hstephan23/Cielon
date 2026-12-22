@@ -33,6 +33,8 @@ pub const BLOCKED: &[&str] = &[
     "files.delete",
     "files.open_external",
     "chat.send",
+    "chat.route_to_navigator",
+    "chat.dispatch_fleet_role",
     "chat.respond",
     "chat.respond_child",
     "chat.queue",

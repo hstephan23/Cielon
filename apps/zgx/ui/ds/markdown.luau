@@ -44,7 +44,7 @@ export type Props = {
 	image_size: ((src: string) -> (number?, number?))?,
 	open: ((target: string) -> ())?,
 	link_menu: ((target: string) -> { Links.Entry }?)?,
-	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
+	link_chip: ((target: string) -> { file: boolean?, skill: string?, fleet: string?, icon: string? }?)?,
 	attached: { [string]: { kind: string, icon: string? } }?,
 	task: ((k: number, done: boolean) -> ())?,
 	window: { key: string, view: Ref, offset: State<number>, live: (() -> boolean)?, at_end: State<boolean>?, row: Ref? }?,
@@ -318,7 +318,7 @@ type Ctx = {
 	image_size: ((src: string) -> (number?, number?))?,
 	open: ((target: string) -> ())?,
 	link_menu: ((target: string) -> { Links.Entry }?)?,
-	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
+	link_chip: ((target: string) -> { file: boolean?, skill: string?, fleet: string?, icon: string? }?)?,
 	attached: { [string]: { kind: string, icon: string? } }?,
 	task: ((k: number, done: boolean) -> ())?,
 	tasks: { [any]: number },
@@ -529,6 +529,52 @@ local function invocation_chip(span: { [any]: any }, name: string)
 	span.padding = chip_padding(span)
 	span.radius = CHIP_RADIUS
 	span.icon = chip_icon { src = `assets/icons/ui/{glyph}.svg`, tint = "$zeron.chip.glyph" }
+end
+
+local function fleet_role_glyph(slug: string): string
+	local lower = string.lower(slug)
+	if
+		string.find(lower, "visual", 1, true)
+		or string.find(lower, "design", 1, true)
+		or string.find(lower, "style", 1, true)
+		or string.find(lower, "theme", 1, true)
+		or string.match(lower, "^ui[%-%_]") ~= nil
+		or string.match(lower, "[%-%_]ui$") ~= nil
+		or string.match(lower, "[%-%_]ui[%-%_]") ~= nil
+		or lower == "ui"
+		or lower == "ux"
+	then
+		return "palette"
+	elseif string.find(lower, "review", 1, true) or string.find(lower, "audit", 1, true) or string.find(lower, "secur", 1, true) then
+		return "shield-check"
+	elseif string.find(lower, "scout", 1, true) or string.find(lower, "research", 1, true) or string.find(lower, "explor", 1, true) or string.find(lower, "search", 1, true) then
+		return "search"
+	elseif string.find(lower, "test", 1, true) or lower == "qa" or string.match(lower, "^qa[%-%_]") ~= nil then
+		return "action-test"
+	elseif string.find(lower, "debug", 1, true) or string.find(lower, "bug", 1, true) then
+		return "action-debug"
+	elseif string.find(lower, "integrat", 1, true) or string.find(lower, "merge", 1, true) then
+		return "git-merge"
+	elseif string.find(lower, "build", 1, true) or string.find(lower, "deploy", 1, true) or string.find(lower, "release", 1, true) then
+		return "action-build"
+	elseif string.find(lower, "doc", 1, true) or string.find(lower, "write", 1, true) then
+		return "document"
+	elseif string.find(lower, "implement", 1, true) or string.find(lower, "coder", 1, true) or string.find(lower, "code", 1, true) or string.find(lower, "engineer", 1, true) then
+		return "file-code"
+	end
+	return "bot"
+end
+
+local function fleet_chip(span: { [any]: any }, name: string, glyph: string)
+	span.color = "$zeron.composer.token.action"
+	span.underline = false
+	span.underline_offset = nil
+	span.hover = {}
+	span.bg = "$zeron.chip.bg"
+	span[1] = name
+	span.padding = chip_padding(span)
+	span.radius = CHIP_RADIUS
+	span.icon = chip_icon { src = `assets/icons/ui/{glyph}.svg`, tint = "currentColor" }
 end
 
 local URL = "https?://[%w%-%._~:/%?#%[%]@!%$&'%(%)%*%+,;=%%]+"
@@ -744,6 +790,36 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 			attachment_chip(span, r.x, { kind = if is_image then "image" else "file" })
 		elseif r.a and string.match(r.a, "^zeron%-annotation:") then
 			attachment_chip(span, r.x, { kind = "file", icon = "cursor" })
+		elseif r.a and string.match(r.a, "^zeron%-role:([a-z0-9][a-z0-9_%-]*)$") then
+			local role_slug = string.match(r.a, "^zeron%-role:([a-z0-9][a-z0-9_%-]*)$") :: string
+			local glyph = if chip and type(chip.icon) == "string" and chip.icon ~= "" then chip.icon else fleet_role_glyph(role_slug)
+			fleet_chip(span, r.x, glyph)
+		elseif r.a and string.match(r.a, "^zeron%-navigator:([%w_%-]+)$") then
+			local glyph = if chip and type(chip.icon) == "string" and chip.icon ~= "" then chip.icon else "star"
+			fleet_chip(span, r.x, glyph)
+			local target = r.a
+			local open = if ctx then ctx.open else nil
+			local asked = if ctx then ctx.link_menu else nil
+			if open then
+				span.href = target
+				span.on_click = function(): boolean
+					open(target)
+					return true
+				end
+			end
+			if open or asked then
+				span.context_menu = Links.menu_for(target, function(): { Links.Entry }?
+					local own = if asked then asked(target) else nil
+					if own ~= nil then
+						return own
+					end
+					return Links.other(target, if open
+						then function()
+							open(target)
+						end
+						else nil)
+				end)
+			end
 		elseif chip and chip.skill then
 			invocation_chip(span, "$" .. chip.skill)
 		elseif r.a then
