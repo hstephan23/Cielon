@@ -1600,7 +1600,9 @@
       },
       "sound_pack": {
         "label": "提示音风格",
-        "terms": "声音包 音色 风格 液态玻璃 柔和 马林巴 拇指琴 木鱼 手鼓 鼓刷 桶鼓 毡音钢琴 电钢 钢琴 石子 pack voice theme chime liquid marimba kalimba woodblock drum brush tom piano rhodes pebble",
+        "terms": "声音包 音色 风格 旁轴 快门 机械 rangefinder shutter 液态玻璃 柔和 马林巴 拇指琴 木鱼 手鼓 鼓刷 桶鼓 毡音钢琴 电钢 钢琴 石子 pack voice theme chime liquid marimba kalimba woodblock drum brush tom piano rhodes pebble",
+        "shutter": "旁轴快门",
+        "shutter_description": "清脆克制的机械快门与磁吸轻叩，柔和阻尼收尾。",
         "rounded": "柔和敲击",
         "rounded_description": "轻柔克制的敲击音与温暖收尾。",
         "liquid": "Cielon Liquid",

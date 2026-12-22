@@ -1100,16 +1100,26 @@ test("worktree storage uses an independent opt-in and a read-only preview", func
 	expect(asked(app, "settings.engine:WorktreeStorage:apply")).to_be(true)
 end)
 
-test("notifications sound style switches between Rounded and Cielon Liquid and previews each chime", function()
+test("notifications sound style defaults to Rangefinder, switches styles, and previews each chime", function()
 	local app = open("Notifications")
 	expect(app:has("#settings-sound-pack")).to_be(true)
 	expect(app:has("#sound-preview-done")).to_be(true)
 	expect(app:has("#sound-preview-request")).to_be(true)
 	expect(app:has("#sound-preview-attention")).to_be(true)
 
-	-- Default style is Rounded -> previewing Task completed plays "done"
+	-- Default style is Rangefinder -> previewing Task completed plays "shutter/done"
+	expect(app:state("settings_sound_pack")).to_be("shutter")
+	expect(shows(app, PAGE, "Rangefinder")).to_be(true)
 	app:click("#sound-preview-done")
 	app:frames(10)
+	expect(asked(app, "sound.play:shutter/done")).to_be(true)
+
+	-- Switch Sound style to Rounded -> auto-previews legacy "done"
+	app:click(`#settings-sound-pack >> "Sound style"`)
+	app:frames(10)
+	app:click('role:menuitem "Rounded"')
+	app:frames(15)
+	expect(app:state("settings_sound_pack")).to_be("rounded")
 	expect(asked(app, "sound.play:done")).to_be(true)
 
 	-- Switch Sound style to Cielon Liquid -> auto-previews liquid/done
@@ -1138,7 +1148,7 @@ test("notifications sound style switches between Rounded and Cielon Liquid and p
 
 	app:click(`#settings-sound-pack >> "Sound style"`)
 	app:frames(10)
-	app:scroll("role:menu", 240)
+	app:scroll("role:menu", 280)
 	app:frames(10)
 	app:click('role:menuitem "Felt Piano"')
 	app:frames(15)

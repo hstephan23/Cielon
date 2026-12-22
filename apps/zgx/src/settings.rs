@@ -384,6 +384,9 @@ static PACK_SOUNDS: &[(&str, &[u8])] = &[
     ("done", SOUND_DONE),
     ("request", SOUND_REQUEST),
     ("attention", SOUND_ATTENTION),
+    ("shutter/done", include_bytes!("../sounds/shutter-done.wav")),
+    ("shutter/request", include_bytes!("../sounds/shutter-request.wav")),
+    ("shutter/attention", include_bytes!("../sounds/shutter-attention.wav")),
     ("liquid/done", include_bytes!("../sounds/liquid-done.wav")),
     ("liquid/request", include_bytes!("../sounds/liquid-request.wav")),
     ("liquid/attention", include_bytes!("../sounds/liquid-attention.wav")),
@@ -828,6 +831,19 @@ mod tests {
             let _ = std::fs::remove_file(&path);
             registered.unwrap_or_else(|e| panic!("the sound server refused {name}: {e}"));
         }
+    }
+
+    #[test]
+    fn sound_bytes_resolves_rangefinder_and_rounded_cues() {
+        for kind in ["done", "request", "attention"] {
+            let shutter = sound_bytes(&format!("shutter/{kind}")).expect("shutter cue");
+            let bare = sound_bytes(kind).expect("bare rounded cue");
+            let rounded = sound_bytes(&format!("rounded/{kind}")).expect("prefixed rounded cue");
+            assert!(shutter.starts_with(b"RIFF"));
+            assert_eq!(bare, rounded);
+            assert_ne!(shutter, bare);
+        }
+        assert_eq!(sound_bytes("nonexistent/done"), None);
     }
 
     #[test]

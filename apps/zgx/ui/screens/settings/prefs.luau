@@ -54,7 +54,7 @@ ui.effect(function()
 end)
 
 M.sounds = ui.persist("settings_sounds", true)
-M.sound_pack = ui.persist("settings_sound_pack", "rounded")
+M.sound_pack = ui.persist("settings_sound_pack", "shutter")
 local each = {
 	done = ui.persist("settings_sound_done", true),
 	request = ui.persist("settings_sound_request", true),
@@ -71,6 +71,7 @@ function M.chimes(kind: string): boolean
 end
 
 M.SOUND_PACK_IDS = {
+	"shutter",
 	"rounded",
 	"liquid",
 	"marimba",
@@ -90,16 +91,17 @@ for _, id in M.SOUND_PACK_IDS do
 end
 
 function M.sound_cue(kind: string, pack: string?): string
-	local active = pack or M.sound_pack:peek()
-	if active ~= "rounded" and SOUND_PACK_SET[active] then
-		return `{active}/{kind}`
+	local raw = pack or M.sound_pack:peek()
+	local active = if SOUND_PACK_SET[raw] then raw else "shutter"
+	if active == "rounded" then
+		return kind
 	end
-	return kind
+	return `{active}/{kind}`
 end
 
 function M.sound_pack_key(pack: string?): string
 	local active = pack or M.sound_pack:get()
-	return if SOUND_PACK_SET[active] then active else "rounded"
+	return if SOUND_PACK_SET[active] then active else "shutter"
 end
 
 function M.SOUND_PACKS(): { { value: string, label: string } }

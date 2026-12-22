@@ -1600,7 +1600,9 @@
       },
       "sound_pack": {
         "label": "Sound style",
-        "terms": "pack voice theme chime liquid glass rounded marimba kalimba woodblock drum brush tom piano rhodes keys pebble stone",
+        "terms": "pack voice theme chime rangefinder shutter mechanical latch click liquid glass rounded marimba kalimba woodblock drum brush tom piano rhodes keys pebble stone",
+        "shutter": "Rangefinder",
+        "shutter_description": "Crisp mechanical shutter and magnetic latch clicks with quiet damped warmth.",
         "rounded": "Rounded",
         "rounded_description": "Quiet organic taps with a warm, restrained tone.",
         "liquid": "Cielon Liquid",
