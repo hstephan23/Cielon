@@ -1,7 +1,9 @@
 package dev.cielon.android.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.zeron_core.ConnectivityState
 import uniffi.zeron_core.OrgShareRole
@@ -13,15 +15,18 @@ import uniffi.zeron_core.SharedChatItem
 
 class MultiplayerHelpersTest {
     private fun sharedItem(
+        chatId: String = "chat-1",
         ownerUserId: String = "user-maya",
         ownerName: String? = null,
         role: ShareRole = ShareRole.VIEWER,
         hostKind: SessionHostKind = SessionHostKind.LOCAL,
         frozen: Boolean = false,
         readOnly: Boolean = true,
+        supportsControlGrants: Boolean = false,
+        archived: Boolean = false,
     ) = SharedChatItem(
-        chatId = "chat-1",
-        rootChatId = "chat-1",
+        chatId = chatId,
+        rootChatId = chatId,
         orgId = "org-1",
         title = "Shared session",
         ownerUserId = ownerUserId,
@@ -45,6 +50,8 @@ class MultiplayerHelpersTest {
         aclVersion = 1uL,
         lastActivityAt = 1_700_000_000_000L,
         memberCount = 2u,
+        supportsControlGrants = supportsControlGrants,
+        archived = archived,
     )
 
     @Test
@@ -101,6 +108,175 @@ class MultiplayerHelpersTest {
             "Offline — viewing cached history",
             bannerText(null, null, isCloud = false, ConnectivityState.OFFLINE, true, null, 10_000L, readOnly = true),
         )
+    }
+
+    @Test
+    fun owned_shared_chats_are_deduplicated_out_of_shared_section() {
+        val ownedInLocal = sharedItem(chatId = "chat-owned-local", ownerUserId = "user-me", role = ShareRole.OWNER, readOnly = false)
+        val ownedByUserIdInLocal = sharedItem(chatId = "chat-owned-uid", ownerUserId = "user-me", role = ShareRole.DRIVER, readOnly = false)
+        val ownedNotYetInLocal = sharedItem(chatId = "chat-owned-remote", ownerUserId = "user-me", role = ShareRole.OWNER, readOnly = false)
+        val teammateViewer = sharedItem(chatId = "chat-viewer", ownerUserId = "user-maya", role = ShareRole.VIEWER, readOnly = true)
+        val teammateDriver = sharedItem(chatId = "chat-driver", ownerUserId = "user-leo", role = ShareRole.DRIVER, readOnly = false)
+
+        val visible = activeSharedSectionItems(
+            sharedChats = listOf(ownedInLocal, ownedByUserIdInLocal, ownedNotYetInLocal, teammateViewer, teammateDriver),
+            localChatIds = setOf("chat-owned-local", "chat-owned-uid"),
+            currentUserId = "user-me",
+        )
+        assertEquals(listOf("chat-owned-remote", "chat-viewer", "chat-driver"), visible.map { it.chatId })
+    }
+
+    @Test
+    fun archived_shared_chats_are_excluded_from_active_shared_lists() {
+        val activeTeammate = sharedItem(chatId = "chat-active", role = ShareRole.VIEWER, archived = false)
+        val archivedTeammate = sharedItem(chatId = "chat-arch-guest", role = ShareRole.DRIVER, archived = true)
+        val archivedOwned = sharedItem(chatId = "chat-arch-owner", ownerUserId = "user-me", role = ShareRole.OWNER, archived = true)
+        val locallyArchivedOwned = sharedItem(chatId = "chat-local-arch", ownerUserId = "user-me", role = ShareRole.OWNER, archived = false)
+
+        val section = activeSharedSectionItems(
+            sharedChats = listOf(activeTeammate, archivedTeammate, archivedOwned, locallyArchivedOwned),
+            localChatIds = setOf("chat-arch-owner", "chat-local-arch"),
+            currentUserId = "user-me",
+        )
+        assertEquals(listOf("chat-active"), section.map { it.chatId })
+
+        val active = activeSharedChats(
+            sharedChats = listOf(activeTeammate, archivedTeammate, archivedOwned, locallyArchivedOwned),
+            archivedChatIds = setOf("chat-local-arch"),
+        )
+        assertEquals(listOf("chat-active"), active.map { it.chatId })
+    }
+
+    @Test
+    fun delete_session_warning_includes_cloud_and_shared_teammate_warnings() {
+        assertEquals(
+            "\u201CFix parser\u201D will be permanently deleted. This can\u2019t be undone.",
+            deleteSessionWarning("Fix parser", isCloud = false, isShared = false),
+        )
+        assertEquals(
+            "\u201CFix parser\u201D and its Cloud machine will be permanently deleted, with anything not pushed from it. This can\u2019t be undone.",
+            deleteSessionWarning("Fix parser", isCloud = true, isShared = false),
+        )
+        assertEquals(
+            "\u201CFix parser\u201D will be permanently deleted. Teammates will lose access and its Team Notes will be removed. This can\u2019t be undone.",
+            deleteSessionWarning("Fix parser", isCloud = false, isShared = true),
+        )
+        assertEquals(
+            "\u201CFix parser\u201D and its Cloud machine will be permanently deleted, with anything not pushed from it. Teammates will lose access and its Team Notes will be removed. This can\u2019t be undone.",
+            deleteSessionWarning("Fix parser", isCloud = true, isShared = true),
+        )
+        assertEquals(
+            "\u201CNew session\u201D will be permanently deleted. This can\u2019t be undone.",
+            deleteSessionWarning("   ", isCloud = false, isShared = false),
+        )
+    }
+
+    @Test
+    fun deleted_revoked_and_archived_guest_sessions_banner_and_readonly_state() {
+        assertTrue(isSessionReadOnly(isReadOnly = false, isFrozen = false, isArchived = false, shareRole = ShareRole.DRIVER, shareRemovalReason = "chat_deleted"))
+        assertEquals(
+            "This shared chat was deleted",
+            readOnlyBannerText(isFrozen = true, isReadOnly = true, isArchived = true, shareRole = ShareRole.DRIVER, shareRemovalReason = "chat_deleted"),
+        )
+        assertEquals("The owner permanently deleted this conversation.", readOnlyBannerDetail("chat_deleted"))
+        assertEquals("This shared chat was deleted", readOnlyComposerPlaceholder(isArchived = false, shareRole = ShareRole.VIEWER, shareRemovalReason = "chat_deleted"))
+
+        assertTrue(isSessionReadOnly(isReadOnly = false, isFrozen = false, isArchived = false, shareRole = ShareRole.DRIVER, shareRemovalReason = "access_revoked"))
+        assertEquals(
+            "Access removed",
+            readOnlyBannerText(isFrozen = false, isReadOnly = true, shareRemovalReason = "access_revoked"),
+        )
+        assertEquals("You no longer have access to this shared chat.", readOnlyBannerDetail("access_revoked"))
+        assertEquals("Access removed", readOnlyComposerPlaceholder(isArchived = false, shareRole = ShareRole.DRIVER, shareRemovalReason = "access_revoked"))
+
+        assertTrue(isSessionReadOnly(isReadOnly = false, isFrozen = false, isArchived = true, shareRole = ShareRole.DRIVER, shareRemovalReason = null))
+        assertEquals(
+            "This shared chat is archived (read-only)",
+            readOnlyBannerText(isFrozen = false, isReadOnly = true, isArchived = true, shareRole = ShareRole.DRIVER),
+        )
+        assertEquals(
+            "This shared chat is archived (read-only)",
+            readOnlyComposerPlaceholder(isArchived = true, shareRole = ShareRole.VIEWER, shareRemovalReason = null),
+        )
+
+        assertFalse(isSessionReadOnly(isReadOnly = false, isFrozen = false, isArchived = true, shareRole = ShareRole.OWNER, shareRemovalReason = null))
+        assertNull(readOnlyBannerText(isFrozen = false, isReadOnly = false, isArchived = true, shareRole = ShareRole.OWNER))
+        assertNull(readOnlyBannerDetail(null))
+    }
+
+    @Test
+    fun team_notes_lock_reason_handles_deleted_revoked_archived_and_fail_closed() {
+        assertEquals(
+            TeamNotesLockReason.Deleted,
+            teamNotesLockReason(shareRemovalReason = "chat_deleted", isArchived = false, shareRole = ShareRole.DRIVER),
+        )
+        assertEquals(
+            "This shared chat was deleted. Team Notes are read-only.",
+            teamNotesLockNotice(TeamNotesLockReason.Deleted),
+        )
+
+        assertEquals(
+            TeamNotesLockReason.AccessRevoked,
+            teamNotesLockReason(shareRemovalReason = "access_revoked", isArchived = false, shareRole = ShareRole.VIEWER),
+        )
+        assertEquals(
+            "Access removed. Team Notes are read-only.",
+            teamNotesLockNotice(TeamNotesLockReason.AccessRevoked),
+        )
+
+        assertEquals(
+            TeamNotesLockReason.Archived,
+            teamNotesLockReason(shareRemovalReason = null, isArchived = true, shareRole = ShareRole.DRIVER),
+        )
+        assertEquals(
+            "This shared chat is archived (read-only). Team Notes are read-only.",
+            teamNotesLockNotice(TeamNotesLockReason.Archived),
+        )
+
+        assertNull(teamNotesLockReason(shareRemovalReason = null, isArchived = true, shareRole = ShareRole.OWNER))
+        assertNull(teamNotesLockReason(shareRemovalReason = null, isArchived = false, shareRole = ShareRole.VIEWER))
+
+        assertEquals(
+            TeamNotesLockReason.Unavailable,
+            teamNotesLockReason(shareRemovalReason = null, isArchived = false, shareRole = ShareRole.OWNER, handleReadFailed = true),
+        )
+        assertEquals(
+            "Team Notes are read-only.",
+            teamNotesLockNotice(TeamNotesLockReason.Unavailable),
+        )
+    }
+
+    @Test
+    fun control_grant_expire_copy_covers_share_archived_and_share_deleted() {
+        assertEquals("Control ended — this shared chat was archived", controlGrantExpireMessage("share_archived"))
+        assertEquals("Control ended — this shared chat was deleted", controlGrantExpireMessage("share_deleted"))
+        assertEquals("Control ended — this shared chat was frozen", controlGrantExpireMessage("share_frozen"))
+        assertEquals("Control ended", controlGrantExpireMessage("unknown_reason"))
+        assertNull(controlGrantExpireMessage(null))
+        assertNull(controlGrantExpireMessage("  "))
+    }
+
+    @Test
+    fun tablet_shell_clears_selection_and_inspector_when_selected_chat_removed() {
+        val shell = TabletShellState()
+        shell.select("chat-1")
+        shell.toggleCompanions("chat-1", null)
+        assertEquals("chat-1", shell.selected)
+        assertTrue(shell.inspectorShown)
+
+        shell.clearIfSelected("chat-other")
+        assertEquals("chat-1", shell.selected)
+        assertTrue(shell.inspectorShown)
+
+        shell.clearIfSelected("chat-1")
+        assertNull(shell.selected)
+        assertFalse(shell.inspectorShown)
+
+        shell.select("chat-2")
+        shell.push("chat-2", InspectorPage.SideChat("side-1"))
+        shell.clearIfSelected("side-1")
+        assertEquals("chat-2", shell.selected)
+        assertTrue(shell.inspector.none { it is InspectorPage.SideChat && it.id == "side-1" })
     }
 
     @Test

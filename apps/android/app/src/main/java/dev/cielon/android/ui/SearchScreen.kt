@@ -39,9 +39,16 @@ import dev.cielon.android.design.ZIcon
 import dev.cielon.android.design.ZIcons
 
 @Composable
-fun SearchScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit) {
+fun SearchScreen(
+    model: AppModel,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onChatArchived: (String) -> Unit = {},
+) {
     val client by model.client.collectAsState()
     val workspace by model.workspace.collectAsState()
+    val sharedChats by model.sharedChats.collectAsState()
+    val sharedById = remember(sharedChats) { sharedChats.associateBy { it.chatId } }
     var query by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
@@ -49,9 +56,13 @@ fun SearchScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit) 
     val actions = RowActions(
         model = model,
         onOpen = onOpen,
-        archive = { model.archive(it.id) },
+        archive = {
+            model.archive(it.id)
+            onChatArchived(it.id)
+        },
         sections = workspace?.front?.sections.orEmpty().map { it.id to it.name },
         newSection = { newSection = it },
+        sharedById = sharedById,
     )
     val results = remember(query, workspace) {
         val q = query.trim()

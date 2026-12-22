@@ -712,6 +712,13 @@ class AppModel(private val app: Application) {
 
     fun sharedChat(id: String): SharedChatItem? = _sharedChats.value.firstOrNull { it.chatId == id }
 
+    fun sharedChatsById(): Map<String, SharedChatItem> = _sharedChats.value.associateBy { it.chatId }
+
+    fun activeSharedChats(): List<SharedChatItem> {
+        val archivedIds = _workspace.value?.archived?.mapTo(HashSet()) { it.id }.orEmpty()
+        return dev.cielon.android.ui.activeSharedChats(_sharedChats.value, archivedIds)
+    }
+
     fun isSharedChat(id: String): Boolean = sharedChat(id) != null
 
     fun chatDeviceId(id: String): String? = row(id)?.deviceId ?: sharedChat(id)?.hostDeviceId

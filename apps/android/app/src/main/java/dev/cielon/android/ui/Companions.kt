@@ -130,9 +130,20 @@ fun rememberCompanions(model: AppModel, chatId: String, includeSideChats: Boolea
         val (comments, isShared, readOnly) = handle?.use { h ->
             val list = runCatching { h.comments() }.getOrDefault(emptyList())
             val shared = model.isSharedChat(chatId) || list.isNotEmpty() || runCatching {
-                h.shareRole() != ShareRole.OWNER || h.isReadOnly() || h.isFrozen()
+                h.shareRole() != ShareRole.OWNER ||
+                    h.isReadOnly() ||
+                    h.isFrozen() ||
+                    h.shareRemovalReason() != null
             }.getOrDefault(false)
-            val ro = runCatching { h.isReadOnly() || h.isFrozen() }.getOrDefault(false)
+            val ro = runCatching {
+                isSessionReadOnly(
+                    isReadOnly = h.isReadOnly(),
+                    isFrozen = h.isFrozen(),
+                    isArchived = h.isArchived(),
+                    shareRole = h.shareRole(),
+                    shareRemovalReason = h.shareRemovalReason(),
+                )
+            }.getOrDefault(true)
             Triple(list, shared, ro)
         } ?: Triple(emptyList(), model.isSharedChat(chatId), false)
         return Companions(

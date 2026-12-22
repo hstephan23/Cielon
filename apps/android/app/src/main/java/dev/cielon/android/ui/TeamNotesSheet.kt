@@ -67,6 +67,30 @@ import uniffi.zeron_core.SubscriptionState
 internal const val TEAM_NOTES_BANNER =
     "Team Notes — Human-only discussion. Not visible to the coding agent."
 
+private data class TeamNotesHandleState(
+    val comments: List<SessionComment>,
+    val commentsState: SubscriptionState,
+    val shareRole: ShareRole,
+    val isArchived: Boolean,
+    val shareRemovalReason: String?,
+    val readFailed: Boolean,
+)
+
+private fun readTeamNotesHandleState(handle: SessionHandle): TeamNotesHandleState {
+    val roleResult = runCatching { handle.shareRole() }
+    val archivedResult = runCatching { handle.isArchived() }
+    val removalResult = runCatching { handle.shareRemovalReason() }
+    val failed = roleResult.isFailure || archivedResult.isFailure || removalResult.isFailure
+    return TeamNotesHandleState(
+        comments = runCatching { handle.comments() }.getOrDefault(emptyList()),
+        commentsState = runCatching { handle.commentsState() }.getOrDefault(SubscriptionState.UNKNOWN),
+        shareRole = roleResult.getOrDefault(ShareRole.VIEWER),
+        isArchived = archivedResult.getOrDefault(false),
+        shareRemovalReason = removalResult.getOrNull(),
+        readFailed = failed,
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TeamNotesSheet(
@@ -102,33 +126,38 @@ fun TeamNotesPanel(
     initialReplyToMessageId: String? = null,
     showHeader: Boolean = true,
 ) {
+    val workspace by model.workspace.collectAsState()
     val sharedChats by model.sharedChats.collectAsState()
     val sharedChat = remember(sharedChats, chatId) { sharedChats.firstOrNull { it.chatId == chatId } }
-    val currentUserId = remember(sharedChats) { model.currentUserId() }
+    val currentUserId = remember(workspace, sharedChats) { model.currentUserId() }
 
-    var comments by remember(chatId, handle) {
-        mutableStateOf(runCatching { handle.comments() }.getOrDefault(emptyList()))
-    }
-    var commentsState by remember(chatId, handle) {
-        mutableStateOf(runCatching { handle.commentsState() }.getOrDefault(SubscriptionState.READY))
-    }
-    var shareRole by remember(chatId, handle) {
-        mutableStateOf(runCatching { handle.shareRole() }.getOrDefault(ShareRole.OWNER))
+    var handleState by remember(chatId, handle) {
+        mutableStateOf(readTeamNotesHandleState(handle))
     }
 
     fun syncFromHandle() {
-        comments = runCatching { handle.comments() }.getOrDefault(emptyList())
-        commentsState = runCatching { handle.commentsState() }.getOrDefault(SubscriptionState.READY)
-        shareRole = runCatching { handle.shareRole() }.getOrDefault(ShareRole.OWNER)
+        handleState = readTeamNotesHandleState(handle)
     }
 
     LaunchedEffect(chatId, handle) {
         syncFromHandle()
         model.sessionEvents.collect { if (it == chatId) syncFromHandle() }
     }
-    LaunchedEffect(sharedChats) {
+    LaunchedEffect(sharedChats, workspace) {
         syncFromHandle()
     }
+
+    val comments = handleState.comments
+    val commentsState = handleState.commentsState
+    val shareRole = handleState.shareRole
+    val effectiveArchived = handleState.isArchived || sharedChat?.archived == true
+    val lockReason = teamNotesLockReason(
+        shareRemovalReason = handleState.shareRemovalReason,
+        isArchived = effectiveArchived,
+        shareRole = shareRole,
+        handleReadFailed = handleState.readFailed,
+    )
+    val notesReadOnly = lockReason != null
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -147,6 +176,13 @@ fun TeamNotesPanel(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
+    LaunchedEffect(notesReadOnly) {
+        if (notesReadOnly) {
+            replyToMessageId = null
+            editingComment = null
+        }
+    }
+
     val activeCount = remember(comments) { comments.count { it.deletedAt == null } }
     LaunchedEffect(comments.size) {
         if (comments.isNotEmpty()) {
@@ -155,6 +191,7 @@ fun TeamNotesPanel(
     }
 
     fun sendNote() {
+        if (notesReadOnly) return
         val text = body.trim()
         if (text.isEmpty() || posting) return
         posting = true
@@ -175,7 +212,7 @@ fun TeamNotesPanel(
     }
 
     fun deleteNote(commentId: String) {
-        if (deletingId != null) return
+        if (notesReadOnly || deletingId != null) return
         deletingId = commentId
         error = null
         scope.launch {
@@ -240,6 +277,10 @@ fun TeamNotesPanel(
             }
         }
 
+        lockReason?.let { reason ->
+            TeamNotesLockBanner(reason, Modifier.padding(top = 8.dp))
+        }
+
         CommentsStatusNotice(commentsState, Modifier.padding(top = 8.dp))
 
         Box(Modifier.weight(1f).fillMaxWidth().padding(top = 10.dp)) {
@@ -270,13 +311,12 @@ fun TeamNotesPanel(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     itemsIndexed(comments, key = { _, c -> c.id }) { _, comment ->
-                        val canDelete = comment.deletedAt == null && (
-                            currentUserId.isNullOrBlank() ||
-                                comment.authorUserId == currentUserId ||
+                        val canDelete = !notesReadOnly && comment.deletedAt == null && (
+                            (!currentUserId.isNullOrBlank() && comment.authorUserId == currentUserId) ||
                                 shareRole == ShareRole.OWNER ||
                                 model.isDemo
                             )
-                        val canEdit = comment.deletedAt == null && (
+                        val canEdit = !notesReadOnly && comment.deletedAt == null && (
                             (!currentUserId.isNullOrBlank() && comment.authorUserId == currentUserId) ||
                                 (model.isDemo && comment.authorUserId == "demo")
                             )
@@ -286,7 +326,7 @@ fun TeamNotesPanel(
                             currentUserId = currentUserId,
                             sharedChat = sharedChat,
                             nowMs = nowMs,
-                            canReply = comment.deletedAt == null,
+                            canReply = !notesReadOnly && comment.deletedAt == null,
                             canEdit = canEdit,
                             canDelete = canDelete,
                             deleting = deletingId == comment.id,
@@ -308,28 +348,30 @@ fun TeamNotesPanel(
             )
         }
 
-        replyToMessageId?.let { targetId ->
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = chipContainer(),
-                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-            ) {
-                Row(
-                    Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+        if (!notesReadOnly) {
+            replyToMessageId?.let { targetId ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = chipContainer(),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                 ) {
-                    ZIcon(ZIcons.Chat, null, Modifier.size(14.dp), tint = scheme.primary)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "Replying to $targetId",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = { replyToMessageId = null }, modifier = Modifier.size(28.dp)) {
-                        ZIcon(ZIcons.Close, "Clear reply", Modifier.size(14.dp))
+                    Row(
+                        Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ZIcon(ZIcons.Chat, null, Modifier.size(14.dp), tint = scheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Replying to $targetId",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { replyToMessageId = null }, modifier = Modifier.size(28.dp)) {
+                            ZIcon(ZIcons.Close, "Clear reply", Modifier.size(14.dp))
+                        }
                     }
                 }
             }
@@ -344,15 +386,21 @@ fun TeamNotesPanel(
         ) {
             OutlinedTextField(
                 value = body,
-                onValueChange = { body = it },
-                placeholder = { Text("Write a team note…") },
+                onValueChange = { if (!notesReadOnly) body = it },
+                enabled = !notesReadOnly,
+                readOnly = notesReadOnly,
+                placeholder = {
+                    Text(
+                        if (lockReason != null) "Team Notes are read-only" else "Write a team note…",
+                    )
+                },
                 maxLines = 4,
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.weight(1f),
             )
             FilledIconButton(
                 onClick = ::sendNote,
-                enabled = body.isNotBlank() && !posting,
+                enabled = !notesReadOnly && body.isNotBlank() && !posting,
                 shapes = IconButtonDefaults.shapes(),
                 colors = IconButtonDefaults.filledIconButtonColors(
                     contentColor = Color.White,
@@ -391,7 +439,7 @@ fun TeamNotesPanel(
                 TextButton(
                     onClick = {
                         val trimmed = editedText.trim()
-                        if (trimmed.isEmpty() || saving) return@TextButton
+                        if (notesReadOnly || trimmed.isEmpty() || saving) return@TextButton
                         saving = true
                         scope.launch {
                             try {
@@ -405,13 +453,39 @@ fun TeamNotesPanel(
                             }
                         }
                     },
-                    enabled = editedText.isNotBlank() && !saving,
+                    enabled = !notesReadOnly && editedText.isNotBlank() && !saving,
                 ) { Text("Save") }
             },
             dismissButton = {
                 TextButton(onClick = { editingComment = null }, enabled = !saving) { Text("Cancel") }
             },
         )
+    }
+}
+
+@Composable
+private fun TeamNotesLockBanner(reason: TeamNotesLockReason, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val (bg, fg, icon) = when (reason) {
+        TeamNotesLockReason.Deleted -> Triple(scheme.errorContainer, scheme.onErrorContainer, ZIcons.Delete)
+        TeamNotesLockReason.AccessRevoked -> Triple(scheme.errorContainer, scheme.onErrorContainer, ZIcons.Warning)
+        TeamNotesLockReason.Archived -> Triple(scheme.surfaceContainerHigh, scheme.onSurfaceVariant, ZIcons.Archive)
+        TeamNotesLockReason.Unavailable -> Triple(scheme.surfaceContainerHigh, scheme.onSurfaceVariant, ZIcons.Info)
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = bg,
+        contentColor = fg,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ZIcon(icon, null, Modifier.size(16.dp))
+            Text(teamNotesLockNotice(reason), style = MaterialTheme.typography.labelMedium)
+        }
     }
 }
 

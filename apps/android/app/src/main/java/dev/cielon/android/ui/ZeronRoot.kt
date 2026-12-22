@@ -233,10 +233,15 @@ private fun MainNav(model: AppModel) {
                     sidebarWidth = sidebarWidth,
                     sidebar = {
                         if (shell.searching) {
-                            SearchScreen(model, onBack = { shell.searching = false }, onOpen = { id ->
-                                shell.searching = false
-                                open(id)
-                            })
+                            SearchScreen(
+                                model,
+                                onBack = { shell.searching = false },
+                                onOpen = { id ->
+                                    shell.searching = false
+                                    open(id)
+                                },
+                                onChatArchived = shell::clearIfSelected,
+                            )
                         } else {
                             Home(
                                 model,
@@ -248,6 +253,7 @@ private fun MainNav(model: AppModel) {
                                 onArchived = { shell.settings = Routes.ARCHIVED },
                                 onVoice = { nav.navigate(Routes.VOICE) { launchSingleTop = true } },
                                 onVoiceSettings = { nav.navigate(Routes.VOICE_SETTINGS) },
+                                onChatArchived = shell::clearIfSelected,
                             )
                         }
                     },
@@ -265,10 +271,15 @@ private fun MainNav(model: AppModel) {
                 )
             }
         }
-        settingsGraph(nav, model, openChat = { id ->
-            nav.popBackStack(Routes.HOME, inclusive = false)
-            open(id)
-        })
+        settingsGraph(
+            nav,
+            model,
+            openChat = { id ->
+                nav.popBackStack(Routes.HOME, inclusive = false)
+                open(id)
+            },
+            onChatDeleted = shell::clearIfSelected,
+        )
         composable(Routes.CHAT) { entry ->
             val id = entry.arguments?.getString("id") ?: return@composable
             Session(id, onBack = { nav.popBackStack() })
@@ -344,10 +355,16 @@ private fun MainNav(model: AppModel) {
         }
     }
     shell.settings?.let { start ->
-        SettingsDialog(model, start, onDismiss = { shell.settings = null }, openChat = { id ->
-            shell.settings = null
-            open(id)
-        })
+        SettingsDialog(
+            model,
+            start,
+            onDismiss = { shell.settings = null },
+            openChat = { id ->
+                shell.settings = null
+                open(id)
+            },
+            onChatDeleted = shell::clearIfSelected,
+        )
     }
     Toasts(model, nav)
     }
@@ -361,6 +378,7 @@ private fun androidx.navigation.NavGraphBuilder.settingsGraph(
     model: AppModel,
     openChat: (String) -> Unit,
     onClose: (() -> Unit)? = null,
+    onChatDeleted: (String) -> Unit = {},
 ) {
     fun back() {
         if (!nav.popBackStack()) onClose?.invoke()
@@ -379,7 +397,7 @@ private fun androidx.navigation.NavGraphBuilder.settingsGraph(
         }
     }
     composable(Routes.ARCHIVED) {
-        ArchivedScreen(model, onBack = ::back, onOpen = openChat)
+        ArchivedScreen(model, onBack = ::back, onOpen = openChat, onChatDeleted = onChatDeleted)
     }
     composable(Routes.VOICE_SETTINGS) {
         dev.cielon.android.voice.VoiceSettingsScreen(model.voice, onBack = ::back)
@@ -418,7 +436,13 @@ private fun androidx.navigation.NavGraphBuilder.settingsGraph(
 }
 
 @Composable
-private fun SettingsDialog(model: AppModel, start: String, onDismiss: () -> Unit, openChat: (String) -> Unit) {
+private fun SettingsDialog(
+    model: AppModel,
+    start: String,
+    onDismiss: () -> Unit,
+    openChat: (String) -> Unit,
+    onChatDeleted: (String) -> Unit = {},
+) {
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
@@ -430,7 +454,7 @@ private fun SettingsDialog(model: AppModel, start: String, onDismiss: () -> Unit
             modifier = Modifier.fillMaxWidth(0.9f).widthIn(max = 720.dp).fillMaxHeight(0.92f),
         ) {
             NavHost(nav, startDestination = start) {
-                settingsGraph(nav, model, openChat = openChat, onClose = onDismiss)
+                settingsGraph(nav, model, openChat = openChat, onClose = onDismiss, onChatDeleted = onChatDeleted)
             }
         }
     }
@@ -471,6 +495,7 @@ private fun Home(
     onArchived: () -> Unit,
     onVoice: () -> Unit,
     onVoiceSettings: () -> Unit,
+    onChatArchived: (String) -> Unit = {},
 ) {
     var fabExpanded by rememberSaveable { mutableStateOf(true) }
     val fabScroll = remember {
@@ -490,6 +515,7 @@ private fun Home(
                 selected = selected,
                 onSearch = onSearch,
                 onSettings = onSettings,
+                onChatArchived = onChatArchived,
                 searchActions = {
                     if (dev.cielon.android.voice.rememberVoiceVisible(model.voice)) {
                         dev.cielon.android.voice.VoiceHeaderButton(

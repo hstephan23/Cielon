@@ -135,6 +135,8 @@ private data class SessionMultiplayerState(
     val shareRole: ShareRole,
     val isReadOnly: Boolean,
     val isFrozen: Boolean,
+    val isArchived: Boolean,
+    val shareRemovalReason: String?,
     val hostKind: SessionHostKind,
     val presence: List<PresenceMember>,
     val comments: List<SessionComment>,
@@ -142,9 +144,11 @@ private data class SessionMultiplayerState(
 )
 
 private fun readMultiplayerState(handle: SessionHandle): SessionMultiplayerState = SessionMultiplayerState(
-    shareRole = runCatching { handle.shareRole() }.getOrDefault(ShareRole.OWNER),
-    isReadOnly = runCatching { handle.isReadOnly() }.getOrDefault(false),
+    shareRole = runCatching { handle.shareRole() }.getOrDefault(ShareRole.VIEWER),
+    isReadOnly = runCatching { handle.isReadOnly() }.getOrDefault(true),
     isFrozen = runCatching { handle.isFrozen() }.getOrDefault(false),
+    isArchived = runCatching { handle.isArchived() }.getOrDefault(false),
+    shareRemovalReason = runCatching { handle.shareRemovalReason() }.getOrNull(),
     hostKind = runCatching { handle.hostKind() }.getOrDefault(SessionHostKind.LOCAL),
     presence = runCatching { handle.presence() }.getOrDefault(emptyList()),
     comments = runCatching { handle.comments() }.getOrDefault(emptyList()),
@@ -187,15 +191,28 @@ fun SessionScreen(
     val orgPolicies by model.orgPolicies.collectAsState()
     val orgFeatures by model.orgFeatures.collectAsState()
     val connectivity by model.connectivity.collectAsState()
+    val row = remember(workspace, chatId) { model.row(chatId) }
     val sharedChat = remember(sharedChats, chatId) { sharedChats.firstOrNull { it.chatId == chatId } }
     val currentUserId = remember(workspace, sharedChats) { model.currentUserId() }
+    val isArchived = multiplayer.isArchived || sharedChat?.archived == true || row?.archived == true
+    val shareRemovalReason = multiplayer.shareRemovalReason
+    val isRemoved = !shareRemovalReason.isNullOrBlank()
+    val isArchivedGuest = isArchived && multiplayer.shareRole != ShareRole.OWNER
     val isShared = sharedChat != null ||
         multiplayer.shareRole != ShareRole.OWNER ||
         multiplayer.isReadOnly ||
         multiplayer.isFrozen ||
+        isRemoved ||
         multiplayer.presence.isNotEmpty() ||
         multiplayer.comments.isNotEmpty()
-    val readOnlySession = multiplayer.isReadOnly || multiplayer.isFrozen
+    val readOnlySession = isSessionReadOnly(
+        isReadOnly = multiplayer.isReadOnly,
+        isFrozen = multiplayer.isFrozen,
+        isArchived = isArchived,
+        shareRole = multiplayer.shareRole,
+        shareRemovalReason = shareRemovalReason,
+    )
+    val canForkSession = orgFeatures.driving && !isRemoved
 
     DisposableEffect(chatId) {
         transcript.engine.attach(core, chatId)
@@ -217,12 +234,12 @@ fun SessionScreen(
         }
     }
 
-    DisposableEffect(chatId, isShared) {
-        if (isShared) {
+    DisposableEffect(chatId, isShared, isRemoved, isArchivedGuest) {
+        if (isShared && !isRemoved && !isArchivedGuest) {
             model.setPresenceBestEffort(handle, PresenceState.VIEWING)
         }
         onDispose {
-            if (isShared) {
+            if (isShared && !isRemoved && !isArchivedGuest) {
                 model.setPresenceBestEffort(handle, PresenceState.LEFT)
             }
         }
@@ -238,7 +255,7 @@ fun SessionScreen(
             }
         }
     }
-    LaunchedEffect(chatId, sharedChats) {
+    LaunchedEffect(chatId, sharedChats, workspace) {
         multiplayer = readMultiplayerState(handle)
     }
     LaunchedEffect(chatId) { model.workspace.collect { runCatching { transcript.engine.workspaceChanged() } } }
@@ -249,7 +266,6 @@ fun SessionScreen(
         model.noteDeliveryActivity()
     }
     LaunchedEffect(composer.transferProgress) { transcript.uploadProgress = composer.transferProgress }
-    val row = remember(workspace, chatId) { model.row(chatId) }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -311,8 +327,8 @@ fun SessionScreen(
         else -> PresenceState.VIEWING
     }
     var lastSentPresence by remember(chatId) { mutableStateOf<PresenceState?>(null) }
-    LaunchedEffect(chatId, isShared, desiredPresence) {
-        if (!isShared) return@LaunchedEffect
+    LaunchedEffect(chatId, isShared, isRemoved, isArchivedGuest, desiredPresence) {
+        if (!isShared || isRemoved || isArchivedGuest) return@LaunchedEffect
         if (lastSentPresence == null && desiredPresence == PresenceState.VIEWING) {
             lastSentPresence = PresenceState.VIEWING
             return@LaunchedEffect
@@ -442,17 +458,21 @@ fun SessionScreen(
                                 listOfNotNull(
                                     if (!readOnlySession) MenuAction("New side chat", ZIcons.SideChats) { newSideChat() } else null,
                                     if (!readOnlySession) MenuAction("Fork into side chat", ZIcons.Fork) { fork() } else null,
-                                    if (orgFeatures.driving) MenuAction("Fork session…", ZIcons.Fork) { showFork = true } else null,
+                                    if (canForkSession) MenuAction("Fork session…", ZIcons.Fork) { showFork = true } else null,
                                     if (isShared || activeNotesCount > 0) MenuAction("Team Notes", ZIcons.Chat) { openTeamNotes() } else null,
                                     if (!readOnlySession) MenuAction("Terminal", ZIcons.Terminal) { openTerminal() } else null,
                                 ),
                                 listOfNotNull(
                                     row?.let { r -> MenuAction(if (r.pinned) "Unpin" else "Pin", ZIcons.Pin) { model.setPinned(chatId, !r.pinned) } },
                                     MenuAction("Copy transcript", ZIcons.Copy) { transcript.frame?.let { clipboard.setText(AnnotatedString(it.plainText())) } },
-                                    row?.let {
-                                        MenuAction("Archive", ZIcons.Archive) {
-                                            model.archive(chatId)
-                                            onBack()
+                                    row?.let { r ->
+                                        if (r.archived) {
+                                            MenuAction("Unarchive", ZIcons.Unarchive) { model.unarchive(chatId) }
+                                        } else {
+                                            MenuAction("Archive", ZIcons.Archive) {
+                                                model.archive(chatId)
+                                                onBack()
+                                            }
                                         }
                                     },
                                 ),
@@ -511,18 +531,26 @@ fun SessionScreen(
                     CloudCreditsNotice(nudges, onAddCredits = onOpenBilling)
                 }
                 val readOnlyText = readOnlyBannerText(
-                    multiplayer.isFrozen,
-                    multiplayer.isReadOnly,
-                    canFork = orgFeatures.driving,
+                    isFrozen = multiplayer.isFrozen,
+                    isReadOnly = multiplayer.isReadOnly,
+                    canFork = canForkSession,
+                    isArchived = isArchived,
+                    shareRole = multiplayer.shareRole,
+                    shareRemovalReason = shareRemovalReason,
                 )
                 if (readOnlyText != null) {
                     ReadOnlySessionBanner(
                         text = readOnlyText,
+                        detail = readOnlyBannerDetail(shareRemovalReason),
                         frozen = multiplayer.isFrozen,
+                        archived = isArchivedGuest,
+                        removed = isRemoved,
+                        deleted = shareRemovalReason == "chat_deleted",
                         notesCount = activeNotesCount,
                         onOpenNotes = ::openTeamNotes,
                         onFork = { showFork = true },
-                        canFork = orgFeatures.driving,
+                        onClose = onBack,
+                        canFork = canForkSession,
                     )
                 }
                 Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -563,6 +591,7 @@ fun SessionScreen(
                         draft,
                         openModelPicker = openPicker,
                         readOnly = readOnlySession,
+                        readOnlyPlaceholder = readOnlyComposerPlaceholder(isArchived, multiplayer.shareRole, shareRemovalReason),
                         beforeSend = {
                             if (readOnlySession) return@Composer false
                             if (cloudOutOfCredits) nudges++
@@ -602,7 +631,7 @@ fun SessionScreen(
         )
     }
 
-    if (showFork && orgFeatures.driving) {
+    if (showFork && canForkSession) {
         ForkSessionSheet(
             model = model,
             chatId = chatId,
@@ -628,8 +657,11 @@ fun SessionScreen(
             title = { Text("Delete session?") },
             text = {
                 Text(
-                    if (row?.isCloud == true) "\u201C$name\u201D and its Cloud machine will be permanently deleted, with anything not pushed from it. This can\u2019t be undone."
-                    else "\u201C$name\u201D will be permanently deleted. This can\u2019t be undone.",
+                    deleteSessionWarning(
+                        title = name,
+                        isCloud = row?.isCloud == true,
+                        isShared = isShared,
+                    ),
                 )
             },
             confirmButton = {
@@ -834,15 +866,40 @@ private fun PresenceHeaderRow(
 @Composable
 private fun ReadOnlySessionBanner(
     text: String,
+    detail: String? = null,
     frozen: Boolean,
+    archived: Boolean = false,
+    removed: Boolean = false,
+    deleted: Boolean = false,
     notesCount: Int,
     onOpenNotes: () -> Unit,
     onFork: () -> Unit,
+    onClose: () -> Unit = {},
     canFork: Boolean = true,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val container = if (frozen) warningColor().copy(alpha = 0.14f) else scheme.secondaryContainer
-    val content = if (frozen) warningColor() else scheme.onSecondaryContainer
+    val (container, content, icon) = when {
+        removed -> Triple(
+            scheme.errorContainer,
+            scheme.onErrorContainer,
+            if (deleted) ZIcons.Delete else ZIcons.Warning,
+        )
+        archived -> Triple(
+            scheme.secondaryContainer,
+            scheme.onSecondaryContainer,
+            ZIcons.Archive,
+        )
+        frozen -> Triple(
+            warningColor().copy(alpha = 0.14f),
+            warningColor(),
+            ZIcons.Warning,
+        )
+        else -> Triple(
+            scheme.secondaryContainer,
+            scheme.onSecondaryContainer,
+            ZIcons.Info,
+        )
+    }
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = container,
@@ -859,22 +916,36 @@ private fun ReadOnlySessionBanner(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ZIcon(if (frozen) ZIcons.Warning else ZIcons.Info, null, Modifier.size(18.dp))
-                Text(text, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                ZIcon(icon, null, Modifier.size(18.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(text, style = MaterialTheme.typography.labelLarge)
+                    if (!detail.isNullOrBlank()) {
+                        Text(detail, style = MaterialTheme.typography.bodySmall, color = content.copy(alpha = 0.85f))
+                    }
+                }
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                FilledTonalButton(
-                    onClick = onOpenNotes,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                ) {
-                    ZIcon(ZIcons.Chat, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (notesCount > 0) "Team Notes ($notesCount)" else "Team Notes")
+                if (!removed || notesCount > 0) {
+                    FilledTonalButton(
+                        onClick = onOpenNotes,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        ZIcon(ZIcons.Chat, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (notesCount > 0) "Team Notes ($notesCount)" else "Team Notes")
+                    }
                 }
-                if (canFork) {
+                if (removed) {
+                    Button(
+                        onClick = onClose,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    ) {
+                        Text("Close")
+                    }
+                } else if (canFork) {
                     Button(
                         onClick = onFork,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
