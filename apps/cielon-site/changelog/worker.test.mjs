@@ -14,8 +14,15 @@ import {
   verifyCommunityRelease,
 } from '../community/release.mjs'
 
-const records = [{ number: 12, title: 'New chat themes', summary: 'Choose a theme in Settings.',
-  merged: '2026-12-15T14:00:00Z', category: 'Features' }]
+const records = [{
+  tag: 'community-v0.1.14',
+  version: '0.1.14',
+  title: 'Cielon v0.1.14',
+  summary: 'Choose a theme in Settings.',
+  notes: ['Configure Navigator Auto Crew and Mission Board.'],
+  published: '2026-12-22T04:12:47Z',
+  category: 'Features',
+}]
 const origin = 'https://cielon.dev'
 const secret = 'test-only'
 
@@ -59,6 +66,7 @@ test('rejects unsigned, stale, malformed and altered requests and avoids redunda
   }
   assert.equal((await worker.fetch(new Request(origin + endpoint, { method: 'PUT' }), env)).status, 403)
   assert.equal((await worker.fetch(request([]), env)).status, 422)
+  assert.equal((await worker.fetch(request([{ number: 12, title: 'Legacy PR', summary: 'Old', merged: '2026-12-15T14:00:00Z', category: 'Features' }]), env)).status, 422)
   assert.equal(writes.length, 0)
   assert.equal((await worker.fetch(request(records), env)).status, 200)
   assert.equal((await worker.fetch(request(records), env)).status, 204)
@@ -247,8 +255,10 @@ test('redirects /changelog/ -> /changelog and serves static fallback or live KV 
     assert.equal(res.headers.get('ETag'), null)
     assert.equal(res.headers.get('Cache-Control'), 'public, max-age=0, must-revalidate, no-transform')
     const body = await res.text()
-    assert.match(body, /New chat themes/)
-    assert.match(body, /https:\/\/github\.com\/hstephan23\/Cielon\/pull\/12/)
+    assert.match(body, /Cielon v0\.1\.14/)
+    assert.match(body, /Choose a theme in Settings\./)
+    assert.match(body, /Configure Navigator Auto Crew and Mission Board\./)
+    assert.match(body, /https:\/\/github\.com\/hstephan23\/Cielon\/releases\/tag\/community-v0\.1\.14/)
   } finally {
     if (originalRewriter === undefined) delete globalThis.HTMLRewriter
     else globalThis.HTMLRewriter = originalRewriter

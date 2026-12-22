@@ -610,7 +610,7 @@ function renderHeader(showDrawerToggle) {
         <nav class="mast-nav" aria-label="Primary">
           <a href="/docs" aria-current="page">Guides</a>
           <a href="/community">Community</a>
-          <a href="/#changelog">Changelog</a>
+          <a href="/changelog">Changelog</a>
           <a href="${REPO_URL}/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
         </nav>
       </div>

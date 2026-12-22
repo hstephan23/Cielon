@@ -253,7 +253,18 @@ if (mode === 'publish') {
 
   if (!prerelease) {
     const updatedSite = await publishToSite(manifestRaw)
-    if (updatedSite) await verifyLiveSite()
+    if (updatedSite) {
+      await verifyLiveSite()
+      // Refresh /changelog directly because releases created with GITHUB_TOKEN
+      // inside GitHub Actions do not trigger the downstream release webhook.
+      try {
+        run(process.execPath, [join(root, 'apps/cielon-site/changelog/publish.mjs'), '--publish'], {
+          env: { ...process.env, CIELON_SITE_ORIGIN: siteOrigin },
+        })
+      } catch (error) {
+        console.warn(`Warning: automatic changelog refresh failed (${error.message}); rerun the Cielon changelog workflow to sync.`)
+      }
+    }
   }
 }
 

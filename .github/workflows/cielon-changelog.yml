@@ -1,15 +1,20 @@
 name: Cielon changelog
 
-# Rebuild from merged PRs after the default branch advances, including squash,
-# rebase and fork merges. Never execute an unmerged PR with the publishing key.
+# Rebuild the public release changelog whenever a GitHub Release is published,
+# edited, unpublished or deleted, or when the changelog code on main changes.
+# Always check out main so editing an older release still runs current code.
 on:
+  release:
+    types: [published, edited, deleted, unpublished]
   push:
     branches: [main]
+    paths:
+      - 'apps/cielon-site/changelog/**'
+      - '.github/workflows/cielon-changelog.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
-  pull-requests: read
 
 concurrency:
   group: cielon-changelog
@@ -17,17 +22,20 @@ concurrency:
 
 jobs:
   publish:
-    if: github.repository == 'hstephan23/Cielon' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'hstephan23/Cielon' &&
+      (github.event_name == 'release' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: main
           persist-credentials: false
           sparse-checkout: apps/cielon-site
       - name: Test selection, rendering and publication
         run: node --test apps/cielon-site/changelog/*.test.mjs
-      - name: Refresh the four project notes
+      - name: Refresh the release changelog
         env:
           GH_TOKEN: ${{ github.token }}
           CIELON_CHANGELOG_KEY: ${{ secrets.CIELON_CHANGELOG_KEY }}

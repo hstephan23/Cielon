@@ -61,7 +61,7 @@ async function readAuthenticatedWrite(request, env, maxBytes) {
 }
 
 async function publish(request, env) {
-  const auth = await readAuthenticatedWrite(request, env, 16384)
+  const auth = await readAuthenticatedWrite(request, env, 32768)
   if (auth.error) return auth.error
   const { body } = auth
   let entries
