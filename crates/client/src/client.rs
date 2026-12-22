@@ -60,6 +60,7 @@ pub(crate) struct ShareVersionState {
 pub(crate) struct MultiplayerState {
     pub(crate) shares: HashMap<String, zeron_proto::ShareSummary>,
     pub(crate) share_versions: HashMap<String, ShareVersionState>,
+    pub(crate) share_removal_reasons: HashMap<String, String>,
     pub(crate) control_grants: HashMap<String, HashMap<String, zeron_proto::ControlGrant>>,
     pub(crate) org_id: Option<String>,
     pub(crate) revocation_epoch: Option<u64>,
@@ -82,6 +83,7 @@ impl MultiplayerState {
         Self {
             shares: HashMap::new(),
             share_versions: HashMap::new(),
+            share_removal_reasons: HashMap::new(),
             control_grants: HashMap::new(),
             org_id,
             revocation_epoch: None,
@@ -110,6 +112,9 @@ impl MultiplayerState {
             self.shares.clear();
             self.share_versions.clear();
             self.control_grants.clear();
+            if org_changed {
+                self.share_removal_reasons.clear();
+            }
             return true;
         }
         false
@@ -119,6 +124,11 @@ impl MultiplayerState {
         let had = !self.shares.is_empty()
             || !self.share_versions.is_empty()
             || !self.control_grants.is_empty();
+        for chat_id in self.shares.keys() {
+            self.share_removal_reasons
+                .entry(chat_id.clone())
+                .or_insert_with(|| "access_revoked".to_owned());
+        }
         self.shares.clear();
         self.share_versions.clear();
         self.control_grants.clear();
@@ -140,11 +150,23 @@ impl MultiplayerState {
                 removed: false,
             },
         );
+        self.share_removal_reasons.remove(&share.chat_id);
         let prev = self.shares.insert(share.chat_id.clone(), share.clone());
         prev.as_ref() != Some(&share)
     }
 
+    #[cfg(test)]
     pub(crate) fn remove_share(&mut self, chat_id: &str, acl_version: Option<u64>) -> bool {
+        self.remove_share_with_reason(chat_id, acl_version, None, &[])
+    }
+
+    pub(crate) fn remove_share_with_reason(
+        &mut self,
+        chat_id: &str,
+        acl_version: Option<u64>,
+        reason: Option<&str>,
+        child_chat_ids: &[String],
+    ) -> bool {
         let existing_max = self
             .share_versions
             .get(chat_id)
@@ -170,11 +192,31 @@ impl MultiplayerState {
                 },
             );
         }
-        let removed = self.shares.remove(chat_id).is_some();
+        let normalized_reason = match reason {
+            Some("chat_deleted") => "chat_deleted".to_owned(),
+            _ => "access_revoked".to_owned(),
+        };
+        let reason_changed = self
+            .share_removal_reasons
+            .insert(chat_id.to_owned(), normalized_reason.clone())
+            .as_deref()
+            != Some(normalized_reason.as_str());
+        let mut removed = self.shares.remove(chat_id).is_some();
         if removed {
             self.control_grants.remove(chat_id);
         }
-        removed
+        for child_id in child_chat_ids {
+            if child_id.is_empty() {
+                continue;
+            }
+            self.share_removal_reasons
+                .insert(child_id.clone(), normalized_reason.clone());
+            if self.shares.remove(child_id).is_some() {
+                removed = true;
+            }
+            self.control_grants.remove(child_id);
+        }
+        removed || reason_changed || !child_chat_ids.is_empty()
     }
 
     pub(crate) fn replace_shares(&mut self, shares: Vec<zeron_proto::ShareSummary>) -> bool {
@@ -232,7 +274,13 @@ impl MultiplayerState {
                         removed: true,
                     },
                 );
+                self.share_removal_reasons
+                    .entry(chat_id.clone())
+                    .or_insert_with(|| "access_revoked".to_owned());
             }
+        }
+        for chat_id in next_shares.keys() {
+            self.share_removal_reasons.remove(chat_id);
         }
         let changed = prev_shares != next_shares;
         self.shares = next_shares;
@@ -268,7 +316,7 @@ impl MultiplayerState {
             return None;
         }
         let share = self.shares.get(chat_id)?;
-        if share.frozen || !share.supports_control_grants {
+        if share.frozen || share.archived || !share.supports_control_grants {
             return None;
         }
         self.control_grants
@@ -310,6 +358,10 @@ impl MultiplayerState {
         let mut items: Vec<zeron_proto::SharedChatItem> = self
             .shares
             .values()
+            .filter(|share| {
+                let role = share.effective_role(current_user);
+                !(share.archived && role != zeron_proto::ShareRole::Owner)
+            })
             .map(|share| {
                 let device_name = workspace
                     .device(&share.host_device_id)
@@ -345,6 +397,7 @@ pub(crate) struct ResolvedChatMeta {
     pub(crate) share_role: zeron_proto::ShareRole,
     pub(crate) host_kind: zeron_proto::SessionHostKind,
     pub(crate) frozen: bool,
+    pub(crate) archived: bool,
     pub(crate) supports_control_grants: bool,
     pub(crate) has_active_control_grant: bool,
     pub(crate) teammate_share: bool,
@@ -353,6 +406,9 @@ pub(crate) struct ResolvedChatMeta {
 impl ResolvedChatMeta {
     pub(crate) fn is_read_only(&self) -> bool {
         if self.frozen {
+            return true;
+        }
+        if self.archived && self.share_role != zeron_proto::ShareRole::Owner {
             return true;
         }
         if !self.share_role.is_read_only() {
@@ -523,6 +579,13 @@ impl ClientInner {
         read(&self.multiplayer).shares.contains_key(chat_id)
     }
 
+    pub(crate) fn share_removal_reason(&self, chat_id: &str) -> Option<String> {
+        read(&self.multiplayer)
+            .share_removal_reasons
+            .get(chat_id)
+            .cloned()
+    }
+
     pub(crate) fn share_supports_control_grants(&self, chat_id: &str) -> bool {
         read(&self.multiplayer).supports_control_grants(chat_id)
     }
@@ -603,7 +666,7 @@ impl ClientInner {
         use zeron_sync::OrgRoomEvent;
         // Read live.org before acquiring self.multiplayer to match sync_org_from_client lock order.
         let removed_acl_version = match &event {
-            OrgRoomEvent::ShareRemove { chat_id } => self
+            OrgRoomEvent::ShareRemove { chat_id, .. } => self
                 .live()
                 .and_then(|live| live.org_removed_share_version(chat_id)),
             _ => None,
@@ -637,8 +700,17 @@ impl ClientInner {
                 OrgRoomEvent::ShareUpsert(share) => {
                     changed = mp.upsert_share(share);
                 }
-                OrgRoomEvent::ShareRemove { chat_id } => {
-                    changed = mp.remove_share(&chat_id, removed_acl_version);
+                OrgRoomEvent::ShareRemove {
+                    chat_id,
+                    reason,
+                    child_chat_ids,
+                } => {
+                    changed = mp.remove_share_with_reason(
+                        &chat_id,
+                        removed_acl_version,
+                        reason.as_deref(),
+                        &child_chat_ids,
+                    );
                 }
                 OrgRoomEvent::MemberRevoked { user_id, .. } => {
                     let self_uid = self.credentials.user_id();
@@ -767,6 +839,7 @@ impl ClientInner {
                     share_role: share.effective_role(current_user),
                     host_kind: share.host_kind,
                     frozen: share.frozen,
+                    archived: chat.archived || share.archived,
                     supports_control_grants: share.supports_control_grants,
                     has_active_control_grant: has_active_grant(&share.chat_id),
                     teammate_share: false,
@@ -786,16 +859,22 @@ impl ClientInner {
                 } else {
                     zeron_proto::SessionHostKind::Local
                 };
-                let (share_role, frozen, supports_control_grants, has_active_control_grant) =
-                    match parent_share {
-                        Some(parent_share) => (
-                            parent_share.effective_role(current_user),
-                            parent_share.frozen,
-                            parent_share.supports_control_grants,
-                            has_active_grant(&parent_share.chat_id),
-                        ),
-                        None => (zeron_proto::ShareRole::Owner, false, false, false),
-                    };
+                let (
+                    share_role,
+                    frozen,
+                    parent_archived,
+                    supports_control_grants,
+                    has_active_control_grant,
+                ) = match parent_share {
+                    Some(parent_share) => (
+                        parent_share.effective_role(current_user),
+                        parent_share.frozen,
+                        parent_share.archived,
+                        parent_share.supports_control_grants,
+                        has_active_grant(&parent_share.chat_id),
+                    ),
+                    None => (zeron_proto::ShareRole::Owner, false, false, false, false),
+                };
                 Some(ResolvedChatMeta {
                     device_id: chat.device_id,
                     cwd: chat.cwd,
@@ -806,6 +885,7 @@ impl ClientInner {
                     share_role,
                     host_kind,
                     frozen,
+                    archived: chat.archived || parent_archived,
                     supports_control_grants,
                     has_active_control_grant,
                     teammate_share: false,
@@ -821,6 +901,7 @@ impl ClientInner {
                 share_role: share.effective_role(current_user),
                 host_kind: share.host_kind,
                 frozen: share.frozen,
+                archived: share.archived,
                 supports_control_grants: share.supports_control_grants,
                 has_active_control_grant: has_active_grant(&share.chat_id),
                 teammate_share: true,
@@ -1770,12 +1851,203 @@ impl Client {
         }
     }
 
+    fn is_non_owner_shared_chat(&self, chat_id: &str) -> bool {
+        if self.inner.workspace.chat(chat_id).is_some() {
+            return false;
+        }
+        let current_user = (!self.inner.credentials.user_id().trim().is_empty())
+            .then_some(self.inner.credentials.user_id());
+        read(&self.inner.multiplayer)
+            .shares
+            .get(chat_id)
+            .is_some_and(|s| s.effective_role(current_user) != zeron_proto::ShareRole::Owner)
+    }
+
+    fn is_owned_direct_share(&self, chat_id: &str) -> bool {
+        let current_user = (!self.inner.credentials.user_id().trim().is_empty())
+            .then_some(self.inner.credentials.user_id());
+        read(&self.inner.multiplayer)
+            .shares
+            .get(chat_id)
+            .is_some_and(|s| s.effective_role(current_user) == zeron_proto::ShareRole::Owner)
+    }
+
+    fn has_owned_ancestor_share(&self, chat_id: &str, chats: &[Chat]) -> bool {
+        let mut cur = chat_id;
+        let mut seen = HashSet::new();
+        for _ in 0..16 {
+            if !seen.insert(cur) {
+                break;
+            }
+            let Some(parent) = chats
+                .iter()
+                .find(|c| c.id == cur)
+                .and_then(|c| c.parent_chat_id.as_deref())
+            else {
+                break;
+            };
+            if self.is_owned_direct_share(parent) {
+                return true;
+            }
+            cur = parent;
+        }
+        false
+    }
+
+    fn sync_owned_share_archived(&self, chat_id: &str, archived: bool) {
+        if !self.is_owned_direct_share(chat_id) {
+            return;
+        }
+        let updated = {
+            let mut mp = write(&self.inner.multiplayer);
+            if let Some(share) = mp.shares.get_mut(chat_id)
+                && share.archived != archived
+            {
+                share.archived = archived;
+                true
+            } else {
+                false
+            }
+        };
+        if updated {
+            self.inner.notify_multiplayer_changed();
+        }
+        let Some(live) = self.inner.live() else {
+            return;
+        };
+        let org_id = self.inner.credentials.org_id().trim().to_owned();
+        if org_id.is_empty() {
+            return;
+        }
+        let url = crate::live::urls::org_share(&live.edge, &org_id, chat_id);
+        let client = self.clone();
+        let chat_id = chat_id.to_owned();
+        crate::runtime::handle().spawn(async move {
+            let Ok(token) = client.inner.tokens.bearer().await else {
+                return;
+            };
+            let res = crate::auth::http()
+                .put(url)
+                .bearer_auth(token)
+                .json(&serde_json::json!({ "archived": archived }))
+                .send()
+                .await;
+            match res {
+                Ok(resp) if resp.status().is_success() => {}
+                Ok(resp) => {
+                    tracing::warn!(
+                        chat = %chat_id,
+                        status = %resp.status(),
+                        archived,
+                        "org share archive sync failed"
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        chat = %chat_id,
+                        error = %err,
+                        archived,
+                        "org share archive sync request failed"
+                    );
+                }
+            }
+        });
+    }
+
+    fn delete_org_shares_on_chat_delete(
+        &self,
+        owned_root_shares: Vec<String>,
+        deleted_child_ids: Vec<String>,
+    ) {
+        if owned_root_shares.is_empty() && deleted_child_ids.is_empty() {
+            return;
+        }
+        let removed_any = {
+            let mut mp = write(&self.inner.multiplayer);
+            let mut changed = false;
+            for root_id in &owned_root_shares {
+                changed |= mp.remove_share_with_reason(
+                    root_id,
+                    None,
+                    Some("chat_deleted"),
+                    &deleted_child_ids,
+                );
+            }
+            changed
+        };
+        if removed_any {
+            self.inner.notify_multiplayer_changed();
+        }
+        let Some(live) = self.inner.live() else {
+            return;
+        };
+        let org_id = self.inner.credentials.org_id().trim().to_owned();
+        if org_id.is_empty() {
+            return;
+        }
+        let edge = live.edge.clone();
+        let client = self.clone();
+        crate::runtime::handle().spawn(async move {
+            let Ok(token) = client.inner.tokens.bearer().await else {
+                return;
+            };
+            for root_id in owned_root_shares {
+                let url = crate::live::urls::org_share_delete(
+                    &edge,
+                    &org_id,
+                    &root_id,
+                    Some("chat_deleted"),
+                    true,
+                );
+                if let Err(err) = crate::auth::http()
+                    .delete(url)
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                {
+                    tracing::warn!(chat = %root_id, error = %err, "org share delete failed");
+                }
+            }
+            for child_id in deleted_child_ids {
+                let url = crate::live::urls::org_share_child_delete(
+                    &edge,
+                    &org_id,
+                    &child_id,
+                    Some("chat_deleted"),
+                    true,
+                );
+                if let Err(err) = crate::auth::http()
+                    .delete(url)
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                {
+                    tracing::warn!(child = %child_id, error = %err, "org share child delete failed");
+                }
+            }
+        });
+    }
+
     pub fn archive_session(&self, chat_id: &str) -> Result<()> {
-        self.chat_write(chat_id, |doc| doc.set_chat_archived(chat_id, true))
+        if self.is_non_owner_shared_chat(chat_id) {
+            return Err(ClientError::PermissionDenied(
+                "only the chat owner can archive a shared chat".into(),
+            ));
+        }
+        self.chat_write(chat_id, |doc| doc.set_chat_archived(chat_id, true))?;
+        self.sync_owned_share_archived(chat_id, true);
+        Ok(())
     }
 
     pub fn unarchive_session(&self, chat_id: &str) -> Result<()> {
-        self.chat_write(chat_id, |doc| doc.set_chat_archived(chat_id, false))
+        if self.is_non_owner_shared_chat(chat_id) {
+            return Err(ClientError::PermissionDenied(
+                "only the chat owner can unarchive a shared chat".into(),
+            ));
+        }
+        self.chat_write(chat_id, |doc| doc.set_chat_archived(chat_id, false))?;
+        self.sync_owned_share_archived(chat_id, false);
+        Ok(())
     }
 
     pub fn sleep_session(&self, chat_id: &str, until_ms: Option<i64>) -> Result<()> {
@@ -1834,36 +2106,55 @@ impl Client {
     }
 
     pub fn delete_session(&self, chat_id: &str) -> Result<()> {
-        let on_cloud = self
-            .inner
-            .workspace
-            .chat(chat_id)
-            .is_some_and(|chat| zeron_proto::is_cloud_device(&chat.device_id, ""));
-        let children: Vec<String> = if on_cloud {
-            let (state, _) = self.inner.workspace.state();
-            state
-                .chats
-                .iter()
-                .filter(|chat| {
-                    chat.parent_chat_id.as_deref() == Some(chat_id)
-                        && zeron_proto::is_cloud_device(&chat.device_id, "")
-                })
-                .map(|chat| chat.id.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
+        if self.is_non_owner_shared_chat(chat_id) {
+            return Err(ClientError::PermissionDenied(
+                "only the chat owner can delete a shared chat".into(),
+            ));
+        }
+        let (state, _) = self.inner.workspace.state();
+        let root_scope = state
+            .chats
+            .iter()
+            .find(|c| c.id == chat_id)
+            .and_then(|c| client_chat_cloud_scope(&c.device_id));
+        let descendants = client_chat_descendants(&state.chats, chat_id);
+        let mut cloud_targets: Vec<(String, zeron_proto::CloudScope)> = Vec::new();
+        if let Some(scope) = root_scope {
+            cloud_targets.push((chat_id.to_owned(), scope));
+        }
+        for (id, scope) in &descendants {
+            if let Some(scope) = scope {
+                cloud_targets.push((id.clone(), *scope));
+            }
+        }
+        let children: Vec<String> = descendants.into_iter().map(|(id, _)| id).collect();
+
+        let mut owned_root_shares = Vec::new();
+        let mut deleted_child_ids = Vec::new();
+        if self.is_owned_direct_share(chat_id) {
+            owned_root_shares.push(chat_id.to_owned());
+        } else if self.has_owned_ancestor_share(chat_id, &state.chats) {
+            deleted_child_ids.push(chat_id.to_owned());
+            deleted_child_ids.extend(children.iter().cloned());
+        }
+        for child in &children {
+            if self.is_owned_direct_share(child) && !owned_root_shares.contains(child) {
+                owned_root_shares.push(child.clone());
+            }
+        }
+
         self.chat_write(chat_id, |doc| doc.delete_chat(chat_id))?;
         for child in &children {
             if let Err(err) = self.chat_write(child, |doc| doc.delete_chat(child)) {
-                tracing::warn!(chat = %child, error = %err, "deleting a Cloud chat's child failed");
+                tracing::warn!(chat = %child, error = %err, "deleting a deleted chat's child failed");
             }
             self.forget_local_session(child);
         }
-        if on_cloud {
-            self.delete_cloud_machines(std::iter::once(chat_id.to_owned()).chain(children).collect());
-        }
         self.forget_local_session(chat_id);
+        self.delete_org_shares_on_chat_delete(owned_root_shares, deleted_child_ids);
+        if !cloud_targets.is_empty() {
+            self.delete_cloud_machines(cloud_targets);
+        }
         Ok(())
     }
 
@@ -2106,41 +2397,89 @@ impl Client {
     }
 
     pub fn delete_project(&self, space_id: &str) -> Result<()> {
-        let mut cloud_chats = Vec::new();
-        let deleted = self.inner.registry_write(|doc| {
-            cloud_chats = doc
-                .read_chats()?
-                .into_iter()
-                .filter(|chat| {
-                    chat.space_id.as_deref() == Some(space_id)
-                        && zeron_proto::is_cloud_device(&chat.device_id, "")
-                })
-                .map(|chat| chat.id)
-                .collect();
-            doc.delete_space(space_id)
-        })?;
-        self.delete_cloud_machines(cloud_chats);
-        let removed: Vec<(Arc<SessionCore>, TeardownGuard)> = {
-            let mut sessions = lock(&self.inner.sessions);
-            deleted
-                .chat_ids
-                .into_iter()
-                .filter_map(|chat_id| {
-                    sessions.remove(&chat_id).map(|core| {
-                        let guard = self.inner.teardowns.begin(&chat_id);
-                        (core, guard)
-                    })
-                })
-                .collect()
-        };
-        if !removed.is_empty() {
-            crate::runtime::shared().spawn_blocking(move || {
-                for (core, guard) in removed {
-                    core.close_room();
-                    drop(core);
-                    drop(guard);
-                }
+        let (state, _) = self.inner.workspace.state();
+        if !state.spaces.iter().any(|s| s.id == space_id) {
+            let current_user = (!self.inner.credentials.user_id().trim().is_empty())
+                .then_some(self.inner.credentials.user_id());
+            let is_non_owner_shared_space = read(&self.inner.multiplayer).shares.values().any(|s| {
+                s.space_id.as_deref() == Some(space_id)
+                    && s.effective_role(current_user) != zeron_proto::ShareRole::Owner
             });
+            if is_non_owner_shared_space {
+                return Err(ClientError::PermissionDenied(
+                    "only the owner can delete a shared project".into(),
+                ));
+            }
+        }
+        let root_chats: Vec<Chat> = state
+            .chats
+            .iter()
+            .filter(|chat| chat.space_id.as_deref() == Some(space_id))
+            .cloned()
+            .collect();
+        let mut cloud_chats: Vec<(String, zeron_proto::CloudScope)> = Vec::new();
+        let mut seen_cloud: HashSet<String> = HashSet::new();
+        let mut extra_descendants: Vec<String> = Vec::new();
+        let mut seen_all: HashSet<String> = root_chats.iter().map(|c| c.id.clone()).collect();
+        let mut owned_root_shares: Vec<String> = Vec::new();
+        let mut deleted_child_ids: Vec<String> = Vec::new();
+
+        for chat in &root_chats {
+            if let Some(scope) = client_chat_cloud_scope(&chat.device_id)
+                && seen_cloud.insert(chat.id.clone())
+            {
+                cloud_chats.push((chat.id.clone(), scope));
+            }
+            let desc = client_chat_descendants(&state.chats, &chat.id);
+            let child_ids: Vec<String> = desc.iter().map(|(id, _)| id.clone()).collect();
+            if self.is_owned_direct_share(&chat.id) {
+                if !owned_root_shares.contains(&chat.id) {
+                    owned_root_shares.push(chat.id.clone());
+                }
+            } else if self.has_owned_ancestor_share(&chat.id, &state.chats) {
+                if !deleted_child_ids.contains(&chat.id) {
+                    deleted_child_ids.push(chat.id.clone());
+                }
+                for cid in &child_ids {
+                    if !deleted_child_ids.contains(cid) {
+                        deleted_child_ids.push(cid.clone());
+                    }
+                }
+            }
+            for (desc_id, desc_scope) in desc {
+                if let Some(scope) = desc_scope
+                    && seen_cloud.insert(desc_id.clone())
+                {
+                    cloud_chats.push((desc_id.clone(), scope));
+                }
+                if self.is_owned_direct_share(&desc_id) && !owned_root_shares.contains(&desc_id) {
+                    owned_root_shares.push(desc_id.clone());
+                }
+                if seen_all.insert(desc_id.clone()) {
+                    extra_descendants.push(desc_id);
+                }
+            }
+        }
+
+        let deleted = self.inner.registry_write(|doc| {
+            let res = doc.delete_space(space_id)?;
+            for desc_id in &extra_descendants {
+                let _ = doc.delete_chat(desc_id);
+            }
+            Ok(res)
+        })?;
+        self.delete_org_shares_on_chat_delete(owned_root_shares, deleted_child_ids);
+        if !cloud_chats.is_empty() {
+            self.delete_cloud_machines(cloud_chats);
+        }
+        let mut all_removed = deleted.chat_ids;
+        for desc_id in extra_descendants {
+            if !all_removed.contains(&desc_id) {
+                all_removed.push(desc_id);
+            }
+        }
+        for chat_id in all_removed {
+            self.forget_local_session(&chat_id);
         }
         Ok(())
     }
@@ -2685,6 +3024,38 @@ fn newly_fresh(before: &HashMap<String, i64>, after: &HashMap<String, i64>, now:
         .collect()
 }
 
+fn client_chat_cloud_scope(device_id: &str) -> Option<zeron_proto::CloudScope> {
+    zeron_proto::is_cloud_device(device_id, "").then(|| {
+        if zeron_proto::is_org_cloud_device(device_id) {
+            zeron_proto::CloudScope::Org
+        } else {
+            zeron_proto::CloudScope::Personal
+        }
+    })
+}
+
+fn client_chat_descendants(
+    chats: &[Chat],
+    root: &str,
+) -> Vec<(String, Option<zeron_proto::CloudScope>)> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::from([root]);
+    let mut frontier: Vec<&str> = vec![root];
+    while let Some(parent) = frontier.pop() {
+        for chat in chats {
+            if chat.parent_chat_id.as_deref() != Some(parent) {
+                continue;
+            }
+            if !seen.insert(chat.id.as_str()) {
+                continue;
+            }
+            out.push((chat.id.clone(), client_chat_cloud_scope(&chat.device_id)));
+            frontier.push(chat.id.as_str());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2872,6 +3243,7 @@ mod tests {
             local_write_opt_in: true,
             owner_only_approvals: false,
             frozen: false,
+            archived: false,
             acl_version: 3,
             updated_at: 99,
             role: zeron_proto::ShareRole::Driver,
@@ -3072,6 +3444,7 @@ mod tests {
             local_write_opt_in: false,
             owner_only_approvals: false,
             frozen,
+            archived: false,
             acl_version,
             updated_at: 200,
             role: zeron_proto::ShareRole::Viewer,
@@ -3378,5 +3751,158 @@ mod tests {
         );
 
         client.shutdown();
+    }
+
+    #[test]
+    fn archived_non_owner_shares_are_filtered_and_guest_mutations_rejected_without_tombstone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = ClientConfig::new("https://edge.invalid", dir.path());
+        config.device_id = "ios-mp-guard".into();
+        let client = Client::new(
+            config,
+            Credentials::Demo(Default::default()),
+            Arc::new(crate::events::NullListener),
+        )
+        .unwrap();
+
+        let mut guest_archived = make_test_share("guest-arch", 1, false);
+        guest_archived.archived = true;
+        guest_archived.role = zeron_proto::ShareRole::Driver;
+        guest_archived.supports_control_grants = true;
+        guest_archived.space_id = Some("foreign-space".into());
+
+        let mut owned_archived = make_test_share("owned-arch", 1, false);
+        owned_archived.owner_user_id = client.user_id().to_owned();
+        owned_archived.role = zeron_proto::ShareRole::Owner;
+        owned_archived.archived = true;
+
+        {
+            let mut mp = write(&client.inner.multiplayer);
+            mp.upsert_share(guest_archived.clone());
+            mp.upsert_share(owned_archived.clone());
+            mp.merge_control_grants(
+                "guest-arch",
+                vec![zeron_proto::ControlGrant {
+                    seq: 1,
+                    id: "g1".into(),
+                    chat_id: "guest-arch".into(),
+                    requester_user_id: client.user_id().to_owned(),
+                    scope: zeron_proto::ControlGrantScope::Session,
+                    status: zeron_proto::ControlGrantStatus::Approved,
+                    created_at: 1,
+                    updated_at: 1,
+                    ..Default::default()
+                }],
+            );
+        }
+        client.inner.notify_multiplayer_changed();
+
+        let shared = client.shared_chats();
+        assert!(
+            shared.iter().all(|s| s.chat_id != "guest-arch"),
+            "archived non-owner share must be filtered out of active shared_chats"
+        );
+        let owned_item = shared
+            .iter()
+            .find(|s| s.chat_id == "owned-arch")
+            .expect("owned archived share remains visible with archived=true");
+        assert!(owned_item.archived);
+
+        // Archived guest share is read-only and has no active control grant.
+        let meta = client.inner.resolve_chat_meta("guest-arch").unwrap();
+        assert!(meta.archived);
+        assert!(meta.is_read_only());
+        assert!(client.active_control_grant("guest-arch").is_none());
+
+        // Guest cannot delete or archive/unarchive a shared chat or foreign shared project,
+        // and no tombstone is written into guest's RegistryDoc.
+        assert!(matches!(
+            client.delete_session("guest-arch"),
+            Err(ClientError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            client.archive_session("guest-arch"),
+            Err(ClientError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            client.unarchive_session("guest-arch"),
+            Err(ClientError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            client.delete_project("foreign-space"),
+            Err(ClientError::PermissionDenied(_))
+        ));
+        let tombstoned = client
+            .inner
+            .workspace
+            .mutate(|doc| doc.chat_deleted("guest-arch"));
+        assert!(
+            !tombstoned,
+            "guest delete rejection must NEVER pollute RegistryDoc with a tombstone"
+        );
+
+        // ShareRemove with reason=chat_deleted and child_chat_ids records removal reason on root & child.
+        client.inner.handle_org_event(zeron_sync::OrgRoomEvent::ShareRemove {
+            chat_id: "guest-arch".into(),
+            reason: Some("chat_deleted".into()),
+            child_chat_ids: vec!["guest-child-1".into()],
+        });
+        assert_eq!(
+            client.inner.share_removal_reason("guest-arch").as_deref(),
+            Some("chat_deleted")
+        );
+        assert_eq!(
+            client.inner.share_removal_reason("guest-child-1").as_deref(),
+            Some("chat_deleted")
+        );
+
+        client.shutdown();
+    }
+
+    #[test]
+    fn client_chat_descendants_cascades_local_and_cloud_and_grandchildren() {
+        let now = Utc::now();
+        let make = |id: &str, device_id: &str, parent: Option<&str>| Chat {
+            id: id.into(),
+            device_id: device_id.into(),
+            title: None,
+            archived: false,
+            cwd: None,
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config: None,
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: now,
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: None,
+            last_seen_at: None,
+            room_gen: Some(2),
+            parent_chat_id: parent.map(str::to_owned),
+            child_kind: None,
+            sleep: None,
+            api_usage: None,
+            kind: Default::default(),
+            navigator: None,
+        };
+        let chats = vec![
+            make("root", "dev-mac", None),
+            make("child-personal", "cloud-1", Some("root")),
+            make("grandchild-local", "dev-mac", Some("child-personal")),
+            make("great-org", "org-cloud-2", Some("grandchild-local")),
+        ];
+        let mut desc = client_chat_descendants(&chats, "root");
+        desc.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            desc,
+            vec![
+                ("child-personal".into(), Some(zeron_proto::CloudScope::Personal)),
+                ("grandchild-local".into(), None),
+                ("great-org".into(), Some(zeron_proto::CloudScope::Org)),
+            ]
+        );
     }
 }

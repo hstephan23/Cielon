@@ -41,6 +41,31 @@ impl EngineRpc {
         }
     }
 
+    fn chat_or_ancestor_is_shared(&self, chat_id: &str, chats: &[Chat]) -> bool {
+        if chat_id.is_empty() {
+            return false;
+        }
+        let mut cur = chat_id;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..16 {
+            if !seen.insert(cur) {
+                break;
+            }
+            if self.org_sync.share_for(cur).is_some() {
+                return true;
+            }
+            let Some(parent) = chats
+                .iter()
+                .find(|c| c.id == cur)
+                .and_then(|c| c.parent_chat_id.as_deref())
+            else {
+                break;
+            };
+            cur = parent;
+        }
+        false
+    }
+
     pub(super) fn agent_gate(&self, method: &str, mut params: Value) -> Result<Value, RpcError> {
         let Caller::Agent { chat } = zeron_rpc::caller() else {
             return Ok(params);
@@ -119,7 +144,22 @@ impl EngineRpc {
                     }
                     Ok(params)
                 }
-                "renameChat" | "setChatArchived" | "markChatSeen" => Ok(params),
+                "setChatArchived" => {
+                    let caller_shared = chat
+                        .as_deref()
+                        .is_some_and(|id| self.chat_or_ancestor_is_shared(id, &chats));
+                    let target_shared = params["chatId"]
+                        .as_str()
+                        .is_some_and(|id| self.chat_or_ancestor_is_shared(id, &chats));
+                    if caller_shared || target_shared {
+                        return Err(RpcError::PermissionDenied(
+                            "An agent cannot archive or unarchive chats from or targeting a shared session"
+                                .into(),
+                        ));
+                    }
+                    Ok(params)
+                }
+                "renameChat" | "markChatSeen" => Ok(params),
                 op => Err(refused(format!(
                     "An agent can't {op}: only create, rename or archive chats (the person changes the rest in Zeron)"
                 ))),
@@ -573,6 +613,108 @@ mod tests {
         })
         .await;
         assert!(sleep.is_err(), "sleep is the person's to set");
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn agent_in_or_targeting_shared_chat_cannot_archive_chats() {
+        let (_temp, core) = core().await;
+        chat(&core, "shared-root", "Shared", "workspace-write", "full-access").await;
+        chat(&core, "private-chat", "Private", "workspace-write", "full-access").await;
+        chat(&core, "other-chat", "Other", "workspace-write", "full-access").await;
+        let rpc = core.rpc_service();
+        rpc.handle(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": "shared-child",
+                "deviceId": core.device_id,
+                "parentChatId": "shared-root",
+                "config": { "harness": "codex", "sandbox": "workspace-write", "access": "full-access" }
+            }),
+        )
+        .await
+        .unwrap();
+
+        core.org_sync.seed_shares_for_test(vec![zeron_proto::ShareSummary {
+            chat_id: "shared-root".into(),
+            root_chat_id: "shared-root".into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-owner".into(),
+            host_device_id: core.device_id.clone(),
+            host_kind: zeron_proto::SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: "Shared".into(),
+            org_role: zeron_proto::OrgShareRole::None,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            archived: false,
+            acl_version: 1,
+            updated_at: 100,
+            role: zeron_proto::ShareRole::Owner,
+            members: Vec::new(),
+            supports_control_grants: true,
+        }]);
+
+        // Agent inside shared chat cannot archive the shared chat itself.
+        let err = with_caller(agent("shared-root"), async {
+            rpc.agent_gate(
+                methods::MUTATE,
+                json!({ "op": "setChatArchived", "chatId": "shared-root", "archived": true }),
+            )
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(err, zeron_rpc::RpcError::PermissionDenied(_)), "{err:?}");
+
+        // Agent inside shared chat cannot archive another private workspace chat either.
+        let err = with_caller(agent("shared-root"), async {
+            rpc.agent_gate(
+                methods::MUTATE,
+                json!({ "op": "setChatArchived", "chatId": "other-chat", "archived": true }),
+            )
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(err, zeron_rpc::RpcError::PermissionDenied(_)), "{err:?}");
+
+        // Subagent of a shared chat cannot archive chats either.
+        let err = with_caller(agent("shared-child"), async {
+            rpc.agent_gate(
+                methods::MUTATE,
+                json!({ "op": "setChatArchived", "chatId": "other-chat", "archived": true }),
+            )
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(err, zeron_rpc::RpcError::PermissionDenied(_)), "{err:?}");
+
+        // Agent in a private chat cannot archive a shared chat.
+        let err = with_caller(agent("private-chat"), async {
+            rpc.agent_gate(
+                methods::MUTATE,
+                json!({ "op": "setChatArchived", "chatId": "shared-root", "archived": true }),
+            )
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(err, zeron_rpc::RpcError::PermissionDenied(_)), "{err:?}");
+
+        // Agent in a private chat CAN still archive another private chat.
+        let ok = with_caller(agent("private-chat"), async {
+            rpc.agent_gate(
+                methods::MUTATE,
+                json!({ "op": "setChatArchived", "chatId": "other-chat", "archived": true }),
+            )
+        })
+        .await;
+        assert!(ok.is_ok(), "{ok:?}");
+
         core.sessions.shutdown().await;
     }
 }

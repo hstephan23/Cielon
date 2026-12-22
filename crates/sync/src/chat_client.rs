@@ -224,6 +224,7 @@ impl BinPipe {
                 || info.reason == "membership_revoked"
                 || info.reason == "org_deleted"
                 || info.reason == "access_revoked"
+                || info.reason == "chat_deleted"
                 || info.reason == "forbidden"
             {
                 let detail = if info.reason.is_empty() {
@@ -909,8 +910,13 @@ struct Flags {
     control_grant_writable: std::sync::atomic::AtomicBool,
 }
 
+fn state_is_locked(state: &wire::StateHeader) -> bool {
+    state.frozen == Some(true)
+        || (state.archived == Some(true) && state.role.as_deref() != Some("owner"))
+}
+
 fn state_is_read_only(state: &wire::StateHeader) -> bool {
-    state.frozen == Some(true) || state.role.as_deref() == Some("viewer")
+    state_is_locked(state) || state.role.as_deref() == Some("viewer")
 }
 
 fn flags_read_only(flags: &Flags) -> bool {
@@ -2540,7 +2546,7 @@ impl Actor {
             return SessionEnd::Reconnect("malformed state header".into());
         };
         self.flags.server_frozen.store(
-            state.frozen == Some(true),
+            state_is_locked(&state),
             std::sync::atomic::Ordering::Release,
         );
         self.flags.server_read_only.store(
@@ -3338,7 +3344,7 @@ impl Actor {
                             return;
                         }
                         flags.server_frozen.store(
-                            state.frozen == Some(true),
+                            state_is_locked(&state),
                             std::sync::atomic::Ordering::Release,
                         );
                         flags.server_read_only.store(
@@ -4115,7 +4121,7 @@ impl Actor {
                     let was_effective_ro = flags_read_only(&self.flags);
                     let ro = state_is_read_only(&state);
                     self.flags.server_frozen.store(
-                        state.frozen == Some(true),
+                        state_is_locked(&state),
                         std::sync::atomic::Ordering::Release,
                     );
                     self.flags

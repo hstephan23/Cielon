@@ -2614,6 +2614,7 @@ impl DocHost {
         };
         if let Some(share) = org_sync.share_for(chat_id) {
             return !share.frozen
+                && !share.archived
                 && share.supports_control_grants
                 && org_sync.has_active_control_grant_for_current_user(&share.chat_id);
         }
@@ -2623,6 +2624,7 @@ impl DocHost {
             && let Some(parent_share) = org_sync.share_for(parent)
         {
             return !parent_share.frozen
+                && !parent_share.archived
                 && parent_share.supports_control_grants
                 && org_sync.has_active_control_grant_for_current_user(&parent_share.chat_id);
         }
@@ -2632,10 +2634,14 @@ impl DocHost {
     fn org_read_only_override(&self, chat_id: &str) -> Option<bool> {
         let org_sync = self.org_sync()?;
         if let Some(share) = org_sync.share_for(chat_id) {
+            if share.role == zeron_proto::ShareRole::Owner && !share.frozen {
+                return Some(false);
+            }
             if !share.is_read_only() {
                 return Some(false);
             }
             if !share.frozen
+                && !share.archived
                 && share.supports_control_grants
                 && org_sync.has_active_control_grant_for_current_user(&share.chat_id)
             {
@@ -2648,10 +2654,14 @@ impl DocHost {
             && let Some(parent) = chat.parent_chat_id.as_deref()
             && let Some(parent_share) = org_sync.share_for(parent)
         {
+            if parent_share.role == zeron_proto::ShareRole::Owner && !parent_share.frozen {
+                return Some(false);
+            }
             if !parent_share.is_read_only() {
                 return Some(false);
             }
             if !parent_share.frozen
+                && !parent_share.archived
                 && parent_share.supports_control_grants
                 && org_sync.has_active_control_grant_for_current_user(&parent_share.chat_id)
             {
@@ -3441,6 +3451,12 @@ impl DocHost {
         chat_id: &str,
         wake_version: Option<i64>,
     ) -> Result<Option<SyncAdmission>, EngineError> {
+        if self.workspace().is_some_and(|ws| ws.chat_deleted(chat_id)) {
+            if let Some(version) = wake_version {
+                let _ = self.inner.store.complete_sync_job(chat_id, "wake", version);
+            }
+            return Ok(None);
+        }
         if self.inner.store.snapshot_epoch(chat_id)? >= crate::chat2_host::CHAT2_DOC_EPOCH {
             return Ok(Some(SyncAdmission::Join));
         }
@@ -5403,6 +5419,8 @@ impl DocHost {
             Ok(Some(chat)) if chat.archived => {
                 if let Err(err) = workspace.set_chat_archived(chat_id, false) {
                     tracing::warn!(chat = %chat_id, error = %err, "unarchive on send failed");
+                } else if let Some(org_sync) = self.org_sync() {
+                    org_sync.sync_share_archived(chat_id, false);
                 }
             }
             _ => {}
@@ -7796,6 +7814,9 @@ impl DocHost {
     }
 
     pub(crate) fn is_host(&self, chat_id: &str) -> bool {
+        if self.workspace().is_some_and(|ws| ws.chat_deleted(chat_id)) {
+            return false;
+        }
         if self.is_read_only(chat_id) {
             return false;
         }
@@ -8563,6 +8584,12 @@ impl DocHost {
         entry: &SessionCommandEntry,
     ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
         let chat_id = &handle.chat_id;
+        if self.workspace().is_some_and(|ws| ws.chat_deleted(chat_id)) {
+            return Ok((
+                SessionCommandStatus::Rejected,
+                Some("chat was deleted".into()),
+            ));
+        }
         let share = self.org_sync().and_then(|o| o.share_for(chat_id));
         let (verified_uid, verified_name, is_owner, is_permanent_driver) =
             if let Some(share_ref) = share.as_ref() {
@@ -8614,6 +8641,17 @@ impl DocHost {
                 }
                 (None, None, true, true)
             };
+        let chat_archived = self
+            .workspace()
+            .and_then(|ws| ws.chat(chat_id).ok().flatten())
+            .is_some_and(|c| c.archived)
+            || share.as_ref().is_some_and(|s| s.archived);
+        if chat_archived && !is_owner {
+            return Ok((
+                SessionCommandStatus::Rejected,
+                Some("shared chat is archived".into()),
+            ));
+        }
         let local_driver = share.as_ref().is_some_and(|s| {
             verified_uid.as_deref() != Some(s.owner_user_id.as_str())
                 && (s.host_kind == zeron_proto::SessionHostKind::Local
@@ -8712,6 +8750,9 @@ impl DocHost {
                 request,
                 message_id,
             } => {
+                if chat_archived && is_owner {
+                    self.unarchive_on_send(chat_id);
+                }
                 // A local Driver supplies the message, never the working directory,
                 // worktree, harness, permission mode or auto-approval settings.
                 let mut request = if local_driver {
@@ -8905,6 +8946,9 @@ impl DocHost {
                 Ok((SessionCommandStatus::Applied, None))
             }
             SessionCommandPayload::Steer { prompt, message_id } => {
+                if chat_archived && is_owner {
+                    self.unarchive_on_send(chat_id);
+                }
                 self.deliver_prompt(
                     sessions,
                     handle,
@@ -12111,6 +12155,7 @@ mod m3_co_driving_tests {
             local_write_opt_in: false,
             owner_only_approvals,
             frozen: false,
+            archived: false,
             acl_version: 1,
             updated_at: 100,
             role: ShareRole::Owner,
@@ -12552,6 +12597,7 @@ mod m3_co_driving_tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 1,
             updated_at: 100,
             role,
@@ -12953,6 +12999,7 @@ mod m3_co_driving_tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 1,
             updated_at: 1,
             role: zeron_proto::ShareRole::Owner,
@@ -13212,6 +13259,7 @@ mod m3_co_driving_tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 1,
             updated_at: 1,
             role: zeron_proto::ShareRole::Owner,
@@ -13503,6 +13551,7 @@ mod m3_co_driving_tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 1,
             updated_at: 100,
             role: ShareRole::Owner,
@@ -14040,6 +14089,7 @@ mod m3_co_driving_tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 1,
             updated_at: 100,
             role: ShareRole::Owner,
@@ -14404,6 +14454,7 @@ mod m3_co_driving_tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 1,
             updated_at: 100,
             role: ShareRole::Owner,
@@ -15432,6 +15483,260 @@ mod m3_co_driving_tests {
         .await
         .expect("driver run on non-Antigravity thread should succeed");
         assert_eq!(prompts.lock().unwrap()[0].0, HarnessId::Mock);
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn deleted_and_archived_chat_guards_block_zombies_and_guest_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::<(HarnessId, String)>::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(ConfigurableCaptureHarness {
+            id: HarnessId::Mock,
+            prompts: prompts.clone(),
+            notify: notify.clone(),
+            gate: None,
+        }));
+
+        let mut authors = HashMap::new();
+        authors.insert(
+            "cmd-guest-archived-run".into(),
+            serde_json::json!({
+                "commandId": "cmd-guest-archived-run",
+                "authorUserId": "u-guest",
+                "role": "driver",
+                "commandKind": "run"
+            }),
+        );
+        authors.insert(
+            "cmd-guest-archived-post".into(),
+            serde_json::json!({
+                "commandId": "cmd-guest-archived-post",
+                "authorUserId": "u-guest",
+                "role": "driver",
+                "commandKind": "human_only"
+            }),
+        );
+        let (addr, server) = spawn_author_edge_stub(authors).await;
+        let mut edge = EdgeConfig::with_static_token(format!("http://{addr}"), "test-token");
+        edge.org_id = Some("org-1".into());
+
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            Arc::new(registry),
+            HarnessId::Mock,
+            Some(edge),
+        )
+        .unwrap();
+
+        let members = vec![ShareMember {
+            user_id: "u-guest".into(),
+            role: ShareRole::Driver,
+            invited_by: "u-owner".into(),
+            created_at: 1,
+        }];
+        core.workspace
+            .create_chat(
+                "c-shared",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cwd.clone()),
+            )
+            .unwrap();
+        core.org_sync
+            .seed_shares_for_test(vec![shared_summary(&core.device_id, false, members.clone())]);
+
+        let handle = core.doc_host.open_local("c-shared").unwrap();
+
+        // 1. Archiving blocks guest Run and PostMessage commands on the host.
+        core.workspace.set_chat_archived("c-shared", true).unwrap();
+        let guest_run = SessionCommandEntry {
+            id: "cmd-guest-archived-run".into(),
+            payload: SessionCommandPayload::Run {
+                request: RunRequest {
+                    mcp: None,
+                    prompt: "Guest prompt on archived chat".into(),
+                    harness: Some(HarnessId::Mock),
+                    model: None,
+                    reasoning: None,
+                    model_options: Default::default(),
+                    cwd: cwd.clone(),
+                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    auto_approve: false,
+                    access: AccessMode::FullAccess,
+                    plan: false,
+                    code_mode: false,
+                    zeron_mcp_only: false,
+                    attachments: Vec::new(),
+                    worktree: None,
+                    resume: None,
+                    env: Default::default(),
+                    extra_mcp: Vec::new(),
+                    system_instructions: None,
+                    disable_native_subagents: false,
+                },
+                message_id: "msg-guest-arch-1".into(),
+            },
+            issued_by: "guest-device".into(),
+            issued_at: 100,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-guest".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &guest_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert!(
+            reason.as_deref().is_some_and(|r| r.contains("archived")),
+            "unexpected reason: {reason:?}"
+        );
+        assert!(prompts.lock().unwrap().is_empty());
+
+        let guest_post = SessionCommandEntry {
+            id: "cmd-guest-archived-post".into(),
+            payload: SessionCommandPayload::PostMessage {
+                text: "Guest human message on archived chat".into(),
+                message_id: "msg-guest-post-1".into(),
+                mentions: Vec::new(),
+            },
+            issued_by: "guest-device".into(),
+            issued_at: 101,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-guest".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &guest_post)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert!(reason.as_deref().is_some_and(|r| r.contains("archived")));
+
+        // 2. Deleting the chat refuses sync admission, forces is_host == false even with a stale
+        //    owned share in org_sync, and rejects both Run and PostMessage in execute().
+        core.workspace
+            .create_chat(
+                "c-deleted",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cwd.clone()),
+            )
+            .unwrap();
+        let del_handle = core.doc_host.open_local("c-deleted").unwrap();
+        del_handle
+            .write_user_message("m-before-del", "hello", 10)
+            .unwrap();
+        let snap = del_handle.doc.export_snapshot().unwrap();
+        core.doc_host
+            .store()
+            .save_verified_snapshot_with_cursor(
+                "c-deleted",
+                &snap,
+                1,
+                crate::chat2_host::CHAT2_DOC_EPOCH,
+            )
+            .unwrap();
+
+        let mut stale_share = shared_summary(&core.device_id, false, members);
+        stale_share.chat_id = "c-deleted".into();
+        stale_share.root_chat_id = "c-deleted".into();
+        core.workspace.delete_chat("c-deleted").unwrap();
+        core.org_sync.seed_shares_for_test(vec![stale_share]);
+
+        assert!(core.workspace.chat_deleted("c-deleted"));
+        assert!(
+            !core.doc_host.is_host("c-deleted"),
+            "is_host must return false for deleted chats even if org_sync still holds a share"
+        );
+        assert!(
+            core.doc_host
+                .prepare_stored_sync_admission("c-deleted", None)
+                .unwrap()
+                .is_none(),
+            "prepare_stored_sync_admission must refuse deleted chats even when a v2 snapshot exists"
+        );
+
+        let deleted_run = SessionCommandEntry {
+            id: "cmd-del-run".into(),
+            payload: SessionCommandPayload::Run {
+                request: RunRequest {
+                    mcp: None,
+                    prompt: "zombie run".into(),
+                    harness: Some(HarnessId::Mock),
+                    model: None,
+                    reasoning: None,
+                    model_options: Default::default(),
+                    cwd: cwd.clone(),
+                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    auto_approve: false,
+                    access: AccessMode::FullAccess,
+                    plan: false,
+                    code_mode: false,
+                    zeron_mcp_only: false,
+                    attachments: Vec::new(),
+                    worktree: None,
+                    resume: None,
+                    env: Default::default(),
+                    extra_mcp: Vec::new(),
+                    system_instructions: None,
+                    disable_native_subagents: false,
+                },
+                message_id: "msg-del-run".into(),
+            },
+            issued_by: core.device_id.clone(),
+            issued_at: 200,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &del_handle, &deleted_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+
+        let deleted_post = SessionCommandEntry {
+            id: "cmd-del-post".into(),
+            payload: SessionCommandPayload::PostMessage {
+                text: "zombie post".into(),
+                message_id: "msg-del-post".into(),
+                mentions: Vec::new(),
+            },
+            issued_by: core.device_id.clone(),
+            issued_at: 201,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &del_handle, &deleted_post)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
 
         core.shutdown().await;
         server.abort();

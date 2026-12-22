@@ -2853,40 +2853,72 @@ impl EngineRpc {
             }
             MutateParams::DeleteSpace { space_id } => {
                 let chats = self.workspace.read_chats().unwrap_or_default();
-                let mut cloud_chats: Vec<(String, zeron_proto::CloudScope)> = chats
+                let root_chats: Vec<zeron_proto::Chat> = chats
                     .iter()
-                    .filter(|chat| {
-                        chat.space_id.as_deref() == Some(space_id.as_str())
-                            && zeron_proto::is_cloud_device(&chat.device_id, "")
-                    })
-                    .map(|chat| (chat.id.clone(), chat_cloud_scope(&chat.device_id)))
+                    .filter(|chat| chat.space_id.as_deref() == Some(space_id.as_str()))
+                    .cloned()
                     .collect();
-                let orphans: Vec<(String, zeron_proto::CloudScope)> = chats
-                    .iter()
-                    .filter(|chat| {
-                        chat.space_id.is_none()
-                            && zeron_proto::is_cloud_device(&chat.device_id, "")
-                            && chat
-                                .parent_chat_id
-                                .as_ref()
-                                .is_some_and(|parent| cloud_chats.iter().any(|(id, _)| id == parent))
-                    })
-                    .map(|chat| (chat.id.clone(), chat_cloud_scope(&chat.device_id)))
-                    .collect();
-                let deleted = self.workspace.delete_space(&space_id).map_err(failed)?;
-                for (orphan, _) in &orphans {
-                    if let Err(err) = self.workspace.delete_chat(orphan) {
-                        tracing::warn!(chat = %orphan, error = %err, "deleting a Cloud chat's child failed");
+                let mut root_descendants: Vec<(String, Vec<String>)> = Vec::new();
+                let mut orphan_ids: Vec<String> = Vec::new();
+                let mut seen_space: std::collections::HashSet<String> =
+                    root_chats.iter().map(|c| c.id.clone()).collect();
+                let mut cloud_chats: Vec<(String, zeron_proto::CloudScope)> = Vec::new();
+                let mut seen_cloud: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+
+                for chat in &root_chats {
+                    if let Some(parent_id) = chat.parent_chat_id.as_deref()
+                        && let Some(ancestor) = self.org_sync.share_for(parent_id)
+                        && ancestor.role == zeron_proto::ShareRole::Owner
+                    {
+                        self.org_sync.note_share_child(&chat.id, &ancestor.chat_id);
                     }
-                    self.doc_host.purge_chat_async(orphan).await;
+                    if zeron_proto::is_cloud_device(&chat.device_id, "")
+                        && seen_cloud.insert(chat.id.clone())
+                    {
+                        cloud_chats.push((chat.id.clone(), chat_cloud_scope(&chat.device_id)));
+                    }
+                    let desc = chat_descendants(&chats, &chat.id);
+                    let mut child_ids = Vec::with_capacity(desc.len());
+                    for (desc_id, desc_scope) in desc {
+                        if let Some(scope) = desc_scope
+                            && seen_cloud.insert(desc_id.clone())
+                        {
+                            cloud_chats.push((desc_id.clone(), scope));
+                        }
+                        if seen_space.insert(desc_id.clone()) {
+                            orphan_ids.push(desc_id.clone());
+                        }
+                        child_ids.push(desc_id);
+                    }
+                    root_descendants.push((chat.id.clone(), child_ids));
                 }
-                cloud_chats.extend(orphans);
+
+                let deleted = self.workspace.delete_space(&space_id).map_err(failed)?;
+                for orphan in &orphan_ids {
+                    if let Err(err) = self.workspace.delete_chat(orphan) {
+                        tracing::warn!(chat = %orphan, error = %err, "deleting a deleted space chat's child failed");
+                    }
+                }
+                for (chat_id, child_ids) in &root_descendants {
+                    self.org_sync.delete_share_on_chat_delete(chat_id, child_ids);
+                }
+                for chat_id in &deleted.chat_ids {
+                    if !root_descendants.iter().any(|(id, _)| id == chat_id) {
+                        self.org_sync.delete_share_on_chat_delete(chat_id, &[]);
+                    }
+                }
                 self.delete_cloud_machines(cloud_chats);
                 let sessions = self.sessions.clone();
                 let doc_host = self.doc_host.clone();
-                let chat_ids = deleted.chat_ids;
+                let mut all_teardown = deleted.chat_ids;
+                for orphan in orphan_ids {
+                    if !all_teardown.contains(&orphan) {
+                        all_teardown.push(orphan);
+                    }
+                }
                 tokio::spawn(async move {
-                    for chat_id in chat_ids {
+                    for chat_id in all_teardown {
                         if let Err(err) = sessions.terminate(&chat_id).await {
                             tracing::debug!(chat = %chat_id, error = %err, "deleteSpace teardown skipped");
                         }
@@ -2934,11 +2966,23 @@ impl EngineRpc {
                 chat_id,
                 archived,
                 ..
-            } => self
-                .workspace
-                .set_chat_archived(&chat_id, archived)
-                .map_err(failed)
-                .map(drop),
+            } => {
+                if self.workspace.chat(&chat_id).map_err(failed)?.is_none()
+                    && self
+                        .org_sync
+                        .share_for(&chat_id)
+                        .is_some_and(|s| s.role != zeron_proto::ShareRole::Owner)
+                {
+                    return Err(RpcError::PermissionDenied(
+                        "only the chat owner can archive or unarchive a shared chat".into(),
+                    ));
+                }
+                self.workspace
+                    .set_chat_archived(&chat_id, archived)
+                    .map_err(failed)?;
+                self.org_sync.sync_share_archived(&chat_id, archived);
+                Ok(())
+            }
             MutateParams::ChangeSidebarPin { change } => {
                 self.workspace.change_sidebar_pin(&change).map_err(failed)
             }
@@ -2976,40 +3020,84 @@ impl EngineRpc {
                 .map_err(failed)
                 .map(drop),
             MutateParams::DeleteChat { chat_id } => {
-                self.clear_pending_auto_writer(&chat_id);
-                let root_scope = self
-                    .workspace
-                    .chat(&chat_id)
-                    .ok()
-                    .flatten()
+                if self.workspace.chat(&chat_id).map_err(failed)?.is_none()
+                    && self
+                        .org_sync
+                        .share_for(&chat_id)
+                        .is_some_and(|s| s.role != zeron_proto::ShareRole::Owner)
+                {
+                    return Err(RpcError::PermissionDenied(
+                        "only the chat owner can delete a shared chat".into(),
+                    ));
+                }
+                let all_chats = self.workspace.read_chats().unwrap_or_default();
+                let root_chat = all_chats.iter().find(|c| c.id == chat_id);
+                // Record child->root share link before workspace.delete_chat removes the chat row.
+                if let Some(root) = root_chat
+                    && let Some(mut cur_parent) = root.parent_chat_id.as_deref()
+                {
+                    let mut seen = std::collections::HashSet::new();
+                    for _ in 0..12 {
+                        if !seen.insert(cur_parent) {
+                            break;
+                        }
+                        if let Some(share) = self.org_sync.direct_share_for(cur_parent)
+                            && share.role == zeron_proto::ShareRole::Owner
+                        {
+                            self.org_sync.note_share_child(&chat_id, &share.chat_id);
+                            break;
+                        }
+                        match all_chats
+                            .iter()
+                            .find(|c| c.id == cur_parent)
+                            .and_then(|c| c.parent_chat_id.as_deref())
+                        {
+                            Some(next) => cur_parent = next,
+                            None => break,
+                        }
+                    }
+                }
+                let root_scope = root_chat
                     .filter(|chat| zeron_proto::is_cloud_device(&chat.device_id, ""))
                     .map(|chat| chat_cloud_scope(&chat.device_id));
-                let children = chat_descendants(
-                    &self.workspace.read_chats().unwrap_or_default(),
-                    &chat_id,
-                    root_scope.is_some(),
-                );
-                let cloud_children: Vec<(String, zeron_proto::CloudScope)> = children
-                    .iter()
-                    .filter_map(|(id, scope)| scope.map(|scope| (id.clone(), scope)))
-                    .collect();
-                let children: Vec<String> = children.into_iter().map(|(id, _)| id).collect();
+                let descendants = chat_descendants(&all_chats, &chat_id);
+                let mut cloud_targets: Vec<(String, zeron_proto::CloudScope)> = Vec::new();
+                if let Some(scope) = root_scope {
+                    cloud_targets.push((chat_id.clone(), scope));
+                }
+                for (id, scope) in &descendants {
+                    if let Some(scope) = scope {
+                        cloud_targets.push((id.clone(), *scope));
+                    }
+                }
+                let children: Vec<String> = descendants.into_iter().map(|(id, _)| id).collect();
+                self.clear_pending_auto_writer(&chat_id);
                 self.voice.retire_chat(&chat_id);
-                self.workspace.delete_chat(&chat_id).map_err(failed)?;
-                self.doc_host.purge_chat_async(&chat_id).await;
                 for child in &children {
+                    self.clear_pending_auto_writer(child);
                     self.voice.retire_chat(child);
+                }
+                self.workspace.delete_chat(&chat_id).map_err(failed)?;
+                for child in &children {
                     if let Err(err) = self.workspace.delete_chat(child) {
                         tracing::warn!(chat = %child, error = %err, "deleting a deleted chat's child failed");
                     }
+                }
+                self.org_sync
+                    .delete_share_on_chat_delete(&chat_id, &children);
+                // Terminate active session runs BEFORE purging DocHost handles/snapshots.
+                if let Err(err) = self.sessions.terminate(&chat_id).await {
+                    tracing::debug!(chat = %chat_id, error = %err, "deleteChat teardown skipped");
+                }
+                self.doc_host.purge_chat_async(&chat_id).await;
+                for child in &children {
+                    if let Err(err) = self.sessions.terminate(child).await {
+                        tracing::debug!(chat = %child, error = %err, "deleteChat child teardown skipped");
+                    }
                     self.doc_host.purge_chat_async(child).await;
                 }
-                if let Some(root_scope) = root_scope {
-                    self.delete_cloud_machines(
-                        std::iter::once((chat_id, root_scope))
-                            .chain(cloud_children)
-                            .collect(),
-                    );
+                if !cloud_targets.is_empty() {
+                    self.delete_cloud_machines(cloud_targets);
                 }
                 Ok(())
             }
@@ -3115,22 +3203,24 @@ fn reject_peer_for_org(scope: zeron_proto::CloudScope) -> Result<(), RpcError> {
 fn chat_descendants(
     chats: &[zeron_proto::Chat],
     root: &str,
-    root_on_cloud: bool,
 ) -> Vec<(String, Option<zeron_proto::CloudScope>)> {
     let mut out: Vec<(String, Option<zeron_proto::CloudScope>)> = Vec::new();
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::from([root]);
-    let mut frontier: Vec<(&str, bool)> = vec![(root, root_on_cloud)];
-    while let Some((parent, parent_on_cloud)) = frontier.pop() {
+    let mut frontier: Vec<&str> = vec![root];
+    while let Some(parent) = frontier.pop() {
         for chat in chats {
             if chat.parent_chat_id.as_deref() != Some(parent) {
                 continue;
             }
-            let on_cloud = zeron_proto::is_cloud_device(&chat.device_id, "");
-            if (on_cloud && !parent_on_cloud) || !seen.insert(chat.id.as_str()) {
+            if !seen.insert(chat.id.as_str()) {
                 continue;
             }
-            out.push((chat.id.clone(), on_cloud.then(|| chat_cloud_scope(&chat.device_id))));
-            frontier.push((chat.id.as_str(), on_cloud));
+            let on_cloud = zeron_proto::is_cloud_device(&chat.device_id, "");
+            out.push((
+                chat.id.clone(),
+                on_cloud.then(|| chat_cloud_scope(&chat.device_id)),
+            ));
+            frontier.push(chat.id.as_str());
         }
     }
     out
@@ -4711,7 +4801,10 @@ fn chat_control_grants_stream(
         }
         let uid = org_sync.current_user_id()?;
         if let Some(share) = org_sync.share_for(chat_id)
-            && (share.frozen || share.role != ShareRole::Viewer || !share.supports_control_grants)
+            && (share.frozen
+                || share.archived
+                || share.role != ShareRole::Viewer
+                || !share.supports_control_grants)
         {
             return None;
         }
@@ -5068,6 +5161,55 @@ fn chat_control_grants_stream(
                     st.last_emitted = Some(snapshot.clone());
                     let val = serde_json::to_value(&snapshot).ok()?;
                     return Some((val, st));
+                }
+            }
+        },
+    )
+    .boxed()
+}
+
+fn shared_chats_stream(
+    feed_rx: watch::Receiver<zeron_proto::SharesFeedSnapshot>,
+    removal_rx: tokio::sync::broadcast::Receiver<crate::org_sync::ShareRemovalEvent>,
+) -> BoxStream<'static, serde_json::Value> {
+    futures::stream::unfold(
+        (feed_rx, removal_rx, false, true),
+        |(mut feed_rx, mut removal_rx, emitted, mut removal_open)| async move {
+            if !emitted {
+                let value = {
+                    let borrowed = feed_rx.borrow_and_update();
+                    serde_json::to_value(&*borrowed).ok()?
+                };
+                return Some((value, (feed_rx, removal_rx, true, removal_open)));
+            }
+            loop {
+                tokio::select! {
+                    biased;
+                    ev = removal_rx.recv(), if removal_open => match ev {
+                        Ok(removal) => {
+                            if let Ok(value) = serde_json::to_value(&removal) {
+                                return Some((value, (feed_rx, removal_rx, true, removal_open)));
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            let value = {
+                                let borrowed = feed_rx.borrow_and_update();
+                                serde_json::to_value(&*borrowed).ok()?
+                            };
+                            return Some((value, (feed_rx, removal_rx, true, removal_open)));
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            removal_open = false;
+                        }
+                    },
+                    changed = feed_rx.changed() => {
+                        changed.ok()?;
+                        let value = {
+                            let borrowed = feed_rx.borrow_and_update();
+                            serde_json::to_value(&*borrowed).ok()?
+                        };
+                        return Some((value, (feed_rx, removal_rx, true, removal_open)));
+                    }
                 }
             }
         },
@@ -9562,11 +9704,10 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "text": text }))
             }
-            methods::WATCH_SHARED_CHATS => {
-                Ok(RpcReply::Stream(watch_stream(
-                    self.org_sync.watch_shares_feed(),
-                )))
-            }
+            methods::WATCH_SHARED_CHATS => Ok(RpcReply::Stream(shared_chats_stream(
+                self.org_sync.watch_shares_feed(),
+                self.org_sync.subscribe_share_removals(),
+            ))),
             methods::WATCH_ORG_INBOX => {
                 if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. }) {
                     return Err(RpcError::PermissionDenied(
@@ -9763,6 +9904,8 @@ impl RpcService for EngineRpc {
                     #[serde(default)]
                     frozen: Option<bool>,
                     #[serde(default)]
+                    archived: Option<bool>,
+                    #[serde(default)]
                     members: Option<Vec<serde_json::Value>>,
                 }
                 let p: Params = parse_params(params)?;
@@ -9842,6 +9985,11 @@ impl RpcService for EngineRpc {
                 }
                 if let Some(v) = p.frozen {
                     payload["frozen"] = serde_json::json!(v);
+                }
+                if let Some(v) = p.archived {
+                    payload["archived"] = serde_json::json!(v);
+                } else if chat.as_ref().is_some_and(|c| c.archived) {
+                    payload["archived"] = serde_json::json!(true);
                 }
                 if let Some(v) = p.members {
                     payload["members"] = serde_json::json!(v);
@@ -12466,6 +12614,7 @@ mod cold_open_tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 1,
             updated_at: 1000,
             role: zeron_proto::ShareRole::Viewer,
@@ -13044,6 +13193,7 @@ mod cold_open_tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 1,
             updated_at: 100,
             role: zeron_proto::ShareRole::Owner,
@@ -13573,6 +13723,7 @@ mod cold_open_tests {
                 local_write_opt_in: false,
                 owner_only_approvals: true,
                 frozen: false,
+                archived: false,
                 acl_version: 2,
                 updated_at: 100,
                 role: zeron_proto::ShareRole::Driver,
@@ -13596,6 +13747,7 @@ mod cold_open_tests {
                 local_write_opt_in: false,
                 owner_only_approvals: false,
                 frozen: false,
+                archived: false,
                 acl_version: 2,
                 updated_at: 100,
                 role: zeron_proto::ShareRole::Driver,
@@ -13726,6 +13878,7 @@ mod cold_open_tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 1,
             updated_at: 100,
             role: zeron_proto::ShareRole::Owner,
@@ -13790,6 +13943,7 @@ mod m3_tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 1,
             updated_at: 100,
             role: ShareRole::Owner,
@@ -16707,6 +16861,7 @@ mod m3_tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 1,
             updated_at: 100,
             role: zeron_proto::ShareRole::Owner,
@@ -16825,6 +16980,188 @@ mod m3_tests {
             "SetChatPresence(Left) must not re-open a closed/purged chat"
         );
 
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn non_owner_cannot_delete_or_archive_shared_chat_and_no_tombstone_written() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            std::sync::Arc::new(crate::HarnessRegistry::new()),
+            zeron_proto::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        core.org_sync.seed_shares_for_test(vec![zeron_proto::ShareSummary {
+            chat_id: "teammate-chat".into(),
+            root_chat_id: "teammate-chat".into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-owner".into(),
+            host_device_id: "owner-mac".into(),
+            host_kind: zeron_proto::SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: "Teammate Session".into(),
+            org_role: zeron_proto::OrgShareRole::Driver,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            archived: false,
+            acl_version: 1,
+            updated_at: 100,
+            role: zeron_proto::ShareRole::Driver,
+            members: Vec::new(),
+            supports_control_grants: true,
+        }]);
+
+        let rpc = core.rpc_service();
+        let Err(del_err) = rpc
+            .handle(
+                methods::MUTATE,
+                serde_json::json!({ "op": "deleteChat", "chatId": "teammate-chat" }),
+            )
+            .await
+        else {
+            panic!("expected PermissionDenied for guest deleteChat");
+        };
+        assert!(matches!(del_err, RpcError::PermissionDenied(_)), "{del_err:?}");
+        assert!(
+            !core.workspace.chat_deleted("teammate-chat"),
+            "guest delete rejection must NOT write a tombstone into guest RegistryDoc"
+        );
+
+        let Err(arch_err) = rpc
+            .handle(
+                methods::MUTATE,
+                serde_json::json!({ "op": "setChatArchived", "chatId": "teammate-chat", "archived": true }),
+            )
+            .await
+        else {
+            panic!("expected PermissionDenied for guest setChatArchived");
+        };
+        assert!(matches!(arch_err, RpcError::PermissionDenied(_)), "{arch_err:?}");
+
+        core.shutdown().await;
+    }
+
+    #[test]
+    fn chat_descendants_cascades_local_and_cloud_children_and_grandchildren() {
+        let now = chrono::Utc::now();
+        let make = |id: &str, device_id: &str, parent: Option<&str>| zeron_proto::Chat {
+            id: id.into(),
+            device_id: device_id.into(),
+            title: None,
+            archived: false,
+            cwd: None,
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config: None,
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: now,
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: None,
+            last_seen_at: None,
+            room_gen: Some(2),
+            parent_chat_id: parent.map(str::to_owned),
+            child_kind: None,
+            sleep: None,
+            api_usage: None,
+            kind: Default::default(),
+            navigator: None,
+        };
+        let chats = vec![
+            make("local-root", "dev-mac", None),
+            make("cloud-child", "cloud-abc", Some("local-root")),
+            make("local-grandchild", "dev-mac", Some("cloud-child")),
+            make("org-cloud-great", "org-cloud-xyz", Some("local-grandchild")),
+            make("unrelated", "cloud-other", None),
+        ];
+        let mut desc = chat_descendants(&chats, "local-root");
+        desc.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            desc,
+            vec![
+                ("cloud-child".into(), Some(zeron_proto::CloudScope::Personal)),
+                ("local-grandchild".into(), None),
+                ("org-cloud-great".into(), Some(zeron_proto::CloudScope::Org)),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn watch_shared_chats_propagates_share_remove_reason_and_child_ids() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            std::sync::Arc::new(crate::HarnessRegistry::new()),
+            zeron_proto::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        core.org_sync.seed_shares_for_test(vec![zeron_proto::ShareSummary {
+            chat_id: "root-chat".into(),
+            root_chat_id: "root-chat".into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-owner".into(),
+            host_device_id: core.device_id.clone(),
+            host_kind: zeron_proto::SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: "Owned Share".into(),
+            org_role: zeron_proto::OrgShareRole::None,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            archived: false,
+            acl_version: 1,
+            updated_at: 100,
+            role: zeron_proto::ShareRole::Owner,
+            members: Vec::new(),
+            supports_control_grants: true,
+        }]);
+
+        let rpc = core.rpc_service();
+        let RpcReply::Stream(mut stream) = rpc
+            .handle(methods::WATCH_SHARED_CHATS, serde_json::json!({}))
+            .await
+            .unwrap()
+        else {
+            panic!("expected WatchSharedChats stream");
+        };
+        let initial = stream.next().await.unwrap();
+        let snap: zeron_proto::SharesFeedSnapshot = serde_json::from_value(initial).unwrap();
+        assert_eq!(snap.shares.len(), 1);
+
+        core.org_sync
+            .delete_share_on_chat_delete("root-chat", &["child-a".into(), "child-b".into()]);
+
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let item = stream.next().await.unwrap();
+                if item.get("type").and_then(|v| v.as_str()) == Some("share_remove") {
+                    return item;
+                }
+            }
+        })
+        .await
+        .expect("expected share_remove frame on WatchSharedChats");
+
+        assert_eq!(frame["chatId"], "root-chat");
+        assert_eq!(frame["reason"], "chat_deleted");
+        assert_eq!(frame["childChatIds"], serde_json::json!(["child-a", "child-b"]));
+
+        drop(stream);
         core.shutdown().await;
     }
 }

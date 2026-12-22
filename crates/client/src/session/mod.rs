@@ -541,9 +541,15 @@ impl SessionCore {
             .as_ref()
             .map_or(zeron_proto::ShareRole::Owner, |m| m.share_role);
         let frozen = meta.as_ref().is_some_and(|m| m.frozen);
-        let read_only = meta
-            .as_ref()
-            .is_some_and(crate::client::ResolvedChatMeta::is_read_only);
+        let archived = meta.as_ref().is_some_and(|m| m.archived);
+        let share_removal_reason = combine_removal_reasons(
+            client.share_removal_reason(&self.chat_id),
+            self.room().and_then(|r| r.removal_reason()),
+        );
+        let read_only = share_removal_reason.is_some()
+            || meta
+                .as_ref()
+                .is_some_and(crate::client::ResolvedChatMeta::is_read_only);
         let host_kind = meta
             .as_ref()
             .map_or(zeron_proto::SessionHostKind::Unknown, |m| m.host_kind);
@@ -638,6 +644,8 @@ impl SessionCore {
                 share_role,
                 read_only,
                 frozen,
+                archived,
+                share_removal_reason,
                 host_kind,
                 presence,
                 comments,
@@ -651,6 +659,8 @@ impl SessionCore {
                 || previous.share_role != live.share_role
                 || previous.read_only != live.read_only
                 || previous.frozen != live.frozen
+                || previous.archived != live.archived
+                || previous.share_removal_reason != live.share_removal_reason
                 || previous.host_kind != live.host_kind
                 || previous.presence != live.presence
                 || previous.comments != live.comments
@@ -920,6 +930,13 @@ impl SessionCore {
     pub(crate) fn touched_ms(&self) -> i64 {
         self.touched_ms.load(Ordering::Acquire)
     }
+}
+
+fn combine_removal_reasons(a: Option<String>, b: Option<String>) -> Option<String> {
+    if a.as_deref() == Some("chat_deleted") || b.as_deref() == Some("chat_deleted") {
+        return Some("chat_deleted".to_owned());
+    }
+    a.or(b)
 }
 
 fn empty_composer(chat_id: &str) -> ComposerState {
@@ -1223,6 +1240,8 @@ struct LiveFlags {
     share_role: zeron_proto::ShareRole,
     read_only: bool,
     frozen: bool,
+    archived: bool,
+    share_removal_reason: Option<String>,
     host_kind: zeron_proto::SessionHostKind,
     presence: Vec<zeron_proto::PresenceMember>,
     comments: Vec<zeron_proto::SessionComment>,
@@ -1354,6 +1373,8 @@ fn build_snapshot(
         share_role: live.share_role,
         read_only: live.read_only,
         frozen: live.frozen,
+        archived: live.archived,
+        share_removal_reason: live.share_removal_reason,
         host_kind: live.host_kind,
         presence: live.presence,
         comments: live.comments,
@@ -1496,7 +1517,29 @@ impl SessionHandle {
             .map_or_else(|| self.snapshot().frozen, |m| m.frozen)
     }
 
+    pub fn is_archived(&self) -> bool {
+        self.core
+            .client()
+            .ok()
+            .and_then(|c| c.resolve_chat_meta(&self.core.chat_id))
+            .map_or_else(|| self.snapshot().archived, |m| m.archived)
+    }
+
+    pub fn share_removal_reason(&self) -> Option<String> {
+        let from_mp = self
+            .core
+            .client()
+            .ok()
+            .and_then(|c| c.share_removal_reason(&self.core.chat_id));
+        let from_room = self.core.room().and_then(|r| r.removal_reason());
+        combine_removal_reasons(from_mp, from_room)
+            .or_else(|| self.snapshot().share_removal_reason.clone())
+    }
+
     pub fn is_read_only(&self) -> bool {
+        if self.share_removal_reason().is_some() {
+            return true;
+        }
         self.core
             .client()
             .ok()
@@ -1520,7 +1563,9 @@ impl SessionHandle {
             .client()
             .ok()
             .and_then(|c| c.resolve_chat_meta(&self.core.chat_id))
-            .is_some_and(|m| !m.frozen && m.supports_control_grants && m.has_active_control_grant)
+            .is_some_and(|m| {
+                !m.frozen && !m.archived && m.supports_control_grants && m.has_active_control_grant
+            })
     }
 
     pub fn active_control_grant(&self) -> Option<zeron_proto::ControlGrant> {

@@ -94,6 +94,7 @@ fn sample_share(chat_id: &str, role: ShareRole, frozen: bool) -> ShareSummary {
         local_write_opt_in: false,
         owner_only_approvals: false,
         frozen,
+        archived: false,
         acl_version: if frozen { 2 } else { 1 },
         updated_at: Utc::now().timestamp_millis(),
         role,
@@ -868,5 +869,200 @@ async fn stale_share_rollback_and_versioned_tombstone_protection() {
     })
     .await
     .unwrap();
+    client.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_and_delete_sync_org_shares_cloud_scopes_and_track_removal_reason() {
+    let edge = MockEdge::start().await;
+
+    // Seed an owned local share, an owned child share, a personal-cloud child, and an org-cloud grandchild,
+    // plus a teammate share that gets archived and later deleted.
+    let mut owned_share = sample_share("owned-root", ShareRole::Owner, false);
+    owned_share.owner_user_id = "user-1".into();
+    owned_share.host_device_id = HOST.into();
+    owned_share.host_kind = SessionHostKind::Local;
+    edge.upsert_org_share(owned_share);
+
+    let teammate_share = sample_share("teammate-live", ShareRole::Driver, false);
+    edge.upsert_org_share(teammate_share.clone());
+
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path(), Arc::new(NullListener));
+
+    // Seed local + cloud descendant tree into the client's registry via a host RegistryClient.
+    let now = Utc::now();
+    let make_chat = |id: &str, device_id: &str, parent: Option<&str>| Chat {
+        id: id.into(),
+        device_id: device_id.into(),
+        title: Some(id.into()),
+        archived: false,
+        cwd: None,
+        branch: None,
+        checkout_id: None,
+        source_context: None,
+        config: None,
+        last_message_preview: None,
+        last_message_at: None,
+        created_at: now,
+        harness_session_id: None,
+        harness_session_cwd: None,
+        harness_session_harness: None,
+        space_id: None,
+        last_seen_at: None,
+        room_gen: Some(2),
+        parent_chat_id: parent.map(str::to_owned),
+        child_kind: None,
+        sleep: None,
+        api_usage: None,
+        kind: Default::default(),
+        navigator: None,
+    };
+    let doc = Arc::new(Mutex::new(RegistryDoc::new(HOST)));
+    {
+        let mut r = doc.lock().unwrap();
+        r.upsert_chat(&make_chat("owned-root", HOST, None)).unwrap();
+        r.upsert_chat(&make_chat(
+            "child-personal-cloud",
+            "cloud-p1",
+            Some("owned-root"),
+        ))
+        .unwrap();
+        r.upsert_chat(&make_chat(
+            "grandchild-org-cloud",
+            "org-cloud-o1",
+            Some("child-personal-cloud"),
+        ))
+        .unwrap();
+        r.upsert_chat(&make_chat("child-deleted-solo", HOST, Some("owned-root")))
+            .unwrap();
+    }
+    let reg = RegistryClient::connect(&edge.registry.url(), doc, HOST)
+        .await
+        .unwrap();
+    reg.nudge();
+
+    tokio::task::spawn_blocking({
+        let client = client.clone();
+        move || {
+            wait_for("owned & teammate shares + registry chats synced", Duration::from_secs(10), || {
+                client.shared_feed_state() == SubscriptionState::Ready
+                    && client.shared_chats().iter().any(|s| s.chat_id == "owned-root")
+                    && client.shared_chats().iter().any(|s| s.chat_id == "teammate-live")
+                    && client.workspace().session("owned-root").is_some()
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    // 1. Archiving & unarchiving owned shared chat sends PUT /org/{orgId}/shares/{chatId}.
+    client.archive_session("owned-root").unwrap();
+    let start = Instant::now();
+    while !edge.http_requests().iter().any(|(m, u, b)| {
+        m == "PUT" && u == "/org/org-1/shares/owned-root" && b["archived"] == true
+    }) {
+        assert!(start.elapsed() < Duration::from_secs(5), "PUT archived=true not observed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    client.unarchive_session("owned-root").unwrap();
+    let start = Instant::now();
+    while !edge.http_requests().iter().any(|(m, u, b)| {
+        m == "PUT" && u == "/org/org-1/shares/owned-root" && b["archived"] == false
+    }) {
+        assert!(start.elapsed() < Duration::from_secs(5), "PUT archived=false not observed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 2. Deleting a child of an owned share sends DELETE /org/org-1/shares/children/{childId}?reason=chat_deleted&purgeRoom=1.
+    client.delete_session("child-deleted-solo").unwrap();
+    let start = Instant::now();
+    while !edge.http_requests().iter().any(|(m, u, _)| {
+        m == "DELETE"
+            && u == "/org/org-1/shares/children/child-deleted-solo?reason=chat_deleted&purgeRoom=1"
+    }) {
+        assert!(start.elapsed() < Duration::from_secs(5), "DELETE child share not observed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 3. Deleting owned root cascades to personal cloud child (/cloud/org-1/sessions/...)
+    //    AND org cloud grandchild (/org/org-1/cloud/sessions/...) AND deletes root share with purgeRoom=1!
+    client.delete_session("owned-root").unwrap();
+    let start = Instant::now();
+    while {
+        let reqs = edge.http_requests();
+        !(reqs.iter().any(|(m, u, _)| {
+            m == "DELETE"
+                && u == "/org/org-1/shares/owned-root?reason=chat_deleted&purgeRoom=1"
+        }) && reqs.iter().any(|(m, u, _)| {
+            m == "DELETE" && u == "/cloud/org-1/sessions/child-personal-cloud"
+        }) && reqs.iter().any(|(m, u, _)| {
+            m == "DELETE" && u == "/org/org-1/cloud/sessions/grandchild-org-cloud"
+        }))
+    } {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "expected root share delete + personal & org cloud deletes, got: {:?}",
+            edge.http_requests()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 4. Open teammate share: verify archiving makes it archived & read-only, then 4403 chat_deleted
+    //    sets share_removal_reason == Some("chat_deleted").
+    let session = client.open_session("teammate-live").unwrap();
+    assert!(!session.is_archived());
+    assert!(!session.is_read_only());
+    assert_eq!(session.share_removal_reason(), None);
+
+    let start = Instant::now();
+    while edge.chat_sockets("teammate-live") == 0 {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let mut archived_teammate = teammate_share.clone();
+    archived_teammate.archived = true;
+    archived_teammate.acl_version = 2;
+    edge.upsert_org_share(archived_teammate);
+    tokio::task::spawn_blocking({
+        let session = session.clone();
+        let client = client.clone();
+        move || {
+            wait_for("teammate share archived", Duration::from_secs(5), || {
+                session.is_archived()
+                    && session.is_read_only()
+                    && client.shared_chats().iter().all(|s| s.chat_id != "teammate-live")
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    // Simulate ChatRoom 4403 chat_deleted close on the open session.
+    edge.close_chat_with_reason("teammate-live", 4403, "chat_deleted");
+    tokio::task::spawn_blocking({
+        let session = session.clone();
+        move || {
+            wait_for("4403 chat_deleted removal reason", Duration::from_secs(5), || {
+                session.share_removal_reason().as_deref() == Some("chat_deleted")
+            })
+        }
+    })
+    .await
+    .unwrap();
+
+    // And OrgRoom share_remove with reason=chat_deleted + childChatIds also propagates.
+    edge.remove_org_share_with_reason(
+        "teammate-live",
+        3,
+        "chat_deleted",
+        vec!["teammate-child".into()],
+    );
+    assert_eq!(session.share_removal_reason().as_deref(), Some("chat_deleted"));
+    assert!(session.is_read_only());
+
+    reg.shutdown().await;
     client.shutdown();
 }

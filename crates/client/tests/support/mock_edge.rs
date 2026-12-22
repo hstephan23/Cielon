@@ -87,6 +87,8 @@ struct Shared {
     org_forbidden: Mutex<bool>,
     org_tx: broadcast::Sender<OrgOut>,
     chat_event_tx: broadcast::Sender<(String, Vec<u8>)>,
+    chat_close_tx: broadcast::Sender<(String, u16, String)>,
+    http_requests: Mutex<Vec<(String, String, serde_json::Value)>>,
 }
 
 enum Out {
@@ -145,6 +147,8 @@ impl MockEdge {
             org_forbidden: Mutex::new(false),
             org_tx: broadcast::channel(256).0,
             chat_event_tx: broadcast::channel(512).0,
+            chat_close_tx: broadcast::channel(64).0,
+            http_requests: Mutex::new(Vec::new()),
         });
         let accept_shared = shared.clone();
         let task = tokio::spawn(async move {
@@ -261,6 +265,8 @@ impl MockEdge {
                                 );
                                 let _ = stream.write_all(response.as_bytes()).await;
                             } else if let Some(reply) = http_comments(&headers, &request[end + 4..end + 4 + length], &shared) {
+                                let _ = stream.write_all(&reply).await;
+                            } else if let Some(reply) = http_org_and_cloud(&headers, &request[end + 4..end + 4 + length], &shared) {
                                 let _ = stream.write_all(&reply).await;
                             } else if *shared.http.lock().unwrap()
                                 && let Some(reply) = http_push(
@@ -435,6 +441,34 @@ impl MockEdge {
             "chatId": chat_id,
             "aclVersion": acl_version,
         })));
+    }
+
+    pub fn remove_org_share_with_reason(
+        &self,
+        chat_id: &str,
+        acl_version: u64,
+        reason: &str,
+        child_chat_ids: Vec<String>,
+    ) {
+        self.shared.org_shares.lock().unwrap().remove(chat_id);
+        let _ = self.shared.org_tx.send(OrgOut::Msg(json!({
+            "type": "share_remove",
+            "chatId": chat_id,
+            "aclVersion": acl_version,
+            "reason": reason,
+            "childChatIds": child_chat_ids,
+        })));
+    }
+
+    pub fn close_chat_with_reason(&self, chat: &str, code: u16, reason: &str) {
+        let _ = self
+            .shared
+            .chat_close_tx
+            .send((chat.to_owned(), code, reason.to_owned()));
+    }
+
+    pub fn http_requests(&self) -> Vec<(String, String, serde_json::Value)> {
+        self.shared.http_requests.lock().unwrap().clone()
     }
 
     pub fn send_org_hello_snapshot(
@@ -911,6 +945,7 @@ async fn serve_chat(ws: Ws, chat: String, shared: Arc<Shared>) {
     let mut relayed = shared.relay_tx.subscribe();
     let mut kicks = shared.kick_tx.subscribe();
     let mut chat_events = shared.chat_event_tx.subscribe();
+    let mut chat_closes = shared.chat_close_tx.subscribe();
     let mut device = String::new();
     let mut joined = false;
     let mut relay = false;
@@ -1185,6 +1220,21 @@ async fn serve_chat(ws: Ws, chat: String, shared: Arc<Shared>) {
             kicked = kicks.recv() => {
                 if kicked.is_ok_and(|kicked| kicked == chat) {
                     let _ = tx.close().await;
+                    break;
+                }
+            }
+            closed = chat_closes.recv() => {
+                if let Ok((room, code, reason)) = closed
+                    && room == chat
+                {
+                    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+                    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+                    let _ = tx
+                        .send(Message::Close(Some(CloseFrame {
+                            code: CloseCode::Library(code),
+                            reason: reason.into(),
+                        })))
+                        .await;
                     break;
                 }
             }
@@ -1534,6 +1584,73 @@ fn http_comments(headers: &str, body: &[u8], shared: &Shared) -> Option<Vec<u8>>
             let _ = shared.chat_event_tx.send(((*chat).to_owned(), frame));
             let resp_body = serde_json::to_vec(&json!({ "comment": comment })).unwrap();
             Some(http_json(200, &resp_body))
+        }
+        _ => None,
+    }
+}
+
+fn http_org_and_cloud(headers: &str, body: &[u8], shared: &Shared) -> Option<Vec<u8>> {
+    let line = headers.lines().next()?;
+    let mut parts_iter = line.split_whitespace();
+    let method = parts_iter.next()?;
+    let target = parts_iter.next()?;
+    let path = target.split('?').next().unwrap_or(target);
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let body_json: serde_json::Value =
+        serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+    match (method, segments.as_slice()) {
+        ("PUT", ["org", _org, "shares", chat]) => {
+            shared
+                .http_requests
+                .lock()
+                .unwrap()
+                .push((method.to_owned(), target.to_owned(), body_json.clone()));
+            let archived = body_json
+                .get("archived")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let updated = {
+                let mut shares = shared.org_shares.lock().unwrap();
+                shares.get_mut(*chat).map(|s| {
+                    s.archived = archived;
+                    s.acl_version += 1;
+                    s.clone()
+                })
+            };
+            let resp = serde_json::to_vec(&json!({ "share": updated })).unwrap();
+            Some(http_json(200, &resp))
+        }
+        ("DELETE", ["org", _org, "shares", chat]) => {
+            shared
+                .http_requests
+                .lock()
+                .unwrap()
+                .push((method.to_owned(), target.to_owned(), body_json));
+            shared.org_shares.lock().unwrap().remove(*chat);
+            Some(http_json(200, br#"{"ok":true,"aclVersion":99}"#))
+        }
+        ("DELETE", ["org", _org, "shares", "children", _child]) => {
+            shared
+                .http_requests
+                .lock()
+                .unwrap()
+                .push((method.to_owned(), target.to_owned(), body_json));
+            Some(http_json(200, br#"{"ok":true}"#))
+        }
+        ("DELETE", ["org", _org, "cloud", "sessions", chat])
+        | ("DELETE", ["cloud", _org, "sessions", chat]) => {
+            shared
+                .http_requests
+                .lock()
+                .unwrap()
+                .push((method.to_owned(), target.to_owned(), body_json));
+            let resp = serde_json::to_vec(&json!({
+                "chatId": chat,
+                "deviceId": "cloud-deleted",
+                "state": "off",
+            }))
+            .unwrap();
+            Some(http_json(200, &resp))
         }
         _ => None,
     }

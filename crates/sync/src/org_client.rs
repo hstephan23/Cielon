@@ -51,6 +51,8 @@ pub enum OrgRoomEvent {
     ShareUpsert(ShareSummary),
     ShareRemove {
         chat_id: String,
+        reason: Option<String>,
+        child_chat_ids: Vec<String>,
     },
     Notification(OrgNotification),
     NotificationsSync(NotificationsSyncEvent),
@@ -105,12 +107,20 @@ enum OrgServerMsg {
         chat_id: String,
         #[serde(default, rename = "aclVersion")]
         acl_version: Option<u64>,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default, rename = "childChatIds")]
+        child_chat_ids: Vec<String>,
     },
     ShareRemoved {
         #[serde(rename = "chatId")]
         chat_id: String,
         #[serde(default, rename = "aclVersion")]
         acl_version: Option<u64>,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default, rename = "childChatIds")]
+        child_chat_ids: Vec<String>,
     },
     Notification {
         notification: OrgNotification,
@@ -764,10 +774,14 @@ impl Actor {
             OrgServerMsg::ShareRemove {
                 chat_id,
                 acl_version,
+                reason,
+                child_chat_ids,
             }
             | OrgServerMsg::ShareRemoved {
                 chat_id,
                 acl_version,
+                reason,
+                child_chat_ids,
             } => {
                 let accepted = {
                     let mut shared = lock(&self.shared);
@@ -786,18 +800,28 @@ impl Actor {
                                 .and_modify(|cur| *cur = (*cur).max(v))
                                 .or_insert(v);
                             shared.shares.remove(&chat_id);
+                            for child_id in &child_chat_ids {
+                                shared.shares.remove(child_id);
+                            }
                             true
                         }
                         None => {
                             let v = existing_v.unwrap_or(0);
                             shared.share_versions.insert(chat_id.clone(), (v, true));
                             shared.shares.remove(&chat_id);
+                            for child_id in &child_chat_ids {
+                                shared.shares.remove(child_id);
+                            }
                             true
                         }
                     }
                 };
                 if accepted {
-                    let _ = self.events.send(OrgRoomEvent::ShareRemove { chat_id });
+                    let _ = self.events.send(OrgRoomEvent::ShareRemove {
+                        chat_id,
+                        reason,
+                        child_chat_ids,
+                    });
                 }
             }
             OrgServerMsg::Notification {
@@ -976,6 +1000,7 @@ mod tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 1,
             updated_at,
             role,
@@ -1787,6 +1812,73 @@ mod tests {
         })
         .await
         .expect("received hello count/visits, notification count, sync, and visit_update");
+
+        client.shutdown().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn org_client_parses_share_remove_reason_and_child_chat_ids() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let share = sample_share("chat-root", 100, ShareRole::Driver);
+            ws.send(WsMessage::Text(
+                serde_json::json!({
+                    "type": "hello",
+                    "orgId": "org-1",
+                    "shares": [share]
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+
+            ws.send(WsMessage::Text(
+                serde_json::json!({
+                    "type": "share_remove",
+                    "chatId": "chat-root",
+                    "aclVersion": 2,
+                    "reason": "chat_deleted",
+                    "childChatIds": ["child-1", "child-2"]
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+
+            let _ = ws.next().await;
+        });
+
+        let client = OrgClient::spawn(
+            Arc::new(StaticUrl(format!("ws://{addr}/org/org-1/ws?device=d1"))),
+            None,
+            None,
+        );
+        let mut events = client.events();
+
+        let (reason, children) = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let OrgRoomEvent::ShareRemove {
+                    chat_id,
+                    reason,
+                    child_chat_ids,
+                } = events.recv().await.unwrap()
+                    && chat_id == "chat-root"
+                {
+                    return (reason, child_chat_ids);
+                }
+            }
+        })
+        .await
+        .expect("received share_remove with reason and childChatIds");
+
+        assert_eq!(reason.as_deref(), Some("chat_deleted"));
+        assert_eq!(children, vec!["child-1".to_string(), "child-2".to_string()]);
+        assert!(client.share("chat-root").is_none());
 
         client.shutdown().await;
         server.await.unwrap();

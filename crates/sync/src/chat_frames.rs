@@ -135,6 +135,8 @@ pub struct StateHeader {
     pub role: Option<String>,
     #[serde(default)]
     pub frozen: Option<bool>,
+    #[serde(default)]
+    pub archived: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

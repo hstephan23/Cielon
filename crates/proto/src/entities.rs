@@ -1938,6 +1938,8 @@ pub struct ShareSummary {
     pub local_write_opt_in: bool,
     pub owner_only_approvals: bool,
     pub frozen: bool,
+    #[serde(default)]
+    pub archived: bool,
     pub acl_version: u64,
     pub updated_at: i64,
     pub role: ShareRole,
@@ -1967,7 +1969,7 @@ impl ShareSummary {
     }
 
     pub fn is_read_only(&self) -> bool {
-        self.frozen || self.role.is_read_only()
+        self.frozen || self.archived || self.role.is_read_only()
     }
 }
 
@@ -2000,6 +2002,8 @@ pub struct SharedChatItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     pub frozen: bool,
+    #[serde(default)]
+    pub archived: bool,
     pub local_terminal_opt_in: bool,
     pub local_write_opt_in: bool,
     pub owner_only_approvals: bool,
@@ -2034,6 +2038,7 @@ impl SharedChatItem {
             branch: share.branch.clone(),
             status: None,
             frozen: share.frozen,
+            archived: share.archived,
             local_terminal_opt_in: share.local_terminal_opt_in,
             local_write_opt_in: share.local_write_opt_in,
             owner_only_approvals: share.owner_only_approvals,
@@ -2044,7 +2049,7 @@ impl SharedChatItem {
     }
 
     pub fn is_read_only(&self) -> bool {
-        self.frozen || self.role.is_read_only()
+        self.frozen || self.archived || self.role.is_read_only()
     }
 }
 
@@ -2463,6 +2468,7 @@ pub enum ControlGrantExpireReason {
     TimeElapsed,
     Superseded,
     ShareFrozen,
+    ShareArchived,
     ShareDeleted,
     RoleChanged,
     MembershipRevoked,
@@ -3708,6 +3714,7 @@ mod org_policy_tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 3,
             updated_at: 1_700_000_000_000,
             role: ShareRole::Owner,
@@ -3743,7 +3750,31 @@ mod org_policy_tests {
         assert_eq!(partial.host_kind, SessionHostKind::Unknown);
         assert_eq!(partial.org_role, OrgShareRole::Unknown);
         assert_eq!(partial.role, ShareRole::Unknown);
+        assert!(!partial.archived);
         assert!(partial.is_read_only());
+
+        // Archived shares serialize camelCase `archived` and force is_read_only() == true
+        let mut archived_share = share.clone();
+        archived_share.archived = true;
+        let archived_json = serde_json::to_value(&archived_share).unwrap();
+        assert_eq!(archived_json["archived"], true);
+        let archived_decoded: ShareSummary = serde_json::from_value(archived_json).unwrap();
+        assert!(archived_decoded.archived);
+        assert!(archived_decoded.is_read_only());
+        let archived_item = SharedChatItem::from_share(&archived_decoded, Some("user-1"), None);
+        assert!(archived_item.archived);
+        assert!(archived_item.is_read_only());
+
+        // ControlGrantExpireReason::ShareArchived wire format
+        assert_eq!(
+            serde_json::to_value(ControlGrantExpireReason::ShareArchived).unwrap(),
+            serde_json::json!("share_archived")
+        );
+        assert_eq!(
+            serde_json::from_value::<ControlGrantExpireReason>(serde_json::json!("share_archived"))
+                .unwrap(),
+            ControlGrantExpireReason::ShareArchived
+        );
 
         let comment = SessionComment {
             seq: 7,
@@ -4425,6 +4456,7 @@ mod cross_version_compat_tests {
             local_write_opt_in: true,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 5,
             updated_at: 1_700_000_000_000,
             role: crate::ShareRole::Driver,

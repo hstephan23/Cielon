@@ -848,15 +848,30 @@ impl SessionsEngine {
                 let Some(inner) = weak.upgrade() else { return };
                 let sessions = SessionsEngine { inner };
                 for gone in known.difference(&now) {
-                    if !sessions.has_run(gone) {
+                    let has_run = sessions.has_run(gone);
+                    let doc_host = sessions.inner.doc_host();
+                    let is_deleted = sessions
+                        .inner
+                        .workspace()
+                        .is_some_and(|ws| ws.chat_deleted(gone));
+                    if !has_run && !is_deleted {
                         continue;
                     }
-                    tracing::info!(chat = %gone, "chat deleted; ending its run");
+                    if has_run {
+                        tracing::info!(chat = %gone, "chat deleted; ending its run");
+                    }
                     let sessions = sessions.clone();
                     let chat_id = gone.clone();
                     tokio::spawn(async move {
-                        if let Err(err) = sessions.terminate(&chat_id).await {
+                        if has_run
+                            && let Err(err) = sessions.terminate(&chat_id).await
+                        {
                             tracing::warn!(chat = %chat_id, error = %err, "ending a deleted chat's run failed");
+                        }
+                        if is_deleted
+                            && let Some(doc_host) = doc_host
+                        {
+                            doc_host.purge_chat_async(&chat_id).await;
                         }
                     });
                 }

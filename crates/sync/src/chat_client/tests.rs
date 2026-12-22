@@ -186,6 +186,7 @@ fn catch_up_plan_covers_the_decision_table() {
         row_bytes: 0,
         role: None,
         frozen: None,
+        archived: None,
     };
     let seeded = wire::StateHeader {
         head_seq: 0,
@@ -196,6 +197,7 @@ fn catch_up_plan_covers_the_decision_table() {
         row_bytes: 0,
         role: None,
         frozen: None,
+        archived: None,
     };
     assert_eq!(
         plan_catch_up(0, &seeded, false),
@@ -895,6 +897,7 @@ fn empty_frontier_with_real_checkpoint_is_not_contained() {
         row_bytes: 17150,
         role: None,
         frozen: None,
+        archived: None,
     };
     assert_eq!(
         plan_catch_up(0, &state, false),

@@ -14,6 +14,8 @@ pub enum ClientError {
     Network(String),
     #[error("auth: {0}")]
     Auth(String),
+    #[error("permission denied: {0}")]
+    PermissionDenied(String),
     #[error("storage: {0}")]
     Storage(String),
     #[error("not implemented yet: {0}")]

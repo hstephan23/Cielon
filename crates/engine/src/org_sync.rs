@@ -21,6 +21,22 @@ pub(crate) enum PendingDecisionDelivery {
     RetryOnReconnect,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareRemovalEvent {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
+    pub chat_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acl_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub child_chat_ids: Vec<String>,
+}
+
 #[derive(Clone)]
 pub struct OrgSync {
     inner: Arc<OrgSyncInner>,
@@ -87,11 +103,13 @@ struct OrgSyncInner {
     device_id: String,
     http: reqwest::Client,
     auth: Mutex<Option<Auth>>,
+    workspace: Mutex<Option<crate::workspace_host::WorkspaceHost>>,
     org_id: Mutex<Option<String>>,
     client: Mutex<Option<Arc<OrgClient>>>,
     feed_lock: Mutex<()>,
     shares_tx: watch::Sender<Vec<ShareSummary>>,
     shares_feed_tx: watch::Sender<SharesFeedSnapshot>,
+    share_removals: broadcast::Sender<ShareRemovalEvent>,
     inbox_feed_tx: watch::Sender<InboxFeedSnapshot>,
     ready_epoch_tx: watch::Sender<u64>,
     share_versions: Mutex<HashMap<String, ShareVersionState>>,
@@ -110,6 +128,7 @@ struct OrgSyncInner {
     control_grants_cache: Mutex<HashMap<String, HashMap<String, zeron_proto::ControlGrant>>>,
     children: Mutex<HashMap<String, String>>,
     title_sync_pending: Mutex<HashMap<String, String>>,
+    archived_sync_pending: Mutex<HashMap<String, bool>>,
     member_names: Mutex<HashMap<String, String>>,
     members_fetched_at_ms: Mutex<Option<i64>>,
     disconnected: std::sync::atomic::AtomicBool,
@@ -194,6 +213,7 @@ impl OrgSync {
         let (signing_keys_tx, _) = watch::channel((initial_org.clone(), Vec::new()));
         let (catalog_items_tx, _) = watch::channel((initial_org.clone(), Vec::new()));
         let (notifications, _) = broadcast::channel(64);
+        let (share_removals, _) = broadcast::channel(64);
         let (comment_updates, _) = broadcast::channel(128);
         let (reaction_updates, _) = broadcast::channel(128);
         let (proposal_updates, _) = broadcast::channel(128);
@@ -205,11 +225,13 @@ impl OrgSync {
                 device_id,
                 http: reqwest::Client::new(),
                 auth: Mutex::new(None),
+                workspace: Mutex::new(None),
                 org_id: Mutex::new(initial_org.clone()),
                 client: Mutex::new(None),
                 feed_lock: Mutex::new(()),
                 shares_tx,
                 shares_feed_tx,
+                share_removals,
                 inbox_feed_tx,
                 ready_epoch_tx,
                 share_versions: Mutex::new(HashMap::new()),
@@ -231,6 +253,7 @@ impl OrgSync {
                 control_grants_cache: Mutex::new(HashMap::new()),
                 children: Mutex::new(HashMap::new()),
                 title_sync_pending: Mutex::new(HashMap::new()),
+                archived_sync_pending: Mutex::new(HashMap::new()),
                 member_names: Mutex::new(HashMap::new()),
                 members_fetched_at_ms: Mutex::new(None),
                 disconnected: std::sync::atomic::AtomicBool::new(false),
@@ -238,6 +261,14 @@ impl OrgSync {
                 supervisor: Mutex::new(None),
             }),
         }
+    }
+
+    pub fn set_workspace(&self, workspace: crate::workspace_host::WorkspaceHost) {
+        *lock(&self.inner.workspace) = Some(workspace);
+    }
+
+    pub fn subscribe_share_removals(&self) -> broadcast::Receiver<ShareRemovalEvent> {
+        self.inner.share_removals.subscribe()
     }
 
     pub fn attach_auth(&self, auth: Auth) {
@@ -435,10 +466,27 @@ impl OrgSync {
                         Ok(OrgRoomEvent::ShareUpsert(share)) => {
                             self.upsert_share_cache(share);
                         }
-                        Ok(OrgRoomEvent::ShareRemove { chat_id }) => {
+                        Ok(OrgRoomEvent::ShareRemove {
+                            chat_id,
+                            reason,
+                            child_chat_ids,
+                        }) => {
                             let acl_version = client.removed_share_version(&chat_id);
-                            self.remove_share_cache(&chat_id, acl_version);
-                            self.purge_inbox_chat(&chat_id);
+                            if let Some(all_children) = self.remove_share_cache_with_children(
+                                &chat_id,
+                                acl_version,
+                                &child_chat_ids,
+                            ) {
+                                self.purge_inbox_chat_and_children(&chat_id, &all_children);
+                                let _ = self.inner.share_removals.send(ShareRemovalEvent {
+                                    kind: "share_remove".into(),
+                                    org_id: self.active_org_id(),
+                                    chat_id,
+                                    acl_version,
+                                    reason,
+                                    child_chat_ids: all_children,
+                                });
+                            }
                         }
                         Ok(OrgRoomEvent::Notification(notification)) => {
                             self.upsert_inbox_notification(notification.clone());
@@ -1146,6 +1194,307 @@ impl OrgSync {
         self.share_for(chat_id).is_some_and(|s| s.is_read_only())
     }
 
+    pub fn sync_share_archived(&self, chat_id: &str, archived: bool) {
+        if chat_id.is_empty() {
+            return;
+        }
+        let Some(share) = self.direct_share_for(chat_id) else {
+            return;
+        };
+        if share.role != ShareRole::Owner {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self.inner.edge.is_none() || self.active_org_id().is_none() {
+            return;
+        }
+        let should_spawn = {
+            let mut pending = lock(&self.inner.archived_sync_pending);
+            let already_running = pending.contains_key(chat_id);
+            if !already_running && share.archived == archived {
+                return;
+            }
+            pending.insert(chat_id.to_string(), archived);
+            !already_running
+        };
+        if !should_spawn {
+            return;
+        }
+        let org_sync = self.clone();
+        let chat = chat_id.to_string();
+        rt.spawn(async move {
+            loop {
+                if org_sync.inner.shutdown.is_cancelled() {
+                    lock(&org_sync.inner.archived_sync_pending).remove(&chat);
+                    return;
+                }
+                let next_archived = lock(&org_sync.inner.archived_sync_pending)
+                    .get(&chat)
+                    .copied();
+                let Some(next_archived) = next_archived else {
+                    return;
+                };
+                if let Err(err) = org_sync
+                    .update_share(&chat, serde_json::json!({ "archived": next_archived }))
+                    .await
+                {
+                    tracing::debug!(
+                        chat = %chat,
+                        archived = next_archived,
+                        error = %err,
+                        "org share archived sync failed"
+                    );
+                }
+                let mut pending = lock(&org_sync.inner.archived_sync_pending);
+                if pending.get(&chat).copied() == Some(next_archived) {
+                    pending.remove(&chat);
+                    return;
+                }
+            }
+        });
+    }
+
+    pub fn note_share_child(&self, child_chat_id: &str, root_chat_id: &str) {
+        if child_chat_id.is_empty() || root_chat_id.is_empty() || child_chat_id == root_chat_id {
+            return;
+        }
+        lock(&self.inner.children).insert(child_chat_id.to_string(), root_chat_id.to_string());
+    }
+
+    fn owned_ancestor_share(&self, chat_id: &str) -> Option<ShareSummary> {
+        if let Some(share) = self.share_for(chat_id)
+            && share.role == ShareRole::Owner
+            && share.chat_id != chat_id
+        {
+            return Some(share);
+        }
+        let ws = lock(&self.inner.workspace).clone()?;
+        let mut cur = chat_id.to_string();
+        let mut seen = HashSet::new();
+        for _ in 0..12 {
+            if !seen.insert(cur.clone()) {
+                break;
+            }
+            let Ok(Some(chat)) = ws.chat(&cur) else {
+                break;
+            };
+            let Some(parent) = chat.parent_chat_id else {
+                break;
+            };
+            if let Some(share) = self.direct_share_for(&parent)
+                && share.role == ShareRole::Owner
+            {
+                return Some(share);
+            }
+            cur = parent;
+        }
+        None
+    }
+
+    pub fn delete_share_on_chat_delete(&self, chat_id: &str, child_ids: &[String]) {
+        if chat_id.is_empty() {
+            return;
+        }
+        let owned_root = self
+            .direct_share_for(chat_id)
+            .filter(|s| s.role == ShareRole::Owner);
+        let owned_child_shares: Vec<String> = child_ids
+            .iter()
+            .filter(|cid| {
+                self.direct_share_for(cid)
+                    .is_some_and(|s| s.role == ShareRole::Owner)
+            })
+            .cloned()
+            .collect();
+
+        if owned_root.is_some() {
+            // Owned root share deleted: immediately purge root + children from local cache & inbox,
+            // then notify OrgRoom to delete share, cascade children, and purge ChatRoom.
+            let all_children = self
+                .remove_share_cache_with_children(chat_id, None, child_ids)
+                .unwrap_or_else(|| child_ids.to_vec());
+            self.purge_inbox_chat_and_children(chat_id, &all_children);
+            let _ = self.inner.share_removals.send(ShareRemovalEvent {
+                kind: "share_remove".into(),
+                org_id: self.active_org_id(),
+                chat_id: chat_id.to_string(),
+                acl_version: None,
+                reason: Some("chat_deleted".into()),
+                child_chat_ids: all_children,
+            });
+            for extra in &owned_child_shares {
+                if extra != chat_id {
+                    self.remove_share_cache_with_children(extra, None, &[]);
+                    self.purge_inbox_chat_and_children(extra, &[]);
+                }
+            }
+            let Ok(rt) = tokio::runtime::Handle::try_current() else {
+                return;
+            };
+            if self.inner.edge.is_none() || self.active_org_id().is_none() {
+                return;
+            }
+            let org_sync = self.clone();
+            let root_id = chat_id.to_string();
+            rt.spawn(async move {
+                if let Err(err) = org_sync
+                    .send_delete_share_http(&root_id, Some("chat_deleted"), true, false)
+                    .await
+                {
+                    tracing::debug!(
+                        chat = %root_id,
+                        error = %err,
+                        "org share delete on chat deletion failed"
+                    );
+                }
+                for extra in owned_child_shares {
+                    if extra != root_id
+                        && let Err(err) = org_sync
+                            .send_delete_share_http(&extra, Some("chat_deleted"), true, false)
+                            .await
+                    {
+                        tracing::debug!(
+                            chat = %extra,
+                            error = %err,
+                            "org child share delete on chat deletion failed"
+                        );
+                    }
+                }
+            });
+            return;
+        }
+
+        // Not a direct owned root share: check whether this chat is a child of an owned share
+        // (and also handle any independently shared descendants).
+        let is_child_of_owned = self.owned_ancestor_share(chat_id).is_some();
+        if is_child_of_owned {
+            {
+                let mut children_map = lock(&self.inner.children);
+                children_map.remove(chat_id);
+                for cid in child_ids {
+                    children_map.remove(cid);
+                }
+            }
+            {
+                let mut grants = lock(&self.inner.control_grants_cache);
+                grants.remove(chat_id);
+                for cid in child_ids {
+                    grants.remove(cid);
+                }
+            }
+            self.purge_inbox_chat_and_children(chat_id, child_ids);
+        }
+
+        for extra in &owned_child_shares {
+            if let Some(removed_children) = self.remove_share_cache_with_children(extra, None, &[])
+            {
+                self.purge_inbox_chat_and_children(extra, &removed_children);
+                let _ = self.inner.share_removals.send(ShareRemovalEvent {
+                    kind: "share_remove".into(),
+                    org_id: self.active_org_id(),
+                    chat_id: extra.clone(),
+                    acl_version: None,
+                    reason: Some("chat_deleted".into()),
+                    child_chat_ids: removed_children,
+                });
+            }
+        }
+
+        if !is_child_of_owned && owned_child_shares.is_empty() {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self.inner.edge.is_none() || self.active_org_id().is_none() {
+            return;
+        }
+        let org_sync = self.clone();
+        let child_targets: Vec<String> = if is_child_of_owned {
+            std::iter::once(chat_id.to_string())
+                .chain(child_ids.iter().cloned())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        rt.spawn(async move {
+            for target in child_targets {
+                if let Err(err) = org_sync
+                    .delete_share_child(&target, Some("chat_deleted"), true)
+                    .await
+                {
+                    tracing::debug!(
+                        child = %target,
+                        error = %err,
+                        "org share child delete on chat deletion failed"
+                    );
+                }
+            }
+            for extra in owned_child_shares {
+                if let Err(err) = org_sync
+                    .send_delete_share_http(&extra, Some("chat_deleted"), true, false)
+                    .await
+                {
+                    tracing::debug!(
+                        chat = %extra,
+                        error = %err,
+                        "org descendant share delete on chat deletion failed"
+                    );
+                }
+            }
+        });
+    }
+
+    pub fn reconcile_with_workspace(&self) {
+        let shares = self.shares_snapshot();
+        self.reconcile_owned_shares_with_workspace(&shares);
+    }
+
+    fn reconcile_owned_shares_with_workspace(&self, shares: &[ShareSummary]) {
+        let Some(ws) = lock(&self.inner.workspace).clone() else {
+            return;
+        };
+        let all_chats = ws.read_chats().unwrap_or_default();
+        for share in shares {
+            if share.role != ShareRole::Owner {
+                continue;
+            }
+            if ws.chat_deleted(&share.chat_id) {
+                let mut child_ids: Vec<String> = Vec::new();
+                let mut seen: HashSet<&str> = HashSet::from([share.chat_id.as_str()]);
+                let mut frontier: Vec<&str> = vec![share.chat_id.as_str()];
+                while let Some(parent) = frontier.pop() {
+                    for chat in &all_chats {
+                        if chat.parent_chat_id.as_deref() == Some(parent)
+                            && seen.insert(chat.id.as_str())
+                        {
+                            child_ids.push(chat.id.clone());
+                            frontier.push(chat.id.as_str());
+                        }
+                    }
+                }
+                tracing::info!(
+                    chat = %share.chat_id,
+                    "reconciling deleted owned share after org snapshot"
+                );
+                self.delete_share_on_chat_delete(&share.chat_id, &child_ids);
+                continue;
+            }
+            if let Ok(Some(chat)) = ws.chat(&share.chat_id)
+                && chat.archived != share.archived
+            {
+                tracing::info!(
+                    chat = %share.chat_id,
+                    archived = chat.archived,
+                    "reconciling archived state for owned share after org snapshot"
+                );
+                self.sync_share_archived(&share.chat_id, chat.archived);
+            }
+        }
+    }
+
     pub fn sync_share_title(&self, chat_id: &str, title: &str) {
         let trimmed = title.trim();
         if chat_id.is_empty() || trimmed.is_empty() {
@@ -1393,18 +1742,118 @@ impl OrgSync {
     }
 
     pub async fn delete_share(&self, chat_id: &str) -> Result<(), EngineError> {
+        self.delete_share_with_reason(chat_id, None, false).await
+    }
+
+    pub async fn delete_share_with_reason(
+        &self,
+        chat_id: &str,
+        reason: Option<&str>,
+        purge_room: bool,
+    ) -> Result<(), EngineError> {
+        self.send_delete_share_http(chat_id, reason, purge_room, true)
+            .await
+    }
+
+    async fn send_delete_share_http(
+        &self,
+        chat_id: &str,
+        reason: Option<&str>,
+        purge_room: bool,
+        emit_event: bool,
+    ) -> Result<(), EngineError> {
         let org_id = self.require_org_id()?;
-        let path = format!("/org/{org_id}/shares/{chat_id}");
+        let mut qs = Vec::new();
+        if let Some(r) = reason.map(str::trim).filter(|s| !s.is_empty()) {
+            qs.push(format!("reason={}", percent_encode_component(r)));
+        }
+        if purge_room {
+            qs.push("purgeRoom=1".to_string());
+        }
+        let path = if qs.is_empty() {
+            format!("/org/{org_id}/shares/{}", percent_encode_component(chat_id))
+        } else {
+            format!(
+                "/org/{org_id}/shares/{}?{}",
+                percent_encode_component(chat_id),
+                qs.join("&")
+            )
+        };
         let res = self.http_send(reqwest::Method::DELETE, &path, None).await?;
         if res.status() != reqwest::StatusCode::NOT_FOUND && !res.status().is_success() {
             return Err(http_status_to_engine_error(res).await);
         }
-        let acl_version = res
-            .json::<serde_json::Value>()
-            .await
-            .ok()
+        let body = res.json::<serde_json::Value>().await.ok();
+        let acl_version = body
+            .as_ref()
             .and_then(|v| v.get("aclVersion").and_then(|ver| ver.as_u64()));
-        self.remove_share_cache(chat_id, acl_version);
+        let child_chat_ids: Vec<String> = body
+            .as_ref()
+            .and_then(|v| v.get("childChatIds"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(all_children) =
+            self.remove_share_cache_with_children(chat_id, acl_version, &child_chat_ids)
+        {
+            self.purge_inbox_chat_and_children(chat_id, &all_children);
+            if emit_event {
+                let _ = self.inner.share_removals.send(ShareRemovalEvent {
+                    kind: "share_remove".into(),
+                    org_id: Some(org_id),
+                    chat_id: chat_id.to_string(),
+                    acl_version,
+                    reason: Some(
+                        reason
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("unshared")
+                            .to_string(),
+                    ),
+                    child_chat_ids: all_children,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn delete_share_child(
+        &self,
+        child_chat_id: &str,
+        reason: Option<&str>,
+        purge_room: bool,
+    ) -> Result<(), EngineError> {
+        let org_id = self.require_org_id()?;
+        let mut qs = Vec::new();
+        if let Some(r) = reason.map(str::trim).filter(|s| !s.is_empty()) {
+            qs.push(format!("reason={}", percent_encode_component(r)));
+        }
+        if purge_room {
+            qs.push("purgeRoom=1".to_string());
+        }
+        let path = if qs.is_empty() {
+            format!(
+                "/org/{org_id}/shares/children/{}",
+                percent_encode_component(child_chat_id)
+            )
+        } else {
+            format!(
+                "/org/{org_id}/shares/children/{}?{}",
+                percent_encode_component(child_chat_id),
+                qs.join("&")
+            )
+        };
+        let res = self.http_send(reqwest::Method::DELETE, &path, None).await?;
+        if res.status() != reqwest::StatusCode::NOT_FOUND && !res.status().is_success() {
+            return Err(http_status_to_engine_error(res).await);
+        }
+        lock(&self.inner.children).remove(child_chat_id);
+        lock(&self.inner.control_grants_cache).remove(child_chat_id);
+        self.purge_inbox_chat_and_children(child_chat_id, &[]);
         Ok(())
     }
 
@@ -2893,25 +3342,31 @@ impl OrgSync {
         org_id: Option<String>,
         error: Option<String>,
     ) {
-        let _guard = lock(&self.inner.feed_lock);
-        let merged = self.merge_shares_snapshot_locked(shares);
-        self.inner.shares_tx.send_replace(merged.clone());
-        self.inner.shares_feed_tx.send_if_modified(|feed| {
-            let next = SharesFeedSnapshot {
-                state,
-                org_id,
-                shares: merged,
-                error,
-            };
-            if *feed == next {
-                false
-            } else {
-                *feed = next;
-                true
+        let merged = {
+            let _guard = lock(&self.inner.feed_lock);
+            let merged = self.merge_shares_snapshot_locked(shares);
+            self.inner.shares_tx.send_replace(merged.clone());
+            self.inner.shares_feed_tx.send_if_modified(|feed| {
+                let next = SharesFeedSnapshot {
+                    state,
+                    org_id,
+                    shares: merged.clone(),
+                    error,
+                };
+                if *feed == next {
+                    false
+                } else {
+                    *feed = next;
+                    true
+                }
+            });
+            if state == SubscriptionState::Ready {
+                self.inner.ready_epoch_tx.send_modify(|n| *n = n.saturating_add(1));
             }
-        });
+            merged
+        };
         if state == SubscriptionState::Ready {
-            self.inner.ready_epoch_tx.send_modify(|n| *n = n.saturating_add(1));
+            self.reconcile_owned_shares_with_workspace(&merged);
         }
     }
 
@@ -3097,18 +3552,45 @@ impl OrgSync {
     }
 
     fn purge_inbox_chat(&self, chat_id: &str) {
+        self.purge_inbox_chat_and_children(chat_id, &[]);
+    }
+
+    fn purge_inbox_chat_and_children(&self, chat_id: &str, child_ids: &[String]) {
+        let mut targets: HashSet<String> = HashSet::with_capacity(1 + child_ids.len());
+        targets.insert(chat_id.to_string());
+        for child in child_ids {
+            if !child.is_empty() {
+                targets.insert(child.clone());
+            }
+        }
+        {
+            let children_map = lock(&self.inner.children);
+            for (child, root) in children_map.iter() {
+                if root == chat_id {
+                    targets.insert(child.clone());
+                }
+            }
+        }
         let _guard = lock(&self.inner.feed_lock);
         self.inner.inbox_feed_tx.send_if_modified(|feed| {
             let before_n = feed.notifications.len();
             let removed_unread = feed
                 .notifications
                 .iter()
-                .filter(|n| n.chat_id.as_deref() == Some(chat_id) && n.read_at.is_none())
+                .filter(|n| {
+                    n.chat_id
+                        .as_deref()
+                        .is_some_and(|cid| targets.contains(cid))
+                        && n.read_at.is_none()
+                })
                 .count() as u64;
-            feed.notifications
-                .retain(|n| n.chat_id.as_deref() != Some(chat_id));
+            feed.notifications.retain(|n| {
+                !n.chat_id
+                    .as_deref()
+                    .is_some_and(|cid| targets.contains(cid))
+            });
             let before_v = feed.visits.len();
-            feed.visits.retain(|v| v.chat_id != chat_id);
+            feed.visits.retain(|v| !targets.contains(&v.chat_id));
             let next_unread = feed.unread_count.saturating_sub(removed_unread);
             feed.unread_count = next_unread;
             feed.sync_seq = feed.sync_seq.saturating_add(1);
@@ -3158,17 +3640,21 @@ impl OrgSync {
     }
 
     fn replace_shares_cache(&self, shares: Vec<ShareSummary>) {
-        let _guard = lock(&self.inner.feed_lock);
-        let merged = self.merge_shares_snapshot_locked(shares);
-        self.inner.shares_tx.send_replace(merged.clone());
-        self.inner.shares_feed_tx.send_if_modified(|feed| {
-            if feed.shares == merged {
-                false
-            } else {
-                feed.shares = merged;
-                true
-            }
-        });
+        let merged = {
+            let _guard = lock(&self.inner.feed_lock);
+            let merged = self.merge_shares_snapshot_locked(shares);
+            self.inner.shares_tx.send_replace(merged.clone());
+            self.inner.shares_feed_tx.send_if_modified(|feed| {
+                if feed.shares == merged {
+                    false
+                } else {
+                    feed.shares = merged.clone();
+                    true
+                }
+            });
+            merged
+        };
+        self.reconcile_owned_shares_with_workspace(&merged);
     }
 
     fn upsert_share_cache(&self, mut share: ShareSummary) {
@@ -3222,14 +3708,44 @@ impl OrgSync {
     }
 
     fn remove_share_cache(&self, chat_id: &str, acl_version: Option<u64>) {
-        lock(&self.inner.ever_shared_chats).insert(chat_id.to_string());
+        self.remove_share_cache_with_children(chat_id, acl_version, &[]);
+    }
+
+    fn remove_share_cache_with_children(
+        &self,
+        chat_id: &str,
+        acl_version: Option<u64>,
+        child_chat_ids: &[String],
+    ) -> Option<Vec<String>> {
+        let mut all_children: Vec<String> = Vec::new();
+        let mut seen_children: HashSet<String> = HashSet::new();
+        for cid in child_chat_ids {
+            if !cid.is_empty() && cid != chat_id && seen_children.insert(cid.clone()) {
+                all_children.push(cid.clone());
+            }
+        }
+        {
+            let children_map = lock(&self.inner.children);
+            for (child, root) in children_map.iter() {
+                if root == chat_id && child != chat_id && seen_children.insert(child.clone()) {
+                    all_children.push(child.clone());
+                }
+            }
+        }
+        {
+            let mut ever = lock(&self.inner.ever_shared_chats);
+            ever.insert(chat_id.to_string());
+            for cid in &all_children {
+                ever.insert(cid.clone());
+            }
+        }
         let _guard = lock(&self.inner.feed_lock);
         {
             let mut versions = lock(&self.inner.share_versions);
             let existing_max = versions.get(chat_id).map(|v| v.max_acl_version);
             if let Some(version) = acl_version {
                 if existing_max.is_some_and(|max| version < max) {
-                    return;
+                    return None;
                 }
                 versions.insert(
                     chat_id.to_string(),
@@ -3248,10 +3764,22 @@ impl OrgSync {
                 );
             }
         }
-        lock(&self.inner.control_grants_cache).remove(chat_id);
+        {
+            let mut children_map = lock(&self.inner.children);
+            children_map.retain(|child, root| {
+                child != chat_id && root != chat_id && !seen_children.contains(child)
+            });
+        }
+        {
+            let mut grants = lock(&self.inner.control_grants_cache);
+            grants.remove(chat_id);
+            for cid in &all_children {
+                grants.remove(cid);
+            }
+        }
         let mut updated = Vec::new();
         self.inner.shares_tx.send_modify(|shares| {
-            shares.retain(|s| s.chat_id != chat_id);
+            shares.retain(|s| s.chat_id != chat_id && !seen_children.contains(&s.chat_id));
             updated = shares.clone();
         });
         self.inner.shares_feed_tx.send_if_modified(|feed| {
@@ -3265,6 +3793,7 @@ impl OrgSync {
         if self.inner.shares_feed_tx.borrow().state == SubscriptionState::Ready {
             self.inner.ready_epoch_tx.send_modify(|n| *n = n.saturating_add(1));
         }
+        Some(all_children)
     }
 
     pub(crate) async fn http_send(
@@ -3495,6 +4024,7 @@ mod tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen,
+            archived: false,
             acl_version: 1,
             updated_at: 1000,
             role,
@@ -5022,6 +5552,258 @@ mod tests {
             .header("content-type", "application/json")
             .body(Full::new(Bytes::from(body.to_string())))
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn sync_share_archived_and_delete_share_on_chat_delete_and_reconcile_work() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::<(String, String, serde_json::Value)>::new()));
+        let requests_srv = requests.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let requests = requests_srv.clone();
+                tokio::spawn(async move {
+                    let io = hyper_util_compat_io(stream);
+                    let service = service_fn(move |req: Request<Incoming>| {
+                        let requests = requests.clone();
+                        async move {
+                            let method = req.method().as_str().to_string();
+                            let uri = req.uri().to_string();
+                            let body_bytes = req
+                                .into_body()
+                                .collect()
+                                .await
+                                .map(|b| b.to_bytes())
+                                .unwrap_or_default();
+                            let body_json: serde_json::Value =
+                                serde_json::from_slice(&body_bytes).unwrap_or(serde_json::Value::Null);
+                            requests.lock().unwrap().push((method.clone(), uri.clone(), body_json.clone()));
+
+                            if method == "PUT" {
+                                let chat_id = uri.rsplit('/').next().unwrap_or("c1").to_string();
+                                let archived = body_json
+                                    .get("archived")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false);
+                                let mut share = test_share(&chat_id, ShareRole::Owner, false);
+                                share.archived = archived;
+                                share.acl_version = 2;
+                                let payload = serde_json::json!({ "share": share }).to_string();
+                                return Ok::<_, hyper::Error>(
+                                    Response::builder()
+                                        .status(StatusCode::OK)
+                                        .header("content-type", "application/json")
+                                        .body(Full::new(Bytes::from(payload)))
+                                        .unwrap(),
+                                );
+                            }
+                            let payload = serde_json::json!({ "ok": true, "aclVersion": 3 }).to_string();
+                            Ok::<_, hyper::Error>(
+                                Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header("content-type", "application/json")
+                                    .body(Full::new(Bytes::from(payload)))
+                                    .unwrap(),
+                            )
+                        }
+                    });
+                    let _ = http1::Builder::new().serve_connection(io, service).await;
+                });
+            }
+        });
+
+        let mut edge = EdgeConfig::with_static_token(format!("http://{addr}"), "test-token");
+        edge.org_id = Some("org-1".into());
+        let org = OrgSync::new(WorkspaceScope::Synced, Some(edge), "dev-1".into());
+
+        // 1. sync_share_archived updates owned share and skips non-owner share.
+        let owned = test_share("chat-owned", ShareRole::Owner, false);
+        let guest = test_share("chat-guest", ShareRole::Driver, false);
+        org.seed_shares_for_test(vec![owned.clone(), guest.clone()]);
+        org.sync_share_archived("chat-guest", true);
+        org.sync_share_archived("chat-owned", true);
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if org
+                    .direct_share_for("chat-owned")
+                    .is_some_and(|s| s.archived)
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("owned share archived synced via PUT");
+
+        assert!(
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(m, u, b)| m == "PUT" && u == "/org/org-1/shares/chat-owned" && b["archived"] == true)
+        );
+        assert!(
+            !requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, u, _)| u.contains("chat-guest"))
+        );
+
+        // 2. delete_share_on_chat_delete for child chat & owned root cleans inbox, visits, and children.
+        org.note_share_child("child-1", "chat-owned");
+        org.apply_inbox_hello(
+            "org-1".into(),
+            vec![
+                OrgNotification {
+                    id: "n-root".into(),
+                    recipient_user_id: "u-owner".into(),
+                    kind: "comment_mention".into(),
+                    chat_id: Some("chat-owned".into()),
+                    actor_user_id: "u-guest".into(),
+                    payload: serde_json::json!({}),
+                    created_at: 10,
+                    read_at: None,
+                },
+                OrgNotification {
+                    id: "n-child".into(),
+                    recipient_user_id: "u-owner".into(),
+                    kind: "comment_mention".into(),
+                    chat_id: Some("child-1".into()),
+                    actor_user_id: "u-guest".into(),
+                    payload: serde_json::json!({}),
+                    created_at: 20,
+                    read_at: None,
+                },
+            ],
+            2,
+            vec![
+                ChatVisitCursor {
+                    chat_id: "chat-owned".into(),
+                    user_id: "u-owner".into(),
+                    last_visited_at: 100,
+                    last_message_id: None,
+                    last_comment_seq: 1,
+                    last_reaction_seq: 0,
+                    updated_at: 100,
+                },
+                ChatVisitCursor {
+                    chat_id: "child-1".into(),
+                    user_id: "u-owner".into(),
+                    last_visited_at: 100,
+                    last_message_id: None,
+                    last_comment_seq: 1,
+                    last_reaction_seq: 0,
+                    updated_at: 100,
+                },
+            ],
+        );
+
+        let mut removals = org.subscribe_share_removals();
+        org.delete_share_on_chat_delete("child-1", &[]);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if requests.lock().unwrap().iter().any(|(m, u, _)| {
+                    m == "DELETE"
+                        && u == "/org/org-1/shares/children/child-1?reason=chat_deleted&purgeRoom=1"
+                }) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("child chat deletion sent DELETE /shares/children/{childId}");
+        assert!(
+            org.inbox_feed_snapshot()
+                .notifications
+                .iter()
+                .all(|n| n.chat_id.as_deref() != Some("child-1"))
+        );
+
+        org.note_share_child("child-2", "chat-owned");
+        org.delete_share_on_chat_delete("chat-owned", &["child-2".into()]);
+        let ev = removals.recv().await.unwrap();
+        assert_eq!(ev.chat_id, "chat-owned");
+        assert_eq!(ev.reason.as_deref(), Some("chat_deleted"));
+        assert_eq!(ev.child_chat_ids, vec!["child-2".to_string()]);
+        assert!(org.direct_share_for("chat-owned").is_none());
+        assert!(org.inbox_feed_snapshot().notifications.is_empty());
+        assert!(org.inbox_feed_snapshot().visits.is_empty());
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if requests.lock().unwrap().iter().any(|(m, u, _)| {
+                    m == "DELETE"
+                        && u == "/org/org-1/shares/chat-owned?reason=chat_deleted&purgeRoom=1"
+                }) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("root share deletion sent DELETE /shares/{chatId}?reason=chat_deleted&purgeRoom=1");
+
+        // 3. Reconnect/snapshot reconciliation syncs archived & deletes tombstoned owned shares.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(zeron_sync::DocsStore::open(tmp.path()).unwrap());
+        let ws = crate::workspace_host::WorkspaceHost::open(
+            store,
+            crate::workspace_host::WorkspaceHostConfig {
+                device_id: "dev-1".into(),
+                device_name: "Test".into(),
+                platform: "macos".into(),
+                org_id: "org-1".into(),
+                user_id: "u-owner".into(),
+                edge: None,
+                local_only: true,
+            },
+        )
+        .unwrap();
+        ws.create_chat("reconcile-del", None, Some("dev-1"), None, None)
+            .unwrap();
+        ws.delete_chat("reconcile-del").unwrap();
+        ws.create_chat("reconcile-arch", None, Some("dev-1"), None, None)
+            .unwrap();
+        ws.set_chat_archived("reconcile-arch", true).unwrap();
+        org.set_workspace(ws);
+
+        requests.lock().unwrap().clear();
+        org.seed_shares_for_test(vec![
+            test_share("reconcile-del", ShareRole::Owner, false),
+            test_share("reconcile-arch", ShareRole::Owner, false),
+        ]);
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let reqs = requests.lock().unwrap();
+                let saw_del = reqs.iter().any(|(m, u, _)| {
+                    m == "DELETE"
+                        && u == "/org/org-1/shares/reconcile-del?reason=chat_deleted&purgeRoom=1"
+                });
+                let saw_arch = reqs.iter().any(|(m, u, b)| {
+                    m == "PUT" && u == "/org/org-1/shares/reconcile-arch" && b["archived"] == true
+                });
+                if saw_del && saw_arch {
+                    break;
+                }
+                drop(reqs);
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("reconciliation synced deleted & archived owned shares");
+
+        org.shutdown();
+        server.abort();
     }
 
     struct TokioIo<T>(T);

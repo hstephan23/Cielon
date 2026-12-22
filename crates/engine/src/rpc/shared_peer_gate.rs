@@ -388,6 +388,9 @@ impl EngineRpc {
         if grant_chat.device_id != local_device {
             return Err(denied("shared chat is not hosted by this device"));
         }
+        if grant_chat.archived {
+            return Err(denied("shared chat is archived"));
+        }
 
         if base_requested == grant.chat_id {
             return Ok(());
@@ -406,6 +409,9 @@ impl EngineRpc {
                 .ok_or_else(|| denied("requested chat is outside shared session scope"))?;
             if chat.device_id != local_device {
                 return Err(denied("requested chat is not hosted by this device"));
+            }
+            if chat.archived {
+                return Err(denied("shared chat is archived"));
             }
             if chat.id == grant.chat_id {
                 return Ok(());
@@ -436,6 +442,9 @@ impl EngineRpc {
             .ok_or_else(|| denied("shared chat not found on host"))?;
         if host_chat.device_id != self.doc_host.device_id() {
             return Err(denied("shared chat is not hosted by this device"));
+        }
+        if host_chat.archived {
+            return Err(denied("shared chat is archived"));
         }
         let raw_cwd = host_chat
             .cwd
@@ -525,6 +534,18 @@ impl EngineRpc {
             )
         {
             return Err(denied("local sharing does not grant device access"));
+        }
+
+        if self.workspace.chat_deleted(&grant.chat_id) {
+            return Err(denied("shared chat was deleted"));
+        }
+        let grant_chat = self
+            .workspace
+            .chat(&grant.chat_id)
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .ok_or_else(|| denied("shared host chat not found"))?;
+        if grant_chat.archived {
+            return Err(denied("shared chat is archived"));
         }
 
         match method {
@@ -1291,6 +1312,104 @@ mod tests {
             .await
             .is_ok()
         );
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn shared_peer_gate_rejects_requests_when_shared_chat_is_archived() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("repo");
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::write(checkout.join("main.rs"), "fn main() {}\n").unwrap();
+
+        std::fs::create_dir_all(dir.path().join("engine")).unwrap();
+        std::fs::write(dir.path().join("engine/device-id"), "org-cloud-archived-test").unwrap();
+        let registry = Arc::new(crate::default_registry());
+        let core = crate::EngineCore::assemble(
+            &dir.path().join("engine"),
+            registry,
+            zeron_proto::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let dev_id = core.device_id.clone();
+        core.workspace
+            .create_space(
+                "sp-1",
+                &dev_id,
+                checkout.to_str().unwrap(),
+                Some("Repo".into()),
+                true,
+            )
+            .unwrap();
+        core.workspace
+            .create_chat(
+                "chat-shared",
+                Some("sp-1"),
+                Some(&dev_id),
+                None,
+                Some(checkout.to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        let rpc = core.rpc_service();
+        let grant = SharedPeerGrant {
+            user_id: "u-peer".into(),
+            org_id: "org-1".into(),
+            chat_id: "chat-shared".into(),
+            root_chat_id: "chat-shared".into(),
+            space_id: Some("sp-1".into()),
+            role: ShareRole::Driver,
+            host_kind: SessionHostKind::OrgCloud,
+            allow_file_write: true,
+            allow_terminal: true,
+            owner_only_approvals: false,
+        };
+
+        // Sanity check: allowed before archiving.
+        assert!(
+            rpc.shared_peer_gate(
+                methods::READ_WORKSPACE_FILE,
+                json!({ "chatId": "chat-shared", "path": "main.rs" }),
+                &grant,
+            )
+            .await
+            .is_ok()
+        );
+
+        // Archive the host chat: driver, terminal, write, and preview requests must be denied.
+        core.workspace.set_chat_archived("chat-shared", true).unwrap();
+        for (method, params) in [
+            (
+                methods::QUEUE_COMMAND,
+                json!({ "chatId": "chat-shared", "command": { "kind": "interrupt" } }),
+            ),
+            (
+                methods::OPEN_TERMINAL,
+                json!({ "chatId": "chat-shared" }),
+            ),
+            (
+                methods::WRITE_WORKSPACE_FILE,
+                json!({ "chatId": "chat-shared", "path": "main.rs", "content": "x" }),
+            ),
+            (
+                methods::WATCH_PREVIEWS,
+                json!({ "chatId": "chat-shared" }),
+            ),
+            (
+                methods::READ_WORKSPACE_FILE,
+                json!({ "chatId": "chat-shared", "path": "main.rs" }),
+            ),
+        ] {
+            let err = rpc
+                .shared_peer_gate(method, params, &grant)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, RpcError::PermissionDenied(msg) if msg.contains("archived")),
+                "{method} must fail with archived PermissionDenied, got {err:?}"
+            );
+        }
 
         core.shutdown().await;
     }
