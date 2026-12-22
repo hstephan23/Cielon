@@ -590,6 +590,7 @@ local settings_request: number? = nil
 local crew_request: number? = nil
 local settings_error: string? = nil
 local crew_error: string? = nil
+local settings_stale = ui.state("navigator_settings_stale", false)
 
 local function next_request(): number
 	generation += 1
@@ -598,6 +599,9 @@ end
 
 local function loading_changed()
 	M.loading:set(settings_request ~= nil or crew_request ~= nil)
+	-- Saves replace all Navigator settings. Wait for the profile read,
+	-- independently of the slower ListCrew request.
+	settings_stale:set(settings_request ~= nil or settings_error ~= nil)
 	M.load_error:set(settings_error or crew_error)
 end
 
@@ -624,7 +628,7 @@ local function apply_settings(settings: NavigatorSettings, all: { CrewPreset }?,
 	local avatar = M.new_avatar:peek()
 	if (avatar ~= "random" and not AVATAR_BY_ID[avatar]) or (previous and previous.defaultAvatar ~= settings.defaultAvatar) then
 		local default = settings.defaultAvatar
-		M.new_avatar:set(if default and AVATAR_BY_ID[default] then default else "random")
+		M.new_avatar:set(if default and AVATAR_BY_ID[default] then default else "")
 	end
 end
 
@@ -686,11 +690,24 @@ function M.ensure_loaded()
 	end
 end
 
+-- Each loader advances its request generation, superseding older replies.
+function M.refresh()
+	if M.saving:peek() then
+		return
+	end
+	M.load_settings()
+	M.load_crew(nil)
+end
+
+function M.save_disabled(): boolean
+	return M.saving:get() or settings_stale:get()
+end
+
 local NOT_LOADED = "Wait for Navigator settings to load before saving."
 
 function M.save_settings(next_cfg: NavigatorSettings): any
 	local previous = M.settings:peek()
-	if not previous then
+	if not previous or settings_stale:peek() then
 		return rejected(NOT_LOADED)
 	end
 	if M.saving:peek() then
@@ -699,10 +716,6 @@ function M.save_settings(next_cfg: NavigatorSettings): any
 	local presets = M.presets:peek()
 	local crew, avatar, reviewer = M.new_crew:peek(), M.new_avatar:peek(), M.new_reviewer:peek()
 	ui.batch(function()
-		-- Invalidate any in-flight refresh before publishing the optimistic edit.
-		settings_request = nil
-		settings_error = nil
-		loading_changed()
 		M.saving:set(true)
 		apply_settings(next_cfg, if next_cfg.presets == previous.presets then presets else nil, previous)
 	end)
@@ -827,13 +840,18 @@ function M.preset_name(id: string?): string
 end
 
 function M.new_config(): { [string]: any }
+	local crew = M.new_crew:peek()
+	local settings = M.settings:peek()
 	local av = M.new_avatar:peek()
+	if av == "random" then
+		av = M.AVATARS[math.random(1, #M.AVATARS)].id
+	end
 	local wa = M.new_worker_access:peek()
 	local rev_ov = normalize_reviewer_override(M.new_reviewer:peek())
 	local max_c = M.new_max_concurrent:peek()
 	local cfg: { [string]: any } = {
-		crewPresetId = if M.new_crew:peek() ~= "" then M.new_crew:peek() else "auto-crew",
-		avatar = if type(av) == "string" and av ~= "" and av ~= "random" then av else nil,
+		crewPresetId = if crew ~= "" then crew elseif settings then settings.defaultCrewPresetId else nil,
+		avatar = if type(av) == "string" and av ~= "" then av else nil,
 		readOnlyNavigator = true,
 	}
 	if rev_ov == "on" then

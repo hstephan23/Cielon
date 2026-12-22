@@ -111,15 +111,33 @@ local function pause_label(reason: any): string
 	return "Navigator paused by a guardrail."
 end
 
-local function guardrail_action(reason: any): (string, { [string]: any })
+-- A nil payload means the engine cannot increase this limit any further.
+local function guardrail_action(
+	reason: any, max_retries: number?, max_concurrent: number?, max_depth: number?
+): (string, { [string]: any }?)
 	local kind = if type(reason) == "table" then reason.kind else nil
 	if kind == "retryLimit" then
+		local limit = math.max(max_retries or 0, tonumber(reason.attempts) or 0)
+		if limit >= 10 then
+			return "At max (10 retries)", nil
+		elseif limit == 9 then
+			return "Add 1 retry", { extraRetries = 1 }
+		end
 		return "Add 2 retries", { extraRetries = 2 }
 	elseif kind == "softBudget" then
 		return "Raise budget (+$2)", { extraBudgetUsd = 2.0 }
 	elseif kind == "concurrencyCap" then
+		local limit = math.max(max_concurrent or 0, tonumber(reason.limit) or 0)
+		if limit >= 12 then
+			return "At max (12 workers)", nil
+		elseif limit == 11 then
+			return "Allow +1 worker", { extraConcurrency = 1 }
+		end
 		return "Allow +2 workers", { extraConcurrency = 2 }
 	elseif kind == "depthLimit" then
+		if math.max(max_depth or 0, tonumber(reason.maxDepth) or 0) >= 3 then
+			return "At max depth (3)", nil
+		end
 		return "Allow deeper nesting", { extraDepth = 1 }
 	end
 	return "Continue", {}
@@ -283,7 +301,7 @@ type TaskVM = {
 	review_approved: boolean,
 	review_harness: string,
 	last_error: string,
-	worker_id: string?,
+	chat_id: string?,
 	branch: string?,
 	can_land: boolean,
 	can_restore: boolean,
@@ -300,7 +318,8 @@ local function build_task_vm(
 	local title = if type(tk.title) == "string" and tk.title ~= "" then tk.title else tid
 	local worker_id = if type(tk.workerChatId) == "string" and tk.workerChatId ~= "" then tk.workerChatId else nil
 	local reviewer_id = if type(tk.reviewerChatId) == "string" and tk.reviewerChatId ~= "" then tk.reviewerChatId else nil
-	local live_child = if worker_id then child_by_id[worker_id] else nil
+	local chat_id = worker_id or reviewer_id
+	local live_child = if chat_id then child_by_id[chat_id] else nil
 	local live_ask = (if worker_id then asks[worker_id] else nil)
 		or (if reviewer_id then asks[reviewer_id] else nil)
 
@@ -436,7 +455,7 @@ local function build_task_vm(
 		review_approved = review_approved,
 		review_harness = review_harness,
 		last_error = last_error,
-		worker_id = worker_id,
+		chat_id = chat_id,
 		branch = if type(tk.branch) == "string" and tk.branch ~= "" then tk.branch else nil,
 		can_land = can_land,
 		can_restore = can_restore,
@@ -691,10 +710,10 @@ local function task_row(parent_id: string, first: TaskVM, now: State<any>, busy_
 	local function is_busy(): boolean
 		return busy_map:get()[tid] == true
 	end
-	local function open_worker()
+	local function open_task_chat()
 		local vm = peek_cur()
-		if vm.worker_id then
-			lanes.open(parent_id, { kind = "side_chat", id = vm.worker_id, title = vm.title })
+		if vm.chat_id then
+			lanes.open(parent_id, { kind = "side_chat", id = vm.chat_id, title = vm.title })
 		end
 	end
 	local function discard_task()
@@ -798,16 +817,16 @@ local function task_row(parent_id: string, first: TaskVM, now: State<any>, busy_
 			px = "$space.2",
 			py = "$zeron.space.tight",
 			gap = "$space.1",
-			-- Main row (clicking opens worker side lane when workerChatId is present)
+			-- Prefer the worker lane when the task has both chats.
 			ui.row {
 				w_full = true,
 				min_w = 0,
 				gap = "$space.2",
 				items = "start",
 				cursor = function(): string
-					return if cur().worker_id then "pointer" else "default"
+					return if cur().chat_id then "pointer" else "default"
 				end,
-				on_click = open_worker,
+				on_click = open_task_chat,
 				-- Left: bare 14px provider ds.Mark or subtle muted dot when unassigned
 				ui.div {
 					w = 18,
@@ -1021,7 +1040,7 @@ local function task_row(parent_id: string, first: TaskVM, now: State<any>, busy_
 					end),
 				},
 			},
-			-- Contextual action row (outside open_worker click handler, aligned with title column)
+			-- Contextual action row outside the clickable task title.
 			ui.show(function(): boolean
 				local vm = cur()
 				return vm.can_land or vm.can_restore or (not vm.is_planned and not vm.is_terminal)
@@ -1091,12 +1110,12 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 		end
 		local nav = s.navigator
 		local board = s.mission
+		local nav_settings = navigator.settings:get()
 		local preset_id = if type(nav) == "table" and type(nav.crewPresetId) == "string" and nav.crewPresetId ~= ""
 			then nav.crewPresetId
-			else "auto-crew"
+			else (nav_settings and nav_settings.defaultCrewPresetId) or "auto-crew"
 		local preset = navigator.preset_by_id(preset_id)
 		local preset_label = navigator.preset_name(preset_id)
-		local nav_settings = navigator.settings:get()
 		local now = sessions.now:get()
 		local asks = child_asks:get() or {}
 		local details = child_ask_details:get() or {}
@@ -1166,6 +1185,16 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 		local write_unlocked = navigator.is_quiescent_writable(nav, board, math.max(active_count, live_children_active))
 		local is_paused = type(board) == "table" and board.status == "pausedGuardrail"
 		local pause_reason = if is_paused then board.pauseReason else nil
+		local action_label, continue_opts
+		if is_paused then
+			local cfg = if type(nav) == "table" then nav else {}
+			action_label, continue_opts = guardrail_action(
+				pause_reason,
+				cfg.maxRetriesPerTask or (nav_settings and nav_settings.maxRetriesPerTask),
+				eff_threads,
+				cfg.maxDepth or (preset and preset.maxDepth) or (nav_settings and nav_settings.maxDepth)
+			)
+		end
 		local goal = if type(board) == "table" and type(board.goal) == "string" then board.goal else ""
 		local wave = if type(board) == "table" and type(board.wave) == "number" then board.wave else nil
 
@@ -1187,6 +1216,8 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			write_unlocked = write_unlocked,
 			is_paused = is_paused,
 			pause_reason = pause_reason,
+			action_label = action_label,
+			continue_opts = continue_opts,
 			goal = goal,
 			wave = wave,
 			cost = cost,
@@ -1262,7 +1293,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			open = picking_avatar,
 			anchor = avatar_trigger,
 			placement = { side = "bottom", align = "start", offset = 6 },
-			w = ui.raw(248, "mission avatar picker popover width"),
+			w = ui.raw(184, "four compact avatar buttons with gaps and panel padding"),
 			p = "$space.2",
 			build = function(): Node
 				return ui.column {
@@ -1283,6 +1314,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 						end,
 						include_random = false,
 						compact = true,
+						columns = 4,
 						on_select = function(id: string?)
 							if not id then
 								return
@@ -1668,13 +1700,13 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 						end
 						local r = st.pause_reason
 						local kind = if type(r) == "table" and type(r.kind) == "string" then r.kind else "unknown"
-						return `{kind}:{pause_label(r)}`
+						return `{kind}:{pause_label(r)}:{st.action_label}`
 					end, function(sig: string): Node
 						if sig == "" then
 							return ui.div {}
 						end
-						local reason = snap_peek().pause_reason
-						local btn_label, continue_opts = guardrail_action(reason)
+						local st = snap_peek()
+						local continue_opts = st.continue_opts
 						return ui.column {
 							w_full = true,
 							min_w = 0,
@@ -1686,7 +1718,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 							border_color = "$zeron.tone.warning.edge",
 							ds.Badge { "Guardrail pause", tone = "warning", size = "sm" },
 							ui.text {
-								pause_label(reason),
+								pause_label(st.pause_reason),
 								literal = true,
 								w_full = true,
 								min_w = 0,
@@ -1701,8 +1733,11 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 									tone = "primary",
 									size = "sm",
 									grow = 1,
-									disabled = continuing,
+									disabled = if continue_opts then continuing else true,
 									on_click = function()
+										if not continue_opts then
+											return
+										end
 										continuing:set(true)
 										local p = navigator.continue_mission(cid, continue_opts :: any)
 										if p and p.after then
@@ -1720,7 +1755,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 											continuing:set(false)
 										end
 									end,
-									btn_label,
+									st.action_label,
 								},
 								ds.Button {
 									tone = "ghost",

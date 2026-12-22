@@ -3,7 +3,6 @@ local ds = require("@ds")
 local toast = require("@ds/toast")
 local status = require("@ds/status")
 local search = require("@app/screens/settings/search")
-local visits = require("@app/screens/settings/visits")
 local navigator = require("@account/navigator")
 local chat = require("@app/screens/chat/store")
 local AvatarPicker = require("@app/screens/chat/navigator_avatar_picker")
@@ -41,10 +40,6 @@ do
 			M.tab:set(hit.tab)
 		end
 	end)
-end
-
-local function saving(): boolean
-	return navigator.saving:get()
 end
 
 local function report_error(err: any)
@@ -86,7 +81,7 @@ local function selection(key: string, name: string, options: any): Node
 		size = "sm",
 		w = 220,
 		options = options,
-		disabled = saving,
+		disabled = navigator.save_disabled,
 		on_change = function(value: any)
 			patch_setting(key, value)
 		end,
@@ -104,7 +99,7 @@ local AvatarControl = ui.component(function(): Node
 		tone = "secondary",
 		label = "Change Navigator icon",
 		expanded = open,
-		disabled = saving,
+		disabled = navigator.save_disabled,
 		on_click = function()
 			open:toggle()
 		end,
@@ -199,7 +194,7 @@ local PresetRow = ui.component(function(props: { preset: navigator.CrewPreset, d
 		icon = "more-horizontal",
 		label = `More actions for {p.name}`,
 		lit = open,
-		disabled = saving,
+		disabled = navigator.save_disabled,
 		on_click = function()
 			open:toggle()
 		end,
@@ -260,7 +255,7 @@ local PresetRow = ui.component(function(props: { preset: navigator.CrewPreset, d
 				ds.Button {
 					tone = "secondary",
 					size = "sm",
-					disabled = saving,
+					disabled = navigator.save_disabled,
 					on_click = function()
 						navigator.open_crew_settings(p.id)
 					end,
@@ -284,7 +279,7 @@ local PresetRow = ui.component(function(props: { preset: navigator.CrewPreset, d
 			tone = "danger",
 			confirm = {
 				label = destructive,
-				disabled = saving,
+				disabled = navigator.save_disabled,
 				on_click = function()
 					navigator.remove_or_reset_preset(p.id):after(nil, report_error)
 				end,
@@ -332,7 +327,7 @@ local CrewTab = ui.component(function(): Node
 					control = ds.Switch {
 						value = setting("defaultRequireReviewer"),
 						label = "Require independent Reviewer gate",
-						disabled = saving,
+						disabled = navigator.save_disabled,
 						on_change = function(on: boolean)
 							patch_setting("defaultRequireReviewer", on)
 						end,
@@ -349,7 +344,7 @@ local CrewTab = ui.component(function(): Node
 			title = "Crew Presets",
 			trail = ds.Button {
 				tone = "secondary", size = "sm",
-				disabled = saving,
+				disabled = navigator.save_disabled,
 				on_click = navigator.open_new_crew,
 				"+ New crew",
 			},
@@ -374,7 +369,7 @@ local function stepper(key: string, name: string, maximum: number): Node
 		name = name,
 		min = 1, max = maximum,
 		size = "sm", w = 140,
-		disabled = saving :: any,
+		disabled = navigator.save_disabled :: any,
 		on_change = function(n: number)
 			patch_setting(key, n)
 		end,
@@ -433,7 +428,7 @@ local Budget = ui.component(function(): Node
 		placeholder = "Off",
 		error = problem,
 		size = "sm", w = 180,
-		disabled = saving,
+		disabled = navigator.save_disabled,
 		on_commit = commit,
 		on_focus_change = function(focused: boolean)
 			if not focused then
@@ -548,12 +543,10 @@ local function load_status(): Node
 end
 
 function M.view(): Node
-	visits.once("navigator", function()
-		navigator.ensure_loaded()
-		if chat.catalog:peek().state ~= "ready" then
-			chat.load_catalog()
-		end
-	end)
+	navigator.refresh()
+	if chat.catalog:peek().state ~= "ready" then
+		chat.load_catalog()
+	end
 	local shell = require("@app/screens/shell/settings")
 	ui.effect(function()
 		navigator.editor_mode:get()
