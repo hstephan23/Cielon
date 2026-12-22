@@ -247,28 +247,33 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
           request,
           auth,
           "/ws",
-          `?${deviceParam(url).replace(/^&/, "")}`
+          `?${deviceParam(url).replace(/^&/, "")}`,
+          undefined,
+          undefined,
+          undefined,
+          { orgId }
         );
       }
       if (parts[2] === "stats" && request.method === "GET") {
-        return forward(env.REGISTRY_ROOMS, room, request, auth, "/stats", "");
+        return forward(env.REGISTRY_ROOMS, room, request, auth, "/stats", "", undefined, undefined, undefined, { orgId });
       }
       if (parts[2] === "rows" && request.method === "GET") {
         // `beat=1` mutates device presence and runner polls increment persisted
         // full-view recovery attempts inside RegistryRoom, so neither may retry
         // automatically or advertise client-side replay on a lost response.
         return forward(env.REGISTRY_ROOMS, room, request, auth, "/rows", url.search, undefined, undefined, undefined, {
-          safeToRetry: isRegistryRowsSafeToRetry(url, auth)
+          safeToRetry: isRegistryRowsSafeToRetry(url, auth),
+          orgId
         });
       }
       if (parts[2] === "push" && request.method === "POST") {
-        return forward(env.REGISTRY_ROOMS, room, request, auth, "/push", url.search);
+        return forward(env.REGISTRY_ROOMS, room, request, auth, "/push", url.search, undefined, undefined, undefined, { orgId });
       }
       if (parts[2] === "push-target" && (request.method === "POST" || request.method === "DELETE")) {
-        return forward(env.REGISTRY_ROOMS, room, request, auth, "/push-target", url.search);
+        return forward(env.REGISTRY_ROOMS, room, request, auth, "/push-target", url.search, undefined, undefined, undefined, { orgId });
       }
       if (parts[2] === "reset" && request.method === "POST") {
-        return forward(env.REGISTRY_ROOMS, room, request, auth, "/reset", "");
+        return forward(env.REGISTRY_ROOMS, room, request, auth, "/reset", "", undefined, undefined, undefined, { orgId });
       }
     }
 

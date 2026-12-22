@@ -544,6 +544,7 @@ export const handleCloudRoute = async (
             if (
               access &&
               !access.frozen &&
+              !access.archived &&
               access.role === "driver" &&
               access.hostKind === "personal_cloud" &&
               access.ownerUserId !== auth.userId &&
@@ -994,7 +995,7 @@ const handleOrgCloudRoute = async (
     const chatId = rest[1];
     if (!chatId || !ID_RE.test(chatId)) return jsonError(404, "not_found", "Not found.");
     if (rest.length === 2 && method === "DELETE") {
-      return sessionRpc(() => stub.orgDeleteSession(caller, chatId));
+      return sessionRpc(() => stub.orgDeleteSession(caller, chatId, { isAdmin }));
     }
     if (rest.length === 3 && method === "POST") {
       if (rest[2] === "wake") {

@@ -188,7 +188,7 @@ export const handleAttachmentBlob = async (
 
   switch (request.method) {
     case "PUT": {
-      if (shared && (shared.role === "viewer" || shared.frozen)) {
+      if (shared && (shared.role === "viewer" || shared.frozen || (shared.archived && shared.role !== "owner"))) {
         return json({ error: "forbidden", message: "Read-only access to shared session." }, 403);
       }
       const declared = request.headers.get("content-length");
@@ -321,7 +321,7 @@ export const handleToolSidecarBlob = async (
   const legacyKey = shared ? sidecarKey(shared.ownerUserId, chatId, partId) : undefined;
 
   if (request.method === "PUT") {
-    if (shared && (shared.role === "viewer" || shared.frozen)) {
+    if (shared && (shared.role === "viewer" || shared.frozen || (shared.archived && shared.role !== "owner"))) {
       return json({ error: "forbidden", message: "Read-only access to shared session." }, 403);
     }
     const revHeader = request.headers.get("x-zeron-blob-rev");

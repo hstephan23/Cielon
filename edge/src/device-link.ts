@@ -236,7 +236,12 @@ export const handleDeviceRoute = async (
           grant !== null &&
           grant.status === "approved" &&
           grant.scope !== "one_turn";
-        if (!detail.access || (detail.access.role === "viewer" && !viewerDeviceGrantEligible) || detail.access.frozen) {
+        if (
+          !detail.access ||
+          (detail.access.role === "viewer" && !viewerDeviceGrantEligible) ||
+          detail.access.frozen ||
+          (detail.access.archived && detail.access.role !== "owner")
+        ) {
           return json({ error: "forbidden" }, 403);
         }
         if ((detail.access.role === "driver" || viewerDeviceGrantEligible) && !features.driving) {

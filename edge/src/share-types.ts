@@ -32,6 +32,7 @@ export interface ShareRecord {
   readonly localWriteOptIn: boolean;
   readonly ownerOnlyApprovals: boolean;
   readonly frozen: boolean;
+  readonly archived: boolean;
   readonly aclVersion: number;
   readonly updatedAt: number;
   readonly role: ShareRole;
@@ -219,6 +220,7 @@ export type ControlGrantExpireReason =
   | "time_elapsed"
   | "superseded"
   | "share_frozen"
+  | "share_archived"
   | "share_deleted"
   | "role_changed"
   | "membership_revoked"
@@ -309,6 +311,7 @@ export interface ResolvedChatAccess {
   readonly orgRole: OrgShareRole;
   readonly role: ShareRole;
   readonly frozen: boolean;
+  readonly archived?: boolean;
   readonly localTerminalOptIn: boolean;
   readonly localWriteOptIn: boolean;
   readonly ownerOnlyApprovals: boolean;
@@ -364,8 +367,10 @@ export interface AclSyncPayload {
   readonly hostKind: HostKind;
   readonly orgRole: OrgShareRole;
   readonly frozen: boolean;
+  readonly archived?: boolean;
   readonly aclVersion: number;
   readonly deleted: boolean;
+  readonly deleteReason?: string;
   readonly members: ReadonlyArray<{ readonly userId: string; readonly role: ShareMemberRole }>;
   readonly revokedUserId?: string;
   readonly revokedUserIds?: readonly string[];

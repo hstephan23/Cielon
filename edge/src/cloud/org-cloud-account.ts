@@ -459,10 +459,34 @@ export class OrgCloudAccount extends CloudAccountBase {
 
   async orgDeleteSession(
     caller: CloudCaller,
-    chatId: string
+    chatId: string,
+    options: { readonly isAdmin?: boolean } = {}
   ): Promise<CloudResult<CloudSessionView>> {
-    const s = this.session(caller, chatId);
+    const s = super.session(caller, chatId);
     if ("ok" in s) return s;
+    const owner = this.sessionUserId(s);
+    if (caller.deviceId === undefined && owner !== caller.userId) {
+      if (options.isAdmin !== true) {
+        return orgFail(403, "forbidden", "Only the owner can manage this session.");
+      }
+      let abandoned = Boolean(s.pendingTransfer?.needsAdmin);
+      if (!abandoned && this.env.ORG_ROOMS) {
+        const status = await callOrgRoom(
+          this.env,
+          caller.orgId,
+          (room) => room.isSessionAbandoned(chatId, owner),
+          { safeToRetry: true }
+        );
+        abandoned = status.abandoned;
+      }
+      if (!abandoned) {
+        return orgFail(
+          403,
+          "forbidden",
+          "Only the owner can delete an active session; administrators may delete abandoned or frozen sessions."
+        );
+      }
+    }
     return this.beginDelete(caller, s);
   }
 

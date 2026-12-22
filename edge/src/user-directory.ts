@@ -2959,7 +2959,7 @@ export const handleUserDirectoryRoute = async (
         if (username) await forgetCard(username);
         await deleteUserBlobs(env, user.id, photoKey, images);
         for (const orgId of orgIds) {
-          await orgRoomStub(env, orgId)?.onMemberRevoked(user.id).catch(() => undefined);
+          await orgRoomStub(env, orgId)?.onMemberRevoked(user.id, { accountPurged: true }).catch(() => undefined);
         }
         // A user deleted straight from the WorkOS dashboard still gets their
         // chats, devices and credentials purged; for deletions we started this

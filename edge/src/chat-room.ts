@@ -131,8 +131,10 @@ interface CachedAclState {
   hostKind: HostKind;
   orgRole: OrgShareRole;
   frozen: boolean;
+  archived?: boolean;
   aclVersion: number;
   deleted: boolean;
+  deleteReason?: string;
   revokedUserIds?: string[];
   supportsControlGrants?: boolean;
   ownerDrivenReason?: OwnerDrivenReason | null;
@@ -141,6 +143,8 @@ interface CachedAclState {
 interface CallerAccess {
   role: ShareRole;
   frozen: boolean;
+  archived?: boolean;
+  deleteReason?: string;
   isShared: boolean;
   orgId?: string;
   ownerUserId: string;
@@ -228,6 +232,7 @@ interface SocketState {
   runner?: RunnerDrop;
   role?: ShareRole;
   frozen?: boolean;
+  archived?: boolean;
   isShared?: boolean;
   wsFeatureDriving?: boolean;
   driverAccessChecked?: boolean;
@@ -300,17 +305,41 @@ export class ChatRoom implements DurableObject {
     const owner = getMeta(sql, "owner");
 
     if (url.pathname === PURGE_PATH && request.method === "POST") {
+      let purgeReason: string | undefined = url.searchParams.get("reason")?.trim() || undefined;
+      let bodyOwnerUserId: string | undefined;
+      const rawText = await request.text();
+      if (rawText.trim().length > 0 && rawText.length <= 4096) {
+        try {
+          const parsed = JSON.parse(rawText) as unknown;
+          if (isPlainObject(parsed)) {
+            if (typeof parsed.reason === "string" && parsed.reason.trim().length > 0) {
+              purgeReason = parsed.reason.trim();
+            }
+            if (typeof parsed.ownerUserId === "string" && parsed.ownerUserId.length > 0) {
+              bodyOwnerUserId = parsed.ownerUserId;
+            }
+          }
+        } catch {
+        }
+      }
+      if (bodyOwnerUserId && bodyOwnerUserId !== userId) return json({ error: "forbidden" }, 403);
       if (owner && owner !== userId) return json({ error: "forbidden" }, 403);
       const chatId = url.searchParams.get("chatId") ?? getMeta(sql, "chatId");
       this.roomGeneration += 1;
       const prefix = `backup/chat2/${this.ctx.id.toString()}`;
-      await this.env.BLOBS.delete([`${prefix}/latest.json`, `${prefix}/checkpoint.bin`]);
+      if (this.env.BLOBS) {
+        await this.env.BLOBS.delete([`${prefix}/latest.json`, `${prefix}/checkpoint.bin`]);
+      }
       if (chatId && this.env.BLOBS) {
         const verifiedOwner = owner === userId;
         await deleteOwnedSharedPrefix(this.env.BLOBS, `attachments/chat/${chatId}/`, userId, verifiedOwner);
         await deleteOwnedSharedPrefix(this.env.BLOBS, `blob/chat/${chatId}/`, userId, verifiedOwner);
       }
-      await wipeRoom(this.ctx);
+      if (purgeReason) {
+        await wipeRoom(this.ctx, purgeReason, 4403);
+      } else {
+        await wipeRoom(this.ctx);
+      }
       this.relayQueueReady = false;
       this.relayDirtyMarked = false;
       this.staleQueueChecked = false;
@@ -396,6 +425,7 @@ export class ChatRoom implements DurableObject {
         hostDevice,
         role: access.role,
         frozen: access.frozen,
+        archived: Boolean(access.archived),
         isShared: access.isShared,
         wsFeatureDriving: features.driving,
         driverAccessChecked: true,
@@ -1989,6 +2019,10 @@ export class ChatRoom implements DurableObject {
     }
   }
 
+  private effectiveFrozen(rawFrozen: boolean, archived: boolean | undefined, role: ShareRole): boolean {
+    return rawFrozen || (Boolean(archived) && role !== "owner");
+  }
+
   private cacheResolvedAcl(access: ResolvedChatAccess): void {
     const sql = this.ctx.storage.sql;
     this.ctx.storage.transactionSync(() => {
@@ -2003,6 +2037,7 @@ export class ChatRoom implements DurableObject {
           hostKind: access.hostKind,
           orgRole: access.orgRole,
           frozen: access.frozen,
+          archived: Boolean(access.archived),
           aclVersion: access.aclVersion,
           deleted: false,
           revokedUserIds: [],
@@ -2039,10 +2074,12 @@ export class ChatRoom implements DurableObject {
         if (detail.revoked) return { denied: json({ error: "membership_revoked" }, 403) };
         if (detail.access) {
           this.cacheResolvedAcl(detail.access);
+          const archived = Boolean(detail.access.archived);
           return {
             access: {
               role: detail.access.role,
-              frozen: detail.access.frozen,
+              frozen: this.effectiveFrozen(detail.access.frozen, archived, detail.access.role),
+              archived,
               isShared: true,
               orgId: effectiveOrgId,
               ownerUserId: detail.access.ownerUserId,
@@ -2064,6 +2101,7 @@ export class ChatRoom implements DurableObject {
         access: {
           role: "owner",
           frozen: false,
+          archived: false,
           isShared: false,
           orgId: effectiveOrgId,
           ownerUserId: userId
@@ -2082,10 +2120,12 @@ export class ChatRoom implements DurableObject {
         if (detail.revoked) return { denied: json({ error: "membership_revoked" }, 403) };
         if (detail.access) {
           this.cacheResolvedAcl(detail.access);
+          const archived = Boolean(detail.access.archived);
           return {
             access: {
               role: detail.access.role,
-              frozen: detail.access.frozen,
+              frozen: this.effectiveFrozen(detail.access.frozen, archived, detail.access.role),
+              archived,
               isShared: true,
               orgId: effectiveOrgId,
               ownerUserId: detail.access.ownerUserId,
@@ -2099,17 +2139,19 @@ export class ChatRoom implements DurableObject {
           return { denied: json({ error: "forbidden" }, 403) };
         }
         if (aclState && !aclState.deleted) {
-          setMeta(sql, ACL_STATE_META, JSON.stringify({ ...aclState, frozen: false, deleted: true }));
+          setMeta(sql, ACL_STATE_META, JSON.stringify({ ...aclState, frozen: false, archived: false, deleted: true }));
           sql.exec("DELETE FROM acl_members");
         }
       } else if (aclState && !aclState.deleted) {
         if (aclState.revokedUserIds?.includes(userId)) {
           return { denied: json({ error: "membership_revoked" }, 403) };
         }
+        const archived = Boolean(aclState.archived);
         return {
           access: {
             role: "owner",
-            frozen: aclState.frozen,
+            frozen: this.effectiveFrozen(aclState.frozen, archived, "owner"),
+            archived,
             isShared: true,
             orgId: effectiveOrgId,
             ownerUserId: owner,
@@ -2122,6 +2164,8 @@ export class ChatRoom implements DurableObject {
         access: {
           role: "owner",
           frozen: false,
+          archived: false,
+          ...(aclState?.deleteReason ? { deleteReason: aclState.deleteReason } : {}),
           isShared: false,
           orgId: effectiveOrgId,
           ownerUserId: owner
@@ -2143,10 +2187,12 @@ export class ChatRoom implements DurableObject {
       if (detail.access) {
         if (detail.access.ownerUserId !== owner) return { denied: json({ error: "forbidden" }, 403) };
         this.cacheResolvedAcl(detail.access);
+        const archived = Boolean(detail.access.archived);
         return {
           access: {
             role: detail.access.role,
-            frozen: detail.access.frozen,
+            frozen: this.effectiveFrozen(detail.access.frozen, archived, detail.access.role),
+            archived,
             isShared: true,
             orgId: effectiveOrgId,
             ownerUserId: detail.access.ownerUserId,
@@ -2173,10 +2219,12 @@ export class ChatRoom implements DurableObject {
       return { denied: json({ error: "forbidden" }, 403) };
     }
     // Cached grants alone cannot establish local consent or cloud isolation.
+    const archived = Boolean(aclState.archived);
     return {
       access: {
         role: "viewer",
-        frozen: aclState.frozen,
+        frozen: this.effectiveFrozen(aclState.frozen, archived, "viewer"),
+        archived,
         isShared: true,
         orgId: effectiveOrgId,
         ownerUserId: owner,
@@ -2201,8 +2249,10 @@ export class ChatRoom implements DurableObject {
       hostKind,
       orgRole,
       frozen,
+      archived,
       aclVersion,
       deleted,
+      deleteReason,
       members,
       revokedUserId,
       revokedUserIds,
@@ -2224,6 +2274,9 @@ export class ChatRoom implements DurableObject {
     ) {
       return json({ error: "invalid" }, 400);
     }
+    const normalizedArchived = typeof archived === "boolean" ? archived : false;
+    const normalizedDeleteReason =
+      typeof deleteReason === "string" && deleteReason.trim().length > 0 ? deleteReason.trim() : undefined;
 
     const sql = this.ctx.storage.sql;
     const owner = getMeta(sql, "owner");
@@ -2270,8 +2323,10 @@ export class ChatRoom implements DurableObject {
           hostKind,
           orgRole,
           frozen,
+          archived: normalizedArchived,
           aclVersion,
           deleted,
+          ...(normalizedDeleteReason ? { deleteReason: normalizedDeleteReason } : {}),
           revokedUserIds: revokedList,
           ...(typeof supportsControlGrants === "boolean" ? { supportsControlGrants } : {}),
           ...(normalizedOwnerDrivenReason !== undefined ? { ownerDrivenReason: normalizedOwnerDrivenReason } : {})
@@ -2347,7 +2402,9 @@ export class ChatRoom implements DurableObject {
             nextRole = mr ?? (orgRole === "driver" ? "driver" : "viewer");
           }
         }
-        nextFrozen = frozen;
+        if (nextRole !== null) {
+          nextFrozen = this.effectiveFrozen(frozen, normalizedArchived, nextRole);
+        }
       }
       if (nextRole === null) {
         revokedSockets.add(ws);
@@ -2374,8 +2431,9 @@ export class ChatRoom implements DurableObject {
             });
           }
         }
+        const closeReason = deleted && normalizedDeleteReason === "chat_deleted" ? "chat_deleted" : "access_revoked";
         try {
-          ws.close(4403, "access_revoked");
+          ws.close(4403, closeReason);
         } catch {
         }
         continue;
@@ -2384,6 +2442,7 @@ export class ChatRoom implements DurableObject {
       const changed = roleChanged || Boolean(sock.frozen) !== nextFrozen;
       sock.role = nextRole;
       sock.frozen = nextFrozen;
+      sock.archived = deleted ? false : normalizedArchived;
       sock.isShared = nextShared;
       if (orgId) sock.orgId = orgId;
       if (nextRole === "viewer" || nextFrozen) {
@@ -2491,7 +2550,7 @@ export class ChatRoom implements DurableObject {
 
     // Start catching up as soon as access is granted, including a live
     // Driver-to-Viewer downgrade where there will be no new socket hello.
-    if (!deleted && !frozen && this.relayEnabled() &&
+    if (!deleted && !frozen && !normalizedArchived && this.relayEnabled() &&
         (orgRole === "viewer" || validMembers.some(m => m.role === "viewer"))) {
       this.signalLegacyPeer("");
     }
@@ -2733,6 +2792,9 @@ export class ChatRoom implements DurableObject {
     access: CallerAccess,
     chatId: string
   ): Promise<Response> {
+    if (access.frozen) {
+      return json({ error: "share_frozen", message: "Shared session is frozen." }, 403);
+    }
     const rawText = await request.text();
     if (rawText.length > MAX_COMMENT_BYTES + 4096) return json({ error: "too_large" }, 413);
     let raw: unknown;
@@ -2845,6 +2907,9 @@ export class ChatRoom implements DurableObject {
     let validatedBody: string | undefined;
     let validatedMentionsJson: string | undefined;
     if (hasBodyEdit) {
+      if (access.frozen) {
+        return json({ error: "share_frozen", message: "Shared session is frozen." }, 403);
+      }
       const body = raw.body;
       if (typeof body !== "string" || body.trim().length === 0 || body.length > MAX_COMMENT_BYTES) {
         return json({ error: "invalid", message: "Comment body must be a non-empty string up to 16 KiB." }, 400);
@@ -3100,6 +3165,9 @@ export class ChatRoom implements DurableObject {
     access: CallerAccess
   ): Response {
     if (!COMMENT_ID_RE.test(commentId)) return json({ error: "not_found" }, 404);
+    if (access.frozen) {
+      return json({ error: "share_frozen", message: "Shared session is frozen." }, 403);
+    }
     const sql = this.ctx.storage.sql;
     const existing = sql
       .exec("SELECT * FROM comments WHERE id = ?", commentId)
@@ -3137,6 +3205,10 @@ export class ChatRoom implements DurableObject {
   ): Promise<void> {
     if (!state.ready) {
       send(ws, FRAME.error, { code: "hello_first", message: "commentPost before hello" });
+      return;
+    }
+    if (state.frozen) {
+      send(ws, FRAME.error, { code: "session_frozen", message: "Session is frozen (read-only)." });
       return;
     }
     if (payload.byteLength > MAX_COMMENT_BYTES + 4096) {
@@ -4548,6 +4620,15 @@ export class ChatRoom implements DurableObject {
     chatId: string,
     drivingFeatureEnabled: boolean
   ): Promise<Response> {
+    if (access.frozen) {
+      return json(
+        {
+          error: "session_frozen",
+          message: access.archived ? "Session is archived (read-only)." : "Session is frozen (read-only)."
+        },
+        403
+      );
+    }
     const orgId = access.orgId ?? this.readAclState()?.orgId;
     if (!orgId || !chatId || !this.env.ORG_ROOMS) {
       return json({ error: "forbidden", message: "Control requests are only available on shared threads." }, 403);
