@@ -210,7 +210,7 @@ fn catalog() -> Vec<ToolDef> {
                     "cwd": { "type": "string", "description": "Working directory override (an existing worktree path). Defaults to the project folder." },
                     "cloud": { "type": "boolean", "default": false, "description": "Run on a Cloud machine of its own (cloning the project's GitHub repository) instead of the project's device. From a Cloud chat, the child clones the same repository; without cloud it shares this machine, unless device or project names another of the person's devices." },
                     "task_id": { "type": "string", "description": "Navigator Mission Board task id to bind this worker to automatically." },
-                    "role": { "type": "string", "enum": ["implementer", "reviewer", "scout", "tester", "integrator", "custom"], "description": "Worker role (scout and reviewer automatically clamp to read-only sandbox)." },
+                    "role": { "type": "string", "description": "Worker role: built-in ('implementer', 'reviewer', 'scout', 'tester', 'integrator') or any custom role slug from the active Crew Preset (e.g. 'ui-and-visual-specialist'). Scout and reviewer automatically clamp to read-only sandbox." },
                     "isolation": { "type": "string", "enum": ["auto", "shared", "worktree", "cloud", "remote"], "description": "Workspace isolation for Navigator workers. 'auto' shares the checkout for read-only/single writers and allocates a managed worktree when 2+ writers run concurrently." },
                     "reuse_worktree_of": { "type": "string", "description": "Mission task id whose worktree path and branch should be reused (ideal for Reviewers, Integrators, or rate-limit failover workers)." },
                     "sub_navigator": { "type": "boolean", "default": false, "description": "Create this worker as a nested sub-Navigator when max_depth >= 2 in Navigator settings." },
@@ -903,7 +903,7 @@ struct CreateChatArgs {
     #[serde(default)]
     task_id: Option<String>,
     #[serde(default)]
-    role: Option<zeron_proto::MissionRole>,
+    role: Option<String>,
     #[serde(default)]
     isolation: Option<zeron_proto::TaskIsolation>,
     #[serde(default)]
@@ -1799,19 +1799,41 @@ impl Tools {
         {
             let origin = self.zeron.resolve_chat(origin).await?;
             if origin.is_navigator() {
-                if args.role.is_none() && let Some(task_id) = args.task_id.as_deref() {
+                let mut implementer_harness = None;
+                let lookup_task_id = args.task_id.as_deref().or(args.reuse_worktree_of.as_deref());
+                if let Some(task_id) = lookup_task_id {
                     // Match the board used by bind_worker_to_mission before choosing any defaults.
                     let board_id = parent_chat_id.as_deref().unwrap_or(&origin.id);
                     let board = self.fetch_mission_board(board_id).await?;
-                    args.role = board.as_ref().and_then(|b| b.task(task_id)).map(|task| task.role);
+                    if let Some(task) = board.as_ref().and_then(|b| b.task(task_id)) {
+                        implementer_harness = task.harness;
+                        if args
+                            .role
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .is_none()
+                            && args.task_id.as_deref() == Some(task_id)
+                        {
+                            args.role = Some(task.effective_role_name().to_string());
+                        }
+                    }
                 }
                 let crew: navigator::DispatchCrew = serde_json::from_value(self.list_crew().await?)?;
-                crew.configure(&mut args)?;
+                crew.configure(&mut args, implementer_harness)?;
                 max_depth = crew.max_depth.clamp(1, 3);
                 let navigator_access = origin.config.as_ref()
                     .map(|config| config.access)
                     .unwrap_or(AccessMode::AutoAcceptEdits);
-                ceiling = crew.worker_ceiling(args.role.unwrap_or_default(), navigator_access);
+                let effective_role = args
+                    .role
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(zeron_proto::MissionRole::parse_with_name)
+                    .map(|(role, name)| name.unwrap_or_else(|| role.as_str().to_string()))
+                    .unwrap_or_else(|| "implementer".to_string());
+                ceiling = crew.worker_ceiling(&effective_role, navigator_access);
                 sandbox_ceiling = if ceiling.is_full_access() {
                     SandboxLevel::DangerFullAccess
                 } else {
@@ -1927,8 +1949,17 @@ impl Tools {
             Some(raw) => Some(parse_enum("reasoning level", raw).map_err(anyhow::Error::msg)?),
             None => None,
         };
+        let parsed_role = args
+            .role
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(zeron_proto::MissionRole::parse_with_name);
+        let role_is_read_only = parsed_role
+            .as_ref()
+            .is_some_and(|(role, _)| role.is_read_only());
         // An explicit sandbox request must still respect read-only roles.
-        if args.sub_navigator || args.role.is_some_and(|role| role.is_read_only()) {
+        if args.sub_navigator || role_is_read_only {
             sandbox_ceiling = SandboxLevel::ReadOnly;
         }
         let asked_sandbox: SandboxLevel = match args.sandbox.as_deref() {
@@ -2032,9 +2063,7 @@ impl Tools {
         let requested_isolation = args.isolation.or_else(|| {
             if cloud {
                 Some(zeron_proto::TaskIsolation::Cloud)
-            } else if args.reuse_worktree_of.is_some()
-                || args.role.is_some_and(|r| r.is_read_only())
-            {
+            } else if args.reuse_worktree_of.is_some() || role_is_read_only {
                 Some(zeron_proto::TaskIsolation::Shared)
             } else if inherited.as_ref().is_some_and(Chat::is_navigator) {
                 Some(zeron_proto::TaskIsolation::Auto)
@@ -2092,6 +2121,7 @@ impl Tools {
             .or(effective_branch);
         let created_worktree_id = created["worktreeId"].as_str().map(str::to_owned);
         let created_base_commit = created["baseCommit"].as_str().map(str::to_owned);
+        let mut prior_mission_task: Option<(String, zeron_proto::MissionTask)> = None;
         if let (Some(parent_id), Some(task_id)) =
             (parent_chat_id.as_deref(), args.task_id.as_deref())
         {
@@ -2102,21 +2132,25 @@ impl Tools {
             } else {
                 requested_isolation.unwrap_or(zeron_proto::TaskIsolation::Shared)
             };
-            self.bind_worker_to_mission(
-                parent_id,
-                task_id,
-                args.role,
-                &chat_id,
-                &device_id,
-                harness,
-                model.clone(),
-                resolved_iso,
-                created_worktree_id.clone(),
-                cwd.clone(),
-                created_branch.clone(),
-                created_base_commit.clone(),
-            )
-            .await;
+            if let Some(prev) = self
+                .bind_worker_to_mission(
+                    parent_id,
+                    task_id,
+                    parsed_role.clone(),
+                    &chat_id,
+                    &device_id,
+                    harness,
+                    model.clone(),
+                    resolved_iso,
+                    created_worktree_id.clone(),
+                    cwd.clone(),
+                    created_branch.clone(),
+                    created_base_commit.clone(),
+                )
+                .await
+            {
+                prior_mission_task = Some((parent_id.to_string(), prev));
+            }
         }
         if let Some(title) = args
             .title
@@ -2190,11 +2224,51 @@ impl Tools {
             };
             let wait = args.wait || args.mode == Some(delegation::Mode::Wait);
             let message_id = uuid::Uuid::new_v4().to_string();
-            let task =
-                Box::pin(self.delegate(&chat, &message_id, wait, args.wake, args.title.as_deref())).await?;
+            let task = match Box::pin(self.delegate(
+                &chat,
+                &message_id,
+                wait,
+                args.wake,
+                args.title.as_deref(),
+            ))
+            .await
+            {
+                Ok(task) => task,
+                Err(err) => {
+                    if let Some((parent_id, prev)) = prior_mission_task.take() {
+                        self.rollback_worker_binding(&parent_id, &prev).await;
+                    }
+                    let _ = self
+                        .zeron
+                        .mutate(json!({ "op": "setChatArchived", "chatId": chat_id, "archived": true }))
+                        .await;
+                    return Err(err);
+                }
+            };
             let delivered =
                 Box::pin(self.deliver(&chat, space.as_ref(), &harnesses, None, prompt, "run", message_id)).await;
-            let delivered = self.sent_or_discard(task.as_ref(), delivered).await?;
+            let delivered = match self.sent_or_discard(task.as_ref(), delivered).await {
+                Ok(delivered) => delivered,
+                Err(err) => {
+                    if let Some((parent_id, prev)) = prior_mission_task.take() {
+                        self.rollback_worker_binding(&parent_id, &prev).await;
+                    }
+                    let _ = self
+                        .zeron
+                        .mutate(json!({ "op": "setChatArchived", "chatId": chat_id, "archived": true }))
+                        .await;
+                    return Err(err);
+                }
+            };
+            if let (Some(parent_id), Some(task_id)) =
+                (parent_chat_id.as_deref(), args.task_id.as_deref())
+            {
+                let is_reviewer = parsed_role
+                    .as_ref()
+                    .is_some_and(|(r, _)| *r == zeron_proto::MissionRole::Reviewer);
+                self.commit_worker_dispatch(parent_id, task_id, is_reviewer)
+                    .await;
+            }
             result["sent"] = delivered.receipt;
             if let Some(task) = &task {
                 task.describe(&mut result, wait);
@@ -2307,6 +2381,17 @@ impl Tools {
             task = self
                 .delegate(&chat, &delivered.message_id, wait, args.wake, chat.title.as_deref())
                 .await?;
+        }
+        let was_working = baseline
+            .as_ref()
+            .is_some_and(|s| s.status == SessionStatus::Working);
+        if child
+            && !was_working
+            && mode != "steer"
+            && mode != "queue"
+            && let Some(origin) = self.zeron.origin().chat_id.as_deref()
+        {
+            self.note_worker_message_dispatched(origin, &chat.id).await;
         }
         Box::pin(self.note_handed(index, &chat.id, None, true)).await;
         result["sent"] = delivered.receipt;
@@ -2828,6 +2913,8 @@ mod tests {
         catalog_error: Option<&'static str>,
         reads: Mutex<Vec<(String, Value)>>,
         stats: Option<Value>,
+        mission_board: Mutex<Option<zeron_proto::MissionBoard>>,
+        retry_limit: Option<u32>,
     }
 
     fn stream(item: Value) -> RpcReply {
@@ -2920,6 +3007,31 @@ mod tests {
                 methods::WATCH_SESSIONS => stream(json!([])),
                 methods::REGISTER_DELEGATED_TASK => {
                     self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    if let Some(limit) = self.retry_limit
+                        && let Some(board) = self.mission_board.lock().unwrap().as_mut()
+                        && let Some(child_id) = params["childChatId"].as_str()
+                        && let Some(task) = board
+                            .tasks
+                            .iter()
+                            .find(|t| t.worker_chat_id.as_deref() == Some(child_id))
+                    {
+                        let eff_limit = if task.max_attempts > 0 {
+                            task.max_attempts
+                        } else {
+                            limit
+                        };
+                        if task.attempts >= eff_limit {
+                            board.status = zeron_proto::MissionStatus::PausedGuardrail;
+                            board.pause_reason = Some(zeron_proto::MissionPauseReason::RetryLimit {
+                                task_id: task.id.clone(),
+                                attempts: task.attempts,
+                            });
+                            return Err(RpcError::Failed(format!(
+                                "Navigator paused by guardrail (RetryLimit: attempts={})",
+                                task.attempts
+                            )));
+                        }
+                    }
                     RpcReply::Value(json!({
                         "taskId": format!("task-{}", params["childChatId"].as_str().unwrap()),
                         "parentChatId": params["chatId"], "parentTurnId": "turn",
@@ -2944,21 +3056,29 @@ mod tests {
                     "createdAt": "2026-09-01T00:00:00Z", "updatedAt": "2026-09-01T00:00:00Z",
                     "cohort": "open", "unreachable": true,
                 }])),
-                methods::GET_MISSION_BOARD => RpcReply::Value(json!({
-                    "board": zeron_proto::MissionBoard {
+                methods::GET_MISSION_BOARD => {
+                    let stored = self.mission_board.lock().unwrap().clone();
+                    let board = stored.unwrap_or_else(|| zeron_proto::MissionBoard {
                         tasks: vec![zeron_proto::MissionTask {
                             id: "scout-task".into(),
                             role: zeron_proto::MissionRole::Scout,
                             ..Default::default()
                         }],
                         ..Default::default()
-                    }
-                })),
-                methods::UPSERT_MISSION_BOARD => RpcReply::Value(json!({"ok":true})),
+                    });
+                    RpcReply::Value(json!({ "board": board }))
+                }
+                methods::UPSERT_MISSION_BOARD => {
+                    let board: zeron_proto::MissionBoard =
+                        serde_json::from_value(params["board"].clone()).unwrap();
+                    *self.mission_board.lock().unwrap() = Some(board.clone());
+                    RpcReply::Value(json!({"ok": true, "board": board}))
+                }
                 methods::LIST_CREW => RpcReply::Value(json!({
                     "preset": {"id":"auto-crew","name":"Auto","roles":[
                         {"role":"tester","workerAccess":"full-access"},
-                        {"role":"reviewer","workerAccess":"full-access"}
+                        {"role":"reviewer","workerAccess":"full-access"},
+                        {"role":"ui-and-visual-specialist","workerAccess":"full-access","defaultIsolation":"worktree"}
                     ]},
                     "maxDepth":2,"workerAccess":"inherit",
                     "harnesses":[{"harness":"claude-code","connected":true,"headroom":"healthy"}]
@@ -4007,6 +4127,117 @@ mod tests {
         assert_eq!(cfg.access, AccessMode::FullAccess);
         assert_eq!(cfg.sandbox, SandboxLevel::ReadOnly);
         assert_eq!(created["isolation"], "shared");
+    }
+
+    #[tokio::test]
+    async fn navigator_custom_role_and_retry_guardrail_rollback() {
+        let world = Arc::new(World {
+            extra_chats: vec![json!({
+                "id":"chat-nav","kind":"navigator","deviceId":"dev-local",
+                "archived":false,"spaceId":"space-1","createdAt":"2026-09-01T00:00:00Z",
+                "config":{"harness":"claude-code","sandbox":"read-only","access":"supervised"}
+            })],
+            retry_limit: Some(1),
+            ..Default::default()
+        });
+        let t = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-nav".into()),
+                delegation: Delegation::Parent,
+                ..Default::default()
+            },
+        );
+        t.call(
+            "mission_plan",
+            json!({
+                "goal": "Polish UI",
+                "tasks": [{
+                    "id": "ui-1",
+                    "title": "Sidebar polish",
+                    "role": "ui-and-visual-specialist"
+                }]
+            }),
+        )
+        .await
+        .unwrap();
+
+        {
+            let board = world.mission_board.lock().unwrap().clone().unwrap();
+            let task = board.task("ui-1").unwrap();
+            assert_eq!(task.role, zeron_proto::MissionRole::Custom);
+            assert_eq!(task.role_name.as_deref(), Some("ui-and-visual-specialist"));
+            assert_eq!(task.effective_role_name(), "ui-and-visual-specialist");
+            assert_eq!(task.max_attempts, 0);
+        }
+
+        // Attempt #1 of a 1-attempt task MUST succeed (no off-by-one!) and inherit custom role access/isolation.
+        let first = t
+            .call(
+                "create_chat",
+                json!({
+                    "task_id": "ui-1",
+                    "sandbox": "danger-full-access",
+                    "prompt": "Polish the sidebar"
+                }),
+            )
+            .await
+            .unwrap();
+        let first_chat_id = first["chatId"].as_str().unwrap().to_string();
+        {
+            let writes = world.writes.lock().unwrap();
+            let (_, created) = writes.iter().find(|(_, w)| w["op"] == "createChat").unwrap();
+            let cfg: ChatConfig = serde_json::from_value(created["config"].clone()).unwrap();
+            assert_eq!(cfg.access, AccessMode::FullAccess);
+            assert_eq!(cfg.sandbox, SandboxLevel::DangerFullAccess);
+            assert_eq!(created["isolation"], "worktree");
+        }
+        {
+            let board = world.mission_board.lock().unwrap().clone().unwrap();
+            let task = board.task("ui-1").unwrap();
+            assert_eq!(task.attempts, 1);
+            assert_eq!(task.status, zeron_proto::MissionTaskStatus::Running);
+            assert_eq!(task.worker_chat_id.as_deref(), Some(first_chat_id.as_str()));
+        }
+
+        // Simulate attempt #1 finishing into FixRequested, then attempting #2 (which exceeds limit=1).
+        {
+            let mut guard = world.mission_board.lock().unwrap();
+            guard.as_mut().unwrap().task_mut("ui-1").unwrap().status =
+                zeron_proto::MissionTaskStatus::FixRequested;
+        }
+        let err = t
+            .call(
+                "create_chat",
+                json!({
+                    "task_id": "ui-1",
+                    "prompt": "Try again"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("RetryLimit"), "{err}");
+
+        // Board stays PausedGuardrail, task rolled back to FixRequested / attempts=1 / original worker,
+        // and the orphaned rejected chat was archived!
+        let board = world.mission_board.lock().unwrap().clone().unwrap();
+        assert_eq!(board.status, zeron_proto::MissionStatus::PausedGuardrail);
+        assert!(matches!(
+            board.pause_reason,
+            Some(zeron_proto::MissionPauseReason::RetryLimit { attempts: 1, .. })
+        ));
+        let task = board.task("ui-1").unwrap();
+        assert_eq!(task.status, zeron_proto::MissionTaskStatus::FixRequested);
+        assert_eq!(task.attempts, 1);
+        assert_eq!(task.worker_chat_id.as_deref(), Some(first_chat_id.as_str()));
+
+        let writes = world.writes.lock().unwrap();
+        let archived_orphan = writes.iter().any(|(_, w)| {
+            w["op"] == "setChatArchived"
+                && w["archived"] == true
+                && w["chatId"].as_str() != Some(first_chat_id.as_str())
+        });
+        assert!(archived_orphan, "rejected orphan chat must be archived");
     }
 
     #[tokio::test]

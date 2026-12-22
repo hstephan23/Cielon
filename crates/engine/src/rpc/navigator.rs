@@ -11,56 +11,155 @@ use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zeron_proto::{
-    ChatConfig, ChatKind, CrewPreset, MissionBoard, MissionRole, MissionStatus, MissionTask,
-    MissionTaskStatus, NavigatorConfig, NavigatorSettings, ReviewVerdict, SandboxLevel,
+    AccessMode, Chat, ChatConfig, ChatKind, CrewPreset, MissionBoard, MissionPauseReason,
+    MissionRole, MissionStatus, MissionTask, MissionTaskStatus, NavigatorConfig, NavigatorSettings,
+    ReviewVerdict, SandboxLevel,
 };
 use zeron_rpc::{RpcError, RpcReply, methods, parse_params};
 
 use super::EngineRpc;
 use crate::navigator::{
-    CrewHarnessDetails, CrewHarnessStatus, CrewModelInfo, CrewSnapshot, HeadroomTier,
-    NavigatorStore, NavigatorWritePhase, apply_guardrail_pause, chat_depth,
+    CrewHarnessDetails, CrewHarnessStatus, CrewModelInfo, CrewSnapshot, EffectiveNavigatorConfig,
+    HeadroomTier, NavigatorStore, NavigatorWritePhase, apply_guardrail_pause, chat_depth,
     check_dispatch_guardrails, navigator_write_phase, root_navigator_chat, tree_spent_usd,
 };
 use crate::repos::LandOutcome;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RegisteredBinding {
+    task_id: String,
+    role: MissionRole,
+}
+
 fn check_worker_registration(
     preset: &CrewPreset,
     tasks: &[MissionTask],
-    open_children: &[&str],
+    open_children: &[(&str, Option<&ChatConfig>)],
     child_id: &str,
     config: Option<&ChatConfig>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<RegisteredBinding>, String> {
     // The board supplies role bindings. Only open delegations consume thread slots.
     let binding = |id: &str| {
         tasks.iter().find_map(|task| {
             if task.reviewer_chat_id.as_deref() == Some(id) {
-                Some((task, MissionRole::Reviewer))
+                Some((task, MissionRole::Reviewer, "reviewer"))
             } else if task.worker_chat_id.as_deref() == Some(id) {
-                Some((task, task.role))
+                Some((task, task.role, task.effective_role_name()))
             } else {
                 None
             }
         })
     };
     let matching = binding(child_id);
-    let role = matching.map_or(MissionRole::Implementer, |(_, role)| role);
-    if role.is_read_only() && config.map(|c| c.sandbox) != Some(SandboxLevel::ReadOnly) {
-        return Err(format!(
-            "Cannot register {} worker without a read-only sandbox.",
-            role.as_str()
-        ));
-    }
-    let active = open_children
-        .iter()
-        .filter(|id| binding(id).map_or(MissionRole::Implementer, |(_, role)| role) == role)
-        .count();
+    let effective_role = match matching {
+        Some((_, role, role_name)) => {
+            if role.is_read_only() && config.map(|c| c.sandbox) != Some(SandboxLevel::ReadOnly) {
+                return Err(format!(
+                    "Cannot register {role_name} worker without a read-only sandbox."
+                ));
+            }
+            Some(role_name)
+        }
+        None if config.map(|c| c.sandbox) == Some(SandboxLevel::ReadOnly) => None,
+        None => Some("implementer"),
+    };
     let harness = config
         .map(|c| c.harness)
-        .or_else(|| matching.and_then(|(task, _)| task.harness))
+        .or_else(|| matching.and_then(|(task, _, _)| task.harness))
         .ok_or("Cannot verify worker harness for crew registration")?;
-    crate::navigator::check_crew_harness_and_role_limits(preset, harness, role.as_str(), active)?;
-    Ok(matching.map(|(task, _)| task.id.clone()))
+    if let Some(role_name) = effective_role {
+        let active = open_children
+            .iter()
+            .filter(|(id, child_cfg)| {
+                let child_role = match binding(id) {
+                    Some((_, _, name)) => Some(name),
+                    None if child_cfg.map(|c| c.sandbox) == Some(SandboxLevel::ReadOnly) => None,
+                    None => Some("implementer"),
+                };
+                child_role.is_some_and(|r| r.eq_ignore_ascii_case(role_name))
+            })
+            .count();
+        crate::navigator::check_crew_harness_and_role_limits(preset, harness, role_name, active)?;
+    } else if !preset.allows_harness(harness) {
+        return Err(format!(
+            "Crew {} disallows {}. Choose an allowed harness.",
+            preset.name,
+            harness.as_str()
+        ));
+    }
+    Ok(matching.map(|(task, role, _)| RegisteredBinding {
+        task_id: task.id.clone(),
+        role,
+    }))
+}
+
+fn resolve_crew_context<'a>(
+    chats: &'a [Chat],
+    chat_id: Option<&str>,
+) -> (Option<&'a NavigatorConfig>, AccessMode) {
+    let chat = chat_id.and_then(|id| chats.iter().find(|c| c.id == id));
+    let root_nav = chat_id.and_then(|id| root_navigator_chat(chats, id));
+    let nav_cfg = root_nav
+        .and_then(|c| c.navigator.as_deref())
+        .or_else(|| chat.and_then(|c| c.navigator.as_deref()));
+    let access = root_nav
+        .and_then(|c| c.config.as_ref())
+        .or_else(|| chat.and_then(|c| c.config.as_ref()))
+        .map(|config| config.access)
+        .unwrap_or(AccessMode::AutoAcceptEdits);
+    (nav_cfg, access)
+}
+
+fn apply_continue_adjustments(
+    nav_cfg: &mut NavigatorConfig,
+    eff: &EffectiveNavigatorConfig,
+    board: Option<&mut MissionBoard>,
+    spent_usd: f64,
+    p: &ContinueNavigatorParams,
+) {
+    let pause_reason = board.as_deref().and_then(|b| b.pause_reason.clone());
+    if let Some(extra) = p.extra_retries.filter(|&n| n > 0) {
+        nav_cfg.max_retries_per_task =
+            Some(eff.max_retries_per_task.saturating_add(extra).clamp(1, 10));
+    }
+    if let Some(extra) = p.extra_concurrency.filter(|&n| n > 0) {
+        nav_cfg.max_concurrent_workers =
+            Some(eff.max_concurrent_workers.saturating_add(extra).clamp(1, 12));
+    }
+    if let Some(extra) = p.extra_depth.filter(|&n| n > 0) {
+        nav_cfg.max_depth = Some(eff.max_depth.saturating_add(extra).clamp(1, 3));
+    }
+    if let Some(extra) = p.extra_budget_usd
+        && extra.is_finite()
+        && extra > 0.0
+        && let Some(cur) = eff.soft_budget_usd
+    {
+        let pause_spent = match pause_reason.as_ref() {
+            Some(MissionPauseReason::SoftBudget { spent_usd, .. }) => *spent_usd,
+            _ => 0.0,
+        };
+        let base = cur.max(spent_usd).max(pause_spent);
+        nav_cfg.soft_budget_usd = Some(((base + extra) * 1000.0).round() / 1000.0);
+    }
+
+    if let Some(board) = board {
+        board.status = MissionStatus::Active;
+        board.pause_reason = None;
+        if let Some(extra) = p.extra_retries.filter(|&n| n > 0) {
+            let paused_retry_task = match pause_reason.as_ref() {
+                Some(MissionPauseReason::RetryLimit { task_id, .. }) => Some(task_id.as_str()),
+                _ => None,
+            };
+            for t in &mut board.tasks {
+                if t.max_attempts > 0
+                    && (!t.status.is_terminal() || paused_retry_task == Some(t.id.as_str()))
+                {
+                    t.max_attempts = t.attempts.max(t.max_attempts).saturating_add(extra).min(10);
+                }
+            }
+        }
+        board.updated_at = Utc::now();
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -113,6 +212,8 @@ struct ContinueNavigatorParams {
     extra_budget_usd: Option<f64>,
     #[serde(default)]
     extra_concurrency: Option<u32>,
+    #[serde(default)]
+    extra_depth: Option<u8>,
     #[serde(default)]
     note: Option<String>,
 }
@@ -279,7 +380,7 @@ impl EngineRpc {
         let caller_depth = chat_depth(&chats, parent_chat_id);
         let held = self.sessions.delegations().held();
         // Re-registering the same child replaces its existing delegation in register().
-        let open_children: Vec<_> = held
+        let open_children: Vec<(&str, Option<&ChatConfig>)> = held
             .iter()
             .filter(|t| {
                 t.is_open()
@@ -287,14 +388,38 @@ impl EngineRpc {
                     && root_navigator_chat(&chats, &t.parent_chat_id)
                         .is_some_and(|r| r.id == root_nav.id)
             })
-            .map(|t| t.child_chat_id.as_str())
+            .map(|t| {
+                let cfg = chats
+                    .iter()
+                    .find(|c| c.id == t.child_chat_id)
+                    .and_then(|c| c.config.as_ref());
+                (t.child_chat_id.as_str(), cfg)
+            })
             .collect();
         let active_workers = open_children.len() as u32;
         let spent_usd = tree_spent_usd(&chats, &root_nav.id);
-        let mut board = self
-            .doc_host
-            .mission_board(&root_nav.id)
-            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        let (board_owner_id, mut board) = if parent_chat_id != root_nav.id {
+            match self
+                .doc_host
+                .mission_board(parent_chat_id)
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+            {
+                Some(b) => (parent_chat_id.to_string(), Some(b)),
+                None => (
+                    root_nav.id.clone(),
+                    self.doc_host
+                        .mission_board(&root_nav.id)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?,
+                ),
+            }
+        } else {
+            (
+                root_nav.id.clone(),
+                self.doc_host
+                    .mission_board(&root_nav.id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?,
+            )
+        };
         let tasks = board
             .as_ref()
             .map(|b| b.tasks.as_slice())
@@ -303,7 +428,7 @@ impl EngineRpc {
             .iter()
             .find(|chat| chat.id == child_chat_id)
             .and_then(|chat| chat.config.as_ref());
-        let matching_task_id = check_worker_registration(
+        let matching = check_worker_registration(
             &eff.crew_preset,
             tasks,
             &open_children,
@@ -311,18 +436,22 @@ impl EngineRpc {
             config,
         )
         .map_err(RpcError::Failed)?;
+        let retry_task_id = matching
+            .as_ref()
+            .filter(|b| b.role != MissionRole::Reviewer)
+            .map(|b| b.task_id.as_str());
         if let Err(reason) = check_dispatch_guardrails(
             &eff,
             board.as_ref(),
             active_workers,
             caller_depth,
             spent_usd,
-            matching_task_id.as_deref(),
+            retry_task_id,
         ) {
             if let Some(mut b) = board.take() {
                 apply_guardrail_pause(&mut b, reason.clone());
-                let _ = self.doc_host.set_mission_board(&root_nav.id, &b);
-                store.notify_mission_changed(&root_nav.id);
+                let _ = self.doc_host.set_mission_board(&board_owner_id, &b);
+                store.notify_mission_changed(&board_owner_id);
             }
             return Err(RpcError::Failed(format!(
                 "Navigator paused by guardrail ({reason:?}). Ask the user to Continue or adjust guardrails before dispatching more work."
@@ -336,6 +465,32 @@ impl EngineRpc {
             return;
         };
         if !chat.is_navigator() {
+            // Reclaim clean ephemeral worktrees for aborted/guardrail-rejected worker chats
+            // that never received a message and are not bound to any task on the Mission Board.
+            if chat.parent_chat_id.is_some()
+                && chat.last_message_at.is_none()
+                && let Some(wt_path) = chat.cwd.as_deref()
+                && let Ok(chats) = self.workspace.read_chats()
+                && let Some(root_nav) = root_navigator_chat(&chats, chat_id)
+                && root_nav.cwd.as_deref() != Some(wt_path)
+            {
+                let referenced = [chat.parent_chat_id.as_deref(), Some(root_nav.id.as_str())]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| self.doc_host.mission_board(id).ok().flatten())
+                    .any(|b| {
+                        b.tasks
+                            .iter()
+                            .any(|t| t.worktree_path.as_deref() == Some(wt_path))
+                    });
+                if !referenced {
+                    let _ = self
+                        .repos
+                        .storage()
+                        .hibernate_ephemeral(Path::new(wt_path), false)
+                        .await;
+                }
+            }
             return;
         }
         let Ok(Some(mut board)) = self.doc_host.mission_board(chat_id) else {
@@ -377,13 +532,13 @@ impl EngineRpc {
     async fn build_crew_snapshot(&self, chat_id: Option<&str>) -> Result<CrewSnapshot, RpcError> {
         let store = self.navigator_store();
         let settings = store.settings();
-        let chat = chat_id.and_then(|id| self.workspace.chat(id).ok().flatten());
-        let eff = store.effective(chat.as_ref().and_then(|c| c.navigator.as_deref()));
-        let navigator_access = chat
-            .as_ref()
-            .and_then(|c| c.config.as_ref())
-            .map(|config| config.access)
-            .unwrap_or(zeron_proto::AccessMode::AutoAcceptEdits);
+        let chats = if chat_id.is_some() {
+            self.workspace.read_chats().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let (nav_cfg, navigator_access) = resolve_crew_context(&chats, chat_id);
+        let eff = store.effective(nav_cfg);
         let resolved_worker_access = Some(eff.resolve_worker_access(None, navigator_access));
         let accounts = self.agent_accounts.list(false).await.unwrap_or_default();
         let mut harnesses = Vec::new();
@@ -516,10 +671,11 @@ impl EngineRpc {
     }
 
     async fn land_mission_task(&self, p: LandMissionTaskParams) -> Result<Value, RpcError> {
-        let nav_chat = self
-            .workspace
-            .chat(&p.chat_id)
-            .map_err(|e| RpcError::Failed(e.to_string()))?
+        let chats = self.workspace.read_chats().unwrap_or_default();
+        let nav_chat = chats
+            .iter()
+            .find(|c| c.id == p.chat_id)
+            .cloned()
             .ok_or_else(|| RpcError::Failed(format!("no such chat: {}", p.chat_id)))?;
         let target_cwd = nav_chat
             .cwd
@@ -528,7 +684,8 @@ impl EngineRpc {
             .ok_or_else(|| RpcError::Failed("Navigator chat has no workspace folder".into()))?
             .to_string();
         let store = self.navigator_store();
-        let eff = store.effective(nav_chat.navigator.as_deref());
+        let (nav_cfg, _) = resolve_crew_context(&chats, Some(&p.chat_id));
+        let eff = store.effective(nav_cfg);
         let mut board = self
             .doc_host
             .mission_board(&p.chat_id)
@@ -540,6 +697,14 @@ impl EngineRpc {
             .position(|t| t.id == p.task_id)
             .ok_or_else(|| RpcError::Failed(format!("No mission task '{}'", p.task_id)))?;
         let task_snapshot: MissionTask = board.tasks[task_idx].clone();
+        let other_allowed_installed = self
+            .registry
+            .descriptors()
+            .into_iter()
+            .filter(|info| info.installed && eff.crew_preset.allows_harness(info.id))
+            .any(|info| Some(info.id) != task_snapshot.harness);
+        let enforce_cross_harness =
+            eff.crew_preset.cross_harness_review && other_allowed_installed;
 
         let commit_msg = p
             .commit_message
@@ -622,7 +787,7 @@ impl EngineRpc {
                     && !p.skip_review_check
                     && !task_snapshot.role.is_read_only()
                 {
-                    ensure_fresh_review(&task_snapshot, &head)?;
+                    ensure_fresh_review(&task_snapshot, &head, enforce_cross_harness)?;
                 }
                 board.tasks[task_idx].status = MissionTaskStatus::Landed;
                 board.tasks[task_idx].landed_commit = if head.is_empty() {
@@ -661,9 +826,9 @@ impl EngineRpc {
             (branch, head, Some(wt_path))
         };
 
-        // Enforce fresh cross-harness Reviewer approval against exact worker HEAD SHA when required.
+        // Enforce fresh Reviewer approval (and cross-harness check when enabled) against exact worker HEAD SHA.
         if eff.require_reviewer && !p.skip_review_check && !task_snapshot.role.is_read_only() {
-            ensure_fresh_review(&task_snapshot, &head_sha)?;
+            ensure_fresh_review(&task_snapshot, &head_sha, enforce_cross_harness)?;
         }
 
         board.tasks[task_idx].status = MissionTaskStatus::Landing;
@@ -793,10 +958,14 @@ impl EngineRpc {
 
     async fn continue_navigator(&self, p: ContinueNavigatorParams) -> Result<Value, RpcError> {
         let store = self.navigator_store();
-        let chat = self
+        let chats = self
             .workspace
-            .chat(&p.chat_id)
-            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .read_chats()
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        let chat = chats
+            .iter()
+            .find(|c| c.id == p.chat_id)
+            .cloned()
             .ok_or_else(|| RpcError::Failed(format!("no such chat: {}", p.chat_id)))?;
         let mut nav_cfg = chat
             .navigator
@@ -804,34 +973,15 @@ impl EngineRpc {
             .cloned()
             .unwrap_or_else(NavigatorConfig::default);
         let eff = store.effective(Some(&nav_cfg));
-        if let Some(extra) = p.extra_retries {
-            nav_cfg.max_retries_per_task = Some((eff.max_retries_per_task + extra).clamp(1, 10));
-        }
-        if let Some(extra) = p.extra_concurrency {
-            nav_cfg.max_concurrent_workers =
-                Some((eff.max_concurrent_workers + extra).clamp(1, 12));
-        }
-        if let Some(extra) = p.extra_budget_usd
-            && extra.is_finite()
-            && extra > 0.0
-        {
-            nav_cfg.soft_budget_usd = Some(eff.soft_budget_usd.unwrap_or(0.0) + extra);
-        }
+        let spent_usd = tree_spent_usd(&chats, &p.chat_id);
+        let mut board = self.doc_host.mission_board(&p.chat_id).ok().flatten();
+        apply_continue_adjustments(&mut nav_cfg, &eff, board.as_mut(), spent_usd, &p);
+
         self.workspace
             .set_chat_navigator(&p.chat_id, ChatKind::Navigator, Some(&nav_cfg))
             .map_err(|e| RpcError::Failed(e.to_string()))?;
 
-        if let Ok(Some(mut board)) = self.doc_host.mission_board(&p.chat_id) {
-            board.status = MissionStatus::Active;
-            board.pause_reason = None;
-            if let Some(extra) = p.extra_retries {
-                for t in &mut board.tasks {
-                    if t.max_attempts > 0 {
-                        t.max_attempts = (t.max_attempts + extra).min(10);
-                    }
-                }
-            }
-            board.updated_at = Utc::now();
+        if let Some(board) = board {
             self.doc_host
                 .set_mission_board(&p.chat_id, &board)
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -887,7 +1037,11 @@ impl EngineRpc {
     }
 }
 
-fn ensure_fresh_review(task: &MissionTask, head_sha: &str) -> Result<(), RpcError> {
+fn ensure_fresh_review(
+    task: &MissionTask,
+    head_sha: &str,
+    require_cross_harness: bool,
+) -> Result<(), RpcError> {
     let Some(review) = &task.review else {
         return Err(RpcError::Failed(format!(
             "Reviewer gate is enabled: task '{}' needs an Approved Reviewer verdict on HEAD ({}) before landing.",
@@ -899,6 +1053,16 @@ fn ensure_fresh_review(task: &MissionTask, head_sha: &str) -> Result<(), RpcErro
         return Err(RpcError::Failed(format!(
             "Task '{}' reviewer verdict is {:?}; address review feedback before landing.",
             task.id, review.verdict
+        )));
+    }
+    if require_cross_harness
+        && let Some(impl_harness) = task.harness
+        && review.harness == impl_harness
+    {
+        return Err(RpcError::Failed(format!(
+            "Cross-harness review is required for task '{}': implemented by {} and must be approved by a different harness before landing.",
+            task.id,
+            impl_harness.as_str(),
         )));
     }
     if !head_sha.is_empty() && !review.commit_sha.is_empty() && review.commit_sha != head_sha {
@@ -915,6 +1079,7 @@ fn ensure_fresh_review(task: &MissionTask, head_sha: &str) -> Result<(), RpcErro
 #[cfg(test)]
 mod registration_tests {
     use super::*;
+    use zeron_proto::{CrewRoleSpec, HarnessId, ReviewRecord};
 
     fn config(sandbox: SandboxLevel) -> ChatConfig {
         serde_json::from_value(json!({"harness":"codex", "sandbox":sandbox})).unwrap()
@@ -953,7 +1118,7 @@ mod registration_tests {
     }
 
     #[test]
-    fn unbound_open_delegation_consumes_implementer_slot() {
+    fn unbound_open_delegation_consumes_implementer_slot_only_when_writable() {
         let mut preset = NavigatorSettings::default().resolve_preset(None);
         preset
             .roles
@@ -961,15 +1126,299 @@ mod registration_tests {
             .find(|r| r.role == "implementer")
             .unwrap()
             .max_threads = Some(1);
-        let cfg = config(SandboxLevel::WorkspaceWrite);
+        let write_cfg = config(SandboxLevel::WorkspaceWrite);
+        let ro_cfg = config(SandboxLevel::ReadOnly);
         let tasks = [MissionTask {
+            id: "t1".into(),
             worker_chat_id: Some("new".into()),
             reviewer_chat_id: Some("reviewer".into()),
             ..Default::default()
         }];
-        let check =
-            |open: &[&str]| check_worker_registration(&preset, &tasks, open, "new", Some(&cfg));
-        assert!(check(&["reviewer"]).is_ok());
-        assert!(check(&["unbound"]).unwrap_err().contains("maxThreads=1"));
+        assert!(
+            check_worker_registration(
+                &preset,
+                &tasks,
+                &[("reviewer", Some(&ro_cfg))],
+                "new",
+                Some(&write_cfg),
+            )
+            .is_ok()
+        );
+        // Unbound read-only worker must NOT consume an implementer slot.
+        assert!(
+            check_worker_registration(
+                &preset,
+                &tasks,
+                &[("unbound-ro", Some(&ro_cfg))],
+                "new",
+                Some(&write_cfg),
+            )
+            .is_ok()
+        );
+        // Registering an unbound read-only worker is not blocked by implementer maxThreads=1.
+        assert!(
+            check_worker_registration(
+                &preset,
+                &tasks,
+                &[("new", Some(&write_cfg))],
+                "unbound-ro",
+                Some(&ro_cfg),
+            )
+            .is_ok()
+        );
+        // Unbound writable (or unknown-config) worker still consumes an implementer slot.
+        assert!(
+            check_worker_registration(
+                &preset,
+                &tasks,
+                &[("unbound", None)],
+                "new",
+                Some(&write_cfg),
+            )
+            .unwrap_err()
+            .contains("maxThreads=1")
+        );
+    }
+
+    #[test]
+    fn custom_role_enforces_enabled_and_max_threads() {
+        let mut preset = NavigatorSettings::default().resolve_preset(None);
+        preset.roles.push(CrewRoleSpec {
+            enabled: true,
+            max_threads: Some(1),
+            worker_access: None,
+            role: "ui-and-visual-specialist".into(),
+            description: "UI specialist".into(),
+            preferred: Vec::new(),
+            default_isolation: zeron_proto::TaskIsolation::Auto,
+        });
+        let cfg = config(SandboxLevel::WorkspaceWrite);
+        let tasks = [
+            MissionTask {
+                id: "ui-1".into(),
+                role: MissionRole::Custom,
+                role_name: Some("ui-and-visual-specialist".into()),
+                worker_chat_id: Some("w-ui-1".into()),
+                ..Default::default()
+            },
+            MissionTask {
+                id: "ui-2".into(),
+                role: MissionRole::Custom,
+                role_name: Some("ui-and-visual-specialist".into()),
+                worker_chat_id: Some("w-ui-2".into()),
+                ..Default::default()
+            },
+            MissionTask {
+                id: "impl-1".into(),
+                role: MissionRole::Implementer,
+                worker_chat_id: Some("w-impl-1".into()),
+                ..Default::default()
+            },
+        ];
+        // Active implementer does not block ui-and-visual-specialist.
+        assert!(
+            check_worker_registration(
+                &preset,
+                &tasks,
+                &[("w-impl-1", Some(&cfg))],
+                "w-ui-2",
+                Some(&cfg),
+            )
+            .is_ok()
+        );
+        // Active ui-and-visual-specialist hits maxThreads=1 for the second one.
+        let err = check_worker_registration(
+            &preset,
+            &tasks,
+            &[("w-ui-1", Some(&cfg))],
+            "w-ui-2",
+            Some(&cfg),
+        )
+        .unwrap_err();
+        assert!(err.contains("ui-and-visual-specialist") && err.contains("maxThreads=1"));
+
+        // Disabling the custom role rejects registration.
+        preset
+            .roles
+            .iter_mut()
+            .find(|r| r.role == "ui-and-visual-specialist")
+            .unwrap()
+            .enabled = false;
+        let err =
+            check_worker_registration(&preset, &tasks, &[], "w-ui-1", Some(&cfg)).unwrap_err();
+        assert!(err.contains("ui-and-visual-specialist") && err.contains("disabled"));
+    }
+
+    #[test]
+    fn continue_navigator_never_enables_budget_when_off_and_clamps_extras() {
+        let store = NavigatorStore::open(
+            &std::env::temp_dir().join(format!("cielon-cont-test-{}", uuid::Uuid::new_v4())),
+        );
+        let mut nav_cfg = NavigatorConfig::default();
+        let eff = store.effective(Some(&nav_cfg));
+        assert_eq!(eff.soft_budget_usd, None);
+
+        let mut board = MissionBoard {
+            mission_id: "m1".into(),
+            status: MissionStatus::PausedGuardrail,
+            pause_reason: Some(MissionPauseReason::ConcurrencyCap { limit: 4 }),
+            tasks: vec![
+                MissionTask {
+                    id: "landed".into(),
+                    status: MissionTaskStatus::Landed,
+                    attempts: 1,
+                    max_attempts: 2,
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "active".into(),
+                    status: MissionTaskStatus::FixRequested,
+                    attempts: 2,
+                    max_attempts: 2,
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "inherited".into(),
+                    status: MissionTaskStatus::Planned,
+                    attempts: 0,
+                    max_attempts: 0,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let params = ContinueNavigatorParams {
+            chat_id: "nav".into(),
+            extra_retries: Some(2),
+            extra_budget_usd: Some(5.0),
+            extra_concurrency: Some(20),
+            extra_depth: Some(5),
+            note: None,
+        };
+        apply_continue_adjustments(&mut nav_cfg, &eff, Some(&mut board), 3.0, &params);
+
+        // Budget was OFF -> MUST stay None!
+        assert_eq!(nav_cfg.soft_budget_usd, None);
+        // Extras clamped properly.
+        assert_eq!(nav_cfg.max_retries_per_task, Some(5));
+        assert_eq!(nav_cfg.max_concurrent_workers, Some(12));
+        assert_eq!(nav_cfg.max_depth, Some(3));
+        assert_eq!(board.status, MissionStatus::Active);
+        assert_eq!(board.pause_reason, None);
+        // Only non-terminal task with explicit max_attempts was bumped; landed and inherited untouched.
+        assert_eq!(board.task("landed").unwrap().max_attempts, 2);
+        assert_eq!(board.task("active").unwrap().max_attempts, 4);
+        assert_eq!(board.task("inherited").unwrap().max_attempts, 0);
+
+        // When soft budget IS enabled, raise from max(cur, spent, pause_spent) + extra.
+        let mut budgeted_cfg = NavigatorConfig {
+            soft_budget_usd: Some(10.0),
+            ..Default::default()
+        };
+        let eff_budget = store.effective(Some(&budgeted_cfg));
+        let mut budget_board = MissionBoard {
+            mission_id: "m2".into(),
+            status: MissionStatus::PausedGuardrail,
+            pause_reason: Some(MissionPauseReason::SoftBudget {
+                spent_usd: 11.5,
+                cap_usd: 10.0,
+            }),
+            ..Default::default()
+        };
+        let budget_params = ContinueNavigatorParams {
+            chat_id: "nav".into(),
+            extra_retries: None,
+            extra_budget_usd: Some(5.0),
+            extra_concurrency: None,
+            extra_depth: None,
+            note: None,
+        };
+        apply_continue_adjustments(
+            &mut budgeted_cfg,
+            &eff_budget,
+            Some(&mut budget_board),
+            12.25,
+            &budget_params,
+        );
+        assert_eq!(budgeted_cfg.soft_budget_usd, Some(17.25));
+        assert_eq!(budgeted_cfg.max_retries_per_task, None);
+        assert_eq!(budgeted_cfg.max_concurrent_workers, None);
+        assert_eq!(budgeted_cfg.max_depth, None);
+    }
+
+    #[test]
+    fn ensure_fresh_review_honors_cross_harness_flag() {
+        let task = MissionTask {
+            id: "t1".into(),
+            harness: Some(HarnessId::Codex),
+            review: Some(ReviewRecord {
+                reviewer_chat_id: "rev-1".into(),
+                harness: HarnessId::Codex,
+                commit_sha: "abc1234".into(),
+                verdict: ReviewVerdict::Approved,
+                summary: None,
+                reviewed_at: Utc::now(),
+            }),
+            ..Default::default()
+        };
+        // Same harness rejected when cross-harness is required.
+        assert!(ensure_fresh_review(&task, "abc1234", true).is_err());
+        // Same harness allowed when cross-harness is disabled.
+        assert!(ensure_fresh_review(&task, "abc1234", false).is_ok());
+
+        let mut cross_task = task.clone();
+        cross_task.review.as_mut().unwrap().harness = HarnessId::ClaudeCode;
+        assert!(ensure_fresh_review(&cross_task, "abc1234", true).is_ok());
+    }
+
+    #[test]
+    fn nested_sub_navigator_inherits_root_crew_and_access() {
+        let now = Utc::now();
+        let root_nav = Chat {
+            id: "root-nav".into(),
+            device_id: "d1".into(),
+            title: None,
+            archived: false,
+            cwd: None,
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config: Some(serde_json::from_value(json!({"harness":"codex","sandbox":"read-only","access":"full-access"})).unwrap()),
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: now,
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: None,
+            last_seen_at: None,
+            room_gen: None,
+            parent_chat_id: None,
+            child_kind: None,
+            sleep: None,
+            api_usage: None,
+            kind: ChatKind::Navigator,
+            navigator: Some(Box::new(NavigatorConfig {
+                crew_preset_id: Some("cross-review".into()),
+                max_depth: Some(3),
+                soft_budget_usd: Some(25.0),
+                ..Default::default()
+            })),
+        };
+        let sub_nav = Chat {
+            id: "sub-nav".into(),
+            parent_chat_id: Some("root-nav".into()),
+            config: Some(serde_json::from_value(json!({"harness":"claude-code","sandbox":"read-only","access":"supervised"})).unwrap()),
+            navigator: None,
+            ..root_nav.clone()
+        };
+        let chats = vec![root_nav, sub_nav];
+        let (nav_cfg, access) = resolve_crew_context(&chats, Some("sub-nav"));
+        assert_eq!(access, AccessMode::FullAccess);
+        let nav_cfg = nav_cfg.expect("inherits root navigator config");
+        assert_eq!(nav_cfg.crew_preset_id.as_deref(), Some("cross-review"));
+        assert_eq!(nav_cfg.max_depth, Some(3));
+        assert_eq!(nav_cfg.soft_budget_usd, Some(25.0));
     }
 }

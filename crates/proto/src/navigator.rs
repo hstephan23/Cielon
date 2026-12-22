@@ -291,6 +291,22 @@ impl MissionRole {
         }
     }
 
+    pub fn parse_with_name(s: &str) -> (Self, Option<String>) {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return (MissionRole::Implementer, None);
+        }
+        match trimmed.to_ascii_lowercase().as_str() {
+            "implementer" => (MissionRole::Implementer, None),
+            "reviewer" => (MissionRole::Reviewer, None),
+            "scout" => (MissionRole::Scout, None),
+            "tester" => (MissionRole::Tester, None),
+            "integrator" => (MissionRole::Integrator, None),
+            "custom" => (MissionRole::Custom, None),
+            _ => (MissionRole::Custom, Some(trimmed.to_string())),
+        }
+    }
+
     pub fn is_read_only(self) -> bool {
         matches!(self, MissionRole::Reviewer | MissionRole::Scout)
     }
@@ -367,6 +383,8 @@ pub struct MissionTask {
     pub title: String,
     #[serde(default)]
     pub role: MissionRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
     #[serde(default)]
@@ -414,12 +432,23 @@ pub struct MissionTask {
     pub updated_at: DateTime<Utc>,
 }
 
+impl MissionTask {
+    pub fn effective_role_name(&self) -> &str {
+        self.role_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.role.as_str())
+    }
+}
+
 impl Default for MissionTask {
     fn default() -> Self {
         Self {
             id: String::new(),
             title: String::new(),
             role: MissionRole::Implementer,
+            role_name: None,
             depends_on: Vec::new(),
             status: MissionTaskStatus::Planned,
             worker_chat_id: None,
@@ -436,7 +465,7 @@ impl Default for MissionTask {
             landed_commit: None,
             worktree_hibernated: false,
             attempts: 0,
-            max_attempts: 3,
+            max_attempts: 0,
             diff_added: None,
             diff_removed: None,
             summary: None,
@@ -556,17 +585,22 @@ impl MissionBoard {
                     )
                 })
                 .unwrap_or_else(|| "-".to_string());
+            let role_label = task.effective_role_name();
+            let attempts = if task.max_attempts > 0 {
+                format!("{}/{}", task.attempts, task.max_attempts)
+            } else {
+                format!("{}", task.attempts)
+            };
             out.push_str(&format!(
-                "- [{}] {} ({:?}, {:?}, harness={}, chat={}, branch={}, attempts={}/{}, review={})",
+                "- [{}] {} ({}, {:?}, harness={}, chat={}, branch={}, attempts={}, review={})",
                 task.id,
                 task.title,
-                task.role,
+                role_label,
                 task.status,
                 harness,
                 chat,
                 branch,
-                task.attempts,
-                task.max_attempts,
+                attempts,
                 review
             ));
             if let Some(err) = &task.last_error {
@@ -775,6 +809,15 @@ impl NavigatorSettings {
             .as_deref()
             .and_then(valid_navigator_avatar)
             .map(str::to_owned);
+        self.default_crew_preset_id = self.default_crew_preset_id.trim().to_owned();
+        if self.default_crew_preset_id.is_empty()
+            || !self
+                .all_presets()
+                .iter()
+                .any(|p| p.id == self.default_crew_preset_id)
+        {
+            self.default_crew_preset_id = default_crew_preset_id();
+        }
         self
     }
 
@@ -1238,5 +1281,102 @@ mod tests {
             valid_navigator_avatar(&pick_navigator_avatar("chat-uuid-3", Some("bogus"), None))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn custom_role_parse_effective_name_and_digest() {
+        assert_eq!(
+            MissionRole::parse_with_name("implementer"),
+            (MissionRole::Implementer, None)
+        );
+        assert_eq!(
+            MissionRole::parse_with_name(" Reviewer "),
+            (MissionRole::Reviewer, None)
+        );
+        assert_eq!(
+            MissionRole::parse_with_name("scout"),
+            (MissionRole::Scout, None)
+        );
+        assert_eq!(
+            MissionRole::parse_with_name("tester"),
+            (MissionRole::Tester, None)
+        );
+        assert_eq!(
+            MissionRole::parse_with_name("integrator"),
+            (MissionRole::Integrator, None)
+        );
+        assert_eq!(
+            MissionRole::parse_with_name("custom"),
+            (MissionRole::Custom, None)
+        );
+        assert_eq!(
+            MissionRole::parse_with_name("  ui-and-visual-specialist  "),
+            (
+                MissionRole::Custom,
+                Some("ui-and-visual-specialist".to_string())
+            )
+        );
+
+        let (role, role_name) = MissionRole::parse_with_name("ui-and-visual-specialist");
+        let task = MissionTask {
+            id: "ui-1".into(),
+            title: "Polish sidebar".into(),
+            role,
+            role_name,
+            attempts: 1,
+            ..Default::default()
+        };
+        assert_eq!(task.max_attempts, 0);
+        assert_eq!(task.effective_role_name(), "ui-and-visual-specialist");
+        let wire = serde_json::to_value(&task).unwrap();
+        assert_eq!(wire["roleName"], "ui-and-visual-specialist");
+        assert_eq!(wire["role"], "custom");
+        let roundtrip: MissionTask = serde_json::from_value(wire).unwrap();
+        assert_eq!(roundtrip.effective_role_name(), "ui-and-visual-specialist");
+
+        let explicit_limit = MissionTask {
+            id: "t2".into(),
+            title: "Tests".into(),
+            role: MissionRole::Tester,
+            attempts: 2,
+            max_attempts: 4,
+            ..Default::default()
+        };
+        let board = MissionBoard {
+            mission_id: "m-custom".into(),
+            goal: "Ship UI".into(),
+            tasks: vec![task, explicit_limit],
+            ..Default::default()
+        };
+        let digest = board.compact_digest();
+        assert!(digest.contains("ui-and-visual-specialist"));
+        assert!(digest.contains("attempts=1,"));
+        assert!(!digest.contains("attempts=1/0"));
+        assert!(digest.contains("attempts=2/4,"));
+    }
+
+    #[test]
+    fn navigator_settings_sanitizes_default_crew_preset_id() {
+        let invalid = NavigatorSettings {
+            default_crew_preset_id: "does-not-exist".into(),
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(invalid.default_crew_preset_id, "auto-crew");
+
+        let builtin = NavigatorSettings {
+            default_crew_preset_id: " cross-review ".into(),
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(builtin.default_crew_preset_id, "cross-review");
+
+        let custom = serde_json::from_value::<NavigatorSettings>(serde_json::json!({
+            "defaultCrewPresetId": "design-crew",
+            "presets": [{"id": "design-crew", "name": "Design Crew"}]
+        }))
+        .unwrap()
+        .sanitized();
+        assert_eq!(custom.default_crew_preset_id, "design-crew");
     }
 }

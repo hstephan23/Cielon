@@ -201,11 +201,30 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl NavigatorStore {
     pub fn open(store_root: &Path) -> Self {
         let path = store_root.join(FILE_NAME);
-        let settings = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<NavigatorSettings>(&bytes).ok())
-            .map(NavigatorSettings::sanitized)
-            .unwrap_or_default();
+        let settings = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<NavigatorSettings>(&bytes) {
+                Ok(parsed) => parsed.sanitized(),
+                Err(error) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        %error,
+                        "failed to parse navigator-settings.json; falling back to defaults"
+                    );
+                    NavigatorSettings::default()
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                NavigatorSettings::default()
+            }
+            Err(error) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    %error,
+                    "failed to read navigator-settings.json; falling back to defaults"
+                );
+                NavigatorSettings::default()
+            }
+        };
         let (settings_changed, _) = watch::channel(0u64);
         let (mission_changed, _) = broadcast::channel(128);
         Self {
@@ -228,8 +247,10 @@ impl NavigatorStore {
     ) -> Result<NavigatorSettings, EngineError> {
         next.presets.truncate(MAX_STORED_PRESETS);
         let next = next.sanitized();
+        let mut guard = lock(&self.inner.settings);
         self.persist(&next)?;
-        *lock(&self.inner.settings) = next.clone();
+        *guard = next.clone();
+        drop(guard);
         let _ = self.inner.settings_changed.send_modify(|n| *n += 1);
         Ok(next)
     }
@@ -295,14 +316,23 @@ impl NavigatorStore {
     }
 
     fn persist(&self, settings: &NavigatorSettings) -> Result<(), EngineError> {
-        if let Some(parent) = self.inner.path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = self.inner.path.with_extension("json.tmp");
+        let parent = self
+            .inner
+            .path
+            .parent()
+            .ok_or_else(|| EngineError::Other("navigator settings path has no parent".into()))?;
+        std::fs::create_dir_all(parent)?;
+        let tmp = parent.join(format!(".{FILE_NAME}.{}.tmp", uuid::Uuid::new_v4()));
         let bytes = serde_json::to_vec_pretty(settings)
             .map_err(|e| EngineError::Other(format!("encode navigator settings: {e}")))?;
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, &self.inner.path)?;
+        if let Err(err) = std::fs::write(&tmp, bytes) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+        if let Err(err) = std::fs::rename(&tmp, &self.inner.path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
         Ok(())
     }
 }
@@ -533,9 +563,15 @@ pub fn format_navigator_instructions(
         "3. After dispatching, end your turn so you sleep with zero idle token burn; Cielon wakes you on completions, worker questions, stalls, or provider rate limits.\n",
     );
     if cfg.require_reviewer {
-        out.push_str(
-            "4. REVIEW GATE (REQUIRED): Before calling `mission_land` on any code-modifying task, dispatch an independent read-only Reviewer worker (preferring a different harness than the implementer) to audit the worker's exact HEAD commit and record its verdict via `mission_update`. Loop fixes on rejection.\n",
-        );
+        if cfg.crew_preset.cross_harness_review {
+            out.push_str(
+                "4. REVIEW GATE (REQUIRED, CROSS-HARNESS): Before calling `mission_land` on any code-modifying task, dispatch an independent read-only Reviewer worker on a different harness than the implementer to audit the worker's exact HEAD commit and record its verdict via `mission_update`. Loop fixes on rejection.\n",
+            );
+        } else {
+            out.push_str(
+                "4. REVIEW GATE (REQUIRED): Before calling `mission_land` on any code-modifying task, dispatch an independent read-only Reviewer worker (same or different harness) to audit the worker's exact HEAD commit and record its verdict via `mission_update`. Loop fixes on rejection.\n",
+            );
+        }
     } else {
         out.push_str(
             "4. VERIFICATION: Always inspect actual diffs and verify test results before calling `mission_land`.\n",
@@ -548,10 +584,11 @@ pub fn format_navigator_instructions(
         "6. ESCALATIONS: Answer technical/spec worker questions via `respond_to_input`. Escalate genuine product ambiguity to the user. NEVER try to approve tool/command permissions — those always surface directly to the user.\n",
     );
     out.push_str(&format!(
-        "GUARDRAILS: Crew={} | WorkerAccess={} | ReviewerRequired={} | MaxConcurrent={} | MaxRetries={} | MaxDepth={} | LandMode={:?}",
+        "GUARDRAILS: Crew={} | WorkerAccess={} | ReviewerRequired={} | CrossHarnessReview={} | MaxConcurrent={} | MaxRetries={} | MaxDepth={} | LandMode={:?}",
         cfg.crew_preset.name,
         cfg.worker_access.label(),
         cfg.require_reviewer,
+        cfg.crew_preset.cross_harness_review,
         cfg.max_concurrent_workers,
         cfg.max_retries_per_task,
         cfg.max_depth,
@@ -1048,5 +1085,125 @@ mod tests {
             navigator_write_phase(NavigatorWritePolicy::ReadOnly, Some(&completed_empty), 0),
             NavigatorWritePhase::ReadOnlyDelegated
         );
+    }
+
+    #[test]
+    fn store_concurrent_writes_stay_consistent_and_corrupt_file_recovers() {
+        let dir = std::env::temp_dir().join(format!("cielon-nav-atomic-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE_NAME), "{ not valid json").unwrap();
+
+        let store = NavigatorStore::open(&dir);
+        assert_eq!(store.settings(), NavigatorSettings::default());
+
+        let handles: Vec<_> = (1..=8u32)
+            .map(|i| {
+                let s = store.clone();
+                std::thread::spawn(move || {
+                    for j in 0..5u32 {
+                        let next = NavigatorSettings {
+                            max_concurrent_workers: ((i + j) % 12) + 1,
+                            max_retries_per_task: (i % 10) + 1,
+                            ..Default::default()
+                        };
+                        s.set_settings(next).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let in_mem = store.settings();
+        let reloaded = NavigatorStore::open(&dir).settings();
+        assert_eq!(in_mem, reloaded);
+
+        let leftover_tmps: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftover_tmps.is_empty(), "leftover tmp files: {leftover_tmps:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guardrails_honor_settings_retry_limit_when_task_max_attempts_is_zero() {
+        let store = NavigatorStore::open(
+            &std::env::temp_dir().join(format!("cielon-nav-retry-{}", uuid::Uuid::new_v4())),
+        );
+        for limit in [1u32, 3u32] {
+            let cfg = store.effective(Some(&NavigatorConfig {
+                max_retries_per_task: Some(limit),
+                ..Default::default()
+            }));
+            for attempt_idx in 0..limit {
+                let board = MissionBoard {
+                    mission_id: "m1".into(),
+                    tasks: vec![MissionTask {
+                        id: "t1".into(),
+                        title: "Work".into(),
+                        attempts: attempt_idx,
+                        ..Default::default() // max_attempts == 0 -> inherits cfg.max_retries_per_task
+                    }],
+                    ..Default::default()
+                };
+                assert!(
+                    check_dispatch_guardrails(&cfg, Some(&board), 0, 0, 0.0, Some("t1")).is_ok(),
+                    "attempt {} of {limit} should be allowed",
+                    attempt_idx + 1
+                );
+            }
+            let at_limit = MissionBoard {
+                mission_id: "m1".into(),
+                tasks: vec![MissionTask {
+                    id: "t1".into(),
+                    title: "Work".into(),
+                    attempts: limit,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            assert_eq!(
+                check_dispatch_guardrails(&cfg, Some(&at_limit), 0, 0, 0.0, Some("t1")),
+                Err(MissionPauseReason::RetryLimit {
+                    task_id: "t1".into(),
+                    attempts: limit,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn instructions_honor_cross_harness_review_flag() {
+        let store = NavigatorStore::open(
+            &std::env::temp_dir().join(format!("cielon-nav-xhr-{}", uuid::Uuid::new_v4())),
+        );
+        let mut cfg = store.effective(Some(&NavigatorConfig {
+            require_reviewer: Some(true),
+            ..Default::default()
+        }));
+        cfg.crew_preset.cross_harness_review = true;
+        let with_cross = format_navigator_instructions(
+            &cfg,
+            None,
+            &[],
+            NavigatorWritePhase::ReadOnlyDelegated,
+        );
+        assert!(with_cross.contains("CROSS-HARNESS"));
+        assert!(with_cross.contains("different harness than the implementer"));
+        assert!(with_cross.contains("CrossHarnessReview=true"));
+
+        cfg.crew_preset.cross_harness_review = false;
+        let without_cross = format_navigator_instructions(
+            &cfg,
+            None,
+            &[],
+            NavigatorWritePhase::ReadOnlyDelegated,
+        );
+        assert!(!without_cross.contains("CROSS-HARNESS"));
+        assert!(without_cross.contains("same or different harness"));
+        assert!(without_cross.contains("CrossHarnessReview=false"));
     }
 }
