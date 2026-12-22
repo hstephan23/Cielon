@@ -1145,6 +1145,11 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			then navigator.resolve_worker_access_label("inherit", s.access)
 			else `Workers: {navigator.access_label(eff_policy)}`
 
+		local is_paused = type(board) == "table" and board.status == "pausedGuardrail"
+		local pause_reason = if is_paused then board.pauseReason else nil
+		local retry_task_id = if type(pause_reason) == "table" and pause_reason.kind == "retryLimit"
+			then pause_reason.taskId else nil
+		local task_max_attempts: number? = nil
 		local title_by_id: { [string]: string } = {}
 		local active_count = 0
 		local live_children_active = 0
@@ -1157,6 +1162,9 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			if type(tk) == "table" then
 				if type(tk.id) == "string" and tk.id ~= "" then
 					title_by_id[tk.id] = if type(tk.title) == "string" and tk.title ~= "" then tk.title else tk.id
+					if tk.id == retry_task_id and type(tk.maxAttempts) == "number" and tk.maxAttempts > 0 then
+						task_max_attempts = tk.maxAttempts
+					end
 				end
 				local w_ask = if type(tk.workerChatId) == "string" then asks[tk.workerChatId] else nil
 				if tk.status == "running" or tk.status == "reviewing" or tk.status == "awaitingInput" or tk.status == "landing" or w_ask ~= nil then
@@ -1183,14 +1191,12 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 
 		local write_policy = navigator.effective_write_policy(nav)
 		local write_unlocked = navigator.is_quiescent_writable(nav, board, math.max(active_count, live_children_active))
-		local is_paused = type(board) == "table" and board.status == "pausedGuardrail"
-		local pause_reason = if is_paused then board.pauseReason else nil
 		local action_label, continue_opts
 		if is_paused then
 			local cfg = if type(nav) == "table" then nav else {}
 			action_label, continue_opts = guardrail_action(
 				pause_reason,
-				cfg.maxRetriesPerTask or (nav_settings and nav_settings.maxRetriesPerTask),
+				task_max_attempts or cfg.maxRetriesPerTask or (nav_settings and nav_settings.maxRetriesPerTask),
 				eff_threads,
 				cfg.maxDepth or (preset and preset.maxDepth) or (nav_settings and nav_settings.maxDepth)
 			)
