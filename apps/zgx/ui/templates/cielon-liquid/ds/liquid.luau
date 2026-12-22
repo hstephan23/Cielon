@@ -6,7 +6,9 @@ local motion = require("@ds/motion")
 local colors = require("@ds/palettes")
 local glass_tint = require("@ds/glass_tint")
 
-ui.theme.tokens({ zeron = { liquid = { veil = "{zeron.window}", bevel = "{surface.raised}" } } })
+ui.theme.tokens({ zeron = { liquid = {
+	desktop = "{zeron.window}", veil = "{zeron.window}", bevel = "{surface.raised}",
+} } })
 
 local M = {}
 M.glass_only = ui.persist("liquid_glass_only", true)
@@ -91,7 +93,7 @@ end
 function M.window_background(): string
 	if not M.enabled() then return "$zeron.window" end
 	if M.glass_only:get() then
-		return if ui.theme.kind() == "light" then "#f4f6fb29" else "#06080d38"
+		return "$zeron.liquid.desktop"
 	end
 	return "$glass.tint"
 end
@@ -140,6 +142,7 @@ local resolved = ui.computed(function()
 	local palette: { [string]: any } = {
 		-- Let the native desktop blur through without changing $background on controls.
 		["glass.tint"] = glass_tint.thicker(tint, clarity) or tint,
+		["zeron.liquid.desktop"] = if light then "#f4f6fb29" else "#06080d38",
 		["zeron.liquid.veil"] = if light then "#abbbce" else "#030614",
 		["zeron.liquid.bevel"] = "#00000000",
 		["zeron.inset.radius"] = 19,

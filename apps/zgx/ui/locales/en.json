@@ -3845,7 +3845,8 @@
       "title": "Add a project to get started",
       "body": "A project is a folder on one of your devices.",
       "action": "Add a project",
-      "headline": "Start a session anywhere"
+      "headline": "Start a session anywhere",
+      "navigator_headline": "Chart a mission with your fleet"
     },
     "link_notice": {
       "offline_intent": "Offline — messages will send when you're back online.",

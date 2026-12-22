@@ -482,7 +482,7 @@ local function root(): { Item }
 				label = locale.s("shell.palette.open_mission"),
 				section = locale.s("shell.palette.actions"),
 				icon = "star",
-				keywords = "navigator mission board crew workers",
+				keywords = "navigator mission board fleet crew workers",
 				run = function()
 					local panel: any = boundary.load("@app/screens/panel")
 					if panel and panel.show_mission then

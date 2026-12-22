@@ -16,10 +16,10 @@ M.tab = navigator.settings_tab
 
 do
 	local rows: { search.Row } = {
-		{ key = "default_crew", title = "Default Crew Preset", section = "Crew", tab = "crew", terms = "navigator crew preset orchestrator captain" },
-		{ key = "default_avatar", title = "Default Navigator Icon", section = "Crew", tab = "crew", terms = "navigator avatar icon random agent" },
-		{ key = "worker_access", title = "Default Worker Access", section = "Crew", tab = "crew", terms = "worker access ceiling permissions supervised auto" },
-		{ key = "reviewer_gate", title = "Independent Reviewer Gate", section = "Crew", tab = "crew", terms = "reviewer cross harness verification gate" },
+		{ key = "default_crew", title = "Default Fleet Preset", section = "Fleet", tab = "crew", terms = "navigator fleet crew preset orchestrator captain" },
+		{ key = "default_avatar", title = "Default Navigator Icon", section = "Fleet", tab = "crew", terms = "navigator avatar icon random agent" },
+		{ key = "worker_access", title = "Default Worker Access", section = "Fleet", tab = "crew", terms = "worker access ceiling permissions supervised auto" },
+		{ key = "reviewer_gate", title = "Independent Reviewer Gate", section = "Fleet", tab = "crew", terms = "reviewer cross harness verification gate" },
 		{ key = "max_concurrent", title = "Max Concurrent Workers", section = "Guardrails", tab = "guardrails", terms = "concurrency limit workers parallel" },
 		{ key = "max_retries", title = "Max Fix Waves per Task", section = "Guardrails", tab = "guardrails", terms = "retries loop limit fix waves" },
 		{ key = "max_depth", title = "Max Delegation Depth", section = "Guardrails", tab = "guardrails", terms = "depth nested sub navigator delegation" },
@@ -28,7 +28,7 @@ do
 		{ key = "write_policy", title = "Navigator Write Access", section = "Guardrails", tab = "guardrails", terms = "navigator write access read only quiescent direct edit" },
 		{ key = "land_mode", title = "Git Landing Style", section = "Guardrails", tab = "guardrails", terms = "land merge squash commit worktree" },
 	}
-	search.index(M.ID, "Navigator", "navigator orchestrator crew mission board depth worktree review", rows)
+	search.index(M.ID, "Navigator", "navigator orchestrator fleet crew mission board depth worktree review", rows)
 	search.on_open(M.ID, function(hit: search.Hit)
 		if navigator.editor_mode:peek() then
 			CrewEditor.request_exit(function()
@@ -240,7 +240,7 @@ local PresetRow = ui.component(function(props: { preset: navigator.CrewPreset, d
 		ds.Settings.Row {
 			label = p.name,
 			truncate = true,
-			byline = if p.description and p.description ~= "" then p.description else "Custom Navigator crew",
+			byline = if p.description and p.description ~= "" then p.description else "Custom Navigator fleet",
 			detail = metadata(p),
 			badge = ui.row {
 				items = "center",
@@ -273,8 +273,8 @@ local PresetRow = ui.component(function(props: { preset: navigator.CrewPreset, d
 		ds.Dialog {
 			open = confirm,
 			title = if builtin then `Reset {p.name} to default?` else `Remove {p.name}?`,
-			body = if builtin then "This removes your customizations and restores the built-in crew."
-				elseif props.default then "This deletes the preset. Auto Crew will become your default."
+			body = if builtin then "This removes your customizations and restores the built-in fleet."
+				elseif props.default then "This deletes the preset. Auto Fleet will become your default."
 				else "This deletes the preset and its role settings.",
 			tone = "danger",
 			confirm = {
@@ -296,16 +296,16 @@ local CrewTab = ui.component(function(): Node
 			title = "Defaults for new Navigators",
 			ds.Settings.Group {
 				search.anchor("default_crew", ds.Settings.Row {
-					label = "Default Crew Preset",
-					description = "Start new missions with this team and its routing rules.",
-					control = selection("defaultCrewPresetId", "Choose default crew", function(): { any }
+					label = "Default Fleet Preset",
+					description = "Start new missions with this fleet and its routing rules.",
+					control = selection("defaultCrewPresetId", "Choose default fleet", function(): { any }
 						local choices = {}
 						for _, p in navigator.presets:get() do
 							table.insert(choices, { value = p.id, label = p.name })
 						end
 						local settings = navigator.settings:get()
 						if settings and not navigator.preset_by_id(settings.defaultCrewPresetId) then
-							table.insert(choices, { value = settings.defaultCrewPresetId, label = "Auto Crew (fallback)", disabled = true })
+							table.insert(choices, { value = settings.defaultCrewPresetId, label = "Auto Fleet (fallback)", disabled = true })
 						end
 						return choices
 					end),
@@ -341,12 +341,12 @@ local CrewTab = ui.component(function(): Node
 			},
 		},
 		ds.Settings.Section {
-			title = "Crew Presets",
+			title = "Fleet Presets",
 			trail = ds.Button {
 				tone = "secondary", size = "sm",
 				disabled = navigator.save_disabled,
 				on_click = navigator.open_new_crew,
-				"+ New crew",
+				"+ New fleet",
 			},
 			ui.presence(preset_summary_signature, function(): Node
 				local rows = {}
@@ -457,10 +457,10 @@ local GuardrailsTab = ui.component(function(): Node
 				}),
 				search.anchor("max_depth", ds.Settings.Row {
 					label = "Max delegation depth",
-					description = "Nested crews share the mission budget and stop together.",
+					description = "Nested fleets share the mission budget and stop together.",
 					control = selection("maxDepth", "Delegation depth", {
-						{ value = 1, label = "1 · Single crew" },
-						{ value = 2, label = "2 · Nested crews" },
+						{ value = 1, label = "1 · Single fleet" },
+						{ value = 2, label = "2 · Nested fleets" },
 						{ value = 3, label = "3 · Deep nesting" },
 					}),
 				}),
@@ -509,7 +509,7 @@ local function overview(): Node
 			ds.Tabs {
 				value = M.tab,
 				options = {
-					{ value = "crew", label = "Crew & Presets" },
+					{ value = "crew", label = "Fleet & Presets" },
 					{ value = "guardrails", label = "Guardrails & Landing" },
 				},
 			},

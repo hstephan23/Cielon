@@ -949,6 +949,36 @@ fn sidebar_time_ago_and_shared_activity_luau_suites_pass() {
     }
 }
 
+fn assert_chat_stage(app: &mut TestApp) {
+    assert!(app.find("#home-headline-row >> \"Start a session anywhere\"").is_some());
+    assert!(app.shown("#home-ribbon-top"));
+    assert!(app.shown("#home-ribbon-bottom"));
+    assert!(app.find("#home-navigator-hero").is_none());
+    assert!(app.find("#home-navigator-logo").is_none());
+}
+
+fn assert_captain_stage(app: &mut TestApp) -> Rect {
+    assert!(app.find("#home-ribbon-top").is_none());
+    assert!(app.find("#home-ribbon-bottom").is_none());
+    assert!(app.find("#home-headline-row >> \"Chart a mission with your fleet\"").is_some());
+    assert!(app.find("#home-navigator-hero >> role:button \"Change Navigator icon\"").is_some());
+    let pane = app.bounds("#chat-home");
+    let logo = app.bounds("#home-navigator-logo");
+    let headline = app.bounds("#home-headline-row");
+    let preferred: f32 = if pane.height >= 560. { 156. } else if pane.height >= 460. { 112. } else { 72. };
+    let available = headline.y - pane.y - 20.;
+    assert!(
+        logo.width == logo.height && logo.width >= 60. && (logo.width - preferred.min(available)).abs() <= 1.,
+        "expected a responsive square Captain above {headline:?} in {pane:?}, got {logo:?}"
+    );
+    assert!(
+        (logo.x + logo.width / 2. - (pane.x + pane.width / 2.)).abs() <= 1.
+            && logo.y >= pane.y + 8. && logo.y + logo.height <= headline.y - 8.,
+        "Captain {logo:?} must be centered and clear of the top of {pane:?} and {headline:?}"
+    );
+    logo
+}
+
 #[test]
 fn navigator_home_and_settings_render_cleanly() {
     let mut app = mount();
@@ -989,18 +1019,13 @@ fn navigator_home_and_settings_render_cleanly() {
     }
     assert!(rects.windows(2).all(|w| w[0] == w[1]), "Home switcher flickered across frames: {rects:?}");
 
-    // Verify Navigator logo is hidden in standard Chat mode
-    assert!(app.find("#home-navigator-logo").is_none(), "Home Navigator logo should hide in Chat mode");
+    assert_chat_stage(&mut app);
 
     // Switch to Navigator mode and verify prominent logo + controls sit cleanly with zero overlap
     app.click("#home-kind-switch >> \"Navigator\"");
     app.frames(15);
-    assert!(app.find("#home-navigator-logo").is_some(), "Prominent Navigator logo should render on Home");
-    let home_logo = app.bounds("#home-navigator-logo");
-    assert!(
-        home_logo.width >= 40. && home_logo.height >= 40.,
-        "Home Navigator logo must be >= 40x40: {home_logo:?}"
-    );
+    let home_logo = assert_captain_stage(&mut app);
+    assert_eq!(home_logo.width, 156.);
     let nav_headline = app.bounds("#home-headline-row");
     let nav_switcher = app.bounds("#home-kind-switch");
     let nav_seg = app.bounds("#home-kind-segmented");
@@ -1013,7 +1038,7 @@ fn navigator_home_and_settings_render_cleanly() {
     );
     assert!(
         nav_headline.y + nav_headline.height <= nav_switcher.y,
-        "Navigator headline with logo ({nav_headline:?}) must not overlap switcher ({nav_switcher:?})"
+        "Navigator headline ({nav_headline:?}) must not overlap switcher ({nav_switcher:?})"
     );
     assert!(
         home_logo.y + home_logo.height <= nav_switcher.y,
@@ -1031,55 +1056,79 @@ fn navigator_home_and_settings_render_cleanly() {
         "Navigator controls ({controls:?}) must sit cleanly below composer ({composer:?})"
     );
 
-    // Switching Crew preset to Cross-Review Crew automatically reflects Reviewer: On
+    // Switching Fleet preset to Cross-Review Fleet automatically reflects Reviewer: On
     assert!(
         app.find("#home-navigator-controls >> \"Reviewer: Off\"").is_some(),
-        "Auto Crew starts with Reviewer: Off"
+        "Auto Fleet starts with Reviewer: Off"
     );
-    app.click("#home-navigator-controls >> role:button \"Crew preset\"");
+    app.click("#home-navigator-controls >> role:button \"Fleet preset\"");
     app.frames(15);
-    assert!(app.find("role:listbox >> \"Cross-Review Crew\"").is_some(), "Crew dropdown should open");
-    app.click("role:listbox >> \"Cross-Review Crew\"");
+    assert!(app.find("role:listbox >> \"Cross-Review Fleet\"").is_some(), "Fleet dropdown should open");
+    app.click("role:listbox >> \"Cross-Review Fleet\"");
     app.frames(20);
     assert!(
         app.find("#home-navigator-controls >> \"Reviewer: On\"").is_some(),
-        "Switching to Cross-Review Crew should automatically show Reviewer: On"
+        "Switching to Cross-Review Fleet should automatically show Reviewer: On"
     );
-    app.click("#home-navigator-controls >> role:button \"Crew preset\"");
+    app.click("#home-navigator-controls >> role:button \"Fleet preset\"");
     app.frames(15);
-    app.click("role:listbox >> \"Auto Crew\"");
+    app.click("role:listbox >> \"Auto Fleet\"");
     app.frames(20);
     assert!(
         app.find("#home-navigator-controls >> \"Reviewer: Off\"").is_some(),
-        "Switching back to Auto Crew should restore Reviewer: Off"
+        "Switching back to Auto Fleet should restore Reviewer: Off"
     );
 
-    // Open the 16-avatar picker from the Icon button
-    app.click("#home-navigator-controls >> \"Icon: Random\"");
+    // Clicking the Captain twice toggles the picker. Both keyboard activation
+    // keys reach the same choices and Escape returns focus to the trigger.
+    app.click("#home-navigator-logo");
     app.frames(10);
-    assert!(app.find("#home-avatar-picker").is_some(), "Navigator 16-avatar picker should open");
     let picker = app.bounds("#home-avatar-picker");
     assert!(picker.width >= 300. && picker.height >= 100., "Avatar picker must have real size: {picker:?}");
+    app.click("#home-navigator-logo");
+    app.frames(15);
+    assert!(!app.shown("#home-avatar-picker"));
+    for key in [zgx::input::Key::Enter, zgx::input::Key::Space] {
+        let button = app.target("#home-navigator-logo").unwrap();
+        app.ui.input.focus(&app.ui.scene, Some(button));
+        app.key(key);
+        app.frames(12);
+        assert!(app.find("#home-avatar-picker >> role:radio \"Cosmic Navy\"").is_some());
+        app.keys("Escape");
+        app.frames(15);
+        assert!(!app.shown("#home-avatar-picker"));
+    }
+    app.click("#home-navigator-logo");
+    app.frames(12);
+    app.click("#home-avatar-picker >> role:radio \"Cosmic Navy\"");
+    app.frames(15);
+    assert!(!app.shown("#home-avatar-picker"));
+    assert_eq!(state_json(&app, "navigator_new_avatar"), "navigator_agent_14_cosmic_navy");
+    assert!(app.find("#home-navigator-controls >> \"Icon: Cosmic Navy\"").is_some());
+    assert_eq!(assert_captain_stage(&mut app), home_logo);
+    assert_eq!(app.bounds("#home-headline-row"), nav_headline);
+    assert_eq!(app.bounds("#home-kind-switch"), nav_switcher);
+    assert_eq!(app.bounds("#chat-composer"), composer);
 
     // Verify quick Threads dropdown, Worker Access chip, and Configure button render on #home-navigator-controls
     assert!(app.find("#home-navigator-controls >> \"Threads: Auto\"").is_some(), "Threads dropdown should render");
     assert!(app.find("#home-navigator-controls >> \"Workers: Match Navigator\"").is_some(), "Workers access chip should render");
     assert!(app.find("#home-navigator-configure").is_some(), "Configure button should render on Navigator bar");
 
-    // Clicking Configure opens Settings -> Navigator with #navigator-crew-editor for Auto Crew
+    // Clicking Configure opens Settings -> Navigator with #navigator-crew-editor for Auto Fleet
     app.click("#home-navigator-configure");
     app.frames(25);
     assert!(app.find("#settings").is_some(), "Configure button should navigate to Settings");
-    assert!(app.find("#navigator-crew-editor").is_some(), "Crew Editor should open inline for Auto Crew");
+    assert!(app.find("#navigator-crew-editor").is_some(), "Fleet Editor should open inline for Auto Fleet");
     let editor_bounds = app.bounds("#navigator-crew-editor");
     assert!(
         editor_bounds.width >= 300. && editor_bounds.height >= 200.,
-        "Crew Editor must have real layout bounds: {editor_bounds:?}"
+        "Fleet Editor must have real layout bounds: {editor_bounds:?}"
     );
-    assert!(app.find("#navigator-crew-editor >> \"Auto Crew\"").is_some(), "Crew Editor should show Auto Crew");
+    assert!(app.find("#navigator-crew-editor >> \"Auto Fleet\"").is_some(), "Fleet Editor should show Auto Fleet");
     assert!(app.find("#navigator-crew-editor >> \"All connected (Auto)\"").is_some(), "Allowed Harnesses pool should render");
 
-    // Verify Crew Defaults Worker Access dropdown offers Match Navigator
+    // Verify Fleet Defaults Worker Access dropdown offers Match Navigator
     let crew_access_sel = "#navigator-crew-editor >> \"Inherit global default\"";
     let ca_y = app.bounds(crew_access_sel).y;
     if ca_y > 700. {
@@ -1090,7 +1139,7 @@ fn navigator_home_and_settings_render_cleanly() {
     app.frames(10);
     assert!(
         app.find("role:menuitem \"Match Navigator (live Access pill)\"").is_some(),
-        "Crew Worker Access select should offer Match Navigator"
+        "Fleet Worker Access select should offer Match Navigator"
     );
     app.click("role:menuitem \"Match Navigator (live Access pill)\"");
     app.frames(10);
@@ -1099,16 +1148,16 @@ fn navigator_home_and_settings_render_cleanly() {
     let roles_bounds = app.bounds("#crew-editor-roles");
     assert!(
         roles_bounds.width >= 300. && roles_bounds.height >= 120.,
-        "Crew Editor roles section must have valid bounds: {roles_bounds:?}"
+        "Fleet Editor roles section must have valid bounds: {roles_bounds:?}"
     );
-    assert!(app.find("#crew-role-implementer").is_some(), "Auto Crew should render implementer role");
+    assert!(app.find("#crew-role-implementer").is_some(), "Auto Fleet should render implementer role");
     assert!(
-        app.find("#crew-role-implementer >> \"Access: Follow Crew\"").is_some(),
+        app.find("#crew-role-implementer >> \"Access: Follow Fleet\"").is_some(),
         "Per-role Access dropdown should render inside role card"
     );
-    assert!(app.find("#crew-role-scout").is_some(), "Auto Crew should render scout role");
-    assert!(app.find("#crew-role-reviewer").is_some(), "Auto Crew should render reviewer role");
-    assert!(app.find("#crew-role-integrator").is_some(), "Auto Crew should render integrator role");
+    assert!(app.find("#crew-role-scout").is_some(), "Auto Fleet should render scout role");
+    assert!(app.find("#crew-role-reviewer").is_some(), "Auto Fleet should render reviewer role");
+    assert!(app.find("#crew-role-integrator").is_some(), "Auto Fleet should render integrator role");
 
     // Scroll the settings scroll view into #crew-editor-roles and pin a harness & model on implementer
     let pin_sel = "#crew-role-implementer >> \"+ Pin harness & model\"";
@@ -1133,7 +1182,7 @@ fn navigator_home_and_settings_render_cleanly() {
     app.frames(15);
     assert!(app.find("#crew-role-tester").is_some(), "Quick-adding tester should render tester role");
 
-    let save_sel = "#navigator-crew-editor >> \"Save Crew\"";
+    let save_sel = "#navigator-crew-editor >> \"Save Fleet\"";
     let save_y = app.bounds(save_sel).y;
     if save_y > 700. {
         app.scroll("#crew-role-tester", (save_y - 350.).max(0.));
@@ -1141,22 +1190,22 @@ fn navigator_home_and_settings_render_cleanly() {
     }
     app.click(save_sel);
     app.frames(15);
-    assert!(app.find("#navigator-crew-editor").is_none(), "Crew Editor should close after Save Crew");
+    assert!(app.find("#navigator-crew-editor").is_none(), "Fleet Editor should close after Save Fleet");
     // Reset scroll back to top of Settings -> Navigator before continuing
     if app.bounds("#settings-navigator-tabs").y < 60. {
-        app.scroll("#settings >> \"Crew Presets\"", -2500.);
+        app.scroll("#settings >> \"Fleet Presets\"", -2500.);
         app.frames(15);
     }
 
-    // Return to Home, set an explicit Reviewer: On override on Auto Crew, then verify changing
-    // Default Crew Preset in Settings clears the stale override cleanly.
+    // Return to Home, set an explicit Reviewer: On override on Auto Fleet, then verify changing
+    // Default Fleet Preset in Settings clears the stale override cleanly.
     app.click("#settings-nav >> \"Back to chats\"");
     app.frames(15);
     app.click("#home-navigator-controls >> \"Reviewer: Off\"");
     app.frames(10);
     assert!(
         app.find("#home-navigator-controls >> \"Reviewer: On\"").is_some(),
-        "Explicit Reviewer toggle should show Reviewer: On on Auto Crew"
+        "Explicit Reviewer toggle should show Reviewer: On on Auto Fleet"
     );
 
     // Open Settings -> Navigator and verify BOTH tabs render completely
@@ -1166,7 +1215,7 @@ fn navigator_home_and_settings_render_cleanly() {
     app.click("#settings >> \"Navigator\"");
     app.frames(20);
     assert!(app.find("#settings-navigator-tabs").is_some(), "Settings -> Navigator tabs should render");
-    assert!(app.find("#settings >> \"Default Crew Preset\"").is_some(), "Crew tab rows should render");
+    assert!(app.find("#settings >> \"Default Fleet Preset\"").is_some(), "Fleet tab rows should render");
     assert!(
         app.find("#settings >> \"Match Navigator (default)\"").is_some(),
         "Default Worker Access should show Match Navigator (default)"
@@ -1174,10 +1223,10 @@ fn navigator_home_and_settings_render_cleanly() {
     assert!(app.find("#settings >> \"Default Navigator Icon\"").is_some(), "Avatar picker section should render");
     assert!(app.find("#settings >> \"Random (default)\"").is_some(), "Random default avatar option should render");
 
-    // Switching Default Crew Preset in Settings to Cloud Parallel Crew clears the stale Reviewer: On override
-    app.click("#settings >> role:button \"Choose default crew\"");
+    // Switching Default Fleet Preset in Settings to Cloud Parallel Fleet clears the stale Reviewer: On override
+    app.click("#settings >> role:button \"Choose default fleet\"");
     app.frames(15);
-    app.click("role:menuitem \"Cloud Parallel Crew\"");
+    app.click("role:menuitem \"Cloud Parallel Fleet\"");
     app.frames(15);
 
     app.click("#settings-navigator-tabs >> \"Guardrails & Landing\"");
@@ -1187,18 +1236,18 @@ fn navigator_home_and_settings_render_cleanly() {
     assert!(app.find("#settings >> \"Navigator write access\"").is_some(), "Navigator write access row should render");
     assert!(app.find("#settings >> \"Git landing commit style\"").is_some(), "Landing style row should render");
 
-    // Return to Home: stale Reviewer: On override was cleared by Settings Default Crew Preset change
+    // Return to Home: stale Reviewer: On override was cleared by Settings Default Fleet Preset change
     app.click("#settings-nav >> \"Back to chats\"");
     app.frames(15);
     assert!(
         app.find("#home-navigator-controls >> \"Reviewer: Off\"").is_some(),
-        "Changing Default Crew Preset in Settings should clear stale Reviewer override"
+        "Changing Default Fleet Preset in Settings should clear stale Reviewer override"
     );
     // Switch back to standard Chat so persisted state is clean
     app.click("#home-kind-switch >> \"Chat\"");
     app.frames(10);
     assert!(app.find("#home-navigator-controls").is_none(), "Navigator controls hide in Chat mode");
-    assert!(app.find("#home-navigator-logo").is_none(), "Home Navigator logo hides in Chat mode");
+    assert_chat_stage(&mut app);
 
     // Verify Mission Board tab renders cleanly when opening a Navigator session with tasks & guardrail pause
     app.click("#shell-sidebar >> role:button \"Fix the build\"");
@@ -1282,7 +1331,8 @@ fn navigator_home_and_settings_render_cleanly() {
         "Mission Board on cross-review with omitted requireReviewer should still show Reviewer gate badge"
     );
     assert!(app.find("#mission-board-tab >> \"Max 6 threads\"").is_some(), "Mission Board should show effective thread cap badge");
-    assert!(app.find("#mission-configure-crew").is_some(), "Mission Board should render Configure crew button");
+    assert!(app.find("#mission-configure-crew >> \"Configure fleet\"").is_some());
+    assert!(app.find("#mission-board-footer >> \"Open fleet in Split (3)\"").is_some());
 
     // Header shows resolved Match Navigator (Full access) badge instead of confusing standalone Read-only
     assert!(
@@ -1460,6 +1510,29 @@ fn assert_navigator_clean(app: &TestApp) {
 }
 
 #[test]
+fn navigator_displays_engine_presets_as_fleets_without_renaming_custom_presets() {
+    let mut app = mount();
+    let mut profile = state_json(&app, "settings_stub_navigator");
+    let engine = zeron_proto::builtin_crew_presets();
+    let mut presets = json!(engine);
+    presets.as_array_mut().unwrap().push(json!({"id": "external", "name": "Pilot group"}));
+    profile["presets"] = presets;
+    set_json_state(&app, "settings_stub_navigator", profile);
+    app.click("#home-kind-switch >> \"Navigator\"");
+    app.frames(15);
+    let display = state_json(&app, "navigator_presets");
+    let saved = state_json(&app, "navigator_settings");
+    for (i, name) in ["Auto Fleet", "Cross-Review Fleet", "Cloud Parallel Fleet"].iter().enumerate() {
+        assert_eq!(display[i]["id"], engine[i].id);
+        assert_eq!(display[i]["name"], *name);
+        assert_eq!(saved["presets"][i]["name"], engine[i].name);
+    }
+    assert_eq!(display[3]["name"], "Pilot group");
+    assert_eq!(navigator_settings_writes(&app), 0);
+    assert_navigator_clean(&app);
+}
+
+#[test]
 fn navigator_home_inherits_the_profile_until_a_choice_is_made() {
     let mut app = mount();
     let config = |app: &TestApp| -> serde_json::Value {
@@ -1502,25 +1575,25 @@ fn navigator_home_inherits_the_profile_until_a_choice_is_made() {
 fn navigator_revisits_refresh_presets_and_connections_without_replacing_a_dirty_draft() {
     const GENERAL: &str = "#settings-nav >> role:tab \"General\"";
     const NAVIGATOR: &str = "#settings-nav >> role:tab \"Navigator\"";
-    const NAME: &str = "#navigator-crew-editor >> role:textbox \"Crew name\"";
+    const NAME: &str = "#navigator-crew-editor >> role:textbox \"Fleet name\"";
     let mut app = mount();
     open_navigator_settings(&mut app);
     app.click(GENERAL);
     app.frames(15);
     let mut profile = state_json(&app, "settings_stub_navigator");
-    profile["presets"] = json!([{"id": "external", "name": "External crew", "roles": []}]);
+    profile["presets"] = json!([{"id": "external", "name": "External fleet", "roles": []}]);
     set_json_state(&app, "settings_stub_navigator", profile.clone());
     set_json_state(&app, "settings_stub_navigator_harnesses", json!([
         {"harness": "cursor", "displayName": "New connection", "connected": true}
     ]));
     app.click(NAVIGATOR);
     app.frames(20);
-    assert!(app.find("#settings >> \"External crew\"").is_some());
+    assert!(app.find("#settings >> \"External fleet\"").is_some());
     let configure = "#settings >> role:button \"Configure\"[4]";
     scroll_into_view(&mut app, "#settings-navigator-tabs", configure);
     app.click(configure);
     app.frames(20);
-    assert_eq!(app.text(NAME), "External crew");
+    assert_eq!(app.text(NAME), "External fleet");
     assert!(app.find("#navigator-crew-editor >> role:checkbox \"New connection\"").is_some());
     app.fill(NAME, "Local draft");
     app.frames(10);
@@ -1537,7 +1610,7 @@ fn navigator_revisits_refresh_presets_and_connections_without_replacing_a_dirty_
     app.frames(20);
     assert_eq!(state_json(&app, "navigator_settings")["presets"][0]["name"], "External rename");
     assert_eq!(app.text(NAME), "Local draft");
-    let save = "#navigator-crew-editor >> \"Save Crew\"";
+    let save = "#navigator-crew-editor >> \"Save Fleet\"";
     scroll_into_view(&mut app, "#navigator-crew-editor", save);
     app.click(save);
     app.frames(20);
@@ -1559,12 +1632,12 @@ fn navigator_revisit_ignores_late_settings_and_harness_replies() {
     };
     set_json_state(&app, "settings_stub_hold_navigator_reads", json!(true));
     revisit(&mut app);
-    let choice = "#settings >> role:button \"Choose default crew\"";
+    let choice = "#settings >> role:button \"Choose default fleet\"";
     let button = app.target(choice).unwrap();
     assert!(app.ui.semantics.borrow().get(button).unwrap().disabled, "cannot save a stale snapshot");
 
     let mut profile = state_json(&app, "settings_stub_navigator");
-    profile["presets"] = json!([{"id": "latest", "name": "Latest crew"}]);
+    profile["presets"] = json!([{"id": "latest", "name": "Latest fleet"}]);
     set_json_state(&app, "settings_stub_navigator", profile);
     set_json_state(&app, "settings_stub_navigator_harnesses", json!([{"harness": "cursor", "connected": true}]));
     set_json_state(&app, "settings_stub_hold_navigator_reads", json!(false));
@@ -1573,7 +1646,7 @@ fn navigator_revisit_ignores_late_settings_and_harness_replies() {
     assert!(!app.ui.semantics.borrow().get(button).unwrap().disabled);
     assert!(app.host.run_command("settings_stub.release_mutations_ok"));
     app.frames(15);
-    assert!(app.find("#settings >> \"Latest crew\"").is_some());
+    assert!(app.find("#settings >> \"Latest fleet\"").is_some());
     assert_eq!(state_json(&app, "navigator_crew")["harnesses"][0]["harness"], "cursor");
     assert_navigator_clean(&app);
 }
@@ -1583,23 +1656,23 @@ fn navigator_keeps_a_dirty_draft_if_another_window_removes_the_preset() {
     let mut app = mount();
     let original = state_json(&app, "settings_stub_navigator");
     let mut profile = original.clone();
-    profile["presets"] = json!([{"id": "external", "name": "External crew"}]);
+    profile["presets"] = json!([{"id": "external", "name": "External fleet"}]);
     set_json_state(&app, "settings_stub_navigator", profile);
     open_navigator_settings(&mut app);
     let configure = "#settings >> role:button \"Configure\"[4]";
     scroll_into_view(&mut app, "#settings-navigator-tabs", configure);
     app.click(configure);
     app.frames(20);
-    let name = "#navigator-crew-editor >> role:textbox \"Crew name\"";
+    let name = "#navigator-crew-editor >> role:textbox \"Fleet name\"";
     app.fill(name, "Keep my edits");
     set_json_state(&app, "settings_stub_navigator", original);
     app.click("#settings-nav >> role:tab \"General\"");
     app.frames(25);
     app.click("role:dialog \"Discard unsaved changes?\" >> \"Keep editing\"");
     app.frames(20);
-    assert!(app.find("#navigator-crew-editor >> \"Crew removed in another window\"").is_some());
+    assert!(app.find("#navigator-crew-editor >> \"Fleet removed in another window\"").is_some());
     assert_eq!(app.text(name), "Keep my edits");
-    let save = "#navigator-crew-editor >> \"Save Crew\"";
+    let save = "#navigator-crew-editor >> \"Save Fleet\"";
     scroll_into_view(&mut app, "#navigator-crew-editor", save);
     app.click(save);
     app.frames(20);
@@ -1612,9 +1685,9 @@ fn navigator_revisit_does_not_race_an_outstanding_save() {
     let mut app = mount();
     open_navigator_settings(&mut app);
     assert!(app.host.run_command("settings_stub.hold_mutations"));
-    app.click("#settings >> role:button \"Choose default crew\"");
+    app.click("#settings >> role:button \"Choose default fleet\"");
     app.frames(10);
-    app.click("role:menuitem \"Cross-Review Crew\"");
+    app.click("role:menuitem \"Cross-Review Fleet\"");
     app.frames(10);
     assert_eq!(state_json(&app, "navigator_saving"), true);
     let reads = |app: &TestApp| stub_calls_json(app).iter()
@@ -1643,7 +1716,7 @@ fn choose_crew_option(app: &mut TestApp, selector: &str, value: &str) {
 }
 
 fn save_crew(app: &mut TestApp) {
-    let save = "#navigator-crew-editor >> \"Save Crew\"";
+    let save = "#navigator-crew-editor >> \"Save Fleet\"";
     scroll_into_view(app, "#navigator-crew-editor", save);
     app.click(save);
     app.frames(20);
@@ -1717,11 +1790,11 @@ fn navigator_crew_save_rejects_this_device_until_remote_isolation_targets_anothe
     app.frames(20);
     choose_crew_option(&mut app, "#navigator-crew-editor >> role:button \"Default Execution Target\"", "MacBook Pro");
     choose_crew_option(&mut app, "#crew-role-implementer >> role:button \"Isolation\"", "Remote");
-    let inherited = "#crew-role-implementer >> \"Remote isolation requires another computer. Change the crew default or pin a target.\"";
-    assert!(app.find(inherited).is_some(), "the crew default is this computer");
+    let inherited = "#crew-role-implementer >> \"Remote isolation requires another computer. Change the fleet default or pin a target.\"";
+    assert!(app.find(inherited).is_some(), "the fleet default is this computer");
     save_crew(&mut app);
     assert_eq!(navigator_settings_writes(&app), 0);
-    assert!(app.find("#navigator-crew-editor >> \"Crew not saved\"").is_some());
+    assert!(app.find("#navigator-crew-editor >> \"Fleet not saved\"").is_some());
 
     let pin = "#crew-role-implementer >> \"+ Pin harness & model\"";
     scroll_into_view(&mut app, ROLE, pin);
@@ -1765,7 +1838,7 @@ fn navigator_crew_save_skips_disabled_roles_with_invalid_isolation() {
     // Even an unchanged preset can have a collapsed role inheriting the local host.
     let mut profile = state_json(&app, "settings_stub_navigator");
     profile["presets"] = json!([{
-        "id": "auto-crew", "name": "Auto Crew", "defaultTarget": {"kind": "sameHost"},
+        "id": "auto-crew", "name": "Auto Fleet", "defaultTarget": {"kind": "sameHost"},
         "roles": [{"role": "implementer"}, {"role": "scout", "defaultIsolation": "remote"}]
     }]);
     set_json_state(&app, "settings_stub_navigator", profile);
@@ -1781,7 +1854,7 @@ fn navigator_crew_save_skips_disabled_roles_with_invalid_isolation() {
     scroll_into_view(&mut app, "#navigator-crew-editor", toggle);
     app.click(toggle);
     app.frames(12);
-    assert!(app.find("#navigator-crew-editor >> \"Crew not saved\"").is_none());
+    assert!(app.find("#navigator-crew-editor >> \"Fleet not saved\"").is_none());
     save_crew(&mut app);
     assert_eq!(navigator_settings_writes(&app), 1);
     assert!(app.find("#navigator-crew-editor").is_none());
@@ -1845,7 +1918,7 @@ fn navigator_mission_board_clips_and_scrolls_tasks_between_fixed_header_and_foot
             assert_eq!(app.bounds("#mission-board-scroll"), view);
             assert_eq!(app.bounds("#mission-board-footer"), footer);
             let (_, split) = zgx_script::driver::reach(&app.ui, &app.handle, "#mission-board-footer >> role:button")
-                .expect("Open crew in Split must be clickable");
+                .expect("Open fleet in Split must be clickable");
             assert_eq!(footer.intersection(split), Some(split));
             for i in 1..=25 {
                 let row = app.target(&format!("#mission-task-t{i}")).unwrap();
@@ -2022,17 +2095,17 @@ fn navigator_crew_editor_fallback_chain_and_transactional_flows() {
     let mut app = mount();
     open_navigator_settings(&mut app);
 
-    // Open Auto Crew in dedicated Crew Editor sub-view
+    // Open Auto Fleet in dedicated Fleet Editor sub-view
     app.click("#settings >> role:button \"Configure\"[1]");
     app.frames(20);
-    assert!(app.find("#navigator-crew-editor").is_some(), "Crew Editor sub-view should open");
+    assert!(app.find("#navigator-crew-editor").is_some(), "Fleet Editor sub-view should open");
     assert!(app.find("#crew-role-implementer").is_some(), "implementer role card should render");
     assert!(app.find("#crew-role-scout").is_some(), "scout role card should render");
 
     // Verify collapsed role cards can expand cleanly
     assert!(
         app.find("#crew-role-scout >> \"+ Pin harness & model\"").is_none(),
-        "scout role card should start collapsed on Auto Crew"
+        "scout role card should start collapsed on Auto Fleet"
     );
     scroll_into_view(&mut app, "#settings-navigator-tabs", "#crew-role-scout >> role:button \"Expand scout\"");
     app.click("#crew-role-scout >> role:button \"Expand scout\"");
@@ -2126,14 +2199,14 @@ fn navigator_crew_editor_fallback_chain_and_transactional_flows() {
     app.frames(15);
     assert!(app.find("#crew-role-implementer >> \"#3 Fallback\"").is_some(), "#3 Fallback re-added");
 
-    // Save Crew and verify persistence after reopening Crew Editor
-    scroll_into_view(&mut app, "#crew-role-implementer", "#navigator-crew-editor >> \"Save Crew\"");
-    app.click("#navigator-crew-editor >> \"Save Crew\"");
+    // Save Fleet and verify persistence after reopening Fleet Editor
+    scroll_into_view(&mut app, "#crew-role-implementer", "#navigator-crew-editor >> \"Save Fleet\"");
+    app.click("#navigator-crew-editor >> \"Save Fleet\"");
     app.frames(20);
-    assert!(app.find("#navigator-crew-editor").is_none(), "Crew Editor should close after Save Crew");
-    assert!(app.find("#settings >> \"Customized\"").is_some(), "Auto Crew should show Customized badge after save");
+    assert!(app.find("#navigator-crew-editor").is_none(), "Fleet Editor should close after Save Fleet");
+    assert!(app.find("#settings >> \"Customized\"").is_some(), "Auto Fleet should show Customized badge after save");
 
-    // Reopen Auto Crew and verify all 3 targets persisted
+    // Reopen Auto Fleet and verify all 3 targets persisted
     app.click("#settings >> role:button \"Configure\"[1]");
     app.frames(20);
     assert!(app.find("#crew-role-implementer >> \"#1 Primary\"").is_some(), "#1 Primary persisted");
@@ -2144,36 +2217,36 @@ fn navigator_crew_editor_fallback_chain_and_transactional_flows() {
     app.frames(15);
     assert!(app.find("#navigator-crew-editor").is_none(), "Clean Back closes editor without discard prompt");
 
-    // Transactional Create: + New crew -> Cancel without saving persists nothing
-    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> \"+ New crew\"");
-    app.click("#settings >> \"+ New crew\"");
+    // Transactional Create: + New fleet -> Cancel without saving persists nothing
+    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> \"+ New fleet\"");
+    app.click("#settings >> \"+ New fleet\"");
     app.frames(20);
-    assert!(app.find("#navigator-crew-editor >> \"New crew\"").is_some(), "New crew editor should open");
-    app.fill("#navigator-crew-editor >> role:textbox \"Crew name\"", "Ghost Crew");
+    assert!(app.find("#navigator-crew-editor >> \"New fleet\"").is_some(), "New fleet editor should open");
+    app.fill("#navigator-crew-editor >> role:textbox \"Fleet name\"", "Ghost Fleet");
     app.frames(10);
     scroll_into_view(&mut app, "#navigator-crew-editor", "#navigator-crew-editor >> role:button \"Cancel\"");
     app.click("#navigator-crew-editor >> role:button \"Cancel\"");
     app.frames(15);
     assert!(
         app.find("role:dialog \"Discard unsaved changes?\"").is_some(),
-        "Canceling dirty New crew should show discard confirmation dialog"
+        "Canceling dirty New fleet should show discard confirmation dialog"
     );
     app.click("role:dialog \"Discard unsaved changes?\" >> role:button \"Discard changes\"");
     app.frames(20);
-    assert!(app.find("#navigator-crew-editor").is_none(), "Discard closes New crew editor");
-    assert!(app.find("#settings >> \"Ghost Crew\"").is_none(), "Canceled New crew must NOT persist");
+    assert!(app.find("#navigator-crew-editor").is_none(), "Discard closes New fleet editor");
+    assert!(app.find("#settings >> \"Ghost Fleet\"").is_none(), "Canceled New fleet must NOT persist");
 
-    // Transactional Duplicate: Duplicate Auto Crew -> Cancel does NOT persist Auto Crew Copy
-    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> role:button \"More actions for Auto Crew\"");
-    app.click("#settings >> role:button \"More actions for Auto Crew\"");
+    // Transactional Duplicate: Duplicate Auto Fleet -> Cancel does NOT persist Auto Fleet Copy
+    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> role:button \"More actions for Auto Fleet\"");
+    app.click("#settings >> role:button \"More actions for Auto Fleet\"");
     app.frames(15);
     app.click("\"Duplicate\"");
     app.frames(20);
-    assert!(app.find("#navigator-crew-editor >> \"Duplicate crew\"").is_some(), "Duplicate crew editor should open");
+    assert!(app.find("#navigator-crew-editor >> \"Duplicate fleet\"").is_some(), "Duplicate fleet editor should open");
     assert_eq!(
-        app.text("#navigator-crew-editor >> role:textbox \"Crew name\""),
-        "Auto Crew Copy",
-        "Duplicate draft should prefill Auto Crew Copy"
+        app.text("#navigator-crew-editor >> role:textbox \"Fleet name\""),
+        "Auto Fleet Copy",
+        "Duplicate draft should prefill Auto Fleet Copy"
     );
     scroll_into_view(&mut app, "#navigator-crew-editor", "#navigator-crew-editor >> role:button \"Cancel\"");
     app.click("#navigator-crew-editor >> role:button \"Cancel\"");
@@ -2184,21 +2257,21 @@ fn navigator_crew_editor_fallback_chain_and_transactional_flows() {
         app.bounds("#navigator-crew-editor >> role:button \"Cancel\""),
         app.tree()
     );
-    assert!(app.find("#settings >> \"Auto Crew Copy\"").is_none(), "Canceled Duplicate must NOT persist");
+    assert!(app.find("#settings >> \"Auto Fleet Copy\"").is_none(), "Canceled Duplicate must NOT persist");
 
-    // Confirmed Reset to default for customized Auto Crew
-    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> role:button \"More actions for Auto Crew\"");
-    app.click("#settings >> role:button \"More actions for Auto Crew\"");
+    // Confirmed Reset to default for customized Auto Fleet
+    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> role:button \"More actions for Auto Fleet\"");
+    app.click("#settings >> role:button \"More actions for Auto Fleet\"");
     app.frames(15);
     app.click("\"Reset to default\"");
     app.frames(15);
-    let reset_dialog = "role:dialog \"Reset Auto Crew to default?\"";
+    let reset_dialog = "role:dialog \"Reset Auto Fleet to default?\"";
     assert!(app.find(reset_dialog).is_some(), "Reset to default should show confirmation dialog");
     app.click(&format!("{reset_dialog} >> role:button \"Cancel\""));
     app.frames(15);
-    assert!(app.find("#settings >> \"Customized\"").is_some(), "Cancel on Reset keeps Auto Crew customized");
+    assert!(app.find("#settings >> \"Customized\"").is_some(), "Cancel on Reset keeps Auto Fleet customized");
 
-    app.click("#settings >> role:button \"More actions for Auto Crew\"");
+    app.click("#settings >> role:button \"More actions for Auto Fleet\"");
     app.frames(15);
     app.click("\"Reset to default\"");
     app.frames(15);
@@ -2206,16 +2279,16 @@ fn navigator_crew_editor_fallback_chain_and_transactional_flows() {
     app.frames(20);
     assert!(app.find("#settings >> \"Customized\"").is_none(), "Confirmed Reset clears Customized badge");
 
-    // Create custom crew QA Squad, save it, then test confirmed Remove dialog
-    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> \"+ New crew\"");
-    app.click("#settings >> \"+ New crew\"");
+    // Create custom fleet QA Squad, save it, then test confirmed Remove dialog
+    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> \"+ New fleet\"");
+    app.click("#settings >> \"+ New fleet\"");
     app.frames(20);
-    app.fill("#navigator-crew-editor >> role:textbox \"Crew name\"", "QA Squad");
+    app.fill("#navigator-crew-editor >> role:textbox \"Fleet name\"", "QA Squad");
     app.frames(10);
-    scroll_into_view(&mut app, "#navigator-crew-editor", "#navigator-crew-editor >> \"Save Crew\"");
-    app.click("#navigator-crew-editor >> \"Save Crew\"");
+    scroll_into_view(&mut app, "#navigator-crew-editor", "#navigator-crew-editor >> \"Save Fleet\"");
+    app.click("#navigator-crew-editor >> \"Save Fleet\"");
     app.frames(20);
-    assert!(app.find("#settings >> \"QA Squad\"").is_some(), "Saved custom crew should appear in Crew Presets");
+    assert!(app.find("#settings >> \"QA Squad\"").is_some(), "Saved custom fleet should appear in Fleet Presets");
 
     scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings >> role:button \"More actions for QA Squad\"");
     app.click("#settings >> role:button \"More actions for QA Squad\"");
@@ -2226,7 +2299,7 @@ fn navigator_crew_editor_fallback_chain_and_transactional_flows() {
     assert!(app.find(remove_dialog).is_some(), "Remove should show confirmation dialog");
     app.click(&format!("{remove_dialog} >> role:button \"Cancel\""));
     app.frames(15);
-    assert!(app.find("#settings >> \"QA Squad\"").is_some(), "Cancel on Remove keeps custom crew");
+    assert!(app.find("#settings >> \"QA Squad\"").is_some(), "Cancel on Remove keeps custom fleet");
 
     app.click("#settings >> role:button \"More actions for QA Squad\"");
     app.frames(15);
@@ -2234,7 +2307,7 @@ fn navigator_crew_editor_fallback_chain_and_transactional_flows() {
     app.frames(15);
     app.click(&format!("{remove_dialog} >> role:button \"Remove\""));
     app.frames(20);
-    assert!(app.find("#settings >> \"QA Squad\"").is_none(), "Confirmed Remove deletes custom crew");
+    assert!(app.find("#settings >> \"QA Squad\"").is_none(), "Confirmed Remove deletes custom fleet");
     assert_navigator_clean(&app);
 }
 
@@ -2243,7 +2316,7 @@ fn navigator_settings_overview_avatar_and_guardrails() {
     let mut app = mount();
     open_navigator_settings(&mut app);
 
-    // Compact avatar row + popover on Crew & Presets tab
+    // Compact avatar row + popover on Fleet & Presets tab
     assert!(app.find("#settings >> \"Default Navigator Icon\"").is_some());
     assert!(app.find("#settings >> \"Random (default)\"").is_some());
     app.click("#settings >> role:button \"Change Navigator icon\"");
@@ -2298,9 +2371,9 @@ fn navigator_settings_overview_avatar_and_guardrails() {
     // ds.Select controls on Guardrails & Landing
     app.click("#settings >> role:button \"Delegation depth\"");
     app.frames(15);
-    app.click("role:menuitem \"2 · Nested crews\"");
+    app.click("role:menuitem \"2 · Nested fleets\"");
     app.frames(15);
-    assert!(app.find("#settings >> \"2 · Nested crews\"").is_some());
+    assert!(app.find("#settings >> \"2 · Nested fleets\"").is_some());
 
     app.click("#settings >> role:button \"Time without progress\"");
     app.frames(15);
@@ -2341,15 +2414,15 @@ fn navigator_settings_overview_avatar_and_guardrails() {
     assert!(app.find("#settings >> \"Squash per task\"").is_some());
 
     // Round-trip tabs and verify saved settings persist
-    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings-navigator-tabs >> \"Crew & Presets\"");
-    app.click("#settings-navigator-tabs >> \"Crew & Presets\"");
+    scroll_into_view(&mut app, "#settings-navigator-tabs", "#settings-navigator-tabs >> \"Fleet & Presets\"");
+    app.click("#settings-navigator-tabs >> \"Fleet & Presets\"");
     app.frames(15);
     app.click("#settings-navigator-tabs >> \"Guardrails & Landing\"");
     app.frames(20);
     assert_eq!(app.text(workers_spin), "5", "Concurrent worker limit persisted across tab switch");
     assert_eq!(app.text(retries_spin), "4", "Fix wave limit persisted across tab switch");
     assert_eq!(app.text(budget), "12.5", "Soft mission budget persisted across tab switch");
-    assert!(app.find("#settings >> \"2 · Nested crews\"").is_some());
+    assert!(app.find("#settings >> \"2 · Nested fleets\"").is_some());
     assert!(app.find("#settings >> \"Always read-only\"").is_some());
     assert!(app.find("#settings >> \"Squash per task\"").is_some());
     assert_navigator_clean(&app);
@@ -2447,15 +2520,15 @@ fn navigator_mission_board_activity_shelves_and_guardrails() {
     // Start with retryLimit guardrail pause
     set_board(&mut app, r#"{ "kind": "retryLimit", "taskId": "t1", "attempts": 3 }"#);
 
-    // 1. De-duplicated header + #mission-crew-switcher + #mission-worker-access (with Crew default)
+    // 1. De-duplicated header + #mission-crew-switcher + #mission-worker-access (with Fleet default)
     assert!(app.find("#mission-board-tab").is_some(), "Mission Board should auto-open");
     assert!(app.find("#mission-navigator-logo").is_some());
-    assert!(app.find("#mission-crew-switcher >> \"Cross-Review Crew\"").is_some());
+    assert!(app.find("#mission-crew-switcher >> \"Cross-Review Fleet\"").is_some());
     app.click("#mission-crew-switcher");
     app.frames(15);
-    assert!(app.find("#mission-crew-popover").is_some(), "Crew switcher popover should open");
-    assert!(app.find("#mission-crew-popover >> \"Auto Crew\"").is_some());
-    assert!(app.find("#mission-crew-popover >> \"Configure crews…\"").is_some());
+    assert!(app.find("#mission-crew-popover").is_some(), "Fleet switcher popover should open");
+    assert!(app.find("#mission-crew-popover >> \"Auto Fleet\"").is_some());
+    assert!(app.find("#mission-crew-popover >> \"Configure fleets…\"").is_some());
     app.click("#mission-crew-switcher");
     app.frames(15);
 
@@ -2464,8 +2537,8 @@ fn navigator_mission_board_activity_shelves_and_guardrails() {
     app.frames(15);
     assert!(app.find("#mission-access-popover").is_some(), "Worker access popover should open");
     assert!(
-        app.find("#mission-access-popover >> \"Crew default\"").is_some(),
-        "Worker access popover must offer Crew default option"
+        app.find("#mission-access-popover >> \"Fleet default\"").is_some(),
+        "Worker access popover must offer Fleet default option"
     );
     assert!(app.find("#mission-access-popover >> \"Supervised\"").is_some());
     assert!(app.find("#mission-access-popover >> \"Full access\"").is_some());
@@ -2669,29 +2742,88 @@ fn navigator_mission_board_activity_shelves_and_guardrails() {
         "Quiescent Navigator with all tasks landed must display Direct write unlocked"
     );
 
-    // 9. Clicking Configure crew on Mission Board navigates into Crew Editor for Cross-Review Crew
+    // 9. Clicking Configure fleet on Mission Board navigates into Fleet Editor for Cross-Review Fleet
     app.click("#mission-configure-crew");
     app.frames(25);
-    assert!(app.find("#settings").is_some(), "Mission Configure crew opens Settings");
+    assert!(app.find("#settings").is_some(), "Mission Configure fleet opens Settings");
     assert!(
-        app.find("#navigator-crew-editor >> \"Cross-Review Crew\"").is_some(),
-        "Mission Configure crew opens Crew Editor for Cross-Review Crew"
+        app.find("#navigator-crew-editor >> \"Cross-Review Fleet\"").is_some(),
+        "Mission Configure fleet opens Fleet Editor for Cross-Review Fleet"
     );
     assert_navigator_clean(&app);
 }
 
 #[test]
-fn navigator_home_ribbons_never_overlap_or_flicker_across_sizes() {
+fn navigator_captain_greets_on_hover_and_click_and_settles_while_drafting() {
+    let mut app = mount();
+    app.click("#home-kind-switch >> \"Navigator\"");
+    app.frames(30);
+    let hand = app.target("#home-navigator-logo >> .navigator-waving-hand").unwrap();
+    let degrees = |app: &TestApp| app.ui.scene.borrow().local_transform(hand).rotate.to_degrees();
+    for gesture in ["hover", "click"] {
+        if gesture == "hover" {
+            app.hover("#home-navigator-logo");
+        } else {
+            app.click("#home-navigator-logo");
+        }
+        // Count full returns to the outer turn within one second.
+        let (mut inward, mut waves) = (false, 0);
+        for _ in 0..60 {
+            app.frame();
+            let angle = degrees(&app);
+            if angle < -12. {
+                inward = true;
+            } else if inward && angle > 14. {
+                waves += 1;
+                inward = false;
+            }
+        }
+        assert_eq!(waves, 2, "{gesture} should trigger two quick waves");
+    }
+    app.keys("Escape");
+    app.frames(20);
+    app.type_text("role:textbox \"Message\"", "Start a mission");
+    app.frames(25);
+    assert!((degrees(&app) - 4.).abs() < 0.01);
+    assert!(!app.shown("#home-navigator-hero"));
+    assert!(!app.shown("#home-headline-row"));
+    assert_navigator_clean(&app);
+}
+
+#[test]
+fn navigator_home_captain_waves_without_overlapping_or_flickering_across_sizes() {
+    use crate::plugins::live;
     use zgx_gpu::GpuRenderer;
 
-    for (label, w, h) in [
-        ("desktop-1240x820", 1240., 820.),
-        ("laptop-1200x760", 1200., 760.),
-        ("compact-1020x660", 1020., 660.),
-        ("narrow-820x640", 820., 640.),
-        ("wide-1500x900", 1500., 900.),
+    let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let templates = tempfile::tempdir().unwrap();
+    live::sync_zeron(&ui, templates.path()).unwrap();
+
+    for (label, w, h, theme) in [
+        ("desktop", 1240., 820., "dark"),
+        ("laptop", 1200., 760., "light"),
+        ("compact", 1020., 660., "dark"),
+        ("narrow", 820., 640., "dark"),
+        ("medium", 1020., 560., "dark"),
+        ("minimum", 760., 500., "light"),
+        ("wide", 1500., 900., "dark"),
+        ("cielon-liquid", 1240., 820., "dark"),
+        ("zeron-v2", 1240., 820., "light"),
     ] {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/shell_fixture.luau");
+        let mut path = ui.join("shell_fixture.luau");
+        if matches!(label, "cielon-liquid" | "zeron-v2") {
+            // Exercise the installed UI and assets. Only the test entry point isn't bundled.
+            live::compose(templates.path(), label, &Default::default(), false).unwrap();
+            let root = templates.path().join(live::LIVE);
+            let art = live::files(&root.join("assets/navigator_agents/waving"), |rel| rel.ends_with(".webp"));
+            assert_eq!(art.len(), 32);
+            for (file, asset) in art {
+                let side = if file.ends_with("_body.webp") { 384 } else { 192 };
+                assert_eq!(image::image_dimensions(asset).unwrap(), (side, side), "{file}");
+            }
+            std::fs::copy(&path, root.join("shell_fixture.luau")).unwrap();
+            path = root.join("shell_fixture.luau");
+        }
         let mut app = TestApp::new(|runtime| {
             let host = crate::plugins::lend_design_system(ScriptHost::new(runtime, path.clone()), &path);
             host.shared("zgx.window.size", zgx_script::window_size_value(w, h));
@@ -2706,13 +2838,21 @@ fn navigator_home_ribbons_never_overlap_or_flicker_across_sizes() {
         }
         gpu.install_text(&mut app.ui.scene.borrow_mut());
         app.ui.refresh_text_geometry();
+        assert!(app.host.run_command(&format!("theme_{theme}")));
         app.frames(25);
-
+        if label == "cielon-liquid" {
+            assert!(app.find("#liquid-composer").is_some());
+        }
+        if h >= 760. {
+            assert_chat_stage(&mut app);
+        }
+        let chat_switch = app.bounds("#home-kind-segmented");
+        let chat_composer = app.bounds("#chat-composer");
         app.click("#home-kind-switch >> \"Navigator\"");
         app.frames(25);
 
         let headline = app.bounds("#home-headline-row");
-        let logo = app.bounds("#home-navigator-logo");
+        let logo = assert_captain_stage(&mut app);
         let switcher = app.bounds("#home-kind-segmented");
         let composer = app.bounds("#chat-composer");
         let controls = app.bounds("#home-navigator-controls");
@@ -2729,72 +2869,92 @@ fn navigator_home_ribbons_never_overlap_or_flicker_across_sizes() {
             controls.y >= composer.y + composer.height + 8.,
             "{label}: controls ({controls:?}) overlapped composer ({composer:?})"
         );
-        if app.find("#home-ribbon-top").is_some() {
-            let top_r = app.bounds("#home-ribbon-top");
-            assert!(
-                top_r.y + top_r.height <= headline.y,
-                "{label}: top ribbon ({top_r:?}) overlapped Navigator headline ({headline:?}) / logo ({logo:?})"
-            );
-        }
-        if app.find("#home-ribbon-bottom").is_some() {
-            let bot_r = app.bounds("#home-ribbon-bottom");
-            assert!(
-                bot_r.y >= controls.y + controls.height + 16.,
-                "{label}: bottom ribbon ({bot_r:?}) overlapped Navigator controls ({controls:?})"
-            );
-        }
+        assert_eq!(switcher, chat_switch, "{label}: mode switch moved");
+        assert_eq!(composer, chat_composer, "{label}: composer moved");
 
-        // Incremental GPU render over consecutive animation frames must keep headline, switcher,
-        // composer, and navigator controls completely free of stray pixel flicker.
+        // Read consecutive, incremental GPU frames. Toggle the preference on
+        // the mounted rig to catch idle loops that survive reduced motion.
         let all = [Rect { x: 0., y: 0., width: w, height: h }];
-        for _ in 0..3 {
-            app.frame();
-            let _ = app.ui.scene.borrow_mut().flush();
-            gpu.render(&app.ui.scene.borrow(), &all).expect("warmup render");
-        }
-        let mut prev_rgba = gpu.readback().expect("readback");
-        for frame_idx in 0..8 {
-            app.frame();
-            let report = app.ui.scene.borrow_mut().flush();
-            gpu.render(&app.ui.scene.borrow(), &report.damage).expect("incr render");
-            let rgba = gpu.readback().expect("readback");
-
-            let count_diff = |r: Rect| -> usize {
-                let x0 = (r.x.max(0.) as u32).min(pw);
-                let y0 = (r.y.max(0.) as u32).min(ph);
-                let x1 = ((r.x + r.width).ceil().max(0.) as u32).min(pw);
-                let y1 = ((r.y + r.height).ceil().max(0.) as u32).min(ph);
-                let mut n = 0;
-                for y in y0..y1 {
-                    for x in x0..x1 {
-                        let i = ((y * pw + x) * 4) as usize;
-                        let d = rgba[i].abs_diff(prev_rgba[i])
-                            .max(rgba[i + 1].abs_diff(prev_rgba[i + 1]))
-                            .max(rgba[i + 2].abs_diff(prev_rgba[i + 2]));
-                        if d > 2 {
-                            n += 1;
-                        }
+        let hand = Rect {
+            x: logo.x + logo.width * 0.75, y: logo.y + logo.height * 0.4,
+            width: logo.width * 0.25, height: logo.height * 0.3,
+        };
+        let changed_pixels = |r: Rect, prev_rgba: &[u8], rgba: &[u8]| -> usize {
+            let x0 = (r.x.max(0.) as u32).min(pw);
+            let y0 = (r.y.max(0.) as u32).min(ph);
+            let x1 = ((r.x + r.width).ceil().max(0.) as u32).min(pw);
+            let y1 = ((r.y + r.height).ceil().max(0.) as u32).min(ph);
+            let mut n = 0;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = ((y * pw + x) * 4) as usize;
+                    if rgba[i..i + 4] != prev_rgba[i..i + 4] {
+                        n += 1;
                     }
                 }
-                n
-            };
-            assert_eq!(count_diff(headline), 0, "{label} frame {frame_idx}: headline pixels flickered");
-            assert_eq!(count_diff(switcher), 0, "{label} frame {frame_idx}: switcher pixels flickered");
-            assert_eq!(count_diff(controls), 0, "{label} frame {frame_idx}: navigator controls pixels flickered");
-            prev_rgba = rgba;
+            }
+            n
+        };
+        for reduced in [false, true] {
+            set_json_state(&app, "motion_reduce", json!(reduced));
+            for _ in 0..3 {
+                app.frame();
+                let _ = app.ui.scene.borrow_mut().flush();
+                gpu.render(&app.ui.scene.borrow(), &all).expect("warmup render");
+            }
+            let mut prev_rgba = gpu.readback().expect("readback");
+            let (mut logo_diff, mut hand_diff) = (0, 0);
+            for frame_idx in 0..8 {
+                app.frame();
+                let report = app.ui.scene.borrow_mut().flush();
+                gpu.render(&app.ui.scene.borrow(), &report.damage).expect("incr render");
+                let rgba = gpu.readback().expect("readback");
+                let count_diff = |r| changed_pixels(r, &prev_rgba, &rgba);
+                assert_eq!(count_diff(headline), 0, "{label} frame {frame_idx}: headline pixels flickered");
+                assert_eq!(count_diff(switcher), 0, "{label} frame {frame_idx}: switcher pixels flickered");
+                assert_eq!(count_diff(controls), 0, "{label} frame {frame_idx}: navigator controls pixels flickered");
+                logo_diff += count_diff(logo);
+                hand_diff += count_diff(hand);
+                prev_rgba = rgba;
+            }
+            eprintln!("{label} {w}x{h} {logo:?} reduced={reduced}: {logo_diff} changed pixels, {hand_diff} in the hand");
+            if reduced {
+                assert_eq!(logo_diff, 0, "{label}: Captain moved with reduced motion");
+            } else {
+                assert!(logo_diff > 0 && hand_diff > 0, "{label}: the hand must wave on the GPU");
+            }
         }
+        if label == "minimum" {
+            // Keep the pose frozen. Only an identity change should alter the face.
+            let before = gpu.readback().expect("original identity");
+            app.click("#home-navigator-logo");
+            app.frames(12);
+            let picker = app.bounds("#home-avatar-picker");
+            assert_eq!(picker.intersection(all[0]), Some(picker), "picker must fit the smallest window");
+            app.click("#home-avatar-picker >> role:radio \"Matrix Green\"");
+            app.frames(20);
+            assert_eq!(state_json(&app, "navigator_new_avatar"), "navigator_agent_16_matrix_green");
+            assert_eq!(assert_captain_stage(&mut app), logo);
+            let _ = app.ui.scene.borrow_mut().flush();
+            gpu.render(&app.ui.scene.borrow(), &all).expect("render new identity");
+            let after = gpu.readback().expect("selected identity");
+            let face = Rect {
+                x: logo.x + logo.width * 0.36, y: logo.y + logo.height * 0.25,
+                width: logo.width * 0.26, height: logo.height * 0.24,
+            };
+            let changed = changed_pixels(face, &before, &after);
+            assert!(changed > (face.width * face.height * 0.5) as usize, "Matrix Green did not replace the face");
+        }
+        set_json_state(&app, "motion_reduce", json!(false));
 
         // Typing multiline text in Navigator mode must not jump the switcher above the anchored composer
-        let sw_y_before = app.bounds("#home-kind-segmented").y;
-        let comp_y_before = app.bounds("#chat-composer").y;
         app.type_text("role:textbox \"Message\"", "Line one\nLine two\nLine three");
-        app.frames(25);
-        let sw_y_after = app.bounds("#home-kind-segmented").y;
-        let comp_y_after = app.bounds("#chat-composer").y;
-        assert!(
-            ((sw_y_after - comp_y_after) - (sw_y_before - comp_y_before)).abs() <= 1.5,
-            "{label}: switcher jumped relative to composer while typing: before=({sw_y_before}, {comp_y_before}), after=({sw_y_after}, {comp_y_after})"
-        );
+        for _ in 0..25 {
+            app.frame();
+            assert_eq!(app.bounds("#home-kind-segmented").y, switcher.y, "{label}: switcher moved");
+            assert_eq!(app.bounds("#chat-composer").y, composer.y, "{label}: composer moved");
+            assert_eq!(app.opacity("#home-navigator-hero"), app.opacity("#home-headline-row"));
+        }
         assert_navigator_clean(&app);
     }
 }

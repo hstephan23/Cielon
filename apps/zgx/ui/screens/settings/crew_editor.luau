@@ -355,7 +355,7 @@ end
 
 local function access_options(role: boolean): { any }
 	return {
-		{ value = "", label = if role then "Access: Follow Crew" else "Inherit global default" },
+		{ value = "", label = if role then "Access: Follow Fleet" else "Inherit global default" },
 		{ value = "inherit", label = if role then "Match Navigator" else "Match Navigator (live Access pill)" },
 		{ value = "supervised", label = "Supervised" },
 		{ value = "auto-accept-edits", label = "Auto-accept edits" },
@@ -642,7 +642,7 @@ local TargetRow = ui.component(function(props: TargetRowProps): Node
 			},
 			ui.show(function(): boolean
 				return not allowed(props.pool, harness_state:get())
-			end, ds.Badge { "Excluded by crew pool", tone = "warning", icon = "danger-triangle" }),
+			end, ds.Badge { "Excluded by fleet pool", tone = "warning", icon = "danger-triangle" }),
 			ui.div { grow = 1 },
 			move_buttons("target", function(): boolean
 				return props.index == 1
@@ -752,7 +752,7 @@ local function isolation_warning(role: DraftRole?, default_target: State<string>
 	end
 	if #role.preferred == 0 then
 		if conflicts_with(execution_target(default_target:get())) then
-			return `{label} isolation requires {required}. Change the crew default or pin a target.`
+			return `{label} isolation requires {required}. Change the fleet default or pin a target.`
 		end
 		return nil
 	end
@@ -805,7 +805,7 @@ local RoleCard = ui.component(function(props: RoleCardProps): Node
 		end
 	end
 
-	-- Only replace this field, even when a crew has many roles and fallback chains.
+	-- Only replace this field, even when a fleet has many roles and fallback chains.
 	ui.effect(function()
 		local text = description:get()
 		local current = props.role_state:peek()
@@ -1028,7 +1028,7 @@ local RoleCard = ui.component(function(props: RoleCardProps): Node
 					end
 					return false
 				end, ui.div {
-					tooltip = "A pinned harness is excluded by this crew",
+					tooltip = "A pinned harness is excluded by this fleet",
 					ds.Icon { name = "danger-triangle", size = 14, color = "$zeron.tone.warning.ink" },
 				}),
 			},
@@ -1374,7 +1374,7 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 				return
 			end
 			if preset.name == "" then
-				problem:set("Enter a crew name before saving.")
+				problem:set("Enter a fleet name before saving.")
 				return
 			end
 			if not editing then
@@ -1395,16 +1395,16 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 			end
 			if restoring == stored then
 				write.finish(if restoring then "The engine kept the customizations. Please retry."
-					else "The engine did not retain this crew. Check the saved preset limit and try again.")
+					else "The engine did not retain this fleet. Check the saved preset limit and try again.")
 				return
 			end
 			write.finish(nil)
 			toast.show {
-				title = if restoring then "Crew reset to default" else "Crew saved",
+				title = if restoring then "Fleet reset to default" else "Fleet saved",
 				body = preset.name, tone = "success",
 			}
 		end, function(err: any)
-			write.finish(err and err.message or "Could not save the crew. Please try again.")
+			write.finish(err and err.message or "Could not save the fleet. Please try again.")
 		end)
 	end
 
@@ -1412,7 +1412,7 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 		return ui.show(function(): boolean
 			return save_error:get() ~= nil and reset_failed:get() == at_top
 		end, ds.Callout {
-			title = if at_top then "Crew not reset" else "Crew not saved",
+			title = if at_top then "Fleet not reset" else "Fleet not saved",
 			body = function(): string return save_error:get() or "" end,
 			tone = "danger",
 		})
@@ -1420,25 +1420,25 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 
 	local function defaults(): Node
 		return ds.Settings.Section {
-			title = "Identity & Crew Defaults",
+			title = "Identity & Fleet Defaults",
 			ds.Settings.Group {
 				if builtin then ds.Settings.Row {
-					label = "Built-in crew",
+					label = "Built-in fleet",
 					description = "Duplicate this preset to rename it.",
 					control = ds.Badge { initial.id, mono = true, size = "md" },
 				} else ds.Settings.Row {
-					label = "Crew name",
+					label = "Fleet name",
 					control = ds.TextField {
-						value = name, name = "Crew name", size = "sm", w = 220,
-						placeholder = "Name your crew", disabled = saving,
+						value = name, name = "Fleet name", size = "sm", w = 220,
+						placeholder = "Name your fleet", disabled = saving,
 					},
 				},
 				ds.Settings.Row {
 					label = "Description",
 					stacked = true,
 					control = ds.TextField {
-						value = description, name = "Crew description", size = "sm", w_full = true,
-						placeholder = "When to use this crew", disabled = saving,
+						value = description, name = "Fleet description", size = "sm", w_full = true,
+						placeholder = "When to use this fleet", disabled = saving,
 					},
 				},
 				ds.Settings.Row {
@@ -1449,9 +1449,9 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 					},
 				},
 				ds.Settings.Row {
-					label = "Crew Max Threads",
+					label = "Fleet Max Threads",
 					control = ds.Select {
-						value = threads, name = "Crew Max Threads", size = "sm", w = 220,
+						value = threads, name = "Fleet Max Threads", size = "sm", w = 220,
 						options = thread_options("Inherit global"),
 					},
 				},
@@ -1461,8 +1461,8 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 						value = depth, name = "Max Delegation Depth", size = "sm", w = 220,
 						options = {
 							{ value = 0, label = "Inherit global" },
-							{ value = 1, label = "1 · Single crew" },
-							{ value = 2, label = "2 · Nested crews" },
+							{ value = 1, label = "1 · Single fleet" },
+							{ value = 2, label = "2 · Nested fleets" },
 							{ value = 3, label = "3 · Deep nesting" },
 						},
 					},
@@ -1471,7 +1471,7 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 					label = "Worker Access",
 					description = "Scouts and reviewers stay read-only.",
 					control = ds.Select {
-						value = access, name = "Crew Worker Access", size = "sm", w = 220,
+						value = access, name = "Fleet Worker Access", size = "sm", w = 220,
 						options = access_options(false),
 					},
 				},
@@ -1504,16 +1504,16 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 		ui.show(function(): boolean
 			return editing and not saving() and not navigator.preset_by_id(initial.id)
 		end, ds.Callout {
-			title = "Crew removed in another window",
-			body = "Save to recreate this crew with your changes, or go back to discard them.",
+			title = "Fleet removed in another window",
+			body = "Save to recreate this fleet with your changes, or go back to discard them.",
 			tone = "warning",
 		}),
 		ds.Settings.Page {
 			title = function(): string
 				if editing then
-					return if trim(name:get()) ~= "" then name:get() else "Edit crew"
+					return if trim(name:get()) ~= "" then name:get() else "Edit fleet"
 				end
-				return if props.mode == "new" then "New crew" else "Duplicate crew"
+				return if props.mode == "new" then "New fleet" else "Duplicate fleet"
 			end,
 			trail = ui.show(function(): boolean
 				return builtin and navigator.is_customized_builtin(initial.id)
@@ -1559,7 +1559,7 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 					},
 					ds.Button {
 						tone = "primary", disabled = navigator.save_disabled, busy = saving,
-						on_click = function() commit(false) end, "Save Crew",
+						on_click = function() commit(false) end, "Save Fleet",
 					},
 				},
 			},
@@ -1567,7 +1567,7 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 		ds.Dialog {
 			open = discard,
 			title = "Discard unsaved changes?",
-			body = "Your changes to this crew will be lost.",
+			body = "Your changes to this fleet will be lost.",
 			tone = "danger",
 			cancel = "Keep editing",
 			confirm = {
@@ -1583,7 +1583,7 @@ local Form = ui.component(function(props: { mode: navigator.EditorMode, initial:
 		ds.Dialog {
 			open = reset,
 			title = `Reset {initial.name} to default?`,
-			body = "This removes saved customizations and discards unsaved changes to this crew.",
+			body = "This removes saved customizations and discards unsaved changes to this fleet.",
 			tone = "danger",
 			confirm = {
 				label = "Reset to default", disabled = navigator.save_disabled,
@@ -1626,8 +1626,8 @@ M.View = ui.component(function(props: Props): Node
 				return ui.column {
 					w_full = true, gap = "$space.3", back(),
 					ds.Callout {
-						title = "Crew unavailable", tone = "warning",
-						body = "This preset no longer exists. Return to Navigator to choose another crew.",
+						title = "Fleet unavailable", tone = "warning",
+						body = "This preset no longer exists. Return to Navigator to choose another fleet.",
 					},
 				}
 			end
