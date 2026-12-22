@@ -440,6 +440,7 @@ impl EngineCore {
         });
         let agent_accounts =
             AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
+        sessions.set_agent_accounts(agent_accounts.clone());
         registry.set_account_environment(Arc::new(agent_accounts::PinRunEnvironment(
             agent_accounts.clone(),
         )));

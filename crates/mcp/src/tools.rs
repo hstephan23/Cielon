@@ -1064,7 +1064,7 @@ fn paths_refer_to_same_checkout(a: &std::path::Path, b: &std::path::Path) -> boo
         return true;
     }
     match (a.canonicalize(), b.canonicalize()) {
-        (Ok(ca), Ok(cb)) => ca == cb,
+        (Ok(ca), Ok(cb)) => ca == cb || ca.starts_with(&cb) || cb.starts_with(&ca),
         _ => false,
     }
 }
@@ -1868,12 +1868,29 @@ impl Tools {
         let mut own_cwd: Option<String> = None;
         let mut parent_cwd: Option<String> = None;
         let mut max_depth: u8 = 1;
+        let mut cached_mission_board: Option<Option<zeron_proto::MissionBoard>> = None;
+        let reused_worktree = if let Some(reuse_id) = args.reuse_worktree_of.as_deref() {
+            let board_id = parent_chat_id
+                .as_deref()
+                .or(self.zeron.origin().chat_id.as_deref())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "reuse_worktree_of requires a parent or origin Navigator chat with a Mission Board"
+                    )
+                })?;
+            let board = self.fetch_mission_board(board_id).await?;
+            let resolved = navigator::resolve_reused_worktree(board.as_ref(), reuse_id)?;
+            cached_mission_board = Some(board);
+            Some(resolved)
+        } else {
+            None
+        };
         let has_explicit_cwd = args
             .cwd
             .as_deref()
             .map(str::trim)
             .is_some_and(|c| !c.is_empty());
-        let reusing_checkout = args.reuse_worktree_of.is_some() || has_explicit_cwd;
+        let reusing_checkout = reused_worktree.is_some() || has_explicit_cwd;
         if let Some(origin) = self.zeron.origin().chat_id.as_deref()
             && !zeron_proto::voice::is_orchestrator_chat(origin)
         {
@@ -1885,7 +1902,10 @@ impl Tools {
                 if let Some(task_id) = lookup_task_id {
                     // Match the board used by bind_worker_to_mission before choosing any defaults.
                     let board_id = parent_chat_id.as_deref().unwrap_or(&origin.id);
-                    let board = self.fetch_mission_board(board_id).await?;
+                    let board = match cached_mission_board.take() {
+                        Some(board) => board,
+                        None => self.fetch_mission_board(board_id).await?,
+                    };
                     if let Some(task) = board.as_ref().and_then(|b| b.task(task_id)) {
                         implementer_harness = task.harness;
                         if args.task_id.as_deref() == Some(task_id) {
@@ -2169,21 +2189,17 @@ impl Tools {
             .map(str::trim)
             .filter(|c| !c.is_empty())
             .map(str::to_owned);
-        // Reuse another task's worktree/branch when requested (for Reviewer, Integrator, or failover).
+        // Reuse another task's validated worktree/branch when requested (for Reviewer, Integrator, or failover).
         let mut reused_worktree_path: Option<String> = None;
         let mut reused_worktree_id: Option<String> = None;
-        if let (Some(reuse_id), Some(parent_id)) =
-            (args.reuse_worktree_of.as_deref(), parent_chat_id.as_deref())
-            && let Ok(Some(board)) = self.fetch_mission_board(parent_id).await
-            && let Some(prev) = board.task(reuse_id)
-        {
+        if let Some(reused) = &reused_worktree {
             if effective_cwd_override.is_none() {
-                effective_cwd_override = prev.worktree_path.clone();
-                reused_worktree_path = prev.worktree_path.clone();
-                reused_worktree_id = prev.worktree_id.clone();
+                effective_cwd_override = Some(reused.path.clone());
+                reused_worktree_path = Some(reused.path.clone());
+                reused_worktree_id = reused.worktree_id.clone();
             }
             if effective_branch.is_none() {
-                effective_branch = prev.branch.clone();
+                effective_branch = reused.branch.clone();
             }
         }
         if let Some(branch) = &effective_branch {

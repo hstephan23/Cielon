@@ -6181,8 +6181,19 @@ impl DocHost {
         board: &zeron_proto::MissionBoard,
     ) -> Result<(), EngineError> {
         let handle = self.open(chat_id)?;
+        let prev = handle.doc.try_mission_board().ok().flatten();
         handle.doc.set_mission_board(board)?;
-        self.persist(&handle, false);
+        if let Err(err) = self.try_persist(&handle, false) {
+            match prev {
+                Some(ref prev_board) => {
+                    let _ = handle.doc.set_mission_board(prev_board);
+                }
+                None => {
+                    let _ = handle.doc.clear_mission_board();
+                }
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -8978,10 +8989,18 @@ impl DocHost {
         let Some(mut board) = self.mission_board(&board_owner_id)? else {
             return Ok(None);
         };
-        match crate::navigator::apply_steer_fallback_accounting(
+        let open_delegation_ids: HashSet<String> = sessions
+            .delegations()
+            .held()
+            .into_iter()
+            .filter(|t| t.is_open())
+            .map(|t| t.task_id)
+            .collect();
+        match crate::navigator::apply_steer_fallback_accounting_with_pending(
             &mut board,
             chat_id,
             eff.max_retries_per_task,
+            |tid| store.pending_retry_count(&board_owner_id, tid, Some(&open_delegation_ids)),
         ) {
             Ok(false) => Ok(None),
             Ok(true) => {
@@ -9426,6 +9445,33 @@ impl DocHost {
 
     fn save_snapshot_compacted(&self, handle: &ChatDocHandle) {
         self.persist(handle, true);
+    }
+
+    fn try_persist(&self, handle: &ChatDocHandle, compact: bool) -> Result<(), EngineError> {
+        if handle.retired.load(Ordering::Relaxed) {
+            let thin_on_disk = matches!(
+                self.inner.store.snapshot_epoch(&handle.chat_id),
+                Ok(epoch) if epoch >= crate::chat2_host::CHAT2_DOC_EPOCH
+            );
+            if thin_on_disk {
+                return Err(EngineError::Other(format!(
+                    "chat {} is retired on disk and cannot persist Mission Board updates",
+                    handle.chat_id
+                )));
+            }
+        }
+        if let Some(persistence) = &handle.persistence {
+            persistence.dirty(true);
+            return if compact {
+                persistence.try_compact_sync()
+            } else {
+                persistence.try_flush_sync()
+            };
+        }
+        let bytes = handle.doc.export_snapshot()?;
+        handle.snapshot_bytes.store(bytes.len(), Ordering::Relaxed);
+        self.inner.store.save_snapshot(&handle.chat_id, &bytes)?;
+        Ok(())
     }
 
     fn persist(&self, handle: &ChatDocHandle, compact: bool) {
@@ -14107,5 +14153,60 @@ mod m3_co_driving_tests {
 
         core.shutdown().await;
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn navigator_set_mission_board_propagates_storage_write_errors_and_restores_previous() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let host = DocHost::new(
+            store,
+            DocHostConfig {
+                device_id: "dev-test".into(),
+                default_harness: HarnessId::Mock,
+                edge: None,
+            },
+        );
+        let chat_id = "nav-persist-err";
+        let initial = zeron_proto::MissionBoard {
+            mission_id: "m-1".into(),
+            goal: "Initial".into(),
+            status: zeron_proto::MissionStatus::Active,
+            ..Default::default()
+        };
+        host.set_mission_board(chat_id, &initial)
+            .expect("initial mission board persists cleanly");
+        assert_eq!(host.mission_board(chat_id).unwrap(), Some(initial.clone()));
+
+        // Inject a deterministic SQLite write failure on `snapshots` and `snapshot_deltas`.
+        let db = rusqlite::Connection::open(dir.path().join("docs.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_snap_ins BEFORE INSERT ON snapshots
+             BEGIN SELECT RAISE(ABORT, 'simulated disk write failure'); END;
+             CREATE TRIGGER fail_snap_upd BEFORE UPDATE ON snapshots
+             BEGIN SELECT RAISE(ABORT, 'simulated disk write failure'); END;
+             CREATE TRIGGER fail_delta_ins BEFORE INSERT ON snapshot_deltas
+             BEGIN SELECT RAISE(ABORT, 'simulated delta write failure'); END;",
+        )
+        .unwrap();
+        drop(db);
+
+        let paused = zeron_proto::MissionBoard {
+            mission_id: "m-1".into(),
+            goal: "Paused".into(),
+            status: zeron_proto::MissionStatus::PausedGuardrail,
+            pause_reason: Some(zeron_proto::MissionPauseReason::ConcurrencyCap { limit: 2 }),
+            ..Default::default()
+        };
+        let err = host
+            .set_mission_board(chat_id, &paused)
+            .expect_err("storage write failure MUST propagate from set_mission_board");
+        assert!(
+            err.to_string().contains("simulated") || err.to_string().contains("snapshot"),
+            "unexpected error: {err}"
+        );
+        // In-memory board is restored to the last durably persisted state.
+        assert_eq!(host.mission_board(chat_id).unwrap(), Some(initial));
+        host.shutdown_workers().await;
     }
 }
