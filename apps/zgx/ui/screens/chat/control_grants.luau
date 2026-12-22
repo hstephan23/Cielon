@@ -163,11 +163,71 @@ function M.remaining_label(grant: multiplayer.ControlGrant): string
 	return locale.s("multiplayer.control.scope_session")
 end
 
-function M.error_message(err: any): string
+local function detect_provider_tos_reason(code: string, fallback_reason: string?): (boolean, string?)
+	local lower = string.lower(code)
+	if
+		string.find(lower, "antigravity_consumer_oauth", 1, true) ~= nil
+		or (
+			string.find(lower, "antigravity", 1, true) ~= nil
+			and (
+				string.find(lower, "terms of service", 1, true) ~= nil
+				or string.find(lower, "individual antigravity account", 1, true) ~= nil
+			)
+		)
+	then
+		return true, "antigravity_consumer_oauth"
+	end
+	if
+		string.find(lower, "codex_consumer_oauth", 1, true) ~= nil
+		or (string.find(lower, "openai", 1, true) ~= nil and string.find(lower, "terms of use", 1, true) ~= nil)
+		or string.find(lower, "individual chatgpt/codex account", 1, true) ~= nil
+		or string.find(lower, "individual codex account", 1, true) ~= nil
+		or string.find(lower, "individual chatgpt account", 1, true) ~= nil
+	then
+		return true, "codex_consumer_oauth"
+	end
+	if
+		string.find(lower, "claude_consumer_oauth", 1, true) ~= nil
+		or (string.find(lower, "anthropic", 1, true) ~= nil and string.find(lower, "consumer terms", 1, true) ~= nil)
+		or string.find(lower, "individual claude account", 1, true) ~= nil
+	then
+		return true, "claude_consumer_oauth"
+	end
+	if string.find(lower, "provider_tos_owner_only", 1, true) ~= nil then
+		return true, fallback_reason
+	end
+	return false, nil
+end
+
+function M.is_provider_tos_error(err: any): boolean
 	local code = if type(err) == "table" and type(err.message) == "string"
 		then err.message
 		elseif type(err) == "string" then err
 		else tostring(err or "")
+	local matched = detect_provider_tos_reason(code, nil)
+	return matched
+end
+
+function M.provider_tos_message(reason: string?): string
+	if reason == "antigravity_consumer_oauth" then
+		return locale.s("multiplayer.control.error_antigravity_owner_only")
+	elseif reason == "codex_consumer_oauth" then
+		return locale.s("multiplayer.control.error_codex_owner_only")
+	elseif reason == "claude_consumer_oauth" then
+		return locale.s("multiplayer.control.error_claude_owner_only")
+	end
+	return locale.s("multiplayer.control.error_provider_tos_owner_only")
+end
+
+function M.error_message(err: any, reason_hint: string?): string
+	local code = if type(err) == "table" and type(err.message) == "string"
+		then err.message
+		elseif type(err) == "string" then err
+		else tostring(err or "")
+	local is_tos, detected_reason = detect_provider_tos_reason(code, reason_hint)
+	if is_tos then
+		return M.provider_tos_message(detected_reason)
+	end
 	local lower = string.lower(code)
 	if string.find(lower, "incompatible_host", 1, true) then
 		return locale.s("multiplayer.control.error_incompatible_host")
@@ -219,6 +279,14 @@ local function local_drivers_disallowed_peek(share: multiplayer.ShareSummary?): 
 	return pol ~= nil and (pol.allowLocalHostDrivers == false or pol.allow_local_host_drivers == false)
 end
 
+local function provider_tos_owner_only_reason(chat_id: string?, share: multiplayer.ShareSummary?): string?
+	return multiplayer.resolved_owner_driven_reason(chat_id, share)
+end
+
+local function provider_tos_owner_only_reason_peek(chat_id: string?, share: multiplayer.ShareSummary?): string?
+	return multiplayer.peek_resolved_owner_driven_reason(chat_id, share)
+end
+
 function M.can_request_control(chat_id: string?): boolean
 	if not chat_id or chat_id == "" or not auth.signed_in:get() then
 		return false
@@ -228,6 +296,9 @@ function M.can_request_control(chat_id: string?): boolean
 	end
 	local share = multiplayer.share_for(chat_id)
 	if not share or share.role ~= "viewer" or share.frozen == true or share.archived == true then
+		return false
+	end
+	if provider_tos_owner_only_reason(chat_id, share) ~= nil then
 		return false
 	end
 	return true
@@ -359,7 +430,7 @@ local function perform_grant_update(
 			return
 		end
 		set_grant_busy(grant.id, false)
-		set_chat_banner_error(chat_id, M.error_message(err))
+		set_chat_banner_error(chat_id, M.error_message(err, provider_tos_owner_only_reason_peek(chat_id, multiplayer.peek_share_for(chat_id))))
 	end)
 end
 
@@ -386,7 +457,7 @@ function M.Banner(chat_id_fn: () -> string?): Node
 			if #pending == 0 and #active == 0 then
 				return ""
 			end
-			local parts = { "owner", id, share.host_kind, tostring(share.frozen), tostring(local_drivers_disallowed(share)) }
+			local parts = { "owner", id, share.host_kind, tostring(share.frozen), tostring(local_drivers_disallowed(share)), provider_tos_owner_only_reason(id, share) or "" }
 			for _, g in pending do
 				table.insert(parts, `p:{g.id}:{grant_watermark(g)}`)
 			end
@@ -405,7 +476,7 @@ function M.Banner(chat_id_fn: () -> string?): Node
 			if (eff_status == "declined" or eff_status == "revoked" or eff_status == "expired") and dismissed_viewer:get()[dismiss_key] == sig then
 				return ""
 			end
-			return `viewer|{id}|{latest.id}|{grant_watermark(latest)}|{eff_status}|{eff_reason or ""}|{share.host_kind}|{tostring(share.frozen)}|{tostring(multiplayer.supports_control_grants(id))}`
+			return `viewer|{id}|{latest.id}|{grant_watermark(latest)}|{eff_status}|{eff_reason or ""}|{share.host_kind}|{tostring(share.frozen)}|{tostring(multiplayer.supports_control_grants(id))}|{provider_tos_owner_only_reason(id, share) or ""}`
 		end
 		return ""
 	end)
@@ -428,6 +499,8 @@ function M.Banner(chat_id_fn: () -> string?): Node
 			local active = multiplayer.active_control_grants_for(id)
 			local is_local = share.host_kind == "local"
 			local policy_blocked = local_drivers_disallowed(share)
+			local tos_reason = provider_tos_owner_only_reason(id, share)
+			local tos_blocked = tos_reason ~= nil
 			local cards: { Node } = {}
 
 			if #pending > 0 then
@@ -507,7 +580,7 @@ function M.Banner(chat_id_fn: () -> string?): Node
 									tone = "primary",
 									busy = row_busy,
 									disabled = function(): boolean
-										if row_busy:get() or share.frozen or policy_blocked then
+										if row_busy:get() or share.frozen or policy_blocked or tos_blocked then
 											return true
 										end
 										if is_local and not confirm_checked:get() then
@@ -516,15 +589,28 @@ function M.Banner(chat_id_fn: () -> string?): Node
 										return false
 									end,
 									on_click = function()
+										if tos_blocked or provider_tos_owner_only_reason_peek(id, share) ~= nil then
+											return
+										end
 										perform_grant_update(id, g, "approve", is_local and local_confirmed:peek()[confirm_key] == true)
 									end,
 									locale.t("multiplayer.control.approve"),
 								},
 							},
 						},
-						if is_local and policy_blocked
+						if tos_blocked
+							then ui.text {
+								id = `control-tos-blocked-{gid}`,
+								M.provider_tos_message(tos_reason),
+								literal = true,
+								wrap = true,
+								text_size = "$font.size.xs",
+								color = "$zeron.tone.warning.ink",
+							}
+							elseif is_local and policy_blocked
 							then ui.text {
 								locale.t("multiplayer.control.error_policy_denied"),
+								wrap = true,
 								text_size = "$font.size.xs",
 								color = "$zeron.tone.warning.ink",
 							}
@@ -670,6 +756,7 @@ function M.Banner(chat_id_fn: () -> string?): Node
 		local dismiss_sig = `{latest.id}:{grant_watermark(latest)}:{eff_status}`
 		local can_retry = not share.frozen
 			and share.archived ~= true
+			and provider_tos_owner_only_reason(id, share) == nil
 			and multiplayer.supports_control_grants(id)
 			and settings_store.features:get().driving == true
 			and not local_drivers_disallowed(share)
@@ -889,6 +976,10 @@ function M.Modal(): Node
 		if share.frozen == true then
 			return locale.s("multiplayer.error.frozen")
 		end
+		local tos_reason = provider_tos_owner_only_reason(cid, share)
+		if tos_reason ~= nil then
+			return M.provider_tos_message(tos_reason)
+		end
 		if not multiplayer.supports_control_grants(cid) then
 			return locale.s("multiplayer.control.error_incompatible_host")
 		end
@@ -945,6 +1036,11 @@ function M.Modal(): Node
 			modal_error:set(locale.s("multiplayer.error.frozen"))
 			return
 		end
+		local tos_reason = provider_tos_owner_only_reason_peek(cid, share)
+		if tos_reason ~= nil then
+			modal_error:set(M.provider_tos_message(tos_reason))
+			return
+		end
 		if not multiplayer.peek_supports_control_grants(cid) then
 			modal_error:set(locale.s("multiplayer.control.error_incompatible_host"))
 			return
@@ -987,7 +1083,7 @@ function M.Modal(): Node
 				return
 			end
 			busy_state:set(false)
-			modal_error:set(M.error_message(err))
+			modal_error:set(M.error_message(err, provider_tos_owner_only_reason_peek(cid, multiplayer.peek_share_for(cid))))
 		end)
 	end
 
@@ -1070,6 +1166,7 @@ function M.Modal(): Node
 					function(): string
 						return blocker_reason() or ""
 					end,
+					wrap = true,
 					literal = true,
 					text_size = "$font.size.xs",
 					color = "$zeron.tone.warning.ink",

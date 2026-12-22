@@ -160,6 +160,7 @@ ui.command { id = "fork_ok", title = "Forks work", run = function()
 end }
 local stub_store = store :: any
 local send_fails = ui.state("test_send_fails", false)
+local send_fail_message = ui.state("test_send_fail_message", nil :: string?)
 stub_store.send = function(req: any): any
 	note(`send:{req.session}:{req.text}{if req.fresh then ":fresh" else ""}`)
 	if req.running_mode then
@@ -170,12 +171,14 @@ stub_store.send = function(req: any): any
 	for _, a in req.attachments or {} do
 		note(`attach:{req.session}:{a.kind}:{a.name}{if a.on_host then "@" else ""}`)
 	end
-	if send_fails:peek() then
+	local custom_err = send_fail_message:peek()
+	if send_fails:peek() or (type(custom_err) == "string" and custom_err ~= "") then
+		local err_out = if type(custom_err) == "string" and custom_err ~= "" then custom_err else "failed"
 		return {
 			after = function(_self: any, _done: any, failed: ((any) -> ())?)
 				ui.after(0, function()
 					if failed then
-						failed("failed")
+						failed(err_out)
 					end
 				end)
 			end,

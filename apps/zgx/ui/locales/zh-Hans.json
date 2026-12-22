@@ -5180,7 +5180,15 @@
       "promote_create_placeholder": "团队名称",
       "promote_create_button": "创建并分享",
       "promote_success": "已迁移至 {org}，现在可以共享了。",
-      "promote_forked_success": "已将快照副本分享至 {org}。"
+      "promote_forked_success": "已将快照副本分享至 {org}。",
+      "antigravity_owner_driven_notice": "根据 Google Antigravity 服务条款，个人 OAuth 账户仅限所有者本人驱动。协作者仍可以查看者身份加入（支持团队备注以及分叉并提交提议）。共享驾驶者权限需要 GEMINI_API_KEY、Google Cloud 企业认证（agent-platform）或组织云沙盒。",
+      "codex_owner_driven_notice": "根据 OpenAI 使用条款，个人 ChatGPT/Codex OAuth 账户仅限所有者本人驱动。协作者仍可以查看者身份加入（支持团队备注以及分叉并提交提议）。共享驾驶者权限需要 OPENAI_API_KEY 或组织云沙盒。",
+      "claude_owner_driven_notice": "根据 Anthropic 消费者条款，个人 Claude OAuth 账户仅限所有者本人驱动。协作者仍可以查看者身份加入（支持团队备注以及分叉并提交提议）。共享驾驶者权限需要 ANTHROPIC_API_KEY、企业认证（Bedrock、Vertex 或 Foundry）或组织云沙盒。",
+      "provider_tos_owner_driven_notice": "根据该提供商的服务条款，个人 OAuth 账户仅限所有者本人驱动。协作者仍可以查看者身份加入（支持团队备注以及分叉并提交提议）。共享驾驶者权限需要 API 密钥、企业认证或组织云沙盒。",
+      "error_antigravity_owner_only": "根据 Google Antigravity 服务条款，个人 Antigravity OAuth 账户不支持共享驾驶者权限。请将协作者邀请为查看者（团队备注以及分叉并提交提议仍可使用），或改用 GEMINI_API_KEY、Google Cloud 企业认证（agent-platform）或组织云沙盒。",
+      "error_codex_owner_only": "根据 OpenAI 使用条款，个人 ChatGPT/Codex OAuth 账户不支持共享驾驶者权限。请将协作者邀请为查看者（团队备注以及分叉并提交提议仍可使用），或改用 OPENAI_API_KEY 或组织云沙盒。",
+      "error_claude_owner_only": "根据 Anthropic 消费者条款，个人 Claude OAuth 账户不支持共享驾驶者权限。请将协作者邀请为查看者（团队备注以及分叉并提交提议仍可使用），或改用 ANTHROPIC_API_KEY、企业认证（Bedrock、Vertex 或 Foundry）或组织云沙盒。",
+      "error_provider_tos_owner_only": "根据该提供商的服务条款，个人 OAuth 账户不支持共享驾驶者权限。请将协作者邀请为查看者（团队备注以及分叉并提交提议仍可使用），或改用 API 密钥、企业认证或组织云沙盒。"
     },
     "policy": {
       "whole_org_disabled": "已被组织策略禁用",
@@ -5513,6 +5521,10 @@
       "error_grant_revoked": "你的临时控制授权已被撤销。",
       "error_duplicate_command": "该命令已派发执行。",
       "error_policy_denied": "组织策略已禁用本地主机的临时驱动权限。",
+      "error_antigravity_owner_only": "根据 Google Antigravity 服务条款，个人 Antigravity OAuth 账户不支持共享驾驶或临时控制权。请使用团队备注或分叉并提交提议，或改用 GEMINI_API_KEY、Google Cloud 企业认证（agent-platform）或组织云沙盒。",
+      "error_codex_owner_only": "根据 OpenAI 使用条款，个人 ChatGPT/Codex OAuth 账户不支持共享驾驶或临时控制权。请使用团队备注或分叉并提交提议，或改用 OPENAI_API_KEY 或组织云沙盒。",
+      "error_claude_owner_only": "根据 Anthropic 消费者条款，个人 Claude OAuth 账户不支持共享驾驶或临时控制权。请使用团队备注或分叉并提交提议，或改用 ANTHROPIC_API_KEY、企业认证（Bedrock、Vertex 或 Foundry）或组织云沙盒。",
+      "error_provider_tos_owner_only": "根据该提供商的服务条款，个人 OAuth 账户不支持共享驾驶或临时控制权。请使用团队备注或分叉并提交提议，或改用 API 密钥、企业认证或组织云沙盒。",
       "error_reason_too_long": "原因过长（最多 500 个字符）。"
     }
   },

@@ -1,6 +1,10 @@
 --!strict
 
 local auth = require("@account/auth")
+local agents = require("@account/agents")
+local sessions = require("@account/sessions")
+
+local chat_session_now = ui.shared("chat.session", nil :: any)
 
 export type HostKind = "local" | "personal_cloud" | "org_cloud"
 export type OrgRole = "none" | "viewer" | "driver"
@@ -38,6 +42,7 @@ export type ShareSummary = {
 	role: ShareRole,
 	members: { ShareMember },
 	supports_control_grants: boolean?,
+	owner_driven_reason: string?,
 }
 
 export type PresenceViewportKind = "message" | "diff" | "preview" | "code"
@@ -903,6 +908,270 @@ function M.role_for(chat_id: string?): ShareRole?
 	return share.role
 end
 
+function M.owner_driven_reason(share: ShareSummary?): string?
+	if type(share) ~= "table" then
+		return nil
+	end
+	local reason = share.owner_driven_reason
+	if type(reason) == "string" and reason ~= "" then
+		return reason
+	end
+	return nil
+end
+
+function M.owner_driven_reason_for_harness(harness: string?): string?
+	if type(harness) ~= "string" then
+		return nil
+	end
+	local lower = string.lower(harness)
+	if lower == "antigravity" then
+		return "antigravity_consumer_oauth"
+	elseif lower == "codex" then
+		return "codex_consumer_oauth"
+	elseif lower == "claude-code" then
+		return "claude_consumer_oauth"
+	end
+	return nil
+end
+
+local function extract_harness(row: any): string?
+	if type(row) ~= "table" then
+		return nil
+	end
+	if type(row.harness) == "string" and row.harness ~= "" then
+		return string.lower(row.harness)
+	end
+	if type(row.model) == "string" then
+		local prefix = string.match(row.model, "^([^/]+)/")
+		if prefix and prefix ~= "" then
+			local lower = string.lower(prefix)
+			if lower == "antigravity" or lower == "codex" or lower == "claude-code" then
+				return lower
+			end
+		end
+	end
+	if type(row.agent) == "string" and string.lower(row.agent) == "antigravity" then
+		return "antigravity"
+	end
+	return nil
+end
+
+local function infer_host_kind(row: any): HostKind
+	if type(row) ~= "table" then
+		return "local"
+	end
+	if row.host_kind == "org_cloud" or row.host_kind == "personal_cloud" or row.host_kind == "local" then
+		return row.host_kind :: HostKind
+	end
+	local dev = if type(row.device) == "string" then row.device else ""
+	if string.sub(dev, 1, 10) == "org-cloud-" then
+		return "org_cloud"
+	elseif string.sub(dev, 1, 6) == "cloud-" or row.cloud == true then
+		return "personal_cloud"
+	end
+	return "local"
+end
+
+local function is_api_key_account(acc: any): boolean
+	if type(acc) ~= "table" then
+		return false
+	end
+	if acc.key == true then
+		return true
+	end
+	local kind = acc.auth_kind or acc.authKind
+	if type(kind) == "string" then
+		local lower = string.lower(kind)
+		if lower == "api_key" or lower == "api-key" then
+			return true
+		end
+	end
+	return false
+end
+
+local function active_provider_is_api_key(harness_id: string, device: string?, here_id: string?, peek: boolean): boolean
+	local on_device = if peek then agents.on_device:peek() else agents.on_device:get()
+	if type(on_device) == "table" then
+		local dev_key = if device == nil or device == "" or (here_id ~= nil and device == here_id) then "" else device
+		local slot = on_device[dev_key]
+		if slot == nil and dev_key ~= "" and here_id == nil then
+			slot = on_device[""]
+		end
+		local list = if type(slot) == "table" then slot[harness_id] else nil
+		if type(list) == "table" and #list > 0 then
+			local active_acc: any = nil
+			for _, a in list do
+				if type(a) == "table" and a.active == true then
+					active_acc = a
+					break
+				end
+			end
+			if active_acc == nil then
+				active_acc = list[1]
+			end
+			return is_api_key_account(active_acc)
+		end
+	end
+
+	local now = if peek then agents.now:peek() else agents.now:get()
+	if type(now) == "table" and type(now.list) == "table" then
+		local target = now.target
+		local is_here = device == nil or device == "" or here_id == nil or device == here_id
+		local target_matches = if is_here
+			then (target == nil or target == "" or (here_id ~= nil and target == here_id))
+			else (target == device)
+		if target_matches then
+			for _, agent in now.list do
+				if type(agent) == "table" and agent.id == harness_id then
+					local accounts = agent.accounts
+					if type(accounts) == "table" and #accounts > 0 then
+						local active_acc: any = nil
+						for _, a in accounts do
+							if type(a) == "table" and a.active == true then
+								active_acc = a
+								break
+							end
+						end
+						if active_acc == nil then
+							active_acc = accounts[1]
+						end
+						return is_api_key_account(active_acc)
+					end
+					return false
+				end
+			end
+		end
+	end
+
+	return false
+end
+
+local function resolve_owner_driven_reason(
+	chat_id: string?,
+	share_arg: ShareSummary?,
+	session_arg: any?,
+	peek: boolean
+): string?
+	local share = if share_arg ~= nil
+		then share_arg
+		elseif chat_id and chat_id ~= "" then (if peek then M.peek_share_for(chat_id) else M.share_for(chat_id))
+		else nil
+	local explicit = M.owner_driven_reason(share)
+	if explicit ~= nil then
+		return explicit
+	end
+	if not chat_id or chat_id == "" then
+		return nil
+	end
+
+	-- Only evaluate local account state when the current user owns this non-org_cloud local chat.
+	if share ~= nil then
+		if share.role ~= "owner" or share.host_kind ~= "local" then
+			return nil
+		end
+	end
+
+	local sess = if session_arg ~= nil
+		then session_arg
+		else (if peek then chat_session_now:peek() else chat_session_now:get())
+	local matched_sess = if type(sess) == "table" and sess.id == chat_id then sess else nil
+	if share == nil then
+		if matched_sess ~= nil and matched_sess.role ~= nil and matched_sess.role ~= "owner" then
+			return nil
+		end
+		if if peek then M.peek_is_former_non_owner_share(chat_id) else M.is_former_non_owner_share(chat_id) then
+			return nil
+		end
+	end
+
+	local s_now = if peek then sessions.now:peek() else sessions.now:get()
+	local chat_row: any = nil
+	if type(s_now) == "table" then
+		for _, c in s_now.chats or {} do
+			if c.id == chat_id then
+				chat_row = c
+				break
+			end
+		end
+		if chat_row == nil and type(s_now.children) == "table" then
+			for _, list in s_now.children do
+				for _, c in list or {} do
+					if c.id == chat_id then
+						chat_row = c
+						break
+					end
+				end
+				if chat_row ~= nil then
+					break
+				end
+			end
+		end
+	end
+
+	if share == nil then
+		if matched_sess == nil and chat_row == nil then
+			return nil
+		end
+		local host_kind = infer_host_kind(matched_sess or chat_row)
+		if host_kind ~= "local" then
+			return nil
+		end
+	end
+
+	local harness = extract_harness(matched_sess) or extract_harness(chat_row)
+	local mapped_reason = M.owner_driven_reason_for_harness(harness)
+	if not harness or not mapped_reason then
+		return nil
+	end
+
+	local here_id: string? = nil
+	if type(s_now) == "table" then
+		here_id = s_now.here
+		if not here_id then
+			for _, d in s_now.devices or {} do
+				if d.here then
+					here_id = d.id
+					break
+				end
+			end
+		end
+	end
+	local device: string? = if share and share.host_device_id
+		then share.host_device_id
+		elseif matched_sess and type(matched_sess.device) == "string" then matched_sess.device
+		elseif chat_row and type(chat_row.device) == "string" then chat_row.device
+		else nil
+
+	if active_provider_is_api_key(harness, device, here_id, peek) then
+		return nil
+	end
+	return mapped_reason
+end
+
+function M.resolved_owner_driven_reason(chat_id: string?, share: ShareSummary?, session: any?): string?
+	return resolve_owner_driven_reason(chat_id, share, session, false)
+end
+
+function M.peek_resolved_owner_driven_reason(chat_id: string?, share: ShareSummary?, session: any?): string?
+	return resolve_owner_driven_reason(chat_id, share, session, true)
+end
+
+function M.is_owner_driven(chat_id: string?, share: ShareSummary?, session: any?): boolean
+	return resolve_owner_driven_reason(chat_id, share, session, false) ~= nil
+end
+
+function M.peek_is_owner_driven(chat_id: string?, share: ShareSummary?, session: any?): boolean
+	return resolve_owner_driven_reason(chat_id, share, session, true) ~= nil
+end
+
+function M.is_antigravity_consumer_oauth(chat_id: string?, share: ShareSummary?, session: any?): boolean
+	return resolve_owner_driven_reason(chat_id, share, session, false) == "antigravity_consumer_oauth"
+end
+
+function M.peek_is_antigravity_consumer_oauth(chat_id: string?, share: ShareSummary?, session: any?): boolean
+	return resolve_owner_driven_reason(chat_id, share, session, true) == "antigravity_consumer_oauth"
+end
+
 local function my_user_id_get(): string?
 	local u: any = auth.user:get()
 	return if type(u) == "table" and type(u.id) == "string" and u.id ~= "" then u.id else nil
@@ -985,6 +1254,9 @@ local function resolve_active_grant(
 	uid: string?
 ): ControlGrant?
 	if not chat_id or chat_id == "" or not share or share.frozen == true or share.archived == true or share.role ~= "viewer" then
+		return nil
+	end
+	if M.owner_driven_reason(share) ~= nil then
 		return nil
 	end
 	if share.supports_control_grants ~= true then

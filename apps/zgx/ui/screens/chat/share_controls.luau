@@ -85,23 +85,84 @@ end
 
 M.current_chat_meta = current_chat_meta
 
-local function error_message(err: any): any
+local function owner_driven_notice_text(reason: string?): string
+	if reason == "antigravity_consumer_oauth" then
+		return locale.s("multiplayer.share.antigravity_owner_driven_notice")
+	elseif reason == "codex_consumer_oauth" then
+		return locale.s("multiplayer.share.codex_owner_driven_notice")
+	elseif reason == "claude_consumer_oauth" then
+		return locale.s("multiplayer.share.claude_owner_driven_notice")
+	end
+	return locale.s("multiplayer.share.provider_tos_owner_driven_notice")
+end
+
+local function owner_driven_error_text(reason: string?): string
+	if reason == "antigravity_consumer_oauth" then
+		return locale.s("multiplayer.share.error_antigravity_owner_only")
+	elseif reason == "codex_consumer_oauth" then
+		return locale.s("multiplayer.share.error_codex_owner_only")
+	elseif reason == "claude_consumer_oauth" then
+		return locale.s("multiplayer.share.error_claude_owner_only")
+	end
+	return locale.s("multiplayer.share.error_provider_tos_owner_only")
+end
+
+local function detect_share_tos_reason(code: string, fallback_reason: string?): (boolean, string?)
+	local lower = string.lower(code)
+	if
+		string.find(lower, "antigravity_consumer_oauth", 1, true) ~= nil
+		or (
+			string.find(lower, "antigravity", 1, true) ~= nil
+			and (
+				string.find(lower, "terms of service", 1, true) ~= nil
+				or string.find(lower, "individual antigravity account", 1, true) ~= nil
+			)
+		)
+	then
+		return true, "antigravity_consumer_oauth"
+	end
+	if
+		string.find(lower, "codex_consumer_oauth", 1, true) ~= nil
+		or (string.find(lower, "openai", 1, true) ~= nil and string.find(lower, "terms of use", 1, true) ~= nil)
+		or string.find(lower, "individual chatgpt/codex account", 1, true) ~= nil
+		or string.find(lower, "individual codex account", 1, true) ~= nil
+		or string.find(lower, "individual chatgpt account", 1, true) ~= nil
+	then
+		return true, "codex_consumer_oauth"
+	end
+	if
+		string.find(lower, "claude_consumer_oauth", 1, true) ~= nil
+		or (string.find(lower, "anthropic", 1, true) ~= nil and string.find(lower, "consumer terms", 1, true) ~= nil)
+		or string.find(lower, "individual claude account", 1, true) ~= nil
+	then
+		return true, "claude_consumer_oauth"
+	end
+	if string.find(lower, "provider_tos_owner_only", 1, true) ~= nil then
+		return true, fallback_reason
+	end
+	return false, nil
+end
+
+local function error_message(err: any, reason_hint: string?): string
 	local s = if type(err) == "table" and type(err.message) == "string"
 		then err.message
 		elseif type(err) == "string" then err
 		else tostring(err or "")
-	if s == "policy_denied" then
-		return locale.t("multiplayer.error.policy_denied")
+	local is_tos, detected_reason = detect_share_tos_reason(s, reason_hint)
+	if is_tos then
+		return owner_driven_error_text(detected_reason)
+	elseif s == "policy_denied" then
+		return locale.s("multiplayer.error.policy_denied")
 	elseif s == "forbidden" then
-		return locale.t("multiplayer.error.forbidden")
+		return locale.s("multiplayer.error.forbidden")
 	elseif s == "frozen" then
-		return locale.t("multiplayer.error.frozen")
+		return locale.s("multiplayer.error.frozen")
 	elseif s == "offline" then
-		return locale.t("multiplayer.error.offline")
+		return locale.s("multiplayer.error.offline")
 	elseif s == "stale" then
-		return locale.t("multiplayer.error.stale")
+		return locale.s("multiplayer.error.stale")
 	end
-	return locale.t("multiplayer.error.generic")
+	return locale.s("multiplayer.error.generic")
 end
 
 local function open_notes_panel()
@@ -244,6 +305,34 @@ function M.View(): Node
 		return "local"
 	end
 
+	local function resolved_host_kind_peek(): multiplayer.HostKind
+		local s = share:peek()
+		if s then
+			return s.host_kind
+		end
+		local meta = current_chat_meta(chat_id:peek())
+		if meta and meta.host_kind then
+			return meta.host_kind :: multiplayer.HostKind
+		end
+		return "local"
+	end
+
+	local function owner_driven_reason(): string?
+		return multiplayer.resolved_owner_driven_reason(chat_id:get(), share:get(), chat_store.session:get())
+	end
+
+	local function owner_driven_reason_peek(): string?
+		return multiplayer.peek_resolved_owner_driven_reason(chat_id:peek(), share:peek(), chat_store.session:peek())
+	end
+
+	local function is_owner_driven(): boolean
+		return owner_driven_reason() ~= nil
+	end
+
+	local function is_owner_driven_peek(): boolean
+		return owner_driven_reason_peek() ~= nil
+	end
+
 	-- Per-view presence tracker so simultaneous split panes never clobber each other's active presence
 	local presence_tracker: { active: ActivePresence?, prev_state: string } = {
 		active = nil,
@@ -339,15 +428,20 @@ function M.View(): Node
 		end
 		local s = multiplayer.peek_share_for(id)
 		local meta = current_chat_meta(id) or {}
+		local host_kind = if s then s.host_kind else meta.host_kind
 		local payload: { [string]: any } = {
 			chat_id = id,
 			org_role = if s then s.org_role else "none",
-			host_kind = if s then s.host_kind else meta.host_kind,
+			host_kind = host_kind,
 			host_device_id = if s then s.host_device_id else meta.host_device_id,
 			space_id = if s then s.space_id else meta.space_id,
 			branch = if s then s.branch else meta.branch,
 			title = if s then s.title else meta.title,
 		}
+		local odr = owner_driven_reason_peek()
+		if host_kind ~= "org_cloud" and odr ~= nil then
+			payload.owner_driven_reason = odr
+		end
 		for k, v in patch do
 			payload[k] = v
 		end
@@ -367,7 +461,7 @@ function M.View(): Node
 					return
 				end
 				busy:set(false)
-				notice:set(error_message(err))
+				notice:set(error_message(err, owner_driven_reason_peek()))
 			end)
 	end
 
@@ -381,8 +475,19 @@ function M.View(): Node
 	end
 
 	local function drivers_allowed(): boolean
+		if is_owner_driven() then
+			return false
+		end
 		local policies = settings_store.policies:get()
 		return resolved_host_kind() ~= "local" or not policies or policies.allowLocalHostDrivers ~= false
+	end
+
+	local function drivers_allowed_peek(): boolean
+		if is_owner_driven_peek() then
+			return false
+		end
+		local policies = settings_store.policies:peek()
+		return resolved_host_kind_peek() ~= "local" or not policies or policies.allowLocalHostDrivers ~= false
 	end
 
 	ui.effect(function()
@@ -400,13 +505,13 @@ function M.View(): Node
 		local org = auth_org_peek()
 		notice:set(nil)
 		multiplayer.add_member(id, user_id, role, confirmed):after(function() end, function(err: any)
-			if same_scope(org, id) then notice:set(error_message(err)) end
+			if same_scope(org, id) then notice:set(error_message(err, owner_driven_reason_peek())) end
 		end)
 	end
 
 	local function promote(name: string, user_id: string?)
 		local current = share:peek()
-		if not current or current.role ~= "owner" or not drivers_allowed() or busy:peek() then return end
+		if not current or current.role ~= "owner" or is_owner_driven_peek() or not drivers_allowed_peek() or busy:peek() then return end
 		if current.host_kind ~= "local" then
 			set_role(current.chat_id, user_id, "driver", false)
 			return
@@ -428,7 +533,8 @@ function M.View(): Node
 		local flags = settings_store.features:peek()
 		if latest and latest.role == "owner" and latest.host_kind == "local"
 			and latest.acl_version == pending.version and flags.multiplayer and flags.driving
-			and drivers_allowed() and (pending.user_id ~= nil or whole_org_allowed()) then
+			and not is_owner_driven_peek()
+			and drivers_allowed_peek() and (pending.user_id ~= nil or whole_org_allowed()) then
 			set_role(pending.chat, pending.user_id, "driver", true)
 		end
 	end
@@ -491,6 +597,7 @@ function M.View(): Node
 					if is_disabled then return end
 					pending_driver:set(nil)
 					if role_value == "driver" then
+						if is_owner_driven_peek() then return end
 						local current = share:peek()
 						if not current or current.org_role ~= "viewer" then return end
 						promote(locale.s("multiplayer.share.whole_org"), nil)
@@ -546,7 +653,7 @@ function M.View(): Node
 							return
 						end
 						local f_now = settings_store.features:peek()
-						if next_role == "driver" and (not f_now.multiplayer or not f_now.driving) then
+						if next_role == "driver" and (not f_now.multiplayer or not f_now.driving or is_owner_driven_peek()) then
 							return
 						end
 						pending_driver:set(nil)
@@ -582,7 +689,7 @@ function M.View(): Node
 							if not same_scope(req_org, req_chat) then
 								return
 							end
-							notice:set(error_message(err))
+							notice:set(error_message(err, owner_driven_reason_peek()))
 						end)
 					end,
 				},
@@ -615,7 +722,7 @@ function M.View(): Node
 					if not same_scope(req_org, req_chat) then
 						return
 					end
-					notice:set(error_message(err))
+					notice:set(error_message(err, owner_driven_reason_peek()))
 				end)
 			end
 
@@ -783,6 +890,37 @@ function M.View(): Node
 				}
 			end),
 			ui.show(function(): boolean
+				return share:get() ~= nil and not can_manage:get() and is_owner_driven()
+			end, function(): Node
+				return ui.column {
+					w_full = true,
+					Menu.Rule {},
+					ui.div {
+						w_full = true,
+						p = "$space.2",
+						ui.div {
+							id = "share-provider-tos-notice",
+							w_full = true,
+							p = "$space.2",
+							rounded = "$radius.md",
+							bg = "$surface.raised",
+							border = 1,
+							border_color = "$zeron.tone.warning.edge",
+							ui.text {
+								function(): string
+									return owner_driven_notice_text(owner_driven_reason())
+								end,
+								literal = true,
+								wrap = true,
+								w_full = true,
+								text_size = "$font.size.xs",
+								color = "$zeron.tone.warning.ink",
+							},
+						},
+					},
+				}
+			end),
+			ui.show(function(): boolean
 				return share:get() ~= nil and can_manage:get()
 			end, function(): Node
 				return Menu.Rule {}
@@ -794,7 +932,9 @@ function M.View(): Node
 						id = "share-execution",
 						w_full = true,
 						p = "$space.2",
-						ui.text {
+						ui.show(function(): boolean
+							return not is_owner_driven() or pending_driver:get() ~= nil
+						end, ui.text {
 							function(): string
 								local pending = pending_driver:get()
 								if pending then
@@ -813,7 +953,26 @@ function M.View(): Node
 							w_full = true,
 							text_size = "$font.size.sm",
 							color = "$text.secondary",
-						},
+						}),
+						ui.show(is_owner_driven, ui.div {
+							id = "share-provider-tos-notice",
+							w_full = true,
+							p = "$space.2",
+							rounded = "$radius.md",
+							bg = "$surface.raised",
+							border = 1,
+							border_color = "$zeron.tone.warning.edge",
+							ui.text {
+								function(): string
+									return owner_driven_notice_text(owner_driven_reason())
+								end,
+								literal = true,
+								wrap = true,
+								w_full = true,
+								text_size = "$font.size.xs",
+								color = "$zeron.tone.warning.ink",
+							},
+						}),
 					},
 					ui.show(function(): boolean
 						return pending_driver:get() ~= nil
@@ -931,12 +1090,16 @@ function M.View(): Node
 						return notice:get() ~= nil
 					end, ui.div {
 						id = "share-popover-error",
+						w_full = true,
 						px = "$space.2",
 						py = "$space.1",
 						ui.text {
-							function(): any
+							function(): string
 								return notice:get() or ""
 							end,
+							wrap = true,
+							literal = true,
+							w_full = true,
 							text_size = "$font.size.xs",
 							color = "$zeron.tone.danger.ink",
 						},
@@ -972,7 +1135,7 @@ function M.View(): Node
 									if not same_scope(req_org, req_chat) then
 										return
 									end
-									notice:set(error_message(err))
+									notice:set(error_message(err, owner_driven_reason_peek()))
 								end)
 						end,
 					}),

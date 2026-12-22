@@ -979,7 +979,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				local why = if type(err) == "table" and err.message then tostring(err.message) elseif type(err) == "string" then err else nil
 				local lower_why = if why then string.lower(why) else ""
 				local is_control_err = why ~= nil and (
-					string.find(lower_why, "turn_already_used", 1, true) ~= nil
+					ControlGrants.is_provider_tos_error(why)
+					or string.find(lower_why, "turn_already_used", 1, true) ~= nil
 					or string.find(lower_why, "grant_expired", 1, true) ~= nil
 					or string.find(lower_why, "grant_revoked", 1, true) ~= nil
 					or string.find(lower_why, "incompatible_host", 1, true) ~= nil
@@ -988,11 +989,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 					or string.find(lower_why, "frozen", 1, true) ~= nil
 					or string.find(lower_why, "forbidden", 1, true) ~= nil
 				)
+				local odr = multiplayer.peek_resolved_owner_driven_reason(chat, nil, session:peek())
 				notice:set({
 					tone = "danger",
 					text = if why == "too_large"
 						then locale.s("chat.lane_tab.file_too_large")
-						elseif is_control_err then ControlGrants.error_message(why)
+						elseif is_control_err then ControlGrants.error_message(why, odr)
 						elseif is_unsent and why then why
 						else locale.s("chat.lane_tab.didnt_send"),
 					dismissable = true,

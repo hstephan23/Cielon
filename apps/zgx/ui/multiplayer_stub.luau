@@ -49,6 +49,8 @@ local reactions_error_val = ui.state("multiplayer_stub_reactions_error", nil :: 
 local proposals_state_val = ui.state("multiplayer_stub_proposals_state", nil :: string?)
 local proposals_error_val = ui.state("multiplayer_stub_proposals_error", nil :: string?)
 local fixture_chats = ui.shared("fixture.chats", {} :: { [string]: any })
+local send_error_override = ui.state("multiplayer_stub_send_error", nil :: string?)
+local share_error_override = ui.state("multiplayer_stub_share_error", nil :: string?)
 local next_seq = 100
 local next_reaction_seq = 100
 local next_proposal_seq = 100
@@ -60,6 +62,17 @@ local fork_hold = false
 local pending_fork: { ok: ((any) -> ())?, bad: ((any) -> ())?, finish: () -> any }? = nil
 local hold_next_op = false
 local pending_ops: { { ok: ((any) -> ())?, bad: ((any) -> ())?, finish: () -> any, err: string? } } = {}
+
+local function is_owner_driven_reason(reason: any): boolean
+	return type(reason) == "string" and reason ~= ""
+end
+
+local function provider_tos_err(reason: any): string
+	if type(reason) == "string" and reason ~= "" then
+		return `provider_tos_owner_only:{reason}`
+	end
+	return "provider_tos_owner_only"
+end
 
 local function log(entry: string)
 	calls:push(entry)
@@ -379,9 +392,9 @@ local function sync()
 		local cg_state = control_grants_state_val:peek() or "ready"
 		local cg = control_grants_map:peek()[chat_id] or {}
 		local active_share = map[chat_id]
-		local supports_cg = active_share ~= nil and active_share.supports_control_grants == true
+		local supports_cg = active_share ~= nil and active_share.supports_control_grants == true and not is_owner_driven_reason(active_share.owner_driven_reason)
 		local active_cg: multiplayer.ControlGrant? = nil
-		if supports_cg and active_share and active_share.role == "viewer" and not active_share.frozen then
+		if supports_cg and active_share and active_share.role == "viewer" and not active_share.frozen and active_share.archived ~= true then
 			local now_ms = multiplayer.now_ms()
 			for _, g in cg do
 				if g.requester_user_id == uid and multiplayer.is_control_grant_active(g, now_ms) then
@@ -557,6 +570,10 @@ mp.update_share = function(params: { [string]: any }): any
 	if chat_id == "" then
 		return settled(nil, "invalid")
 	end
+	local forced_share_err = share_error_override:peek()
+	if type(forced_share_err) == "string" and forced_share_err ~= "" then
+		return settled(nil, forced_share_err)
+	end
 	local prev = shares_map:peek()[chat_id]
 	local host_kind = tostring(params.host_kind or (if prev then prev.host_kind else "local"))
 	local adding_driver = false
@@ -566,6 +583,20 @@ mp.update_share = function(params: { [string]: any }): any
 				adding_driver = true
 			end
 		end
+	end
+	local next_owner_driven_reason: string? = if prev then prev.owner_driven_reason else nil
+	local raw_reason = if params.owner_driven_reason ~= nil then params.owner_driven_reason else params.ownerDrivenReason
+	if raw_reason ~= nil then
+		if type(raw_reason) == "string" and raw_reason ~= "" then
+			next_owner_driven_reason = raw_reason
+		else
+			next_owner_driven_reason = nil
+		end
+	elseif prev and params.host_device_id ~= nil and params.host_device_id ~= prev.host_device_id then
+		next_owner_driven_reason = nil
+	end
+	if is_owner_driven_reason(next_owner_driven_reason) and (org_role == "driver" or adding_driver) then
+		return settled(nil, provider_tos_err(next_owner_driven_reason))
 	end
 	if host_kind == "local" and org_role == "driver" and not params.confirm_local_driver then
 		return maybe_hold(function() return nil end, "policy_denied")
@@ -620,6 +651,7 @@ mp.update_share = function(params: { [string]: any }): any
 	if params.frozen ~= nil then
 		s.frozen = params.frozen == true
 	end
+	s.owner_driven_reason = next_owner_driven_reason
 	s.acl_version = (s.acl_version or 0) + 1
 	return maybe_hold(function()
 		upsert_share(s)
@@ -666,9 +698,16 @@ end
 
 mp.add_member = function(chat_id: string, user_id: string, role: multiplayer.MemberRole, confirmed: boolean?): any
 	log(`multiplayer.add_member:{chat_id}:{user_id}:{role}`)
+	local forced_share_err = share_error_override:peek()
+	if type(forced_share_err) == "string" and forced_share_err ~= "" then
+		return maybe_hold(function() return nil end, forced_share_err)
+	end
 	local prev = shares_map:peek()[chat_id]
 	if not prev then
 		return maybe_hold(function() return nil end, "not_found")
+	end
+	if role == "driver" and is_owner_driven_reason(prev.owner_driven_reason) then
+		return maybe_hold(function() return nil end, provider_tos_err(prev.owner_driven_reason))
 	end
 	if prev.host_kind == "local" and role == "driver" and not confirmed then
 		return maybe_hold(function() return nil end, "policy_denied")
@@ -1952,6 +1991,9 @@ mp.request_control = function(chat_id: string, params: any): any
 	if share.frozen == true then
 		return maybe_hold(function() return nil end, "frozen")
 	end
+	if is_owner_driven_reason(share.owner_driven_reason) then
+		return maybe_hold(function() return nil end, provider_tos_err(share.owner_driven_reason))
+	end
 	if share.supports_control_grants ~= true then
 		return maybe_hold(function() return nil end, "incompatible_host")
 	end
@@ -2029,7 +2071,7 @@ mp.update_control_grant = function(chat_id: string, grant_id: string, params: an
 	if not share then
 		return maybe_hold(function() return nil end, "forbidden")
 	end
-	if share.supports_control_grants ~= true then
+	if action == "approve" and not is_owner_driven_reason(share.owner_driven_reason) and share.supports_control_grants ~= true then
 		return maybe_hold(function() return nil end, "incompatible_host")
 	end
 	local uid = my_user_id()
@@ -2065,6 +2107,9 @@ mp.update_control_grant = function(chat_id: string, grant_id: string, params: an
 	if action == "approve" then
 		if share.frozen == true then
 			return maybe_hold(function() return nil end, "frozen")
+		end
+		if is_owner_driven_reason(share.owner_driven_reason) then
+			return maybe_hold(function() return nil end, provider_tos_err(share.owner_driven_reason))
 		end
 		local pol: any = settings_store.policies:peek()
 		if share.host_kind == "local" then
@@ -2164,6 +2209,10 @@ function M.authorize_send(req: any, command_id: string?): { ok: boolean, err: st
 	if type(req) ~= "table" then
 		return { ok = true }
 	end
+	local forced_err = send_error_override:peek()
+	if type(forced_err) == "string" and forced_err ~= "" then
+		return { ok = false, err = forced_err }
+	end
 	local chat_id = req.session
 	if type(chat_id) ~= "string" or chat_id == "" then
 		return { ok = true }
@@ -2180,7 +2229,13 @@ function M.authorize_send(req: any, command_id: string?): { ok: boolean, err: st
 	if share.frozen == true then
 		return { ok = false, err = "frozen" }
 	end
-	if share.role == "owner" or share.role == "driver" then
+	if share.role == "owner" then
+		return { ok = true }
+	end
+	if share.role == "driver" then
+		if req.human_only ~= true and is_owner_driven_reason(share.owner_driven_reason) then
+			return { ok = false, err = provider_tos_err(share.owner_driven_reason) }
+		end
 		return { ok = true }
 	end
 	if req.human_only == true then
@@ -2191,6 +2246,9 @@ function M.authorize_send(req: any, command_id: string?): { ok: boolean, err: st
 			return { ok = false, err = "forbidden" }
 		end
 		return { ok = true }
+	end
+	if is_owner_driven_reason(share.owner_driven_reason) then
+		return { ok = false, err = provider_tos_err(share.owner_driven_reason) }
 	end
 	if share.supports_control_grants ~= true then
 		return { ok = false, err = "incompatible_host" }

@@ -16,6 +16,8 @@ export type Account = {
 	reset: ResetWord?,
 	switchable: boolean?,
 	provider: string?,
+	key: boolean?,
+	auth_kind: string?,
 }
 export type Group = {
 	id: string,
