@@ -289,21 +289,61 @@ where
             ))
         })?;
         let wt_path = Path::new(&path);
-        if !wt_path.exists() {
-            return Err(RpcError::Failed(format!(
-                "Cannot land isolated task '{}': worktree path '{}' does not exist",
+        let wt_canon = wt_path.canonicalize().map_err(|e| {
+            RpcError::Failed(format!(
+                "Cannot land isolated task '{}': failed to canonicalize worktree path '{}': {e}",
                 task.id, path
-            )));
-        }
-        if same_git_checkout(wt_path, target_cwd) {
-            return Err(RpcError::Failed(format!(
-                "Cannot land isolated task '{}': worktree path '{}' resolves to the Navigator target checkout '{}'",
+            ))
+        })?;
+        let target_canon = target_cwd.canonicalize().map_err(|e| {
+            RpcError::Failed(format!(
+                "Cannot land isolated task '{}': failed to canonicalize Navigator target checkout '{}': {e}",
                 task.id,
-                path,
                 target_cwd.display()
-            )));
+            ))
+        })?;
+        match (
+            git_worktree_toplevel(&wt_canon),
+            git_worktree_toplevel(&target_canon),
+        ) {
+            (GitToplevel::Found(ta), GitToplevel::Found(tb)) if ta != tb => {
+                return Ok(LocalLandingSource::Worktree(path));
+            }
+            (GitToplevel::Found(_), GitToplevel::Found(_)) => {
+                return Err(RpcError::Failed(format!(
+                    "Cannot land isolated task '{}': worktree path '{}' resolves to the Navigator target checkout '{}'",
+                    task.id,
+                    path,
+                    target_cwd.display()
+                )));
+            }
+            (GitToplevel::NotARepo, _) => {
+                return Err(RpcError::Failed(format!(
+                    "Cannot land isolated task '{}': worktree path '{}' is not a Git repository",
+                    task.id, path
+                )));
+            }
+            (_, GitToplevel::NotARepo) => {
+                return Err(RpcError::Failed(format!(
+                    "Cannot land isolated task '{}': Navigator target checkout '{}' is not a Git repository",
+                    task.id,
+                    target_cwd.display()
+                )));
+            }
+            (GitToplevel::Indeterminate, _) => {
+                return Err(RpcError::Failed(format!(
+                    "Cannot land isolated task '{}': failed to determine Git repository top-level for worktree path '{}'",
+                    task.id, path
+                )));
+            }
+            (_, GitToplevel::Indeterminate) => {
+                return Err(RpcError::Failed(format!(
+                    "Cannot land isolated task '{}': failed to determine Git repository top-level for Navigator target checkout '{}'",
+                    task.id,
+                    target_cwd.display()
+                )));
+            }
         }
-        return Ok(LocalLandingSource::Worktree(path));
     }
 
     match resolved_path {
@@ -3229,6 +3269,77 @@ mod registration_tests {
                 Ok(Some(Some(wt_str.clone())))
             })
             .unwrap(),
+            LocalLandingSource::Worktree(wt_str.clone())
+        );
+
+        // Non-repository directories, uncanonicalizable paths, and indeterminate targets
+        // MUST be rejected for isolated tasks (never accepted via `!same_git_checkout`).
+        let non_repo_dir = base.join("plain-non-repo");
+        std::fs::create_dir_all(&non_repo_dir).unwrap();
+        let non_repo_str = non_repo_dir.to_string_lossy().into_owned();
+        let plain_file = non_repo_dir.join("not-a-dir.txt");
+        std::fs::write(&plain_file, "hello\n").unwrap();
+        let missing_target = base.join("missing-target");
+
+        // 1. Non-repo worktree_path against a valid Git target_cwd -> rejected.
+        let non_repo_wt_task = MissionTask {
+            id: "iso-non-repo-wt".into(),
+            isolation: TaskIsolation::Worktree,
+            worktree_path: Some(non_repo_str.clone()),
+            ..Default::default()
+        };
+        let err = resolve_local_landing_source(&non_repo_wt_task, &repo_dir, |_| Ok(None))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not a Git repository"), "{err}");
+
+        // 2. Non-repo worker cwd (when worktree_path is unset) -> rejected.
+        let non_repo_worker_task = MissionTask {
+            id: "iso-non-repo-worker".into(),
+            isolation: TaskIsolation::Worktree,
+            worker_chat_id: Some("w-non-repo".into()),
+            ..Default::default()
+        };
+        let err = resolve_local_landing_source(&non_repo_worker_task, &repo_dir, |_| {
+            Ok(Some(Some(non_repo_str.clone())))
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("not a Git repository"), "{err}");
+
+        // 3. Valid Git worktree against a non-repo target_cwd -> rejected.
+        let valid_wt_task = MissionTask {
+            id: "iso-valid-wt".into(),
+            isolation: TaskIsolation::Worktree,
+            worktree_path: Some(wt_str.clone()),
+            ..Default::default()
+        };
+        let err = resolve_local_landing_source(&valid_wt_task, &non_repo_dir, |_| Ok(None))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not a Git repository"), "{err}");
+
+        // 4. Valid Git worktree against an uncanonicalizable (missing) target_cwd -> rejected.
+        let err = resolve_local_landing_source(&valid_wt_task, &missing_target, |_| Ok(None))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("failed to canonicalize"), "{err}");
+
+        // 5. Regular file path (indeterminate GitToplevel) as worktree_path -> rejected.
+        let file_wt_task = MissionTask {
+            id: "iso-file-wt".into(),
+            isolation: TaskIsolation::Worktree,
+            worktree_path: Some(plain_file.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let err = resolve_local_landing_source(&file_wt_task, &repo_dir, |_| Ok(None))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("failed to determine Git repository top-level"), "{err}");
+
+        // 6. Distinct linked Git worktree against valid Git target_cwd succeeds.
+        assert_eq!(
+            resolve_local_landing_source(&valid_wt_task, &repo_dir, |_| Ok(None)).unwrap(),
             LocalLandingSource::Worktree(wt_str)
         );
 
