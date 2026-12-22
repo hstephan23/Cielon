@@ -30,6 +30,13 @@ export const DOCS_MANIFEST = [
     summary: '12 built-in coding agents (native & ACP), switching agents mid-thread, explicit CLI installs, ACP Registry, and multi-account slots.',
   },
   {
+    slug: 'navigators',
+    file: 'navigators.md',
+    title: 'Navigators & Crews',
+    category: 'Core Workspace',
+    summary: 'Autonomous multi-agent orchestration with Crew Presets, Mission Board oversight, adaptive Git worktrees, cross-harness review gates, guardrails, and CLI/MCP tools.',
+  },
+  {
     slug: 'workspace',
     file: 'workspace.md',
     title: 'Workspace & Shortcuts',
