@@ -46,6 +46,8 @@ struct SessionChrome: Equatable {
     var shareRole: ShareRole = .owner
     var isReadOnly = false
     var isFrozen = false
+    var isArchived = false
+    var shareRemovalReason: String?
     var hostKind: SessionHostKind = .local
     var presence: [PresenceMember] = []
     var commentsCount = 0
@@ -55,6 +57,8 @@ struct SessionChrome: Equatable {
         case reconnecting
         case offline
         case hostAway
+        case shareDeleted
+        case accessRevoked
 
         var text: String {
             switch self {
@@ -62,6 +66,8 @@ struct SessionChrome: Equatable {
             case .reconnecting: "Reconnecting…"
             case .offline: "Offline — this chat loads when you're back online"
             case .hostAway: "This chat lives on another device — it loads when that device is back online"
+            case .shareDeleted: "This shared chat was deleted"
+            case .accessRevoked: "Access removed"
             }
         }
 
@@ -74,8 +80,9 @@ struct SessionChrome: Equatable {
             && a.questions?.requestId == b.questions?.requestId && a.questions?.items == b.questions?.items
             && a.queue == b.queue && a.error == b.error && a.emptyNotice == b.emptyNotice
             && a.isSharedSession == b.isSharedSession && a.shareRole == b.shareRole
-            && a.isReadOnly == b.isReadOnly && a.isFrozen == b.isFrozen && a.hostKind == b.hostKind
-            && a.presence == b.presence && a.commentsCount == b.commentsCount
+            && a.isReadOnly == b.isReadOnly && a.isFrozen == b.isFrozen
+            && a.isArchived == b.isArchived && a.shareRemovalReason == b.shareRemovalReason
+            && a.hostKind == b.hostKind && a.presence == b.presence && a.commentsCount == b.commentsCount
     }
 }
 
@@ -86,6 +93,8 @@ protocol SessionSource: AnyObject {
     var shareRole: ShareRole { get }
     var isReadOnly: Bool { get }
     var isFrozen: Bool { get }
+    var isArchived: Bool { get }
+    var shareRemovalReason: String? { get }
     var hostKind: SessionHostKind { get }
     var presence: [PresenceMember] { get }
     var comments: [SessionComment] { get }
@@ -269,6 +278,8 @@ extension SessionSource {
     var shareRole: ShareRole { .owner }
     var isReadOnly: Bool { false }
     var isFrozen: Bool { false }
+    var isArchived: Bool { false }
+    var shareRemovalReason: String? { nil }
     var hostKind: SessionHostKind { .local }
     var presence: [PresenceMember] { [] }
     var comments: [SessionComment] { [] }

@@ -87,6 +87,7 @@ final class AppModel {
     private var observers: [UUID: () -> Void] = [:]
     private var sessionObservers: [String: [UUID: () -> Void]] = [:]
     private var workspaceObservers: [UUID: () -> Void] = [:]
+    private var sessionRemovalObservers: [UUID: (String) -> Void] = [:]
     private lazy var bridge = ListenerBridge(app: self)
     private var refreshScheduled = false
     private var clock: Timer?
@@ -510,6 +511,16 @@ final class AppModel {
         return Token { [weak self] in self?.sessionObservers[chatId]?[id] = nil }
     }
 
+    func observeSessionRemoval(_ handler: @escaping (String) -> Void) -> AnyObject {
+        let id = UUID()
+        sessionRemovalObservers[id] = handler
+        return Token { [weak self] in self?.sessionRemovalObservers[id] = nil }
+    }
+
+    private func notifySessionRemoved(_ chatId: String) {
+        sessionRemovalObservers.values.forEach { $0(chatId) }
+    }
+
     fileprivate final class Token {
         let cancel: () -> Void
         init(cancel: @escaping () -> Void) { self.cancel = cancel }
@@ -547,10 +558,15 @@ final class AppModel {
         guard let client else { return }
         let ws = client.workspace()
         workspaceRevision = ws.revision
+        let nextShared = client.sharedChats().sorted { $0.lastActivityAt > $1.lastActivityAt }
+        let nextFeedState = client.sharedFeedState()
+        let nextPolicies = client.orgPolicies()
+        let nextFeatures = client.orgFeatures()
+        let nextSharedById = Dictionary(nextShared.map { ($0.chatId, $0) }, uniquingKeysWith: { a, _ in a })
         var all: [String: SessionRow] = [:]
         func vm(_ r: SessionRow) -> SessionRowVM {
             all[r.id] = r
-            return Self.vm(r)
+            return Self.vm(r, shared: nextSharedById[r.id])
         }
         var page = FrontPage()
         let pinned = ws.front.pinned.map(vm)
@@ -570,11 +586,6 @@ final class AppModel {
             for r in p.sessions where all[r.id] == nil { all[r.id] = r }
         }
         let archivedVMs = ws.archived.map(vm)
-        let nextShared = client.sharedChats().sorted { $0.lastActivityAt > $1.lastActivityAt }
-        let nextFeedState = client.sharedFeedState()
-        let nextPolicies = client.orgPolicies()
-        let nextFeatures = client.orgFeatures()
-        let nextSharedById = Dictionary(nextShared.map { ($0.chatId, $0) }, uniquingKeysWith: { a, _ in a })
         var counts = LiveCounts()
         var seen = Set<String>()
         for row in page.sessions + page.sectionSessions.values.flatMap({ $0 }) where seen.insert(row.id).inserted {
@@ -631,8 +642,17 @@ final class AppModel {
         var seen = Set<String>()
         for vm in active where seen.insert(vm.id).inserted {
             let idleSince = max(vm.lastActivity, back[vm.id].map { Date(timeIntervalSince1970: $0) } ?? .distantPast)
-            if ActivityList.archivesWhenIdle(vm, open: openChatIds.contains(vm.id)), idleSince < cutoff {
+            let hasActiveShare: Bool = {
+                if let share = sharedById[vm.id], !share.archived && !share.frozen { return true }
+                if let handle = client?.session(chatId: vm.id),
+                   handle.presence().contains(where: { $0.state != .left }) {
+                    return true
+                }
+                return false
+            }()
+            if ActivityList.archivesWhenIdle(vm, open: openChatIds.contains(vm.id), hasActiveShare: hasActiveShare), idleSince < cutoff {
                 attempt("auto-archive") { try client?.archiveSession(chatId: vm.id) }
+                notifySessionRemoved(vm.id)
             }
         }
     }
@@ -672,7 +692,38 @@ final class AppModel {
         }
     }
 
-    static func vm(_ r: SessionRow) -> SessionRowVM {
+    static func sharedMeta(_ item: SharedChatItem) -> SessionRowVM.SharedMeta {
+        SessionRowVM.SharedMeta(
+            ownerUserId: item.ownerUserId,
+            ownerName: item.ownerName,
+            hostDeviceName: item.hostDeviceName,
+            hostKind: item.hostKind,
+            role: item.role,
+            orgRole: item.orgRole,
+            frozen: item.frozen,
+            readOnly: item.readOnly,
+            archived: item.archived,
+            memberCount: item.memberCount
+        )
+    }
+
+    static func activeSharedSectionItems(
+        _ sharedChats: [SharedChatItem],
+        localChatIds: Set<String>
+    ) -> [SharedChatItem] {
+        sharedChats.filter { item in
+            !item.archived && item.role != .owner && !localChatIds.contains(item.chatId)
+        }
+    }
+
+    var activeSharedChats: [SharedChatItem] {
+        let localIds = Set(sharedChats.compactMap { item in
+            row(item.chatId) != nil ? item.chatId : nil
+        })
+        return Self.activeSharedSectionItems(sharedChats, localChatIds: localIds)
+    }
+
+    static func vm(_ r: SessionRow, shared: SharedChatItem? = nil) -> SessionRowVM {
         SessionRowVM(
             id: r.id,
             title: r.title,
@@ -700,12 +751,16 @@ final class AppModel {
             waitingMore: max(0, r.waitingOn.count - 1),
             sleepUntil: r.sleepUntilMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) },
             wokeAt: r.wokeAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) },
-            lastActivity: Date(timeIntervalSince1970: TimeInterval(r.lastActivityMs) / 1000)
+            lastActivity: Date(timeIntervalSince1970: TimeInterval(r.lastActivityMs) / 1000),
+            shared: shared.map(Self.sharedMeta)
         )
     }
 
     func session(_ id: String) -> SessionRowVM? {
-        rows[id].map(Self.vm) ?? client?.sessionRow(chatId: id).map(Self.vm) ?? sharedById[id].map(Self.sharedVM)
+        if let row = rows[id] ?? client?.sessionRow(chatId: id) {
+            return Self.vm(row, shared: sharedById[id])
+        }
+        return sharedById[id].map(Self.sharedVM)
     }
 
     static func sharedVM(_ item: SharedChatItem) -> SessionRowVM {
@@ -728,17 +783,7 @@ final class AppModel {
             pinned: false,
             sendFailed: false,
             lastActivity: Date(timeIntervalSince1970: TimeInterval(item.lastActivityAt) / 1000),
-            shared: SessionRowVM.SharedMeta(
-                ownerUserId: item.ownerUserId,
-                ownerName: item.ownerName,
-                hostDeviceName: item.hostDeviceName,
-                hostKind: item.hostKind,
-                role: item.role,
-                orgRole: item.orgRole,
-                frozen: item.frozen,
-                readOnly: item.readOnly,
-                memberCount: item.memberCount
-            )
+            shared: Self.sharedMeta(item)
         )
     }
 
@@ -753,10 +798,10 @@ final class AppModel {
     func search(_ query: String) -> [SessionRowVM] {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard let client, !q.isEmpty else { return frontPage.sessions }
-        var results = client.search(query: q, limit: 60).map { Self.vm($0.session) }
+        var results = client.search(query: q, limit: 60).map { Self.vm($0.session, shared: sharedById[$0.session.id]) }
         var seen = Set(results.map(\.id))
         let lower = q.lowercased()
-        for item in sharedChats where !seen.contains(item.chatId) {
+        for item in activeSharedChats where !seen.contains(item.chatId) {
             let haystack = [item.title, item.ownerName, item.ownerUserId, item.githubRepo, item.repoId, item.branch, item.hostDeviceName]
                 .compactMap { $0 }
                 .joined(separator: " ")
@@ -780,6 +825,7 @@ final class AppModel {
 
     func archive(_ id: String) {
         attempt("archive") { try client?.archiveSession(chatId: id) }
+        notifySessionRemoved(id)
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
         Toast.show("Archived", action: "Undo", in: window) { [weak self] in self?.unarchive(id) }
     }
@@ -819,7 +865,10 @@ final class AppModel {
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
         Toast.show(text, in: window)
     }
-    func delete(_ id: String) { attempt("delete") { try client?.deleteSession(chatId: id) } }
+    func delete(_ id: String) {
+        attempt("delete") { try client?.deleteSession(chatId: id) }
+        notifySessionRemoved(id)
+    }
     func move(_ id: String, toSection section: String?) { attempt("assign") { try client?.assignSection(chatId: id, sectionId: section) } }
     func movePin(_ id: String, after: String?, before: String?) {
         attempt("move pin") { try client?.movePin(chatId: id, after: after, before: before) }

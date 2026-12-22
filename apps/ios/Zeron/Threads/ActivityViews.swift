@@ -105,7 +105,7 @@ final class ActivitySettingsViewController: UIViewController, UICollectionViewDe
     private static let footers = [
         "One list of the chats that need you, the latest at the top. Working, asleep and archived chats fold away at its end. Also in the Sessions “…” menu.",
         "A chat moves into Working while its agent runs, or waits on work that will wake it, and comes back to the top when it’s done or needs you.\n\nSwipe a chat, or touch and hold it, and choose Sleep to put it in Asleep until a time you pick, on every device. It wakes early if it asks you something, needs an approval or fails, and comes back to the top.",
-        "Chats with nothing new for this long move to Archived. Pinned, working and asleep chats stay, as do chats waiting on you.",
+        "Chats with nothing new for this long move to Archived. Pinned, shared, working and asleep chats stay, as do chats waiting on you.",
     ]
     private static let headers: [String?] = [nil, "Activity", "Archiving"]
 

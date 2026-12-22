@@ -123,6 +123,21 @@ final class ActivityTests: XCTestCase {
         for status: SessionRowVM.Status in [.working, .awaiting, .errored] {
             XCTAssertFalse(ActivityList.archivesWhenIdle(row("busy", status), open: false))
         }
+        XCTAssertFalse(ActivityList.archivesWhenIdle(row("shared"), open: false, hasActiveShare: true))
+        var activeSharedRow = row("shared-meta")
+        activeSharedRow.shared = SessionRowVM.SharedMeta(
+            ownerUserId: "u1",
+            ownerName: "Owner",
+            hostDeviceName: "Mac",
+            hostKind: .local,
+            role: .owner,
+            orgRole: .none,
+            frozen: false,
+            readOnly: false,
+            archived: false,
+            memberCount: 2
+        )
+        XCTAssertFalse(ActivityList.archivesWhenIdle(activeSharedRow, open: false))
     }
 
     func testArchiveChoices() {

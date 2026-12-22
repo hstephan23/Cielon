@@ -134,7 +134,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         composer.onSend = { [weak self] text, images, mode in
             guard let self else { return .kept }
-            if self.shown.isReadOnly || self.shown.isFrozen {
+            if self.currentBannerState.isLocked {
                 return .kept
             }
             if self.editingQueueId != nil {
@@ -152,11 +152,11 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             return .sent
         }
         composer.onStop = { [weak self] in
-            guard let self, !(self.shown.isReadOnly || self.shown.isFrozen) else { return }
+            guard let self, !self.currentBannerState.isLocked else { return }
             self.source.stop()
         }
         composer.onFocusChange = { [weak self] focused in
-            guard let self, self.shown.isSharedSession, !(self.shown.isReadOnly || self.shown.isFrozen) else { return }
+            guard let self, self.canSendPresence, !self.currentBannerState.isLocked else { return }
             let source = self.source
             Task { try? await source.setPresence(state: focused ? .typing : .viewing) }
         }
@@ -164,7 +164,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         composer.mentionSearch = { [weak self] q in await self?.source.searchFiles(q) ?? [] }
         composer.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
         questions.onSubmit = { [weak self] answers in
-            guard let self, !(self.shown.isReadOnly || self.shown.isFrozen), let id = self.shown.questions?.requestId else { return }
+            guard let self, !self.currentBannerState.isLocked, let id = self.shown.questions?.requestId else { return }
             self.source.answer(requestId: id, answers: answers)
         }
         questions.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
@@ -493,7 +493,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let row = emptyNoticeRow ?? makeEmptyNotice()
         emptyNoticeRow = row
         row.label.text = notice.text
-        row.glyph.kind = notice.isWorking ? .spinner : .dot(Palette.warning)
+        row.glyph.kind = notice.isWorking ? .spinner : .dot(notice == .shareDeleted ? Palette.danger : Palette.warning)
         row.stack.isHidden = false
     }
 
@@ -614,8 +614,27 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     private var tornDown = false
 
+    private var currentBannerState: MultiplayerBannerState {
+        MultiplayerBannerState.resolve(
+            shareRole: shown.shareRole,
+            isReadOnly: shown.isReadOnly,
+            isFrozen: shown.isFrozen,
+            isArchived: shown.isArchived,
+            shareRemovalReason: shown.shareRemovalReason,
+            canFork: app.orgFeatures.driving
+        )
+    }
+
+    private var canSendPresence: Bool {
+        guard shown.isSharedSession || source.isSharedSession else { return false }
+        guard shown.shareRemovalReason == nil && source.shareRemovalReason == nil else { return false }
+        let archived = shown.isArchived || source.isArchived
+        let role = shown.isSharedSession ? shown.shareRole : source.shareRole
+        return !(archived && role != .owner)
+    }
+
     private func enterSharedPresenceIfNeeded() {
-        guard hasAppeared, !tornDown, !presenceEntered, shown.isSharedSession || source.isSharedSession else { return }
+        guard hasAppeared, !tornDown, !presenceEntered, canSendPresence else { return }
         presenceEntered = true
         let source = self.source
         Task { try? await source.setPresence(state: .viewing) }
@@ -624,7 +643,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private func teardown() {
         guard !tornDown else { return }
         tornDown = true
-        if !presenceExited, presenceEntered || shown.isSharedSession || source.isSharedSession {
+        if !presenceExited, presenceEntered || canSendPresence,
+           shown.shareRemovalReason == nil, source.shareRemovalReason == nil {
             presenceExited = true
             let source = self.source
             Task { try? await source.setPresence(state: .left) }
@@ -820,11 +840,19 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let c = source.chrome
         let old = shown
         shown = c
-        if c.title != old.title || c.subtitle != old.subtitle || c.isReadOnly != old.isReadOnly || c.isFrozen != old.isFrozen || c.isSharedSession != old.isSharedSession || navigationItem.title == nil {
+        if c.title != old.title || c.subtitle != old.subtitle || c.isReadOnly != old.isReadOnly || c.isFrozen != old.isFrozen || c.isArchived != old.isArchived || c.shareRemovalReason != old.shareRemovalReason || c.shareRole != old.shareRole || c.isSharedSession != old.isSharedSession || c.running != old.running || navigationItem.title == nil {
             navigationItem.title = c.title
             menuItem.menu = sessionMenu(title: c.title, subtitle: c.subtitle)
         }
-        let locked = c.isReadOnly || c.isFrozen
+        let bannerState = MultiplayerBannerState.resolve(
+            shareRole: c.shareRole,
+            isReadOnly: c.isReadOnly,
+            isFrozen: c.isFrozen,
+            isArchived: c.isArchived,
+            shareRemovalReason: c.shareRemovalReason,
+            canFork: app.orgFeatures.driving
+        )
+        let locked = bannerState.isLocked
         let shared = app.sharedChat(chatId)
         let activeMembers = c.presence.filter { $0.state != .left }
         presenceBar.configure(
@@ -833,10 +861,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             ownerUserId: shared?.ownerUserId,
             ownerName: shared?.ownerName
         )
-        presenceBar.isHidden = !c.isSharedSession || activeMembers.isEmpty
-        readOnlyBanner.configure(frozen: c.isFrozen, readOnly: c.isReadOnly, canFork: app.orgFeatures.driving)
+        presenceBar.isHidden = !c.isSharedSession || bannerState.isRemoved || bannerState == .archivedReadOnly || activeMembers.isEmpty
+        readOnlyBanner.configure(state: bannerState, canFork: app.orgFeatures.driving)
         topChrome.isHidden = presenceBar.isHidden && readOnlyBanner.isHidden
-        if c.isSharedSession { enterSharedPresenceIfNeeded() }
+        if canSendPresence { enterSharedPresenceIfNeeded() }
         if c.isSharedSession != old.isSharedSession || c.commentsCount != old.commentsCount {
             syncBarItems()
         }
@@ -874,6 +902,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             || stripShown != stripWanted
             || old.isReadOnly != c.isReadOnly
             || old.isFrozen != c.isFrozen
+            || old.isArchived != c.isArchived
+            || old.shareRemovalReason != c.shareRemovalReason
+            || old.shareRole != c.shareRole
             || old.presence.filter { $0.state != .left }.count != activeMembers.count
         if (old.questions == nil) != (c.questions == nil) || !animated {
             questions.setGlassVisible(!locked && c.questions != nil, animated: animated)
@@ -931,14 +962,16 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func sessionMenuItems(header: String?) -> [UIMenuElement] {
-        let pinned = app.session(chatId)?.pinned ?? false
+        let rowVM = app.session(chatId)
+        let pinned = rowVM?.pinned ?? false
         let isSide = parentId != nil
-        let locked = shown.isReadOnly || shown.isFrozen
+        let bannerState = currentBannerState
+        let locked = bannerState.isLocked
         let sharedOnly = shown.isSharedSession && app.row(chatId) == nil
         var companions: [UIMenuElement] = [
             UIAction(title: "Team Notes", image: UIImage(systemName: "note.text")) { [weak self] _ in self?.openTeamNotes() },
         ]
-        if app.orgFeatures.driving {
+        if app.orgFeatures.driving && !bannerState.isRemoved {
             companions.append(UIAction(title: "Fork Session…", image: UIImage(systemName: "square.on.square")) { [weak self] _ in self?.presentForkSheet() })
         }
         if !locked && !sharedOnly {
@@ -948,7 +981,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             })
             companions.append(UIAction(title: "Fork Into Side Chat", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in self?.fork() })
         }
-        if (!locked && !sharedOnly) || app.sharedChat(chatId)?.localTerminalOptIn == true {
+        if (!locked && !sharedOnly) || (!bannerState.isRemoved && bannerState != .archivedReadOnly && app.sharedChat(chatId)?.localTerminalOptIn == true) {
             companions.append(UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { [weak self] _ in self?.openTerminal() })
         }
         var session: [UIMenuElement] = [
@@ -962,14 +995,20 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
                 guard let self else { return }
                 self.app.setPinned(self.chatId, !pinned)
             }, at: 0)
-            session.append(UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { [weak self] _ in
-                guard let self else { return }
-                self.app.archive(self.chatId)
-                self.leave()
-            })
+            let isWorking = shown.running || rowVM?.isWorkingOrWaiting == true
+            session.append(
+                isWorking
+                    ? UIAction(title: "Archive", subtitle: "Stop it first: its agent is still working", image: UIImage(systemName: "archivebox"), attributes: .disabled) { _ in }
+                    : UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { [weak self] _ in
+                        guard let self else { return }
+                        self.app.archive(self.chatId)
+                        self.leave()
+                    }
+            )
+            let isShared = shown.isSharedSession || app.sharedChat(chatId) != nil
             session.append(UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
                 guard let self else { return }
-                self.confirmDelete(app: self.app, self.chatId) { self.leave() }
+                self.confirmDelete(app: self.app, self.chatId, isShared: isShared) { self.leave() }
             })
         }
         guard let header else { return [UIMenu(options: .displayInline, children: companions)] + session }
@@ -1002,7 +1041,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             return
         }
         if let split = splitViewController as? SplitRootController, !split.isCollapsed {
-            split.showDraft(prompt: nil, focus: false)
+            split.clearSessionIfShowing(chatId)
         } else {
             navigationController?.popViewController(animated: true)
         }
@@ -1010,13 +1049,18 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 }
 
 extension UIViewController {
-    func confirmDelete(app: AppModel?, _ id: String, then: @escaping () -> Void) {
+    func confirmDelete(app: AppModel?, _ id: String, isShared: Bool = false, then: @escaping () -> Void) {
         guard let app else { return }
         let row = app.row(id)
         let title = row.map { $0.hasTitle ? $0.title : "New session" } ?? "This session"
-        let message = row?.isCloud == true
-            ? "\u{201C}\(title)\u{201D} and its Cloud machine will be permanently deleted, with anything not pushed from it. This can\u{2019}t be undone."
-            : "\u{201C}\(title)\u{201D} will be permanently deleted. This can\u{2019}t be undone."
+        let shared = isShared
+            || app.sharedChat(id) != nil
+            || SessionViewController.live(id)?.sessionSource.isSharedSession == true
+        let message = MultiplayerFormat.deleteConfirmationMessage(
+            title: title,
+            isCloud: row?.isCloud == true,
+            isShared: shared
+        )
         let alert = UIAlertController(title: "Delete session?", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { _ in

@@ -62,9 +62,30 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         source ?? SessionViewController.live(chatId)?.sessionSource
     }
 
+    private var isRemovedSession: Bool {
+        activeSource?.shareRemovalReason != nil
+    }
+
+    private var isArchivedGuestSession: Bool {
+        if let activeSource {
+            return activeSource.isArchived && activeSource.shareRole != .owner
+        }
+        if let shared = app.sharedChat(chatId) {
+            return shared.archived && shared.role != .owner
+        }
+        return false
+    }
+
     private var isReadOnlySession: Bool {
-        if let activeSource { return activeSource.isReadOnly || activeSource.isFrozen }
-        if let shared = app.sharedChat(chatId) { return shared.readOnly || shared.frozen }
+        if let activeSource {
+            return activeSource.isReadOnly
+                || activeSource.isFrozen
+                || activeSource.shareRemovalReason != nil
+                || (activeSource.isArchived && activeSource.shareRole != .owner)
+        }
+        if let shared = app.sharedChat(chatId) {
+            return shared.readOnly || shared.frozen || (shared.archived && shared.role != .owner)
+        }
         return false
     }
 
@@ -207,7 +228,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         guard section != .agents, section != .notes else { return nil }
         if isReadOnlySession || isSharedOnlySession {
             if section == .sideChats {
-                guard app.orgFeatures.driving else { return nil }
+                guard !isRemovedSession && app.orgFeatures.driving else { return nil }
                 let button = UIButton(configuration: {
                     var c = UIButton.Configuration.glass()
                     c.image = UIImage(systemName: "arrow.triangle.branch", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))
@@ -221,7 +242,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
                 button.accessibilityIdentifier = "companions-fork-session"
                 return button
             }
-            if section == .terminals, app.sharedChat(chatId)?.localTerminalOptIn != true {
+            if section == .terminals, isRemovedSession || isArchivedGuestSession || app.sharedChat(chatId)?.localTerminalOptIn != true {
                 return nil
             }
         }
@@ -298,7 +319,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         s.appendItems([.header(.sideChats)] + (sideRows.isEmpty ? [.empty(.sideChats)] : sideRows.map { .sideChat($0.id) }), toSection: .sideChats)
         if sideRows.isEmpty {
             if isReadOnlySession || isSharedOnlySession {
-                if app.orgFeatures.driving {
+                if !isRemovedSession && app.orgFeatures.driving {
                     s.appendItems([.action(.forkSession)], toSection: .sideChats)
                 }
             } else {
@@ -310,7 +331,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             }
         }
         s.appendSections([.terminals])
-        let allowNewTerminal = !(isReadOnlySession || isSharedOnlySession) || app.sharedChat(chatId)?.localTerminalOptIn == true
+        let allowNewTerminal = !(isReadOnlySession || isSharedOnlySession) || (!isRemovedSession && !isArchivedGuestSession && app.sharedChat(chatId)?.localTerminalOptIn == true)
         let emptyTerminalItems: [Item] = allowNewTerminal ? [.empty(.terminals), .action(.newTerminal)] : [.empty(.terminals)]
         s.appendItems([.header(.terminals)] + (tabs.isEmpty ? emptyTerminalItems : tabs.map { .terminal(ObjectIdentifier($0)) }), toSection: .terminals)
         let existing = Set(s.itemIdentifiers)
