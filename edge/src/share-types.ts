@@ -1,4 +1,5 @@
 export type HostKind = "local" | "personal_cloud" | "org_cloud";
+export type OwnerDrivenReason = "antigravity_consumer_oauth";
 export type OrgShareRole = "none" | "viewer" | "driver";
 export type ShareMemberRole = "viewer" | "driver";
 export type ShareRole = "owner" | "driver" | "viewer";
@@ -33,6 +34,7 @@ export interface ShareRecord {
   readonly role: ShareRole;
   readonly members: ShareMemberRecord[];
   readonly supportsControlGrants?: boolean;
+  readonly ownerDrivenReason?: OwnerDrivenReason | null;
 }
 
 export type CommentDiffSide = "old" | "new" | "context";
@@ -310,6 +312,7 @@ export interface ResolvedChatAccess {
   readonly aclVersion: number;
   readonly members: readonly ShareMemberRecord[];
   readonly supportsControlGrants?: boolean;
+  readonly ownerDrivenReason?: OwnerDrivenReason | null;
   readonly activeControlGrant?: ControlGrant | null;
 }
 
@@ -364,6 +367,7 @@ export interface AclSyncPayload {
   readonly revokedUserId?: string;
   readonly revokedUserIds?: readonly string[];
   readonly supportsControlGrants?: boolean;
+  readonly ownerDrivenReason?: OwnerDrivenReason | null;
 }
 
 export interface MentionNotificationInput {
@@ -399,12 +403,25 @@ export interface PendingDecisionNotificationInput {
 }
 
 export const HOST_KINDS = new Set<HostKind>(["local", "personal_cloud", "org_cloud"]);
+export const OWNER_DRIVEN_REASONS = new Set<OwnerDrivenReason>(["antigravity_consumer_oauth"]);
 export const ORG_SHARE_ROLES = new Set<OrgShareRole>(["none", "viewer", "driver"]);
 export const SHARE_MEMBER_ROLES = new Set<ShareMemberRole>(["viewer", "driver"]);
 export const PRESENCE_STATES = new Set<PresenceState>(["viewing", "typing", "commenting", "left"]);
 
 export const isHostKind = (value: unknown): value is HostKind =>
   typeof value === "string" && HOST_KINDS.has(value as HostKind);
+
+export const isOwnerDrivenReason = (value: unknown): value is OwnerDrivenReason =>
+  typeof value === "string" && OWNER_DRIVEN_REASONS.has(value as OwnerDrivenReason);
+
+export const OWNER_DRIVEN_TOS_MESSAGE =
+  "Google Antigravity Terms of Service do not allow sharing an individual Antigravity account across users. Keep teammates as Viewers (Team Notes and Fork & Propose remain available), or configure GEMINI_API_KEY / enterprise auth / Org Cloud for shared driving.";
+
+export const providerTosOwnerOnlyError = (reason: OwnerDrivenReason) => ({
+  error: "provider_tos_owner_only" as const,
+  reason,
+  message: OWNER_DRIVEN_TOS_MESSAGE
+});
 
 export const isOrgShareRole = (value: unknown): value is OrgShareRole =>
   typeof value === "string" && ORG_SHARE_ROLES.has(value as OrgShareRole);

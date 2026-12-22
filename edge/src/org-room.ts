@@ -42,7 +42,10 @@ import {
   isCommandAuthorKind,
   isHostKind,
   isOrgShareRole,
+  isOwnerDrivenReason,
   isShareMemberRole,
+  OWNER_DRIVEN_TOS_MESSAGE,
+  providerTosOwnerOnlyError,
   type AclSyncPayload,
   type ChatAccessDetail,
   type ChatVisitCursor,
@@ -58,6 +61,7 @@ import {
   type NotificationCursor,
   type OrgNotification,
   type OrgShareRole,
+  type OwnerDrivenReason,
   type PendingDecisionKind,
   type PendingDecisionNotificationInput,
   type ResolvedChatAccess,
@@ -136,6 +140,7 @@ interface ShareRow {
   updated_at: number;
   deleted_at: number | null;
   supports_control_grants?: number;
+  owner_driven_reason?: OwnerDrivenReason | null;
 }
 
 interface ControlGrantRow {
@@ -285,6 +290,13 @@ const toMemberRecord = (row: ShareMemberRow): ShareMemberRecord => ({
   createdAt: row.created_at
 });
 
+const shareOwnerDrivenReason = (
+  row: Pick<ShareRow, "owner_driven_reason" | "host_kind">
+): OwnerDrivenReason | null =>
+  row.host_kind !== "org_cloud" && isOwnerDrivenReason(row.owner_driven_reason)
+    ? row.owner_driven_reason
+    : null;
+
 const toShareRecord = (
   row: ShareRow,
   orgId: string,
@@ -311,7 +323,8 @@ const toShareRecord = (
   updatedAt: row.updated_at,
   role,
   members: [...members],
-  supportsControlGrants: (row.supports_control_grants ?? 0) !== 0
+  supportsControlGrants: (row.supports_control_grants ?? 0) !== 0,
+  ownerDrivenReason: shareOwnerDrivenReason(row)
 });
 
 const toNotification = (row: NotificationRow): OrgNotification => {
@@ -431,13 +444,18 @@ export class OrgRoom extends DurableObject<Env> {
         acl_version INTEGER NOT NULL DEFAULT 1,
         updated_at INTEGER NOT NULL,
         deleted_at INTEGER,
-        supports_control_grants INTEGER NOT NULL DEFAULT 0
+        supports_control_grants INTEGER NOT NULL DEFAULT 0,
+        owner_driven_reason TEXT
       )`
     );
     try {
       ctx.storage.sql.exec(
         "ALTER TABLE shares ADD COLUMN supports_control_grants INTEGER NOT NULL DEFAULT 0"
       );
+    } catch {
+    }
+    try {
+      ctx.storage.sql.exec("ALTER TABLE shares ADD COLUMN owner_driven_reason TEXT");
     } catch {
     }
     ctx.storage.sql.exec(
@@ -1817,7 +1835,8 @@ export class OrgRoom extends DurableObject<Env> {
       members: members.map((m) => ({ userId: m.userId, role: m.role })),
       ...(revokedUserId ? { revokedUserId } : {}),
       revokedUserIds: this.listRevokedUserIds(),
-      supportsControlGrants: (share.supports_control_grants ?? 0) !== 0
+      supportsControlGrants: (share.supports_control_grants ?? 0) !== 0,
+      ownerDrivenReason: shareOwnerDrivenReason(share)
     };
   }
 
@@ -1870,7 +1889,9 @@ export class OrgRoom extends DurableObject<Env> {
       await this.revokeExpiredControlGrantPeers(share, orgId, expiredGrants);
     }
     const supportsControlGrants = (share.supports_control_grants ?? 0) !== 0;
+    const ownerDrivenReason = shareOwnerDrivenReason(share);
     const policyPermitsGrant =
+      ownerDrivenReason === null &&
       (share.host_kind !== "local" || policies.allowLocalHostDrivers) &&
       (policies.allowWholeOrgShare || members.some((m) => m.userId === userId));
     let activeControlGrant: ControlGrant | null =
@@ -1911,6 +1932,7 @@ export class OrgRoom extends DurableObject<Env> {
         aclVersion: share.acl_version,
         members,
         supportsControlGrants,
+        ownerDrivenReason,
         activeControlGrant
       }
     };
@@ -1993,6 +2015,7 @@ export class OrgRoom extends DurableObject<Env> {
     if (!share || share.deleted_at !== null) return { active: false, reason: "share_deleted" };
     if (share.frozen !== 0) return { active: false, reason: "session_frozen" };
     if (share.host_kind === "local") return { active: false, reason: "policy_denied" };
+    if (shareOwnerDrivenReason(share) !== null) return { active: false, reason: "policy_denied" };
     if ((share.supports_control_grants ?? 0) === 0) return { active: false, reason: "incompatible_host" };
     if (input.hostDeviceId && share.host_device_id !== input.hostDeviceId) {
       return { active: false, reason: "host_changed" };
@@ -2051,16 +2074,44 @@ export class OrgRoom extends DurableObject<Env> {
     readonly headSeq: number;
     readonly activeGrant: ControlGrant | null;
     readonly supportsControlGrants: boolean;
+    readonly ownerDrivenReason: OwnerDrivenReason | null;
   }> {
     if (this.checkPurged()) {
-      return { ok: false, status: 410, error: "org_deleted", grants: [], headSeq: 0, activeGrant: null, supportsControlGrants: false };
+      return {
+        ok: false,
+        status: 410,
+        error: "org_deleted",
+        grants: [],
+        headSeq: 0,
+        activeGrant: null,
+        supportsControlGrants: false,
+        ownerDrivenReason: null
+      };
     }
     const detail = await this.resolveChatAccessDetail(chatId, userId);
     if (detail.revoked) {
-      return { ok: false, status: 403, error: "membership_revoked", grants: [], headSeq: 0, activeGrant: null, supportsControlGrants: false };
+      return {
+        ok: false,
+        status: 403,
+        error: "membership_revoked",
+        grants: [],
+        headSeq: 0,
+        activeGrant: null,
+        supportsControlGrants: false,
+        ownerDrivenReason: null
+      };
     }
     if (!detail.access) {
-      return { ok: false, status: 403, error: "forbidden", grants: [], headSeq: 0, activeGrant: null, supportsControlGrants: false };
+      return {
+        ok: false,
+        status: 403,
+        error: "forbidden",
+        grants: [],
+        headSeq: 0,
+        activeGrant: null,
+        supportsControlGrants: false,
+        ownerDrivenReason: null
+      };
     }
     const rootChatId = detail.access.chatId;
     const now = Date.now();
@@ -2087,7 +2138,10 @@ export class OrgRoom extends DurableObject<Env> {
       .exec("SELECT COALESCE(MAX(rev_seq), 0) AS head FROM control_grants WHERE chat_id = ?", rootChatId)
       .toArray()[0] as { head: number } | undefined;
     const activeGrant =
-      detail.access.role === "viewer" && !detail.access.frozen && detail.access.supportsControlGrants
+      detail.access.role === "viewer" &&
+      !detail.access.frozen &&
+      detail.access.supportsControlGrants &&
+      !detail.access.ownerDrivenReason
         ? this.readActiveControlGrantForUser(rootChatId, userId, now, {
             host_device_id: detail.access.hostDeviceId,
             host_kind: detail.access.hostKind
@@ -2099,7 +2153,8 @@ export class OrgRoom extends DurableObject<Env> {
       grants: rows.map(toControlGrant),
       headSeq: headRow?.head ?? 0,
       activeGrant,
-      supportsControlGrants: Boolean(detail.access.supportsControlGrants)
+      supportsControlGrants: Boolean(detail.access.supportsControlGrants),
+      ownerDrivenReason: detail.access.ownerDrivenReason ?? null
     };
   }
 
@@ -2115,6 +2170,7 @@ export class OrgRoom extends DurableObject<Env> {
     readonly ok: boolean;
     readonly status: number;
     readonly error?: string;
+    readonly reason?: OwnerDrivenReason;
     readonly message?: string;
     readonly grant?: ControlGrant;
     readonly idempotent?: boolean;
@@ -2149,6 +2205,13 @@ export class OrgRoom extends DurableObject<Env> {
     }
     if (access.role === "owner" || access.role === "driver") {
       return { ok: false, status: 409, error: "already_has_control", message: "You already have control of this shared thread." };
+    }
+    if (access.ownerDrivenReason) {
+      return {
+        ok: false,
+        status: 403,
+        ...providerTosOwnerOnlyError(access.ownerDrivenReason)
+      };
     }
     if (!access.supportsControlGrants) {
       return {
@@ -2308,6 +2371,7 @@ export class OrgRoom extends DurableObject<Env> {
     readonly ok: boolean;
     readonly status: number;
     readonly error?: string;
+    readonly reason?: OwnerDrivenReason;
     readonly message?: string;
     readonly grant?: ControlGrant;
     readonly changed?: boolean;
@@ -2356,6 +2420,14 @@ export class OrgRoom extends DurableObject<Env> {
     if (input.action === "approve") {
       if (share.frozen !== 0) {
         return { ok: false, status: 403, error: "session_frozen", message: "Session is frozen (read-only)." };
+      }
+      const ownerDrivenReason = shareOwnerDrivenReason(share);
+      if (ownerDrivenReason !== null) {
+        return {
+          ok: false,
+          status: 403,
+          ...providerTosOwnerOnlyError(ownerDrivenReason)
+        };
       }
       if ((share.supports_control_grants ?? 0) === 0 || !this.grantMatchesShareHost(initialGrant, share)) {
         return {
@@ -2447,6 +2519,15 @@ export class OrgRoom extends DurableObject<Env> {
             error: "invalid_transition",
             message: `Cannot approve a control grant in ${current.status} state.`,
             grant: toControlGrant(current),
+            expired
+          };
+        }
+        const liveOwnerDrivenReason = shareOwnerDrivenReason(currentShare);
+        if (liveOwnerDrivenReason !== null) {
+          return {
+            kind: "error" as const,
+            status: 403,
+            ...providerTosOwnerOnlyError(liveOwnerDrivenReason),
             expired
           };
         }
@@ -2632,6 +2713,7 @@ export class OrgRoom extends DurableObject<Env> {
         ok: false,
         status: tx.status,
         error: tx.error,
+        ...("reason" in tx && tx.reason ? { reason: tx.reason } : {}),
         message: tx.message,
         grant: tx.grant
       };
@@ -2894,6 +2976,22 @@ export class OrgRoom extends DurableObject<Env> {
     }
 
     // Temporary Control Grant path for Viewer: fail closed on EVERY capability, policy, isolation, clock, and single-turn invariant!
+    const ownerDrivenReason = shareOwnerDrivenReason(share);
+    if (ownerDrivenReason !== null) {
+      const now = Date.now();
+      const { updated } = this.ctx.storage.transactionSync(() =>
+        this.terminateControlGrantsInTx({
+          chatId: share.chat_id,
+          status: "expired",
+          reason: "policy_denied",
+          now
+        })
+      );
+      if (updated.length > 0) {
+        await this.pushControlGrantSync(share.chat_id, orgId, share.owner_user_id, updated);
+      }
+      return deny(403, "provider_tos_owner_only", OWNER_DRIVEN_TOS_MESSAGE);
+    }
     if ((share.supports_control_grants ?? 0) === 0) {
       const now = Date.now();
       const { updated } = this.ctx.storage.transactionSync(() =>
@@ -2935,6 +3033,15 @@ export class OrgRoom extends DurableObject<Env> {
       const liveShare = this.readShareRow(share.chat_id);
       if (!liveShare || liveShare.deleted_at !== null || liveShare.frozen !== 0) {
         return { kind: "deny" as const, status: 403, reason: "session_frozen", message: "Session is no longer writable.", synced };
+      }
+      if (shareOwnerDrivenReason(liveShare) !== null) {
+        return {
+          kind: "deny" as const,
+          status: 403,
+          reason: "provider_tos_owner_only",
+          message: OWNER_DRIVEN_TOS_MESSAGE,
+          synced
+        };
       }
       if ((liveShare.supports_control_grants ?? 0) === 0) {
         return { kind: "deny" as const, status: 409, reason: "incompatible_host", message: "Host no longer supports control grants.", synced };
@@ -4969,6 +5076,31 @@ export class OrgRoom extends DurableObject<Env> {
             ? (activeExisting.supports_control_grants ?? 0) !== 0
             : false;
 
+    let ownerDrivenReason: OwnerDrivenReason | null;
+    if (raw.ownerDrivenReason === undefined) {
+      ownerDrivenReason =
+        hostChanged || hostKind === "org_cloud"
+          ? null
+          : activeExisting
+            ? shareOwnerDrivenReason(activeExisting)
+            : null;
+    } else if (raw.ownerDrivenReason === null || raw.ownerDrivenReason === "") {
+      ownerDrivenReason = null;
+    } else if (isOwnerDrivenReason(raw.ownerDrivenReason)) {
+      if (hostKind === "org_cloud") {
+        return json(
+          { error: "invalid_owner_driven_reason", message: "Org Cloud sessions cannot set ownerDrivenReason." },
+          400
+        );
+      }
+      ownerDrivenReason = raw.ownerDrivenReason;
+    } else {
+      return json(
+        { error: "invalid_owner_driven_reason", message: "Invalid ownerDrivenReason." },
+        400
+      );
+    }
+
     const ownerUserId = activeExisting?.owner_user_id ?? userId;
 
     let validatedMembers: Array<{ userId: string; role: ShareMemberRole }> | undefined;
@@ -5048,6 +5180,13 @@ export class OrgRoom extends DurableObject<Env> {
       );
     }
 
+    const existingDrivers = new Set(existingMembers.filter(m => m.role === "driver").map(m => m.userId));
+    const grantingDriver = (orgRole === "driver" && activeExisting?.org_role !== "driver") ||
+      effectiveMemberRoles.some(m => m.role === "driver" && !existingDrivers.has(m.userId));
+    if (ownerDrivenReason !== null && grantingDriver) {
+      return json(providerTosOwnerOnlyError(ownerDrivenReason), 403);
+    }
+
     const invited = new Set(activeExisting ? existingMembers.map((m) => m.userId) : []);
     if (
       (orgRole === "driver" && (!activeExisting || activeExisting.org_role === "none")) ||
@@ -5056,9 +5195,6 @@ export class OrgRoom extends DurableObject<Env> {
       return json({ error: "viewer_first", message: "Share as Viewer before promoting to Driver." }, 403);
     }
 
-    const existingDrivers = new Set(existingMembers.filter(m => m.role === "driver").map(m => m.userId));
-    const grantingDriver = (orgRole === "driver" && activeExisting?.org_role !== "driver") ||
-      effectiveMemberRoles.some(m => m.role === "driver" && !existingDrivers.has(m.userId));
     const hasDriver = orgRole === "driver" || effectiveMemberRoles.some(m => m.role === "driver");
     if (activeExisting && hasDriver && (grantingDriver || hostDeviceId !== activeExisting.host_device_id)) {
       const denied = await this.prepareDriver(activeExisting, orgId, hostKind, hostDeviceId, raw.confirmLocalDriver === true);
@@ -5080,8 +5216,9 @@ export class OrgRoom extends DurableObject<Env> {
            chat_id, root_chat_id, owner_user_id, host_device_id, host_kind,
            space_id, repo_id, github_repo, branch, title, org_role,
            local_terminal_opt_in, local_write_opt_in, owner_only_approvals,
-           frozen, acl_version, updated_at, deleted_at, supports_control_grants
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+           frozen, acl_version, updated_at, deleted_at, supports_control_grants,
+           owner_driven_reason
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
          ON CONFLICT (chat_id) DO UPDATE SET
            root_chat_id = excluded.root_chat_id,
            host_device_id = excluded.host_device_id,
@@ -5099,7 +5236,8 @@ export class OrgRoom extends DurableObject<Env> {
            acl_version = excluded.acl_version,
            updated_at = excluded.updated_at,
            deleted_at = NULL,
-           supports_control_grants = excluded.supports_control_grants`,
+           supports_control_grants = excluded.supports_control_grants,
+           owner_driven_reason = excluded.owner_driven_reason`,
         chatId,
         rootChatId,
         ownerUserId,
@@ -5117,7 +5255,8 @@ export class OrgRoom extends DurableObject<Env> {
         frozen ? 1 : 0,
         nextAclVersion,
         now,
-        supportsControlGrants ? 1 : 0
+        supportsControlGrants ? 1 : 0,
+        ownerDrivenReason
       );
 
       if (validatedMembers !== undefined) {
@@ -5165,6 +5304,7 @@ export class OrgRoom extends DurableObject<Env> {
 
     const saved = this.readShareRow(chatId)!;
     const savedMembers = this.readShareMembers(chatId);
+    const savedOwnerDrivenReason = shareOwnerDrivenReason(saved);
     const purgedUsers = this.ctx.storage.transactionSync(() => {
       if (saved.frozen !== 0) {
         const res = this.terminateControlGrantsInTx({
@@ -5175,7 +5315,25 @@ export class OrgRoom extends DurableObject<Env> {
         });
         grantUpdates.push(...res.updated);
         for (const u of res.clearedUsers) grantClearedUsers.add(u);
-      } else if (hostChanged || (saved.supports_control_grants ?? 0) === 0) {
+      } else if (hostChanged) {
+        const res = this.terminateControlGrantsInTx({
+          chatId,
+          status: "expired",
+          reason: "host_incompatible",
+          now
+        });
+        grantUpdates.push(...res.updated);
+        for (const u of res.clearedUsers) grantClearedUsers.add(u);
+      } else if (savedOwnerDrivenReason !== null) {
+        const res = this.terminateControlGrantsInTx({
+          chatId,
+          status: "expired",
+          reason: "policy_denied",
+          now
+        });
+        grantUpdates.push(...res.updated);
+        for (const u of res.clearedUsers) grantClearedUsers.add(u);
+      } else if ((saved.supports_control_grants ?? 0) === 0) {
         const res = this.terminateControlGrantsInTx({
           chatId,
           status: "expired",
@@ -5288,14 +5446,21 @@ export class OrgRoom extends DurableObject<Env> {
             body: { chatId: saved.root_chat_id, reason: "host_changed" }
           });
         }
-        if ((hostChanged || (saved.supports_control_grants ?? 0) === 0) && saved.host_device_id) {
+        if (
+          (hostChanged || (saved.supports_control_grants ?? 0) === 0 || savedOwnerDrivenReason !== null) &&
+          saved.host_device_id
+        ) {
           revocations.push({
             deviceId: saved.host_device_id,
             ownerUserId: saved.owner_user_id,
             body: {
               chatId: saved.root_chat_id,
               onlyTemporary: true,
-              reason: hostChanged ? "host_changed" : "incompatible_host"
+              reason: hostChanged
+                ? "host_changed"
+                : savedOwnerDrivenReason !== null
+                  ? "policy_denied"
+                  : "incompatible_host"
             }
           });
         }
@@ -5513,6 +5678,11 @@ export class OrgRoom extends DurableObject<Env> {
     }
     if (!features.driving && role === "driver") {
       return featureDisabledResponse("driving");
+    }
+
+    const ownerDrivenReason = shareOwnerDrivenReason(share);
+    if (role === "driver" && ownerDrivenReason !== null) {
+      return json(providerTosOwnerOnlyError(ownerDrivenReason), 403);
     }
 
     if (role === "driver" && !alreadyMember) {
