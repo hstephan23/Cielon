@@ -658,10 +658,13 @@ fn delete_action(host: &ScriptHost, a: Rc<Sessions>) {
     let s = a.clone();
     host.async_action("sessions.delete", move |id| {
         let a = a.clone();
-        let params = json!({ "op": "deleteChat", "chatId": text(&id) });
+        let chat_id = text(&id);
+        let params = json!({ "op": "deleteChat", "chatId": chat_id });
         { let allowed = crate::plugins::preview::refuse("sessions.delete"); async move {
             allowed?;
-            a.mutate(params).await.map_err(String::from)
+            let res = a.mutate(params).await.map_err(String::from)?;
+            crate::chat::on_chat_removed(&chat_id);
+            Ok(res)
         } }
     });
     host.async_action("sessions.deleted_with", move |id| {

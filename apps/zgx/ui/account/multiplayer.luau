@@ -32,6 +32,7 @@ export type ShareSummary = {
 	local_write_opt_in: boolean,
 	owner_only_approvals: boolean,
 	frozen: boolean,
+	archived: boolean?,
 	acl_version: number,
 	updated_at: any?,
 	role: ShareRole,
@@ -223,6 +224,7 @@ export type ControlGrantExpireReason =
 	| "time_elapsed"
 	| "superseded"
 	| "share_frozen"
+	| "share_archived"
 	| "share_deleted"
 	| "role_changed"
 	| "membership_revoked"
@@ -330,6 +332,7 @@ export type SubscriptionState = "idle" | "loading" | "ready" | "disconnected" | 
 export type SharesFeed = {
 	org_id: string?,
 	shares: { ShareSummary },
+	removed_reasons: { [string]: string }?,
 	state: string,
 	error: string?,
 }
@@ -425,6 +428,7 @@ end
 M.shares_now = ui.shared("multiplayer.shares", {
 	org_id = nil,
 	shares = {} :: { ShareSummary },
+	removed_reasons = {} :: { [string]: string },
 	state = "idle",
 	error = nil,
 } :: SharesFeed)
@@ -623,7 +627,9 @@ end
 M.sidebar_shares = ui.computed(function(): { ShareSummary }
 	local visible: { ShareSummary } = {}
 	for _, share in M.shares:get() do
-		if M.has_audience(share) then table.insert(visible, share) end
+		if M.has_audience(share) and not (share.archived == true and share.role ~= "owner") then
+			table.insert(visible, share)
+		end
 	end
 	return visible
 end)
@@ -978,7 +984,7 @@ local function resolve_active_grant(
 	active_org: string?,
 	uid: string?
 ): ControlGrant?
-	if not chat_id or chat_id == "" or not share or share.frozen == true or share.role ~= "viewer" then
+	if not chat_id or chat_id == "" or not share or share.frozen == true or share.archived == true or share.role ~= "viewer" then
 		return nil
 	end
 	if share.supports_control_grants ~= true then
@@ -1068,6 +1074,44 @@ function M.latest_control_grant_for_user(chat_id: string?, user_id: string?): Co
 	return latest
 end
 
+function M.removed_reason_for(chat_id: string?): string?
+	if not chat_id or chat_id == "" then
+		return nil
+	end
+	if M.share_for(chat_id) ~= nil then
+		return nil
+	end
+	local feed = M.shares_now:get()
+	local active_org = auth_org_get()
+	if active_org and feed.org_id and feed.org_id ~= active_org then
+		return nil
+	end
+	local reasons = feed.removed_reasons
+	if type(reasons) == "table" and type(reasons[chat_id]) == "string" and reasons[chat_id] ~= "" then
+		return reasons[chat_id]
+	end
+	return nil
+end
+
+function M.peek_removed_reason_for(chat_id: string?): string?
+	if not chat_id or chat_id == "" then
+		return nil
+	end
+	if M.peek_share_for(chat_id) ~= nil then
+		return nil
+	end
+	local feed = M.shares_now:peek()
+	local active_org = auth_org_peek()
+	if active_org and feed and feed.org_id and feed.org_id ~= active_org then
+		return nil
+	end
+	local reasons = if feed then feed.removed_reasons else nil
+	if type(reasons) == "table" and type(reasons[chat_id]) == "string" and reasons[chat_id] ~= "" then
+		return reasons[chat_id]
+	end
+	return nil
+end
+
 function M.is_former_non_owner_share(chat_id: string?): boolean
 	if not chat_id or chat_id == "" then
 		return false
@@ -1094,9 +1138,9 @@ end
 function M.is_read_only(chat_id: string?): boolean
 	local share = M.share_for(chat_id)
 	if not share then
-		return M.is_former_non_owner_share(chat_id)
+		return M.is_former_non_owner_share(chat_id) or M.removed_reason_for(chat_id) == "chat_deleted"
 	end
-	if share.frozen == true then
+	if share.frozen == true or (share.archived == true and share.role ~= "owner") then
 		return true
 	end
 	if share.role == "viewer" then
@@ -1108,9 +1152,9 @@ end
 function M.peek_is_read_only(chat_id: string?): boolean
 	local share = M.peek_share_for(chat_id)
 	if not share then
-		return M.peek_is_former_non_owner_share(chat_id)
+		return M.peek_is_former_non_owner_share(chat_id) or M.peek_removed_reason_for(chat_id) == "chat_deleted"
 	end
-	if share.frozen == true then
+	if share.frozen == true or (share.archived == true and share.role ~= "owner") then
 		return true
 	end
 	if share.role == "viewer" then
@@ -1125,8 +1169,11 @@ function M.is_viewer_read_only(chat_id: string?, session: any): boolean
 	end
 	local share = M.share_for(chat_id)
 	local current = if session and session.id == chat_id then session else nil
+	if current ~= nil and (current.state == "deleted" or current.state == "revoked" or current.state == "missing") then
+		return false
+	end
 	if share ~= nil then
-		if share.frozen == true or (current ~= nil and current.frozen == true) then
+		if share.frozen == true or (share.archived == true and share.role ~= "owner") or (current ~= nil and current.frozen == true) then
 			return false
 		end
 		if share.role ~= "viewer" then
@@ -1146,8 +1193,11 @@ function M.peek_is_viewer_read_only(chat_id: string?, session: any): boolean
 	end
 	local share = M.peek_share_for(chat_id)
 	local current = if session and session.id == chat_id then session else nil
+	if current ~= nil and (current.state == "deleted" or current.state == "revoked" or current.state == "missing") then
+		return false
+	end
 	if share ~= nil then
-		if share.frozen == true or (current ~= nil and current.frozen == true) then
+		if share.frozen == true or (share.archived == true and share.role ~= "owner") or (current ~= nil and current.frozen == true) then
 			return false
 		end
 		if share.role ~= "viewer" then
@@ -1167,12 +1217,12 @@ function M.is_composer_blocked(chat_id: string?, session: any): boolean
 		return false
 	end
 	local current = if session and session.id == chat_id then session else nil
-	if current ~= nil and (current.state == "missing" or current.state == "offline" or current.frozen == true) then
+	if current ~= nil and (current.state == "missing" or current.state == "offline" or current.state == "deleted" or current.state == "revoked" or current.frozen == true) then
 		return true
 	end
 	local share = M.share_for(chat_id)
 	if share ~= nil then
-		if share.frozen == true then
+		if share.frozen == true or (share.archived == true and share.role ~= "owner") then
 			return true
 		end
 		if share.role == "viewer" then
@@ -1180,7 +1230,7 @@ function M.is_composer_blocked(chat_id: string?, session: any): boolean
 		end
 		return false
 	end
-	if (current ~= nil and current.role == "viewer") or M.is_former_non_owner_share(chat_id) then
+	if (current ~= nil and current.role == "viewer") or M.is_former_non_owner_share(chat_id) or M.removed_reason_for(chat_id) == "chat_deleted" then
 		return true
 	end
 	return false
@@ -1191,12 +1241,12 @@ function M.peek_is_composer_blocked(chat_id: string?, session: any): boolean
 		return false
 	end
 	local current = if session and session.id == chat_id then session else nil
-	if current ~= nil and (current.state == "missing" or current.state == "offline" or current.frozen == true) then
+	if current ~= nil and (current.state == "missing" or current.state == "offline" or current.state == "deleted" or current.state == "revoked" or current.frozen == true) then
 		return true
 	end
 	local share = M.peek_share_for(chat_id)
 	if share ~= nil then
-		if share.frozen == true then
+		if share.frozen == true or (share.archived == true and share.role ~= "owner") then
 			return true
 		end
 		if share.role == "viewer" then
@@ -1204,7 +1254,7 @@ function M.peek_is_composer_blocked(chat_id: string?, session: any): boolean
 		end
 		return false
 	end
-	if (current ~= nil and current.role == "viewer") or M.peek_is_former_non_owner_share(chat_id) then
+	if (current ~= nil and current.role == "viewer") or M.peek_is_former_non_owner_share(chat_id) or M.peek_removed_reason_for(chat_id) == "chat_deleted" then
 		return true
 	end
 	return false
@@ -1281,7 +1331,7 @@ function M.is_open_door_mine(chat_id: string?): boolean
 		return false
 	end
 	local share = M.share_for(chat_id)
-	if not share or share.frozen == true then
+	if not share or share.frozen == true or share.archived == true then
 		return false
 	end
 	return M.open_doors:get()[chat_id] == true
@@ -1292,7 +1342,7 @@ function M.has_open_door(chat_id: string?): boolean
 		return false
 	end
 	local share = M.share_for(chat_id)
-	if not share or share.frozen == true then
+	if not share or share.frozen == true or share.archived == true then
 		return false
 	end
 	if M.open_doors:get()[chat_id] == true then
@@ -1312,7 +1362,7 @@ function M.set_open_door(chat_id: string?, on: boolean)
 	end
 	if on then
 		local share = M.peek_share_for(chat_id)
-		if not share or share.frozen == true or share.role == "viewer" then
+		if not share or share.frozen == true or share.archived == true or share.role == "viewer" then
 			return
 		end
 	end
@@ -1342,7 +1392,7 @@ ui.effect(function()
 	if shares_feed.state == "ready" and (shares_feed.org_id == nil or shares_feed.org_id == org) then
 		for cid in table.clone(M.open_doors:peek()) do
 			local s = M.peek_share_for(cid)
-			if not s or s.frozen == true or s.role == "viewer" then
+			if not s or s.frozen == true or s.archived == true or s.role == "viewer" then
 				M.open_doors:set_key(cid, nil)
 			end
 		end
