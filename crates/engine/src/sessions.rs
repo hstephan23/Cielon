@@ -4020,12 +4020,19 @@ impl Inner {
         crate::navigator::NavigatorWritePhase,
     )> {
         let ws = self.workspace()?;
-        let chat_row = ws.chat(chat_id).ok().flatten()?;
+        let chats = ws.read_chats().unwrap_or_default();
+        let chat_row = chats.iter().find(|c| c.id == chat_id)?;
         if !chat_row.is_navigator() {
             return None;
         }
         let nav_store = self.navigator.get()?;
-        let eff = nav_store.effective(chat_row.navigator.as_deref());
+        let root_nav = crate::navigator::root_navigator_chat(&chats, chat_id).unwrap_or(chat_row);
+        let eff = nav_store.effective(
+            root_nav
+                .navigator
+                .as_deref()
+                .or(chat_row.navigator.as_deref()),
+        );
         let board = self
             .doc_host()
             .and_then(|dh| dh.mission_board(chat_id).ok().flatten());
@@ -4033,14 +4040,13 @@ impl Inner {
             .delegations
             .get()
             .map(|delegations| {
-                let chats = ws.read_chats().unwrap_or_default();
                 delegations
                     .held()
                     .iter()
                     .filter(|t| {
                         t.is_open()
                             && crate::navigator::root_navigator_chat(&chats, &t.parent_chat_id)
-                                .is_some_and(|root| root.id == chat_id)
+                                .is_some_and(|root| root.id == root_nav.id)
                     })
                     .count()
             })

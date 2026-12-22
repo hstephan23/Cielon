@@ -1420,7 +1420,7 @@ impl Sessions {
         {
             params["navigator"] = navigator;
         }
-        let made = engine::get().call("Mutate", params).await.map_err(|error| {
+        let made = engine::get().call("Mutate", params.clone()).await.map_err(|error| {
             eprintln!("zeron-zgx: sessions: no Cloud session: {error}");
             match engine::outcome(&error) {
                 "failed" => cloud_words(&error),
@@ -1429,7 +1429,11 @@ impl Sessions {
         })?;
         let cwd = made["cwd"].as_str().unwrap_or_default();
         if let Some(device) = made["deviceId"].as_str().filter(|d| !d.is_empty()) {
-            crate::chat::made(&json!({ "chatId": id, "deviceId": device, "spaceId": project }));
+            params["deviceId"] = Json::from(device);
+            if !cwd.is_empty() {
+                params["cwd"] = Json::from(cwd);
+            }
+            crate::chat::made(&params);
         }
         Ok(Value::record([("id", Value::from(id.as_str())), ("cwd", Value::from(cwd))]))
     }
