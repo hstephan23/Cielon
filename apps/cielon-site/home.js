@@ -800,7 +800,7 @@
         { mark: 'assets/marks/claude.svg', invert: false, title: 'Implement PKCE S256 verifier & fallback refresh store', stat: '+142 -18', diff: true, status: 'working' },
         { mark: 'assets/marks/openai.svg', invert: true, title: 'Cross-harness review on commit 8f4a21c before merge', stat: 'queued', status: 'queued' }
       ],
-      crew: 'Auto Crew ▾',
+      fleet: 'Auto Fleet ▾',
       state: 'Routing…'
     },
     {
@@ -816,7 +816,7 @@
         { mark: 'assets/marks/openai.svg', invert: true, title: 'Refresh token backwards-compatibility tests', stat: '+86 -12', diff: true, status: 'working' },
         { mark: 'assets/marks/antigravity.svg', invert: false, title: 'Scout audit of OAuth callback routes', stat: '+19 -4', diff: true, status: 'done' }
       ],
-      crew: 'Cross-Review ▾',
+      fleet: 'Cross-Review ▾',
       state: '2 worktrees'
     },
     {
@@ -832,7 +832,7 @@
         { mark: 'assets/marks/claude.svg', invert: false, title: 'Sequential merge & worktree hibernation', stat: 'ready', status: 'working' },
         { mark: 'assets/marks/antigravity.svg', invert: false, title: 'Integration suite & lint verification', stat: '44/44', status: 'done' }
       ],
-      crew: 'Reviewer On ▾',
+      fleet: 'Reviewer On ▾',
       state: 'APPROVED'
     },
     {
@@ -848,7 +848,7 @@
         { mark: 'assets/marks/openai.svg', invert: true, title: 'Await human approval: npm test -- --pkce', stat: 'needs you', status: 'working' },
         { mark: 'assets/marks/antigravity.svg', invert: false, title: 'Teammates inspect live diffs as Viewer by default', stat: '2 online', status: 'done' }
       ],
-      crew: 'Multiplayer ▾',
+      fleet: 'Multiplayer ▾',
       state: 'Needs you'
     }
   ];
@@ -920,7 +920,7 @@
     }
     if (rpModel) rpModel.textContent = r.model;
     if (rpBranch) rpBranch.textContent = r.branch;
-    if (rpNote) rpNote.textContent = r.crew;
+    if (rpNote) rpNote.textContent = r.fleet;
     if (rpCornerState) rpCornerState.textContent = r.state;
 
     r.rows.forEach((row, i) => {
@@ -963,22 +963,22 @@
 
   // --- 16 Robot Navigators Precision Flight Deck ---
   const CAPTAINS = [
-    { file: '01-glacier-blue.webp', name: 'Glacier Blue', crew: 'Auto Crew', desc: 'Steady polar navigator keeping long multi-wave refactors calm, ordered, and cleanly merged.' },
-    { file: '02-golden-amber.webp', name: 'Golden Amber', crew: 'Cross-Review Crew', desc: 'Sunlit observatory strategist mapping architecture changes before a single edit lands.' },
-    { file: '03-lime-mint.webp', name: 'Lime Mint', crew: 'Auto Crew', desc: 'Crisp test-first captain spotting edge cases and keeping verification suites green.' },
-    { file: '04-cyberpunk-violet.webp', name: 'Cyberpunk Violet', crew: 'Cloud Parallel Crew', desc: 'High-speed parallel orchestrator coordinating concurrent worktrees through neon night runs.' },
-    { file: '05-sakura-pink.webp', name: 'Sakura Pink', crew: 'Cross-Review Crew', desc: 'Detail-minded craft captain focused on typography, animation curves, and UI polish.' },
-    { file: '06-coral-sunset.webp', name: 'Coral Sunset', crew: 'Auto Crew', desc: 'Coastal lighthouse captain keeping multiplayer threads warm, readable, and unblocked.' },
-    { file: '07-volcanic-ruby.webp', name: 'Volcanic Ruby', crew: 'Cross-Review Crew', desc: 'Relentless debugger diving deep into race conditions and stubborn build failures.' },
-    { file: '08-ocean-teal.webp', name: 'Ocean Teal', crew: 'Cloud Parallel Crew', desc: 'Deep-water systems navigator specializing in sync protocols, RPCs, and data safety.' },
-    { file: '09-cyber-charcoal.webp', name: 'Cyber Charcoal', crew: 'Cross-Review Crew', desc: 'No-nonsense server-room engineer auditing permissions, worktree safety, and lock order.' },
-    { file: '10-steampunk-bronze.webp', name: 'Steampunk Bronze', crew: 'Auto Crew', desc: 'Chartroom veteran pairing precision tooling with clean git history and recovery refs.' },
-    { file: '11-lavender-sky.webp', name: 'Lavender Sky', crew: 'Cross-Review Crew', desc: 'Calm cross-harness mediator routing work smoothly between Claude, Codex, and Antigravity.' },
-    { file: '12-forest-moss.webp', name: 'Forest Moss', crew: 'Auto Crew', desc: 'Patient maintainer tending migrations, dependency upgrades, and cleanup waves.' },
-    { file: '13-snow-white.webp', name: 'Snow White', crew: 'Auto Crew', desc: 'Quiet aurora specialist keeping docs, release manifests, and installers spotless.' },
-    { file: '14-cosmic-navy.webp', name: 'Cosmic Navy', crew: 'Cross-Review Crew', desc: 'Deep-space mission commander orchestrating multi-wave refactors and cross-harness reviews end to end.' },
-    { file: '15-autumn-amber.webp', name: 'Autumn Amber', crew: 'Auto Crew', desc: 'Warm studio collaborator turning private team whispers into crisp implementation briefs.' },
-    { file: '16-matrix-green.webp', name: 'Matrix Green', crew: 'Cloud Parallel Crew', desc: 'Terminal-native specialist living in CLI flags, benchmarks, and shell verification.' }
+    { file: '01-glacier-blue.webp', name: 'Glacier Blue', fleet: 'Auto Fleet', desc: 'Steady polar navigator keeping long multi-wave refactors calm, ordered, and cleanly merged.' },
+    { file: '02-golden-amber.webp', name: 'Golden Amber', fleet: 'Cross-Review Fleet', desc: 'Sunlit observatory strategist mapping architecture changes before a single edit lands.' },
+    { file: '03-lime-mint.webp', name: 'Lime Mint', fleet: 'Auto Fleet', desc: 'Crisp test-first captain spotting edge cases and keeping verification suites green.' },
+    { file: '04-cyberpunk-violet.webp', name: 'Cyberpunk Violet', fleet: 'Cloud Parallel Fleet', desc: 'High-speed parallel orchestrator coordinating concurrent worktrees through neon night runs.' },
+    { file: '05-sakura-pink.webp', name: 'Sakura Pink', fleet: 'Cross-Review Fleet', desc: 'Detail-minded craft captain focused on typography, animation curves, and UI polish.' },
+    { file: '06-coral-sunset.webp', name: 'Coral Sunset', fleet: 'Auto Fleet', desc: 'Coastal lighthouse captain keeping multiplayer threads warm, readable, and unblocked.' },
+    { file: '07-volcanic-ruby.webp', name: 'Volcanic Ruby', fleet: 'Cross-Review Fleet', desc: 'Relentless debugger diving deep into race conditions and stubborn build failures.' },
+    { file: '08-ocean-teal.webp', name: 'Ocean Teal', fleet: 'Cloud Parallel Fleet', desc: 'Deep-water systems navigator specializing in sync protocols, RPCs, and data safety.' },
+    { file: '09-cyber-charcoal.webp', name: 'Cyber Charcoal', fleet: 'Cross-Review Fleet', desc: 'No-nonsense server-room engineer auditing permissions, worktree safety, and lock order.' },
+    { file: '10-steampunk-bronze.webp', name: 'Steampunk Bronze', fleet: 'Auto Fleet', desc: 'Chartroom veteran pairing precision tooling with clean git history and recovery refs.' },
+    { file: '11-lavender-sky.webp', name: 'Lavender Sky', fleet: 'Cross-Review Fleet', desc: 'Calm cross-harness mediator routing work smoothly between Claude, Codex, and Antigravity.' },
+    { file: '12-forest-moss.webp', name: 'Forest Moss', fleet: 'Auto Fleet', desc: 'Patient maintainer tending migrations, dependency upgrades, and cleanup waves.' },
+    { file: '13-snow-white.webp', name: 'Snow White', fleet: 'Auto Fleet', desc: 'Quiet aurora specialist keeping docs, release manifests, and installers spotless.' },
+    { file: '14-cosmic-navy.webp', name: 'Cosmic Navy', fleet: 'Cross-Review Fleet', desc: 'Deep-space mission commander orchestrating multi-wave refactors and cross-harness reviews end to end.' },
+    { file: '15-autumn-amber.webp', name: 'Autumn Amber', fleet: 'Auto Fleet', desc: 'Warm studio collaborator turning private team whispers into crisp implementation briefs.' },
+    { file: '16-matrix-green.webp', name: 'Matrix Green', fleet: 'Cloud Parallel Fleet', desc: 'Terminal-native specialist living in CLI flags, benchmarks, and shell verification.' }
   ];
 
   const deckReticle = document.getElementById('deck-reticle');
@@ -986,7 +986,7 @@
   const spotCode = document.getElementById('spot-code');
   const spotName = document.getElementById('spot-name');
   const spotDesc = document.getElementById('spot-desc');
-  const spotCrew = document.getElementById('spot-crew');
+  const spotFleet = document.getElementById('spot-fleet');
   const spotAssign = document.getElementById('spot-assign');
   const spotBtnLabel = document.getElementById('spot-btn-label');
   const heroCapImg = document.getElementById('hero-cap-img');
@@ -1065,7 +1065,7 @@
 
     if (spotName) spotName.textContent = c.name;
     if (spotDesc) spotDesc.textContent = c.desc;
-    if (spotCrew) spotCrew.textContent = c.crew;
+    if (spotFleet) spotFleet.textContent = c.fleet;
 
     deckCells.forEach((cell, i) => {
       cell.setAttribute('aria-selected', i === selectedIdx ? 'true' : 'false');

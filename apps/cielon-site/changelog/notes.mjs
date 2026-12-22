@@ -12,7 +12,7 @@ const scopeLabels = new Map([
   ['linux', ['Linux', /\blinux\b/i]],
   ['ios', ['iOS', /\bios\b/i]],
   ['android', ['Android', /\bandroid\b/i]],
-  ['navigator', ['Navigator', /\b(?:navigator|mission|crew)\b/i]],
+  ['navigator', ['Navigator', /\b(?:navigator|mission|fleet|crew)\b/i]],
   ['composer', ['Composer', /\bcomposer\b/i]],
   ['liquid', ['Liquid', /\bliquid\b/i]],
   ['preview', ['Preview', /\bpreview\b/i]],

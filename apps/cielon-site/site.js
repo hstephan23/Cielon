@@ -170,7 +170,7 @@
         title: 'OAuth PKCE migration',
         iconKind: 'captain',
         presence: 'Wave 2 · 2 active',
-        model: 'Auto Crew',
+        model: 'Auto Fleet',
         modelMark: 'openai',
         modelMono: true,
       },
@@ -536,7 +536,7 @@
       run: () => openPage('/docs/multiplayer'),
     },
     {
-      label: 'Navigators & Crews',
+      label: 'Navigators & Fleets',
       group: 'Docs',
       icon: 'book',
       run: () => openPage('/docs/navigators'),
