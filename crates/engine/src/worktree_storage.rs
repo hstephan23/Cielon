@@ -37,14 +37,19 @@ pub(crate) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            enabled: false,
-            budget_gb: 40,
-            idle_hours: 48,
-            hibernate: false,
+            enabled: true,
+            budget_gb: 30,
+            idle_hours: 24,
+            hibernate: true,
             archive_days: 7,
-            compiler_cache: false,
+            compiler_cache: true,
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+struct PendingHibernate {
+    allow_unmerged: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -84,6 +89,10 @@ struct Entry {
     foreign_use: bool,
     #[serde(default)]
     ephemeral: bool,
+    #[serde(default)]
+    pending_hibernate: Option<PendingHibernate>,
+    #[serde(default)]
+    branch_pruned: bool,
 }
 
 #[derive(Default)]
@@ -319,7 +328,7 @@ impl Storage {
     }
 
     pub(crate) async fn register(&self, repo: &Path, path: &Path, branch: &str, base: &str) {
-        if !self.db_path().exists() {
+        if !cfg!(unix) {
             return;
         }
         let (s, r, p, b, start) = (
@@ -607,21 +616,9 @@ impl Storage {
         }
         if own && build {
             let settings = self.settings()?;
-            if settings.enabled {
+            if settings.enabled || e.ephemeral {
                 if let Err(err) = self.build_env(&mut e, &resolved, &settings, &mut launch.env) {
                     tracing::warn!(%err, "Leaving build paths unchanged");
-                }
-            } else if e.ephemeral {
-                match cargo_config_info(&resolved) {
-                    Ok(info) => {
-                        if !info.has_include
-                            && !info.has_wrapper
-                            && let Err(err) = self.compiler_env(&e, &mut launch.env)
-                        {
-                            tracing::warn!(%err, "Leaving compiler cache unchanged");
-                        }
-                    }
-                    Err(err) => tracing::warn!(%err, "Leaving compiler cache unchanged"),
                 }
             }
         }
@@ -643,41 +640,43 @@ impl Storage {
         env: &mut BTreeMap<String, String>,
     ) -> Result<()> {
         ensure!(file_id(&e.path)? == e.identity, "Worktree identity changed");
-        if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_some() {
-            return Ok(());
-        }
         let info = cargo_config_info(cwd)?;
-        if info.has_include || info.has_build_dir {
+        if info.has_include {
             return Ok(());
         }
-        let path = self.allocation(e, e.generation);
-        private_dir(&self.0.root.join("builds"))?;
-        if let Some(expected) = &e.allocation {
-            ensure!(&file_id(&path)? == expected, "Build directory changed");
-        } else {
-            // Creation must be exclusive. A pre-existing directory, including
-            // one that races this operation, cannot become disposable.
-            let mut builder = fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
+        if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none() && !info.has_build_dir {
+            let path = self.allocation(e, e.generation);
+            private_dir(&self.0.root.join("builds"))?;
+            if let Some(expected) = &e.allocation {
+                ensure!(&file_id(&path)? == expected, "Build directory changed");
+            } else {
+                // Creation must be exclusive. A pre-existing directory, including
+                // one that races this operation, cannot become disposable.
+                let mut builder = fs::DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                builder.create(&path)?;
+                e.allocation = Some(file_id(&path)?);
+                self.save(e)?;
             }
-            builder.create(&path)?;
-            e.allocation = Some(file_id(&path)?);
-            self.save(e)?;
+            // Cargo resolves the token at invocation, even after a shell changes
+            // directory or uses --manifest-path. Leave final artifacts in target/.
+            env.insert(
+                "CARGO_BUILD_BUILD_DIR".into(),
+                path.join("{workspace-path-hash}")
+                    .to_str()
+                    .context("Invalid cache path")?
+                    .into(),
+            );
         }
-        // Cargo resolves the token at invocation, even after a shell changes
-        // directory or uses --manifest-path. Leave final artifacts in target/.
-        env.insert(
-            "CARGO_BUILD_BUILD_DIR".into(),
-            path.join("{workspace-path-hash}")
-                .to_str()
-                .context("Invalid cache path")?
-                .into(),
-        );
-        if !info.has_wrapper && (settings.compiler_cache || e.ephemeral) {
-            self.compiler_env(e, env)?;
+        if !info.has_wrapper
+            && (settings.compiler_cache || e.ephemeral)
+            && let Err(err) = self.compiler_env(e, info.has_incremental, env)
+        {
+            tracing::warn!(%err, "Leaving compiler cache unchanged");
         }
         Ok(())
     }
@@ -688,6 +687,7 @@ struct CargoConfigInfo {
     has_include: bool,
     has_build_dir: bool,
     has_wrapper: bool,
+    has_incremental: bool,
 }
 
 fn cargo_config_info(cwd: &Path) -> Result<CargoConfigInfo> {
@@ -718,6 +718,10 @@ fn cargo_config_info(cwd: &Path) -> Result<CargoConfigInfo> {
                     }
                     info.has_wrapper |= build.get("rustc-wrapper").is_some()
                         || build.get("rustc-workspace-wrapper").is_some();
+                    info.has_incremental |= build.get("incremental").is_some();
+                }
+                if let Some(env_tbl) = config.get("env") {
+                    info.has_incremental |= env_tbl.get("CARGO_INCREMENTAL").is_some();
                 }
             }
         }

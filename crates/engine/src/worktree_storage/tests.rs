@@ -60,6 +60,7 @@ impl Fixture {
             .configure(Settings {
                 enabled: true,
                 hibernate: true,
+                compiler_cache: false,
                 ..Default::default()
             })
             .unwrap();
@@ -179,18 +180,27 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn default_is_off_and_discovery_never_adopts_existing_checkouts() {
+async fn defaults_are_smart_on_and_discovery_never_adopts_existing_checkouts() {
+    let defaults = Settings::default();
+    assert_eq!(
+        defaults,
+        Settings {
+            enabled: true,
+            budget_gb: 30,
+            idle_hours: 24,
+            hibernate: true,
+            archive_days: 7,
+            compiler_cache: true,
+        }
+    );
+
     let f = Fixture::new();
     let data = f.root.join("other-data");
     fs::create_dir(&data).unwrap();
     let s = Storage::new(&data, "device");
-    s.track(&f.repo, &f.tree, "zeron/task", "main").unwrap();
-    assert!(!s.db_path().exists());
-    s.configure(Settings {
-        enabled: true,
-        ..Default::default()
-    })
-    .unwrap();
+    assert_eq!(s.settings().unwrap(), defaults);
+
+    // Discovery via Preview never adopts existing checkouts, even with defaults enabled.
     let v = s
         .request(f.root.join("trees"), Request::Preview)
         .await
@@ -199,6 +209,16 @@ async fn default_is_off_and_discovery_never_adopts_existing_checkouts() {
     for p in [&f.repo, &f.tree] {
         assert!(s.acquire(p, true).unwrap().env.is_empty());
     }
+    assert!(s.entries().unwrap().is_empty());
+
+    // Explicitly disabling prevents tracking new checkouts.
+    s.configure(Settings {
+        enabled: false,
+        compiler_cache: false,
+        ..Default::default()
+    })
+    .unwrap();
+    s.track(&f.repo, &f.tree, "zeron/task", "main").unwrap();
     assert!(s.entries().unwrap().is_empty());
 }
 
@@ -430,12 +450,19 @@ fn automatic_sweeps_respect_expiry_pause_and_active_leases() {
     assert!(cache.exists());
     drop(live);
     f.age(3);
-    f.storage.configure(Settings::default()).unwrap();
+    f.storage
+        .configure(Settings {
+            enabled: false,
+            compiler_cache: false,
+            ..Default::default()
+        })
+        .unwrap();
     f.storage.scan(&f.root, true).unwrap();
     assert!(cache.exists());
     f.storage
         .configure(Settings {
             enabled: true,
+            compiler_cache: false,
             ..Default::default()
         })
         .unwrap();
@@ -713,6 +740,7 @@ impl EnvGuard {
                             | "CARGO_BUILD_RUSTC_WRAPPER"
                             | "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"
                             | "CARGO_BUILD_BUILD_DIR"
+                            | "CARGO_INCREMENTAL"
                     ))
                 .then_some(k)
             })
@@ -805,8 +833,13 @@ async fn ephemeral_worktree_gets_sccache_env_when_storage_disabled_and_non_ephem
     storage
         .track(&repo, &regular_tree, "cielon/regular", "main")
         .unwrap();
-    storage.configure(Settings::default()).unwrap();
-    assert_eq!(storage.settings().unwrap(), Settings::default());
+    let disabled = Settings {
+        enabled: false,
+        compiler_cache: false,
+        ..Default::default()
+    };
+    storage.configure(disabled.clone()).unwrap();
+    assert_eq!(storage.settings().unwrap(), disabled);
 
     // Register two ephemeral worktrees while storage is disabled (enabled: false, compiler_cache: false).
     let eph1 = root.join("trees/repo/eph1");
@@ -837,14 +870,19 @@ async fn ephemeral_worktree_gets_sccache_env_when_storage_disabled_and_non_ephem
         regular_launch.env
     );
 
-    // Ephemeral worktrees with enabled=false DO receive sccache env vars and do NOT set CARGO_BUILD_BUILD_DIR.
+    // Ephemeral worktrees with enabled=false ALWAYS route CARGO_BUILD_BUILD_DIR to
+    // worktree-storage/builds/ AND receive sccache + CARGO_INCREMENTAL=0 env vars.
     let launch1 = storage.for_path(&eph1, true).await.unwrap();
     let launch2 = storage.for_path(&eph2, true).await.unwrap();
     for launch in [&launch1, &launch2] {
-        assert!(!launch.env.contains_key("CARGO_BUILD_BUILD_DIR"));
+        assert!(launch.env.contains_key("CARGO_BUILD_BUILD_DIR"));
         assert_eq!(
             launch.env.get("RUSTC_WRAPPER").map(String::as_str),
             Some(stub.to_str().unwrap())
+        );
+        assert_eq!(
+            launch.env.get("CARGO_INCREMENTAL").map(String::as_str),
+            Some("0")
         );
         for key in [
             "SCCACHE_DIR",
@@ -859,16 +897,18 @@ async fn ephemeral_worktree_gets_sccache_env_when_storage_disabled_and_non_ephem
             );
         }
     }
-    // Both ephemeral worktrees share the exact same sccache directory and daemon socket.
+    // Both ephemeral worktrees share the exact same sccache directory and daemon socket,
+    // while each owns an isolated build allocation directory.
     assert_eq!(launch1.env["SCCACHE_DIR"], launch2.env["SCCACHE_DIR"]);
     assert_eq!(
         launch1.env["SCCACHE_SERVER_UDS"],
         launch2.env["SCCACHE_SERVER_UDS"]
     );
-    assert!(
-        !root.join("worktree-storage/builds").exists(),
-        "builds/ dir must not be created when settings.enabled == false"
+    assert_ne!(
+        launch1.env["CARGO_BUILD_BUILD_DIR"],
+        launch2.env["CARGO_BUILD_BUILD_DIR"]
     );
+    assert!(root.join("worktree-storage/builds").is_dir());
 
     // When storage is enabled with compiler_cache=false, ephemeral worktrees get BOTH build dir and sccache,
     // and hibernating cleans up the allocation cleanly.
@@ -960,10 +1000,21 @@ async fn cargo_config_rustc_wrapper_takes_precedence_for_ephemeral_worktrees() {
         .await
         .unwrap();
 
-    // With default settings (enabled=false), .cargo/config.toml rustc-wrapper must NOT be overridden.
+    // With storage disabled (enabled=false), ephemeral worktrees still get CARGO_BUILD_BUILD_DIR,
+    // but .cargo/config.toml rustc-wrapper must NOT be overridden.
+    storage
+        .configure(Settings {
+            enabled: false,
+            compiler_cache: false,
+            ..Default::default()
+        })
+        .unwrap();
     let launch_disabled = storage.for_path(&tree, true).await.unwrap();
+    assert!(launch_disabled.env.contains_key("CARGO_BUILD_BUILD_DIR"));
     assert!(
-        launch_disabled.env.is_empty(),
+        !launch_disabled.env.contains_key("RUSTC_WRAPPER")
+            && !launch_disabled.env.contains_key("SCCACHE_DIR")
+            && !launch_disabled.env.contains_key("CARGO_INCREMENTAL"),
         "expected .cargo/config.toml rustc-wrapper to prevent sccache override: {:?}",
         launch_disabled.env
     );
@@ -981,6 +1032,7 @@ async fn cargo_config_rustc_wrapper_takes_precedence_for_ephemeral_worktrees() {
     assert!(launch_enabled.env.contains_key("CARGO_BUILD_BUILD_DIR"));
     assert!(!launch_enabled.env.contains_key("RUSTC_WRAPPER"));
     assert!(!launch_enabled.env.contains_key("SCCACHE_DIR"));
+    assert!(!launch_enabled.env.contains_key("CARGO_INCREMENTAL"));
 }
 
 #[cfg(unix)]
@@ -999,7 +1051,8 @@ async fn ephemeral_worktree_prestarts_sccache_server_with_persistent_tmpdir_and_
     fs::write(
         &stub,
         format!(
-            "#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s\\n' \"$*\" \"$TMPDIR\" \"$TMP\" \"$TEMP\" \"$SCCACHE_SERVER_UDS\" \"$SCCACHE_IDLE_TIMEOUT\" >> '{}'\nexit 0\n",
+            "#!/bin/sh\ncase \"$SCCACHE_SERVER_UDS\" in '{}'/*) printf '%s|%s|%s|%s|%s|%s\\n' \"$*\" \"$TMPDIR\" \"$TMP\" \"$TEMP\" \"$SCCACHE_SERVER_UDS\" \"$SCCACHE_IDLE_TIMEOUT\" >> '{}' ;; esac\nexit 0\n",
+            root.display(),
             log_file.display()
         ),
     )
@@ -1008,8 +1061,9 @@ async fn ephemeral_worktree_prestarts_sccache_server_with_persistent_tmpdir_and_
 
     let cargo_home = root.join("cargo-home");
     fs::create_dir_all(&cargo_home).unwrap();
-    let ephemeral_session_tmp = root.join("ephemeral-acp-scratch");
-    fs::create_dir_all(&ephemeral_session_tmp).unwrap();
+    // Use persistent `/tmp` (never removed on drop) so concurrent tests calling
+    // `tempfile::tempdir()` never lose their parent directory while TMPDIR is set.
+    let ephemeral_session_tmp = PathBuf::from("/tmp").canonicalize().unwrap();
 
     let mut env_guard = EnvGuard::new();
     env_guard.clear_compiler_overrides();
@@ -1064,12 +1118,22 @@ async fn ephemeral_worktree_prestarts_sccache_server_with_persistent_tmpdir_and_
         .unwrap()
         .to_owned();
     let expected_tmp = compiler_dir.join("tmp");
-    assert!(expected_tmp.is_dir(), "persistent compiler tmp dir must exist");
-    assert_eq!(launch1.env.get("SCCACHE_IDLE_TIMEOUT").map(String::as_str), Some("1800"));
+    assert!(
+        expected_tmp.is_dir(),
+        "persistent compiler tmp dir must exist"
+    );
+    assert_eq!(
+        launch1.env.get("SCCACHE_IDLE_TIMEOUT").map(String::as_str),
+        Some("1800")
+    );
 
     let log_after_first = fs::read_to_string(&log_file).unwrap();
     let lines: Vec<&str> = log_after_first.lines().collect();
-    assert_eq!(lines.len(), 1, "expected 1 --start-server invocation: {lines:?}");
+    assert_eq!(
+        lines.len(),
+        1,
+        "expected 1 --start-server invocation: {lines:?}"
+    );
     let fields: Vec<&str> = lines[0].split('|').collect();
     assert_eq!(fields[0], "--start-server");
     assert_eq!(Path::new(fields[1]), expected_tmp.as_path());
@@ -1083,11 +1147,728 @@ async fn ephemeral_worktree_prestarts_sccache_server_with_persistent_tmpdir_and_
     // 2. Second launch while a live Unix socket listener is already bound: skips --start-server.
     let _listener = UnixListener::bind(&socket_path).unwrap();
     let launch2 = storage.for_path(&tree, true).await.unwrap();
-    assert_eq!(launch2.env["SCCACHE_SERVER_UDS"], socket_path.to_str().unwrap());
+    assert_eq!(
+        launch2.env["SCCACHE_SERVER_UDS"],
+        socket_path.to_str().unwrap()
+    );
     let log_after_second = fs::read_to_string(&log_file).unwrap();
     assert_eq!(
         log_after_second.lines().count(),
         1,
         "live sccache socket must skip spawning --start-server"
     );
+}
+
+#[tokio::test]
+async fn ephemeral_hibernation_cleans_allowlisted_ignored_caches_and_restores_cleanly() {
+    let f = Fixture::new();
+    fs::write(
+        f.repo.join(".gitignore"),
+        ".env\ntarget/\nnode_modules/\n__pycache__/\n.wrangler/tmp/\n",
+    )
+    .unwrap();
+    git(&f.repo, &["add", ".gitignore"]);
+    git(&f.repo, &["commit", "-m", "expand gitignore"]);
+
+    let eph = f.root.join("trees/repo/eph-caches");
+    git(
+        &f.repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "cielon/eph-caches",
+            eph.to_str().unwrap(),
+            "main",
+        ],
+    );
+    let id = f
+        .storage
+        .register_ephemeral(&f.repo, &eph, "cielon/eph-caches", "main")
+        .await
+        .unwrap();
+
+    for rel in [
+        "target/debug/artifact.o",
+        "apps/zgx/target/release/zgx",
+        "edge/node_modules/pkg/index.js",
+        "edge/node_modules/esbuild/bin/esbuild",
+        "pkg/__pycache__/mod.cpython-312.pyc",
+        ".wrangler/tmp/bundle.js",
+    ] {
+        let p = eph.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, vec![7u8; 4096]).unwrap();
+    }
+
+    // Real JS/TS checkouts have symlinks inside `node_modules/.bin/*`, and symlinks
+    // inside a disposable cache dir must be unlinked without touching their target.
+    fs::create_dir_all(eph.join("edge/node_modules/.bin")).unwrap();
+    std::os::unix::fs::symlink(
+        "../esbuild/bin/esbuild",
+        eph.join("edge/node_modules/.bin/esbuild"),
+    )
+    .unwrap();
+    let external_target = f.root.join("external-preserved-file.txt");
+    fs::write(&external_target, "do not delete me").unwrap();
+    std::os::unix::fs::symlink(
+        &external_target,
+        eph.join("edge/node_modules/external-link"),
+    )
+    .unwrap();
+
+    assert!(f.storage.hibernate_ephemeral(&eph, false).await.unwrap());
+    assert!(!eph.exists());
+    assert_eq!(
+        fs::read_to_string(&external_target).unwrap(),
+        "do not delete me",
+        "external symlink target must remain completely intact"
+    );
+    let entry = f.storage.get(&id).unwrap();
+    assert_eq!(entry.phase, Phase::Sleeping);
+
+    let restored = f.storage.restore_ephemeral(&eph).await.unwrap();
+    assert_eq!(restored, eph);
+    assert!(eph.is_dir());
+    assert_eq!(fs::read_to_string(eph.join("source")).unwrap(), "first");
+    assert!(git(&eph, &["status", "--porcelain"]).is_empty());
+}
+
+#[tokio::test]
+async fn ephemeral_hibernation_blocks_on_ignored_secrets_symlinked_cache_dirs_and_dirty_files() {
+    let f = Fixture::new();
+    // Use `target` without trailing slash so git reports a symlink named `target` as ignored
+    // (`!! target`), directly exercising the candidate symlink rejection guard.
+    fs::write(
+        f.repo.join(".gitignore"),
+        ".env\ntarget\nnode_modules/\n.wrangler/state/\n",
+    )
+    .unwrap();
+    git(&f.repo, &["add", ".gitignore"]);
+    git(&f.repo, &["commit", "-m", "gitignore"]);
+
+    let eph = f.root.join("trees/repo/eph-guarded");
+    git(
+        &f.repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "cielon/eph-guarded",
+            eph.to_str().unwrap(),
+            "main",
+        ],
+    );
+    f.storage
+        .register_ephemeral(&f.repo, &eph, "cielon/eph-guarded", "main")
+        .await
+        .unwrap();
+
+    // 1. Gitignored secret (.env) alongside target/ blocks hibernation and preserves both.
+    fs::create_dir_all(eph.join("target/debug")).unwrap();
+    fs::write(eph.join("target/debug/obj"), "cache").unwrap();
+    fs::write(eph.join(".env"), "API_KEY=secret").unwrap();
+    let err = f
+        .storage
+        .hibernate_ephemeral(&eph, true)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("Ignored non-cache files present"),
+        "unexpected error: {err}"
+    );
+    assert!(eph.join(".env").exists());
+    assert!(eph.join("target/debug/obj").exists());
+    fs::remove_file(eph.join(".env")).unwrap();
+
+    // 2. Gitignored non-tmp .wrangler/state/ blocks hibernation.
+    fs::create_dir_all(eph.join(".wrangler/state")).unwrap();
+    fs::write(eph.join(".wrangler/state/d1.sqlite"), "db").unwrap();
+    let err = f
+        .storage
+        .hibernate_ephemeral(&eph, true)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("Ignored non-cache files present"),
+        "unexpected error: {err}"
+    );
+    assert!(eph.join(".wrangler/state/d1.sqlite").exists());
+    fs::remove_dir_all(eph.join(".wrangler")).unwrap();
+
+    // 3a. Top-level symlinked cache directory (`target -> /outside/dir`) blocks hibernation
+    // and leaves the outside directory intact.
+    let outside_target = f.root.join("outside-target");
+    fs::create_dir_all(&outside_target).unwrap();
+    fs::write(outside_target.join("precious.txt"), "keep outside").unwrap();
+    fs::remove_dir_all(eph.join("target")).unwrap();
+    std::os::unix::fs::symlink(&outside_target, eph.join("target")).unwrap();
+    let err = f.storage.hibernate_ephemeral(&eph, true).await.unwrap_err();
+    assert!(
+        err.to_string().contains("Symlink"),
+        "expected symlink refusal for symlinked cache dir: {err}"
+    );
+    assert!(eph.join("target").symlink_metadata().is_ok());
+    assert_eq!(
+        fs::read_to_string(outside_target.join("precious.txt")).unwrap(),
+        "keep outside"
+    );
+    fs::remove_file(eph.join("target")).unwrap();
+
+    // 3b. Symlinked parent directory (`edge -> /outside/dir` containing `node_modules`)
+    // blocks hibernation and leaves `/outside/dir/node_modules` intact.
+    let outside_edge = f.root.join("outside-edge");
+    fs::create_dir_all(outside_edge.join("node_modules/pkg")).unwrap();
+    fs::write(outside_edge.join("node_modules/pkg/index.js"), "keep").unwrap();
+    std::os::unix::fs::symlink(&outside_edge, eph.join("edge")).unwrap();
+    assert!(f.storage.hibernate_ephemeral(&eph, true).await.is_err());
+    assert_eq!(
+        fs::read_to_string(outside_edge.join("node_modules/pkg/index.js")).unwrap(),
+        "keep"
+    );
+    fs::remove_file(eph.join("edge")).unwrap();
+
+    // Restore normal `target/` directory for remaining checks.
+    fs::create_dir_all(eph.join("target/debug")).unwrap();
+    fs::write(eph.join("target/debug/obj"), "cache").unwrap();
+
+    // 4. Open file inside target/ blocks hibernation.
+    let open_handle = File::open(eph.join("target/debug/obj")).unwrap();
+    assert!(f.storage.hibernate_ephemeral(&eph, true).await.is_err());
+    assert!(eph.join("target/debug/obj").exists());
+    drop(open_handle);
+
+    // 5. Modified tracked file blocks hibernation and preserves edits.
+    fs::write(eph.join("source"), "edited").unwrap();
+    let err = f
+        .storage
+        .hibernate_ephemeral(&eph, true)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("Modified or untracked files"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(fs::read_to_string(eph.join("source")).unwrap(), "edited");
+    git(&eph, &["checkout", "--", "source"]);
+
+    // 6. Untracked non-ignored file blocks hibernation.
+    fs::write(eph.join("scratch.txt"), "keep").unwrap();
+    let err = f
+        .storage
+        .hibernate_ephemeral(&eph, true)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("Modified or untracked files"),
+        "unexpected error: {err}"
+    );
+    assert!(eph.join("scratch.txt").exists());
+    fs::remove_file(eph.join("scratch.txt")).unwrap();
+
+    // Once only allowlisted target/ remains, hibernation succeeds cleanly.
+    assert!(f.storage.hibernate_ephemeral(&eph, false).await.unwrap());
+    assert!(!eph.exists());
+}
+
+#[tokio::test]
+async fn merged_ephemeral_hibernation_prunes_branch_and_restores_or_detects_conflict() {
+    let f = Fixture::new();
+
+    // Create an ephemeral worktree, commit work, and merge it into main.
+    let eph = f.root.join("trees/repo/eph-merged");
+    git(
+        &f.repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "cielon/eph-merged",
+            eph.to_str().unwrap(),
+            "main",
+        ],
+    );
+    let id = f
+        .storage
+        .register_ephemeral(&f.repo, &eph, "cielon/eph-merged", "main")
+        .await
+        .unwrap();
+    fs::write(eph.join("feature.txt"), "landed work").unwrap();
+    git(&eph, &["add", "feature.txt"]);
+    git(&eph, &["commit", "-m", "feature"]);
+    let feature_head = git(&eph, &["rev-parse", "HEAD"]);
+    git(&f.repo, &["merge", "--ff-only", "cielon/eph-merged"]);
+
+    // Hibernate: branch is merged -> pruned with -d, recovery ref kept, branch_pruned=true.
+    assert!(f.storage.hibernate_ephemeral(&eph, false).await.unwrap());
+    assert!(!eph.exists());
+    let entry = f.storage.get(&id).unwrap();
+    assert_eq!(entry.phase, Phase::Sleeping);
+    assert!(entry.branch_pruned);
+    assert_eq!(
+        git(&f.repo, &["rev-parse", &format!("refs/cielon/sleep/{id}")]),
+        feature_head
+    );
+    let ref_check = Command::new("git")
+        .current_dir(&f.repo)
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            "refs/heads/cielon/eph-merged",
+        ])
+        .status()
+        .unwrap();
+    assert!(
+        !ref_check.success(),
+        "merged ephemeral branch must be pruned"
+    );
+    assert!(!entry.recovery_conflict().unwrap());
+
+    // Restore recreates the exact branch and commit and clears branch_pruned.
+    let restored = f.storage.restore_ephemeral(&eph).await.unwrap();
+    assert_eq!(restored, eph);
+    assert_eq!(
+        git(&eph, &["branch", "--show-current"]),
+        "cielon/eph-merged"
+    );
+    assert_eq!(git(&eph, &["rev-parse", "HEAD"]), feature_head);
+    let after_wake = f.storage.get(&id).unwrap();
+    assert_eq!(after_wake.phase, Phase::Ready);
+    assert!(!after_wake.branch_pruned);
+
+    // Hibernate again -> branch pruned again. Now recreate the branch on a DIFFERENT commit.
+    assert!(f.storage.hibernate_ephemeral(&eph, false).await.unwrap());
+    assert!(f.storage.get(&id).unwrap().branch_pruned);
+    git(&f.repo, &["commit", "--allow-empty", "-m", "diverged"]);
+    let diverged_head = git(&f.repo, &["rev-parse", "HEAD"]);
+    git(&f.repo, &["branch", "cielon/eph-merged", "HEAD"]);
+
+    // Conflict must be detected: acquire refuses, preview sets canRecover, restore_ephemeral
+    // falls back to a separate recovery copy without overwriting the conflicting branch.
+    assert!(f.storage.get(&id).unwrap().recovery_conflict().unwrap());
+    assert!(f.storage.acquire(&eph, false).is_err());
+    let preview = f
+        .storage
+        .request(f.root.join("trees"), Request::Preview)
+        .await
+        .unwrap();
+    let row = preview["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .unwrap();
+    assert_eq!(row["canRecover"], true);
+    let recovered = f.storage.restore_ephemeral(&eph).await.unwrap();
+    assert_ne!(recovered, eph);
+    assert_eq!(git(&recovered, &["rev-parse", "HEAD"]), feature_head);
+    assert_eq!(
+        git(&f.repo, &["rev-parse", "refs/heads/cielon/eph-merged"]),
+        diverged_head
+    );
+
+    // Unmerged ephemeral hibernation must NOT prune the local branch.
+    let unmerged = f.root.join("trees/repo/eph-unmerged");
+    git(
+        &f.repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "cielon/eph-unmerged",
+            unmerged.to_str().unwrap(),
+            "main",
+        ],
+    );
+    let unmerged_id = f
+        .storage
+        .register_ephemeral(&f.repo, &unmerged, "cielon/eph-unmerged", "main")
+        .await
+        .unwrap();
+    fs::write(unmerged.join("wip.txt"), "unmerged").unwrap();
+    git(&unmerged, &["add", "wip.txt"]);
+    git(&unmerged, &["commit", "-m", "unmerged"]);
+    assert!(
+        f.storage
+            .hibernate_ephemeral(&unmerged, true)
+            .await
+            .unwrap()
+    );
+    let unmerged_entry = f.storage.get(&unmerged_id).unwrap();
+    assert!(!unmerged_entry.branch_pruned);
+    assert_eq!(
+        git(&f.repo, &["rev-parse", "refs/heads/cielon/eph-unmerged"]),
+        unmerged_entry.head
+    );
+}
+
+#[tokio::test]
+async fn deferred_pending_hibernate_completes_after_lease_drop_even_when_disabled() {
+    let f = Fixture::new();
+    f.storage
+        .configure(Settings {
+            enabled: false,
+            compiler_cache: false,
+            ..Default::default()
+        })
+        .unwrap();
+
+    let eph = f.root.join("trees/repo/eph-deferred");
+    git(
+        &f.repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "cielon/eph-deferred",
+            eph.to_str().unwrap(),
+            "main",
+        ],
+    );
+    let id = f
+        .storage
+        .register_ephemeral(&f.repo, &eph, "cielon/eph-deferred", "main")
+        .await
+        .unwrap();
+
+    // Acquire an active lease (also allocates CARGO_BUILD_BUILD_DIR even while enabled=false).
+    let live = f.storage.for_path(&eph, true).await.unwrap();
+    let alloc_dir = PathBuf::from(&live.env["CARGO_BUILD_BUILD_DIR"])
+        .parent()
+        .unwrap()
+        .to_owned();
+    assert!(alloc_dir.is_dir());
+
+    // Hibernating while leased returns Ok(false) and records pending_hibernate.
+    assert!(!f.storage.hibernate_ephemeral(&eph, false).await.unwrap());
+    assert!(eph.exists());
+    let pending_entry = f.storage.get(&id).unwrap();
+    assert_eq!(pending_entry.phase, Phase::Ready);
+    assert_eq!(
+        pending_entry.pending_hibernate,
+        Some(PendingHibernate {
+            allow_unmerged: false
+        })
+    );
+
+    // Maintenance scan while lease is still held leaves it Ready and pending.
+    assert_eq!(f.storage.scan(&f.root, true).unwrap(), Value::Null);
+    assert!(eph.exists());
+    assert!(f.storage.get(&id).unwrap().pending_hibernate.is_some());
+
+    // Drop the lease: automatic maintenance scan hibernates it even though settings.enabled == false.
+    drop(live);
+    assert_eq!(f.storage.scan(&f.root, true).unwrap(), Value::Null);
+    assert!(!eph.exists());
+    assert!(!alloc_dir.exists());
+    let done = f.storage.get(&id).unwrap();
+    assert_eq!(done.phase, Phase::Sleeping);
+    assert_eq!(done.pending_hibernate, None);
+    assert!(done.branch_pruned);
+}
+
+#[tokio::test]
+async fn cargo_incremental_zero_injected_for_ephemeral_unless_overridden() {
+    let _lock = COMPILER_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let stub = create_stub_sccache(&root);
+    let stub_dir = stub.parent().unwrap();
+    let cargo_home = root.join("cargo-home");
+    fs::create_dir_all(&cargo_home).unwrap();
+
+    let mut env_guard = EnvGuard::new();
+    env_guard.clear_compiler_overrides();
+    env_guard.set("CARGO_HOME", &cargo_home);
+    let mut new_path = std::ffi::OsString::from(stub_dir);
+    if let Some(existing) = std::env::var_os("PATH") {
+        new_path.push(":");
+        new_path.push(existing);
+    }
+    env_guard.set("PATH", &new_path);
+
+    let repo = root.join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join("source"), "first").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "base"]);
+
+    let storage = Storage::new(&root, "test");
+    Fixture::attach(
+        &storage,
+        &root,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+
+    // 1. Ephemeral worktree with no override gets sccache + CARGO_INCREMENTAL=0.
+    let eph = root.join("trees/repo/eph-inc");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "cielon/eph-inc",
+            eph.to_str().unwrap(),
+            "main",
+        ],
+    );
+    storage
+        .register_ephemeral(&repo, &eph, "cielon/eph-inc", "main")
+        .await
+        .unwrap();
+    let launch_eph = storage.for_path(&eph, true).await.unwrap();
+    assert_eq!(
+        launch_eph.env.get("RUSTC_WRAPPER").map(String::as_str),
+        Some(stub.to_str().unwrap())
+    );
+    assert_eq!(
+        launch_eph.env.get("CARGO_INCREMENTAL").map(String::as_str),
+        Some("0")
+    );
+    drop(launch_eph);
+
+    // 2. Non-ephemeral worktree with compiler_cache=true gets sccache but NOT CARGO_INCREMENTAL=0.
+    let regular = root.join("trees/repo/regular-inc");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "cielon/regular-inc",
+            regular.to_str().unwrap(),
+            "main",
+        ],
+    );
+    storage
+        .track(&repo, &regular, "cielon/regular-inc", "main")
+        .unwrap();
+    let launch_reg = storage.for_path(&regular, true).await.unwrap();
+    assert_eq!(
+        launch_reg.env.get("RUSTC_WRAPPER").map(String::as_str),
+        Some(stub.to_str().unwrap())
+    );
+    assert!(!launch_reg.env.contains_key("CARGO_INCREMENTAL"));
+    drop(launch_reg);
+
+    // 3. Process env CARGO_INCREMENTAL override prevents injecting CARGO_INCREMENTAL=0.
+    env_guard.set("CARGO_INCREMENTAL", "1");
+    let launch_env_override = storage.for_path(&eph, true).await.unwrap();
+    assert_eq!(
+        launch_env_override
+            .env
+            .get("RUSTC_WRAPPER")
+            .map(String::as_str),
+        Some(stub.to_str().unwrap())
+    );
+    assert!(!launch_env_override.env.contains_key("CARGO_INCREMENTAL"));
+    drop(launch_env_override);
+    env_guard.clear_compiler_overrides();
+
+    // 4. .cargo/config.toml [env] CARGO_INCREMENTAL prevents injecting CARGO_INCREMENTAL=0.
+    let eph_cfg = root.join("trees/repo/eph-cfg-inc");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "cielon/eph-cfg-inc",
+            eph_cfg.to_str().unwrap(),
+            "main",
+        ],
+    );
+    fs::create_dir_all(eph_cfg.join(".cargo")).unwrap();
+    fs::write(
+        eph_cfg.join(".cargo/config.toml"),
+        "[env]\nCARGO_INCREMENTAL = \"1\"\n",
+    )
+    .unwrap();
+    storage
+        .register_ephemeral(&repo, &eph_cfg, "cielon/eph-cfg-inc", "main")
+        .await
+        .unwrap();
+    let launch_cfg_override = storage.for_path(&eph_cfg, true).await.unwrap();
+    assert_eq!(
+        launch_cfg_override
+            .env
+            .get("RUSTC_WRAPPER")
+            .map(String::as_str),
+        Some(stub.to_str().unwrap())
+    );
+    assert!(!launch_cfg_override.env.contains_key("CARGO_INCREMENTAL"));
+}
+
+#[tokio::test]
+async fn sweep_ephemeral_sweeps_clean_merged_skips_dirty_or_unmerged_and_reports_bytes() {
+    let f = Fixture::new();
+
+    let add_eph = |name: &str| {
+        let path = f.root.join(format!("trees/repo/{name}"));
+        let branch = format!("cielon/{name}");
+        git(
+            &f.repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &branch,
+                path.to_str().unwrap(),
+                "main",
+            ],
+        );
+        (path, branch)
+    };
+
+    // 1. Clean merged ephemeral worktree with target/ + build cache -> swept.
+    let (merged_clean, merged_clean_branch) = add_eph("merged-clean");
+    let merged_clean_id = f
+        .storage
+        .register_ephemeral(&f.repo, &merged_clean, &merged_clean_branch, "main")
+        .await
+        .unwrap();
+    fs::create_dir_all(merged_clean.join("target/debug")).unwrap();
+    fs::write(merged_clean.join("target/debug/blob"), vec![1u8; 32_768]).unwrap();
+    let launch = f.storage.for_path(&merged_clean, true).await.unwrap();
+    let alloc = PathBuf::from(&launch.env["CARGO_BUILD_BUILD_DIR"])
+        .parent()
+        .unwrap()
+        .to_owned();
+    fs::write(alloc.join("obj"), vec![2u8; 32_768]).unwrap();
+    drop(launch);
+
+    // 2. Unmerged ephemeral worktree with deferred pending_hibernate(allow_unmerged=true) -> swept.
+    let (pending_cancel, pending_cancel_branch) = add_eph("pending-cancel");
+    let pending_cancel_id = f
+        .storage
+        .register_ephemeral(&f.repo, &pending_cancel, &pending_cancel_branch, "main")
+        .await
+        .unwrap();
+    fs::write(pending_cancel.join("cancelled.txt"), vec![3u8; 16_384]).unwrap();
+    git(&pending_cancel, &["add", "cancelled.txt"]);
+    git(&pending_cancel, &["commit", "-m", "cancelled work"]);
+    let hold = f.storage.for_path(&pending_cancel, false).await.unwrap();
+    assert!(
+        !f.storage
+            .hibernate_ephemeral(&pending_cancel, true)
+            .await
+            .unwrap()
+    );
+    drop(hold);
+
+    // 3. Merged ephemeral worktree with ignored .env secret -> skipped with error.
+    let (merged_dirty, merged_dirty_branch) = add_eph("merged-dirty");
+    f.storage
+        .register_ephemeral(&f.repo, &merged_dirty, &merged_dirty_branch, "main")
+        .await
+        .unwrap();
+    fs::write(merged_dirty.join(".env"), "SECRET=1").unwrap();
+
+    // 4. Clean unmerged ephemeral worktree (no pending_hibernate) -> skipped without error.
+    let (unmerged, unmerged_branch) = add_eph("unmerged");
+    f.storage
+        .register_ephemeral(&f.repo, &unmerged, &unmerged_branch, "main")
+        .await
+        .unwrap();
+    fs::write(unmerged.join("wip.txt"), "work in progress").unwrap();
+    git(&unmerged, &["add", "wip.txt"]);
+    git(&unmerged, &["commit", "-m", "wip"]);
+
+    // 5. Pinned merged ephemeral worktree -> ignored.
+    let (pinned_wt, pinned_branch) = add_eph("pinned-merged");
+    let pinned_id = f
+        .storage
+        .register_ephemeral(&f.repo, &pinned_wt, &pinned_branch, "main")
+        .await
+        .unwrap();
+    f.storage
+        .request(
+            f.root.join("trees"),
+            Request::Pin {
+                id: pinned_id,
+                pinned: true,
+            },
+        )
+        .await
+        .unwrap();
+
+    // 6. Active leased merged ephemeral worktree -> skipped (and NOT marked pending_hibernate).
+    let (leased_wt, leased_branch) = add_eph("leased-merged");
+    let leased_id = f
+        .storage
+        .register_ephemeral(&f.repo, &leased_wt, &leased_branch, "main")
+        .await
+        .unwrap();
+    let _active_lease = f.storage.for_path(&leased_wt, false).await.unwrap();
+
+    // Preview reports totalCheckoutBytes, ephemeralSweepCount, and ephemeralSweepBytes.
+    let preview = f
+        .storage
+        .request(f.root.join("trees"), Request::Preview)
+        .await
+        .unwrap();
+    let expected_checkout_sum: u64 = preview["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["checkoutBytes"].as_u64().unwrap_or(0))
+        .sum();
+    assert_eq!(
+        preview["totalCheckoutBytes"].as_u64().unwrap(),
+        expected_checkout_sum
+    );
+    assert_eq!(preview["ephemeralSweepCount"].as_u64().unwrap(), 3);
+    assert!(preview["ephemeralSweepBytes"].as_u64().unwrap() >= 65_536);
+
+    // Run Request::SweepEphemeral via JSON deserialization to verify camelCase tag.
+    let req: Request = serde_json::from_value(serde_json::json!({"action": "sweepEphemeral"}))
+        .expect("sweepEphemeral request deserializes");
+    let swept = f.storage.request(f.root.join("trees"), req).await.unwrap();
+    assert_eq!(swept["swept"].as_u64().unwrap(), 2, "{swept}");
+    assert_eq!(swept["skipped"].as_u64().unwrap(), 3, "{swept}");
+    assert!(
+        swept["reclaimedBytes"].as_u64().unwrap() >= 65_536,
+        "{swept}"
+    );
+    let errs = swept["errors"].as_array().unwrap();
+    assert_eq!(errs.len(), 1, "{swept}");
+    assert!(
+        errs[0]
+            .as_str()
+            .unwrap()
+            .contains("Ignored non-cache files present"),
+        "{errs:?}"
+    );
+    assert!(swept["settings"].is_object());
+    assert!(swept["recovered"].is_null());
+
+    // Verify filesystem & entry states.
+    assert!(!merged_clean.exists());
+    assert!(!alloc.exists());
+    assert_eq!(
+        f.storage.get(&merged_clean_id).unwrap().phase,
+        Phase::Sleeping
+    );
+    assert!(f.storage.get(&merged_clean_id).unwrap().branch_pruned);
+
+    assert!(!pending_cancel.exists());
+    assert_eq!(
+        f.storage.get(&pending_cancel_id).unwrap().phase,
+        Phase::Sleeping
+    );
+    assert!(!f.storage.get(&pending_cancel_id).unwrap().branch_pruned);
+
+    assert!(merged_dirty.join(".env").exists());
+    assert!(unmerged.exists());
+    assert!(pinned_wt.exists());
+    assert!(leased_wt.exists());
+    assert_eq!(f.storage.get(&leased_id).unwrap().pending_hibernate, None);
 }
