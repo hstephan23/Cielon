@@ -245,115 +245,36 @@ local DEFAULT_PRESETS: { CrewPreset } = {
 	},
 }
 
-local function deep_clone_target(t: ExecutionTarget?): ExecutionTarget
-	if type(t) ~= "table" then
-		return { kind = "sameHost" }
-	end
-	if t.kind == "device" then
-		return { kind = "device", deviceId = t.deviceId }
-	elseif t.kind == "cloud" then
-		return { kind = "cloud" }
-	end
-	return { kind = "sameHost" }
+local HARNESS_MARKS: { [string]: string } = {
+	["claude-code"] = "claude",
+	codex = "openai",
+	antigravity = "antigravity",
+	cursor = "cursor",
+	grok = "grok",
+	devin = "devin",
+	opencode = "opencode",
+	pi = "pi",
+	omp = "omp",
+	hermes = "hermes",
+	muse = "muse",
+}
+
+function M.harness_mark(harness_id: string): string?
+	return HARNESS_MARKS[harness_id]
 end
 
-local function deep_clone_agent(a: AgentTarget): AgentTarget
-	return {
-		harness = a.harness,
-		model = a.model,
-		reasoning = a.reasoning,
-		target = deep_clone_target(a.target),
-	}
-end
-
-local function deep_clone_preset(p: CrewPreset): CrewPreset
-	local roles: { CrewRoleSpec } = {}
-	if type(p.roles) == "table" then
-		for _, r in p.roles do
-			local pref: { AgentTarget } = {}
-			if type(r.preferred) == "table" then
-				for _, t in r.preferred do
-					table.insert(pref, deep_clone_agent(t))
-				end
-			end
-			table.insert(roles, {
-				role = r.role,
-				description = r.description or "",
-				preferred = pref,
-				defaultIsolation = (r.defaultIsolation or "auto") :: any,
-				maxThreads = r.maxThreads,
-				enabled = if r.enabled == nil then true else r.enabled,
-				workerAccess = r.workerAccess,
-			})
-		end
-	end
-	local allow: { string } = {}
-	if type(p.allowHarnesses) == "table" then
-		for _, h in p.allowHarnesses do
-			table.insert(allow, h)
-		end
-	end
-	local deny: { string } = {}
-	if type(p.denyHarnesses) == "table" then
-		for _, h in p.denyHarnesses do
-			table.insert(deny, h)
-		end
-	end
-	return {
-		id = p.id,
-		name = p.name,
-		scope = p.scope,
-		description = p.description,
-		defaultNavigator = if p.defaultNavigator then deep_clone_agent(p.defaultNavigator) else nil,
-		roles = roles,
-		requireReviewer = p.requireReviewer == true,
-		crossHarnessReview = p.crossHarnessReview ~= false,
-		allowHarnesses = allow,
-		denyHarnesses = deny,
-		defaultTarget = deep_clone_target(p.defaultTarget),
-		maxConcurrentWorkers = p.maxConcurrentWorkers,
-		maxDepth = p.maxDepth,
-		workerAccess = p.workerAccess,
-	}
-end
-
-local function default_settings(): NavigatorSettings
-	return {
-		defaultCrewPresetId = "auto-crew",
-		defaultAvatar = nil,
-		defaultWorkerAccess = "inherit",
-		defaultRequireReviewer = false,
-		maxConcurrentWorkers = 4,
-		maxRetriesPerTask = 3,
-		maxDepth = 1,
-		stallTimeoutSecs = 300,
-		errorLoopThreshold = 4,
-		softBudgetUsd = nil,
-		landMode = "merge",
-		defaultWritePolicy = "whenQuiescent",
-		presets = {},
-	}
-end
-
+-- State snapshots are immutable. Copy the list, retaining unchanged presets and
+-- their routing tables when applying an optimistic edit.
 local function merge_all_presets(custom: { CrewPreset }?): { CrewPreset }
-	local out: { CrewPreset } = {}
-	for _, b in DEFAULT_PRESETS do
-		table.insert(out, deep_clone_preset(b))
+	local out = table.clone(DEFAULT_PRESETS)
+	local indices: { [string]: number } = {}
+	for i, preset in out do
+		indices[preset.id] = i
 	end
-	if type(custom) == "table" then
-		for _, p in custom do
-			local replaced = false
-			for i, existing in out do
-				if existing.id == p.id then
-					out[i] = deep_clone_preset(p)
-					replaced = true
-					break
-				end
-			end
-			if not replaced then
-				table.insert(out, deep_clone_preset(p))
-			end
-		end
+	for _, preset in custom or {} do
+		local i = indices[preset.id] or (#out + 1)
+		indices[preset.id] = i
+		out[i] = preset
 	end
 	return out
 end
@@ -362,15 +283,22 @@ M.settings = ui.state("navigator_settings", nil :: NavigatorSettings?)
 M.presets = ui.state("navigator_presets", DEFAULT_PRESETS)
 M.crew = ui.state("navigator_crew", nil :: any)
 M.loaded = ui.state("navigator_loaded", false)
+M.loading = ui.state("navigator_loading", false)
+M.load_error = ui.state("navigator_load_error", nil :: string?)
+M.saving = ui.state("navigator_saving", false)
 
 -- Settings navigation & Crew Editor coordination (shared state avoids circular require)
+export type EditorMode = "edit" | "new" | "duplicate"
+M.editor_mode = ui.state("navigator_editor_mode", nil :: EditorMode?)
+M.editor_draft = ui.state("navigator_editor_draft", nil :: CrewPreset?)
 M.editing_preset_id = ui.state("navigator_editing_preset_id", nil :: string?)
 M.settings_tab = ui.state("settings_navigator_tab", "crew")
 
 -- New Chat creation choices (shared between Ribbon Horizon home.luau and composer.luau)
 M.new_kind = ui.persist("navigator_new_kind", "standard" :: "standard" | "navigator")
-M.new_crew = ui.persist("navigator_new_crew", "auto-crew")
-M.new_avatar = ui.persist("navigator_new_avatar", "random")
+-- Empty means no selection has been made yet. Explicit Auto Crew and Random are real choices.
+M.new_crew = ui.persist("navigator_new_crew", "")
+M.new_avatar = ui.persist("navigator_new_avatar", "")
 M.new_worker_access = ui.persist("navigator_new_worker_access", "")
 M.new_reviewer = ui.persist("navigator_new_reviewer", "" :: any)
 M.new_max_concurrent = ui.persist("navigator_new_max_concurrent", 0)
@@ -521,140 +449,325 @@ function M.preset_by_id(id: string?): CrewPreset?
 	return nil
 end
 
+function M.slug(name: string): string
+	local slug = string.gsub(string.lower(name), "[^a-z0-9]+", "-")
+	return (string.gsub(string.gsub(slug, "^%-", ""), "%-$", ""))
+end
+
+function M.unique_preset_id(name: string): string
+	local base = M.slug(name)
+	if base == "" then
+		base = "custom-crew"
+	end
+	local id = base
+	local n = 2
+	while M.preset_by_id(id) do
+		id = `{base}-{n}`
+		n += 1
+	end
+	return id
+end
+
+local function open_editor(mode: EditorMode, id: string?, draft: CrewPreset?)
+	ui.batch(function()
+		M.settings_tab:set("crew")
+		M.editing_preset_id:set(id)
+		M.editor_draft:set(draft)
+		M.editor_mode:set(mode)
+		route.settings("navigator")
+	end)
+end
+
+function M.close_crew_editor()
+	ui.batch(function()
+		M.editor_mode:set(nil)
+		M.editing_preset_id:set(nil)
+		M.editor_draft:set(nil)
+	end)
+end
+
 function M.open_crew_settings(preset_id: string?)
-	local target = if type(preset_id) == "string" and preset_id ~= ""
-		then preset_id
-		else (M.new_crew:peek() or "auto-crew")
-	M.editing_preset_id:set(target)
-	M.settings_tab:set("crew")
-	route.settings("navigator")
+	-- Defer resolving an implicit selection until the settings request has completed.
+	local selected = if M.loaded:peek() then M.new_crew:peek() else nil
+	open_editor("edit", if preset_id and preset_id ~= "" then preset_id else selected, nil)
+end
+
+function M.open_new_crew()
+	local draft = table.clone(DEFAULT_PRESETS[1])
+	draft.id = ""
+	draft.name = ""
+	draft.description = ""
+	draft.scope = "profileLocal"
+	local settings = M.settings:peek()
+	draft.requireReviewer = settings ~= nil and settings.defaultRequireReviewer == true
+	-- New crews start with the implementer, scout and reviewer.
+	local starter = {}
+	for _, role in draft.roles or {} do
+		if role.role ~= "integrator" then
+			table.insert(starter, role)
+		end
+	end
+	draft.roles = starter
+	open_editor("new", nil, draft)
+end
+
+function M.open_duplicate_crew(preset: CrewPreset)
+	local copy = table.clone(preset)
+	copy.id = M.unique_preset_id(`{preset.id}-copy`)
+	copy.name = `{preset.name} Copy`
+	copy.scope = "profileLocal"
+	open_editor("duplicate", copy.id, copy)
 end
 
 local function engine(method: string, params: { [string]: any }?): any
 	return host.call("settings.engine", { method = method, params = params or {} })
 end
 
-local function tap(p: any, on_ok: (any) -> ()): any
-	local ok_cbs: { (any) -> () } = { on_ok }
-	local err_cbs: { (any) -> () } = {}
-	local settled: string? = nil
-	local value: any = nil
-	if p and p.after then
-		p:after(function(reply: any)
-			settled = "ok"
-			value = reply
-			for _, cb in ok_cbs do
-				cb(reply)
-			end
-		end, function(err: any)
-			settled = "err"
-			value = err
-			for _, cb in err_cbs do
-				cb(err)
-			end
-		end)
-	end
+local function rejected(message: string): any
 	return {
-		after = function(_self: any, cb_ok: ((any) -> ())?, cb_err: ((any) -> ())?)
-			if settled == "ok" then
-				if cb_ok then
-					cb_ok(value)
-				end
-			elseif settled == "err" then
-				if cb_err then
-					cb_err(value)
-				end
-			else
-				if cb_ok then
-					table.insert(ok_cbs, cb_ok)
-				end
-				if cb_err then
-					table.insert(err_cbs, cb_err)
-				end
+		after = function(_self: any, _ok: any, fail: ((any) -> ())?)
+			if fail then
+				fail({ message = message })
 			end
 		end,
 	}
 end
 
+-- Host promises have one listener and fixtures may resolve synchronously. Apply the store
+-- transition before notifying callers, including callers attached after settlement.
+local function request(
+	method: string,
+	params: any,
+	on_ok: (any) -> (),
+	on_error: (any) -> ()
+): any
+	local callbacks: { (boolean, any) -> () } = {}
+	local success: boolean? = nil
+	local result: any = nil
+	local function settle(ok: boolean, value: any)
+		success, result = ok, value
+		if ok then
+			on_ok(value)
+		else
+			on_error(value)
+		end
+		for _, callback in callbacks do
+			callback(ok, value)
+		end
+	end
+	engine(method, params):after(function(reply: any)
+		local valid = type(reply) == "table" and (if method == "ListCrew"
+			then type(reply.harnesses) == "table"
+			else type(reply.settings) == "table" and type(reply.settings.presets) == "table")
+		if valid then
+			settle(true, reply)
+		else
+			settle(false, { message = "The engine returned incomplete Navigator data. Please retry." })
+		end
+	end, function(err: any)
+		settle(false, err)
+	end)
+	return {
+		after = function(_self: any, done: ((any) -> ())?, fail: ((any) -> ())?)
+			local function notify(ok: boolean, value: any)
+				if ok and done then
+					done(value)
+				elseif not ok and fail then
+					fail(value)
+				end
+			end
+			if success ~= nil then
+				notify(success, result)
+			else
+				table.insert(callbacks, notify)
+			end
+		end,
+	}
+end
+
+local generation = 0
+local settings_request: number? = nil
+local crew_request: number? = nil
+local settings_error: string? = nil
+local crew_error: string? = nil
+
+local function next_request(): number
+	generation += 1
+	return generation
+end
+
+local function loading_changed()
+	M.loading:set(settings_request ~= nil or crew_request ~= nil)
+	M.load_error:set(settings_error or crew_error)
+end
+
+local function has_preset(presets: { CrewPreset }, id: string?): boolean
+	for _, preset in presets do
+		if preset.id == id then
+			return true
+		end
+	end
+	return false
+end
+
+local function apply_settings(settings: NavigatorSettings, all: { CrewPreset }?, previous: NavigatorSettings?)
+	local presets = if all and #all > 0 then all else merge_all_presets(settings.presets)
+	M.settings:set(settings)
+	M.presets:set(presets)
+	local selected = M.new_crew:peek()
+	local changed_default = previous and previous.defaultCrewPresetId ~= settings.defaultCrewPresetId
+		and has_preset(presets, previous.defaultCrewPresetId)
+	if not has_preset(presets, selected) or changed_default then
+		local default = settings.defaultCrewPresetId
+		M.select_new_crew(if has_preset(presets, default) then default else "auto-crew")
+	end
+	local avatar = M.new_avatar:peek()
+	if (avatar ~= "random" and not AVATAR_BY_ID[avatar]) or (previous and previous.defaultAvatar ~= settings.defaultAvatar) then
+		local default = settings.defaultAvatar
+		M.new_avatar:set(if default and AVATAR_BY_ID[default] then default else "random")
+	end
+end
+
 function M.load_settings(): any
-	return tap(engine("GetNavigatorSettings", {}), function(reply: any)
-		if type(reply) == "table" then
-			if type(reply.settings) == "table" then
-				M.settings:set(reply.settings)
-			end
-			if type(reply.allPresets) == "table" and #reply.allPresets > 0 then
-				M.presets:set(reply.allPresets)
-			end
+	if M.saving:peek() then
+		return rejected("Navigator settings are being saved.")
+	end
+	local id = next_request()
+	settings_request = id
+	settings_error = nil
+	loading_changed()
+	return request("GetNavigatorSettings", {}, function(reply: any)
+		if settings_request ~= id then
+			return
+		end
+		ui.batch(function()
+			settings_request = nil
+			apply_settings(reply.settings, reply.allPresets, nil)
 			M.loaded:set(true)
+			loading_changed()
+		end)
+	end, function(err: any)
+		if settings_request == id then
+			settings_request = nil
+			settings_error = err and err.message or "Could not load Navigator settings."
+			loading_changed()
 		end
 	end)
 end
 
-function M.save_settings(next_cfg: NavigatorSettings): any
-	return tap(engine("SetNavigatorSettings", next_cfg :: any), function(reply: any)
-		if type(reply) == "table" then
-			if type(reply.settings) == "table" then
-				M.settings:set(reply.settings)
-			end
-			if type(reply.allPresets) == "table" and #reply.allPresets > 0 then
-				M.presets:set(reply.allPresets)
-			end
+function M.load_crew(chat_id: string?): any
+	local id = next_request()
+	crew_request = id
+	crew_error = nil
+	loading_changed()
+	return request("ListCrew", { chatId = chat_id }, function(reply: any)
+		if crew_request == id then
+			crew_request = nil
+			-- ListCrew can be much slower than a settings read or write. Only the
+			-- settings RPCs own the preset list, even if this snapshot includes it.
+			M.crew:set(reply)
+			loading_changed()
 		end
+	end, function(err: any)
+		if crew_request == id then
+			crew_request = nil
+			crew_error = err and err.message or "Could not load connected harnesses."
+			loading_changed()
+		end
+	end)
+end
+
+function M.ensure_loaded()
+	if not settings_request and not M.saving:peek() and (not M.loaded:peek() or settings_error) then
+		M.load_settings()
+	end
+	if not crew_request and (not M.crew:peek() or crew_error) then
+		M.load_crew(nil)
+	end
+end
+
+local NOT_LOADED = "Wait for Navigator settings to load before saving."
+
+function M.save_settings(next_cfg: NavigatorSettings): any
+	local previous = M.settings:peek()
+	if not previous then
+		return rejected(NOT_LOADED)
+	end
+	if M.saving:peek() then
+		return rejected("A Navigator save is already in progress.")
+	end
+	local presets = M.presets:peek()
+	local crew, avatar, reviewer = M.new_crew:peek(), M.new_avatar:peek(), M.new_reviewer:peek()
+	ui.batch(function()
+		-- Invalidate any in-flight refresh before publishing the optimistic edit.
+		settings_request = nil
+		settings_error = nil
+		loading_changed()
+		M.saving:set(true)
+		apply_settings(next_cfg, if next_cfg.presets == previous.presets then presets else nil, previous)
+	end)
+	local optimistic_crew, optimistic_avatar = M.new_crew:peek(), M.new_avatar:peek()
+	local optimistic_reviewer = M.new_reviewer:peek()
+	return request("SetNavigatorSettings", next_cfg, function(reply: any)
+		ui.batch(function()
+			apply_settings(reply.settings, reply.allPresets, nil)
+			M.saving:set(false)
+		end)
+	end, function()
+		ui.batch(function()
+			M.settings:set(previous)
+			M.presets:set(presets)
+			-- Preserve a new Home selection made while the write was pending.
+			if M.new_crew:peek() == optimistic_crew then
+				M.new_crew:set(crew)
+				if M.new_reviewer:peek() == optimistic_reviewer then
+					M.new_reviewer:set(reviewer)
+				end
+			end
+			if avatar ~= optimistic_avatar and M.new_avatar:peek() == optimistic_avatar then
+				M.new_avatar:set(avatar)
+			end
+			M.saving:set(false)
+		end)
 	end)
 end
 
 function M.upsert_preset(preset: CrewPreset): any
-	local base = M.settings:peek() or default_settings()
-	local next_cfg: NavigatorSettings = table.clone(base :: any)
-	local list: { CrewPreset } = {}
-	local replaced = false
-	for _, existing in (base.presets or {}) do
+	local base = M.settings:peek()
+	if not base then
+		return rejected(NOT_LOADED)
+	end
+	local next_cfg = table.clone(base)
+	local list = table.clone(base.presets or {})
+	local position = #list + 1
+	for i, existing in list do
 		if existing.id == preset.id then
-			table.insert(list, deep_clone_preset(preset))
-			replaced = true
-		else
-			table.insert(list, deep_clone_preset(existing))
+			position = i
+			break
 		end
 	end
-	if not replaced then
-		table.insert(list, deep_clone_preset(preset))
-	end
+	list[position] = preset
 	next_cfg.presets = list
-	M.settings:set(next_cfg)
-	M.presets:set(merge_all_presets(list))
 	return M.save_settings(next_cfg)
 end
 
 function M.remove_or_reset_preset(id: string): any
-	local base = M.settings:peek() or default_settings()
-	local next_cfg: NavigatorSettings = table.clone(base :: any)
+	local base = M.settings:peek()
+	if not base then
+		return rejected(NOT_LOADED)
+	end
+	local next_cfg = table.clone(base)
 	local kept: { CrewPreset } = {}
-	for _, existing in (base.presets or {}) do
+	for _, existing in base.presets or {} do
 		if existing.id ~= id then
-			table.insert(kept, deep_clone_preset(existing))
+			table.insert(kept, existing)
 		end
 	end
 	next_cfg.presets = kept
-	if not M.is_builtin_id(id) then
-		if next_cfg.defaultCrewPresetId == id then
-			next_cfg.defaultCrewPresetId = "auto-crew"
-		end
-		if M.new_crew:peek() == id then
-			M.new_crew:set("auto-crew")
-		end
+	if not M.is_builtin_id(id) and next_cfg.defaultCrewPresetId == id then
+		next_cfg.defaultCrewPresetId = "auto-crew"
 	end
-	M.settings:set(next_cfg)
-	M.presets:set(merge_all_presets(kept))
 	return M.save_settings(next_cfg)
-end
-
-function M.load_crew(chat_id: string?): any
-	return tap(engine("ListCrew", { chatId = chat_id }), function(reply: any)
-		M.crew:set(reply)
-		if type(reply) == "table" and type(reply.availablePresets) == "table" and #reply.availablePresets > 0 then
-			M.presets:set(reply.availablePresets)
-		end
-	end)
 end
 
 function M.land_task(chat_id: string, task_id: string, commit_message: string?): any
@@ -675,13 +788,14 @@ end
 
 function M.continue_mission(
 	chat_id: string,
-	opts: { extraRetries: number?, extraBudgetUsd: number?, extraConcurrency: number?, note: string? }?
+	opts: { extraRetries: number?, extraBudgetUsd: number?, extraConcurrency: number?, extraDepth: number?, note: string? }?
 ): any
 	local payload: { [string]: any } = { chatId = chat_id }
 	if opts then
 		payload.extraRetries = opts.extraRetries
 		payload.extraBudgetUsd = opts.extraBudgetUsd
 		payload.extraConcurrency = opts.extraConcurrency
+		payload.extraDepth = opts.extraDepth
 		payload.note = opts.note
 	end
 	return engine("ContinueNavigator", payload)
@@ -718,7 +832,7 @@ function M.new_config(): { [string]: any }
 	local rev_ov = normalize_reviewer_override(M.new_reviewer:peek())
 	local max_c = M.new_max_concurrent:peek()
 	local cfg: { [string]: any } = {
-		crewPresetId = M.new_crew:peek(),
+		crewPresetId = if M.new_crew:peek() ~= "" then M.new_crew:peek() else "auto-crew",
 		avatar = if type(av) == "string" and av ~= "" and av ~= "random" then av else nil,
 		readOnlyNavigator = true,
 	}

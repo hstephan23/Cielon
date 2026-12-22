@@ -1,5 +1,4 @@
--- Visual 16-avatar picker grid for Cielon Navigator (Random default + 16 custom agent icons).
-
+-- Shared by the Home controls and the default icon popover in Settings.
 local ds = require("@ds")
 local navigator = require("@account/navigator")
 
@@ -13,97 +12,122 @@ export type Props = {
 }
 
 M.Picker = ui.component(function(props: Props): Node
-	local include_random = props.include_random ~= false
-	local thumb = if props.compact then 36 else 48
+	local columns = if props.compact then 8 else 4
+	local thumb = if props.compact then 30 else 48
+	local first = if props.include_random == false then 1 else 0
+	local refs: { [number]: Ref } = {}
+	local rows: { Node } = {}
 
-	local random_row: Node? = nil
-	if include_random then
-		local function is_rand(): boolean
-			local v = props.value()
-			return v == nil or v == "" or v == "random"
+	local function choice(index: number, avatar: navigator.AvatarSpec?): Node
+		local id = if avatar then avatar.id else nil
+		local label = if avatar then avatar.label else "Random (default)"
+		local function checked(): boolean
+			local current = props.value()
+			return if id then current == id else not current or current == "" or current == "random"
 		end
-		random_row = ui.row {
-			w_full = true,
+		local function select()
+			props.on_select(id)
+		end
+		refs[index] = ui.ref()
+		return ui.button {
+			ref = refs[index],
+			role = "radio",
+			label = label,
+			checked = checked,
+			tooltip = if avatar then label else "Pick a fresh icon for each new Navigator",
+			relative = true,
+			shrink = 0,
+			w_full = not avatar,
 			items = "center",
-			justify = "between",
-			cursor = "pointer",
-			px = "$space.2",
-			py = "$space.1",
-			rounded = "$radius.md",
+			justify = "center",
+			gap = "$space.2",
+			p = if avatar and props.compact then "$zeron.space.hair" else "$space.1",
+			rounded = if avatar then "$radius.full" else "$radius.md",
 			bg = function(): string
-				return if is_rand() then "$surface.raised" else "$surface.base"
+				return if checked() then "$zeron.selected.flat.bg" else "$surface.base"
 			end,
 			border = 1,
 			border_color = function(): string
-				return if is_rand() then "$accent" else "$border.subtle"
+				return if checked() then "$accent" else "$border.subtle"
 			end,
-			on_click = function()
-				props.on_select(nil)
-			end,
-			ui.row {
-				items = "center",
-				gap = "$space.2",
-				ds.Icon { name = "star", size = 14, color = "$accent" },
-				ui.text {
-					"Random (default)",
-					literal = true,
-					text_size = "$font.size.xs",
-					weight = "$font.weight.medium",
-					color = "$text.primary",
-				},
+			hover = { bg = "$hover", border_color = "$accent" },
+			focus = {
+				outline = "$zeron.focus.width",
+				outline_offset = "$zeron.focus.offset",
+				outline_color = "$zeron.focus.ring",
 			},
-			ui.text {
-				"Fresh icon per Navigator",
-				literal = true,
-				text_size = "$font.size.xs",
-				color = "$text.tertiary",
-			},
-		}
-	end
-
-	local cells: { Node } = {}
-	for _, av in navigator.AVATARS do
-		local function is_sel(): boolean
-			return props.value() == av.id
-		end
-		table.insert(cells, ui.column {
-			key = av.id,
-			items = "center",
-			gap = "$space.1",
-			p = "$space.1",
 			cursor = "pointer",
-			rounded = "$radius.md",
-			bg = function(): string
-				return if is_sel() then "$surface.raised" else "$surface.base"
+			on_click = select,
+			on_key = function(e): boolean
+				local to = index
+				if e.key == "ArrowRight" then
+					to += 1
+				elseif e.key == "ArrowLeft" then
+					to -= 1
+				elseif e.key == "ArrowDown" then
+					to = if index == 0 then 1 else index + columns
+				elseif e.key == "ArrowUp" then
+					to -= columns
+				elseif e.key == " " or e.key == "Enter" then
+					select()
+					return true
+				else
+					return false
+				end
+				local el = refs[math.clamp(to, first, #navigator.AVATARS)]:peek()
+				if el then
+					el:focus()
+				end
+				return true
 			end,
-			border = 1,
-			border_color = function(): string
-				return if is_sel() then "$accent" else "$border.subtle"
-			end,
-			tooltip = av.label,
-			on_click = function()
-				props.on_select(av.id)
-			end,
-			ui.image {
-				src = av.src,
+			if avatar then ui.image {
+				src = avatar.src,
 				w = thumb,
 				h = thumb,
 				fit = "cover",
 				rounded = "$radius.full",
+			} else ui.row {
+				gap = "$space.2",
+				items = "center",
+				ds.Icon { name = "star", size = 14, color = "$accent" },
+				ui.text { label, text_size = "$font.size.sm", color = "$text.primary", literal = true },
 			},
-		})
+			ui.show(checked, ui.row {
+				absolute = true,
+				right = if avatar then 0 else "$space.2",
+				bottom = if avatar then 0 else "$space.1",
+				w = 14,
+				h = 14,
+				items = "center",
+				justify = "center",
+				rounded = "$radius.full",
+				bg = "$accent",
+				ds.Icon { name = "check", size = 10, color = "$accent.text" },
+			}),
+		}
 	end
 
+	if first == 0 then
+		table.insert(rows, choice(0, nil))
+	end
+	for start = 1, #navigator.AVATARS, columns do
+		local cells: { Node } = {}
+		for i = start, math.min(start + columns - 1, #navigator.AVATARS) do
+			table.insert(cells, choice(i, navigator.AVATARS[i]))
+		end
+		table.insert(rows, ui.row {
+			w_full = true,
+			justify = "between",
+			items = "center",
+			table.unpack(cells),
+		})
+	end
 	return ui.column {
+		role = "radiogroup",
+		label = "Navigator icon",
 		w_full = true,
 		gap = "$space.2",
-		random_row,
-		ui.row {
-			w_full = true,
-			flex_wrap = true,
-			gap = "$space.2",
-			table.unpack(cells),
-		},
+		table.unpack(rows),
 	}
 end)
 
