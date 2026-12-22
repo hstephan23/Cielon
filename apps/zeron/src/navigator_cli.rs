@@ -11,7 +11,7 @@ pub async fn run(
         .await
         .map_err(|e| anyhow::anyhow!("{e} — is cielon engine running?"))?;
     match command {
-        NavigatorCommand::Crew { chat, json: as_json } => {
+        NavigatorCommand::Fleet { chat, json: as_json } => {
             let reply = client
                 .call(methods::LIST_CREW, json!({ "chatId": chat }))
                 .await
@@ -21,7 +21,7 @@ pub async fn run(
                 return Ok(());
             }
             println!(
-                "Preset:    {} ({})",
+                "Fleet:     {} ({})",
                 reply["preset"]["name"].as_str().unwrap_or("?"),
                 reply["preset"]["id"].as_str().unwrap_or("?")
             );
@@ -95,7 +95,7 @@ pub async fn run(
         NavigatorCommand::Start {
             project,
             cwd,
-            crew,
+            fleet,
             worker_access,
             reviewer,
             harness,
@@ -113,7 +113,7 @@ pub async fn run(
                 .to_string();
             let chat_id = uuid::Uuid::new_v4().to_string();
             let mut nav_cfg = json!({
-                "crewPresetId": crew,
+                "crewPresetId": fleet,
                 "readOnlyNavigator": true,
             });
             if reviewer {
@@ -222,7 +222,7 @@ pub async fn run(
                 )
                 .await
                 .map_err(|e| anyhow::anyhow!("Interrupt failed: {e}"))?;
-            println!("Stopped Navigator chat {chat} (and open worker crew).");
+            println!("Stopped Navigator chat {chat} (and open worker fleet).");
             Ok(())
         }
     }

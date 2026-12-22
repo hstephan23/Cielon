@@ -245,8 +245,8 @@ pub enum NavigatorCommand {
         project: Option<String>,
         #[arg(long, help = "Working directory (defaults to current directory).")]
         cwd: Option<String>,
-        #[arg(long, help = "Crew preset id (auto-crew, cross-review, cloud-parallel, or custom).")]
-        crew: Option<String>,
+        #[arg(long, alias = "crew", help = "Fleet preset id (auto-crew, cross-review, cloud-parallel, or custom).")]
+        fleet: Option<String>,
         #[arg(long, help = "Worker access mode (supervised, auto-accept-edits, auto, full-access).")]
         worker_access: Option<String>,
         #[arg(long, help = "Require an independent cross-harness Reviewer before landing.")]
@@ -278,13 +278,16 @@ pub enum NavigatorCommand {
         #[arg(long, help = "Optional note passed to Navigator on resume.")]
         note: Option<String>,
     },
-    #[command(about = "Stop a Navigator chat and cascade-interrupt its active worker crew.")]
+    #[command(about = "Stop a Navigator chat and cascade-interrupt its active worker fleet.")]
     Stop {
         #[arg(value_parser = non_empty, help = "Navigator chat id.")]
         chat: String,
     },
-    #[command(about = "Inspect active Crew Presets, connected harnesses, and rate-limit headroom.")]
-    Crew {
+    #[command(
+        visible_alias = "crew",
+        about = "Inspect active Fleet Presets, connected harnesses, and rate-limit headroom."
+    )]
+    Fleet {
         #[arg(long, help = "Optional Navigator chat id.")]
         chat: Option<String>,
         #[arg(long, help = "Print as JSON.")]
@@ -1218,6 +1221,53 @@ mod tests {
                 .try_get_matches_from(["zeron", "--org", "   ", "status"])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn navigator_fleet_subcommand_and_flag_keep_crew_aliases() {
+        let parse_nav = |args: &[&str]| {
+            let argv = ["zeron", "navigator"].into_iter().chain(args.iter().copied());
+            match Cli::from_arg_matches(&command("0.1.0").try_get_matches_from(argv).unwrap())
+                .unwrap()
+                .command
+            {
+                Some(Command::Navigator { command }) => command,
+                _ => panic!("not navigator"),
+            }
+        };
+
+        assert_eq!(
+            parse_nav(&["fleet", "--chat", "c1", "--json"]),
+            NavigatorCommand::Fleet {
+                chat: Some("c1".into()),
+                json: true,
+            }
+        );
+        assert_eq!(
+            parse_nav(&["crew", "--chat", "c1", "--json"]),
+            NavigatorCommand::Fleet {
+                chat: Some("c1".into()),
+                json: true,
+            }
+        );
+
+        let via_fleet = parse_nav(&["start", "--fleet", "cross-review", "Ship it"]);
+        let via_crew = parse_nav(&["start", "--crew", "cross-review", "Ship it"]);
+        assert_eq!(via_fleet, via_crew);
+        match via_fleet {
+            NavigatorCommand::Start { fleet, goal, .. } => {
+                assert_eq!(fleet.as_deref(), Some("cross-review"));
+                assert_eq!(goal, "Ship it");
+            }
+            other => panic!("not start: {other:?}"),
+        }
+
+        let nav_help = help_for("0.1.0", &["navigator".into()]);
+        assert!(nav_help.contains("fleet"));
+        assert!(nav_help.contains("Fleet Presets"));
+        let start_help = help_for("0.1.0", &["navigator".into(), "start".into()]);
+        assert!(start_help.contains("--fleet"));
+        assert!(start_help.contains("Fleet preset id"));
     }
 
     #[cfg(unix)]

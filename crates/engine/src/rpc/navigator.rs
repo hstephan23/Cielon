@@ -1,5 +1,5 @@
 //! Engine RPC handlers for Cielon Navigator:
-//! - Settings & Crew Presets (`GetNavigatorSettings`, `SetNavigatorSettings`, `ListCrew`)
+//! - Settings & Fleet Presets (`GetNavigatorSettings`, `SetNavigatorSettings`, `ListCrew`)
 //! - Mission Board (`GetMissionBoard`, `WatchMissionBoard`, `UpsertMissionBoard`)
 //! - Landing, Discard & Restore (`LandMissionTask`, `DiscardMissionTask`, `RestoreMissionWorktree`, `ExportGitBundle`)
 //! - Guardrail Pause Recovery (`ContinueNavigator`)
@@ -520,7 +520,7 @@ fn check_worker_registration(
     let harness = config
         .map(|c| c.harness)
         .or_else(|| matching.and_then(|(task, _, _)| task.harness))
-        .ok_or("Cannot verify worker harness for crew registration")?;
+        .ok_or("Cannot verify worker harness for fleet registration")?;
     if let Some(role_name) = effective_role {
         let active = open_children
             .iter()
@@ -536,7 +536,7 @@ fn check_worker_registration(
         crate::navigator::check_crew_harness_and_role_limits(preset, harness, role_name, active)?;
     } else if !preset.allows_harness(harness) {
         return Err(format!(
-            "Crew {} disallows {}. Choose an allowed harness.",
+            "Fleet {} disallows {}. Choose an allowed harness.",
             preset.name,
             harness.as_str()
         ));
@@ -798,7 +798,7 @@ impl EngineRpc {
             Err(err) => {
                 tracing::warn!(
                     %err,
-                    "failed to discover agent accounts for navigator crew probe; marking account-backed providers disconnected"
+                    "failed to discover agent accounts for navigator fleet probe; marking account-backed providers disconnected"
                 );
                 None
             }

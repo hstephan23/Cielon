@@ -986,7 +986,7 @@ fn questions_body(doc_host: &DocHost, tasks: &[DelegatedTask]) -> String {
 fn anomaly_body(tasks: &[DelegatedTask]) -> String {
     let mut body = "Navigator watchdog detected stalled worker progress. This is Zeron, not the person. \
                     Inspect the worker transcript with read_chat, steer it with send_message, or cancel_task \
-                    and fail over to another harness in your Crew (reusing the same worktree).\n"
+                    and fail over to another harness in your Fleet (reusing the same worktree).\n"
         .to_owned();
     for task in tasks {
         body.push_str(&format!(
