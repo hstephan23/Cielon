@@ -267,10 +267,7 @@ pub fn cloud_credentials(harness: HarnessId) -> &'static [CloudCredential] {
         cloud(V::Muse, "meta", File),
         cloud(V::MetaKey, "meta", Env(&["META_API_KEY"])),
     ];
-    const ANTIGRAVITY: &[CloudCredential] = &[
-        cloud(V::Antigravity, "gemini", File),
-        cloud(V::GeminiKey, "gemini", File),
-    ];
+    const ANTIGRAVITY: &[CloudCredential] = &[cloud(V::GeminiKey, "gemini", File)];
     const FX: &[CloudCredential] = &[
         cloud(V::AiGatewayKey, "vercel", Env(GATEWAY)),
         cloud(V::OpenaiKey, "openai", Env(OPENAI)),
@@ -339,6 +336,9 @@ pub fn runs_on_cloud(harness: HarnessId) -> bool {
 }
 
 pub fn cloud_login_options(harness: HarnessId) -> Vec<LoginOption> {
+    if harness == HarnessId::Antigravity {
+        return Vec::new();
+    }
     if runs_on_cloud(harness) && signs_in(harness) {
         login_options(harness)
     } else {
@@ -367,7 +367,6 @@ pub fn cloud_login_vault(
         (HarnessId::Cursor, _) => V::CursorKey,
         (HarnessId::Devin, _) => V::Devin,
         (HarnessId::Grok, _) => V::Grok,
-        (HarnessId::Antigravity, _) => V::Antigravity,
         (HarnessId::Muse, _) => V::Muse,
         _ => return None,
     })
@@ -383,6 +382,9 @@ pub fn cloud_key_providers(harness: HarnessId) -> Vec<crate::VaultProvider> {
 
 pub fn cloud_note(harness: HarnessId) -> Option<&'static str> {
     match harness {
+        HarnessId::Antigravity => Some(
+            "On Cloud, Antigravity uses your Google Gemini API key (per Google Antigravity Terms of Service).",
+        ),
         HarnessId::Fx => Some("On Cloud, fx uses your Vercel AI Gateway, OpenAI or Anthropic key."),
         _ => None,
     }
@@ -404,7 +406,12 @@ mod tests {
             );
         }
         for harness in HarnessId::ALL.into_iter().filter(|h| runs_on_cloud(*h)) {
-            if signs_in(harness) {
+            if harness == HarnessId::Antigravity {
+                assert!(cloud_login_options(harness).is_empty(), "{harness:?}");
+                assert_eq!(cloud_login_vault(harness, None), None);
+                assert_eq!(cloud_key_providers(harness), vec![V::GeminiKey]);
+                assert!(cloud_note(harness).is_some());
+            } else if signs_in(harness) {
                 assert_eq!(
                     cloud_login_options(harness),
                     login_options(harness),

@@ -322,11 +322,8 @@ impl Client {
         provider: VaultProvider,
         slot: &str,
     ) -> Result<Option<(Vec<zeron_proto::AgentUsageWindow>, Option<String>)>> {
-        let harness = match provider {
-            VaultProvider::Claude => zeron_proto::HarnessId::ClaudeCode,
-            VaultProvider::Codex => zeron_proto::HarnessId::Codex,
-            VaultProvider::Antigravity => zeron_proto::HarnessId::Antigravity,
-            _ => return Ok(None),
+        let Some(harness) = vault_usage_harness(provider) else {
+            return Ok(None);
         };
         if self.inner.is_demo() {
             let window = |label: &str, used: f32, hours: i64| zeron_proto::AgentUsageWindow {
@@ -745,6 +742,14 @@ impl Client {
     }
 }
 
+fn vault_usage_harness(provider: VaultProvider) -> Option<zeron_proto::HarnessId> {
+    match provider {
+        VaultProvider::Claude => Some(zeron_proto::HarnessId::ClaudeCode),
+        VaultProvider::Codex => Some(zeron_proto::HarnessId::Codex),
+        _ => None,
+    }
+}
+
 fn edge_error(status: u16, body: &[u8], what: &str) -> ClientError {
     #[derive(Deserialize)]
     struct EdgeErrorBody {
@@ -933,5 +938,33 @@ mod tests {
     fn demo_repos_filter_by_name() {
         assert_eq!(demo::repos(Some("api")).len(), 1);
         assert_eq!(demo::repos(None).len(), 5);
+    }
+
+    #[test]
+    fn legacy_antigravity_vault_connections_skip_usage_and_deserialize_cleanly() {
+        assert_eq!(
+            vault_usage_harness(VaultProvider::Claude),
+            Some(zeron_proto::HarnessId::ClaudeCode)
+        );
+        assert_eq!(
+            vault_usage_harness(VaultProvider::Codex),
+            Some(zeron_proto::HarnessId::Codex)
+        );
+        assert_eq!(vault_usage_harness(VaultProvider::Antigravity), None);
+        assert_eq!(vault_usage_harness(VaultProvider::GeminiKey), None);
+
+        let status: VaultStatus = serde_json::from_value(serde_json::json!({
+            "available": true,
+            "connections": [
+                {"provider": "antigravity", "status": "connected", "updatedAt": 1},
+                {"provider": "gemini-key", "status": "connected", "updatedAt": 2},
+            ],
+        }))
+        .unwrap();
+        let providers: Vec<_> = status.connections.iter().map(|c| c.provider).collect();
+        assert_eq!(
+            providers,
+            vec![VaultProvider::Antigravity, VaultProvider::GeminiKey]
+        );
     }
 }

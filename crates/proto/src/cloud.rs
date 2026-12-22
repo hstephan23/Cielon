@@ -463,7 +463,6 @@ impl VaultProvider {
             VaultProvider::AnthropicKey => Some(VaultProvider::Claude),
             VaultProvider::OpenaiKey => Some(VaultProvider::Codex),
             VaultProvider::XaiKey => Some(VaultProvider::Grok),
-            VaultProvider::GeminiKey => Some(VaultProvider::Antigravity),
             VaultProvider::MetaKey => Some(VaultProvider::Muse),
             _ => None,
         }
@@ -682,6 +681,7 @@ mod tests {
             VaultProvider::XaiKey.login_it_replaces(),
             Some(VaultProvider::Grok)
         );
+        assert_eq!(VaultProvider::GeminiKey.login_it_replaces(), None);
         assert_eq!(VaultProvider::OpenrouterKey.login_it_replaces(), None);
     }
 

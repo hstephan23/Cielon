@@ -133,7 +133,7 @@ pub(crate) async fn dispatch(
         }
         methods::FORGET_AGENT_ACCOUNT => {
             let p: AccountParams = parse_params(params)?;
-            let (provider, slot) = account_ref(p.harness, &p.account_id)?;
+            let (provider, slot) = forget_account_ref(p.harness, &p.account_id)?;
             cloud.vault_forget(provider, slot).await.map_err(failed)?;
             forget_usage(cloud.scope(), provider, slot);
             RpcReply::value(&snapshot(&cloud, false).await?)
@@ -231,13 +231,34 @@ fn login_stepping_aside(harness: HarnessId, provider: VaultProvider) -> Option<V
 }
 
 fn account_ref(harness: HarnessId, account_id: &str) -> Result<(VaultProvider, &str), RpcError> {
+    parse_account_ref(harness, account_id, false)
+}
+
+fn forget_account_ref(
+    harness: HarnessId,
+    account_id: &str,
+) -> Result<(VaultProvider, &str), RpcError> {
+    parse_account_ref(harness, account_id, true)
+}
+
+fn parse_account_ref(
+    harness: HarnessId,
+    account_id: &str,
+    allow_legacy: bool,
+) -> Result<(VaultProvider, &str), RpcError> {
     if !runs_on_cloud(harness) {
         return Err(not_cloud(harness));
     }
     let (provider, slot) = account_id
         .split_once(':')
         .and_then(|(p, slot)| Some((VaultProvider::parse(p)?, slot)))
-        .filter(|(p, slot)| credential_of(harness, *p).is_some() && !slot.is_empty())
+        .filter(|(p, slot)| {
+            !slot.is_empty()
+                && (credential_of(harness, *p).is_some()
+                    || (allow_legacy
+                        && harness == HarnessId::Antigravity
+                        && *p == VaultProvider::Antigravity))
+        })
         .ok_or_else(|| RpcError::Failed(format!("Unknown Cloud account {account_id}")))?;
     Ok((provider, slot))
 }
@@ -308,7 +329,6 @@ fn usage_harness(provider: VaultProvider) -> Option<HarnessId> {
     match provider {
         VaultProvider::Claude | VaultProvider::AnthropicKey => Some(HarnessId::ClaudeCode),
         VaultProvider::Codex => Some(HarnessId::Codex),
-        VaultProvider::Antigravity => Some(HarnessId::Antigravity),
         _ => None,
     }
 }
@@ -814,6 +834,28 @@ mod tests {
                 HarnessId::Opencode
             ]
         );
+        assert_eq!(
+            ready_from(&vault(vec![connection(
+                VaultProvider::Antigravity,
+                VaultConnectionStatus::Connected,
+                true
+            )])),
+            Vec::<HarnessId>::new(),
+            "legacy Antigravity OAuth does not ready Cloud Antigravity"
+        );
+        assert_eq!(
+            ready_from(&vault(vec![connection(
+                VaultProvider::GeminiKey,
+                VaultConnectionStatus::Connected,
+                true
+            )])),
+            vec![
+                HarnessId::Hermes,
+                HarnessId::Pi,
+                HarnessId::Opencode,
+                HarnessId::Antigravity,
+            ]
+        );
     }
 
     #[test]
@@ -825,6 +867,15 @@ mod tests {
         assert!(account_ref(HarnessId::ClaudeCode, "codex:a1").is_err());
         assert!(account_ref(HarnessId::Codex, "openai-key:").is_err());
         assert!(account_ref(HarnessId::Cursor, "codex:a1").is_err());
+        assert_eq!(
+            account_ref(HarnessId::Antigravity, "gemini-key:g1").unwrap(),
+            (VaultProvider::GeminiKey, "g1")
+        );
+        assert!(account_ref(HarnessId::Antigravity, "antigravity:g1").is_err());
+        assert_eq!(
+            forget_account_ref(HarnessId::Antigravity, "antigravity:g1").unwrap(),
+            (VaultProvider::Antigravity, "g1")
+        );
         assert_eq!(
             account_ref(HarnessId::Pi, "codex:a1").unwrap(),
             (VaultProvider::Codex, "a1")
@@ -861,7 +912,7 @@ mod tests {
         );
         assert_eq!(
             login_stepping_aside(HarnessId::Antigravity, VaultProvider::GeminiKey),
-            Some(VaultProvider::Antigravity)
+            None
         );
         assert_eq!(
             login_stepping_aside(HarnessId::Muse, VaultProvider::MetaKey),
@@ -880,6 +931,7 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert!(message(HarnessId::Fx, None).contains("uses API keys"));
+        assert!(message(HarnessId::Antigravity, None).contains("uses API keys"));
         assert!(message(HarnessId::Opencode, Some("anthropic")).contains("can't sign in to Anthropic"));
         assert!(message(HarnessId::Mock, None).contains("doesn't run on Cloud"));
     }
@@ -898,6 +950,7 @@ mod tests {
         by.insert(VaultProvider::XaiOauth, vec![vault("x1", "oauth", true)]);
         by.insert(VaultProvider::Codex, vec![vault("c1", "oauth", true)]);
         by.insert(VaultProvider::Antigravity, vec![login("g1", None)]);
+        by.insert(VaultProvider::GeminiKey, vec![vault("gk1", "api-key", true)]);
         by.insert(VaultProvider::Muse, vec![login("m1", Some("Meta account"))]);
         by.insert(VaultProvider::Claude, vec![vault("a1", "oauth", true)]);
         let usages = HashMap::new();
@@ -912,15 +965,19 @@ mod tests {
                 ("codex:c1", Some("openai-codex"), true),
                 ("nous:n1", Some("nous"), true),
                 ("xai-oauth:x1", Some("xai-oauth"), true),
+                ("gemini-key:gk1", Some("gemini"), true),
             ]
         );
         let nous = &hermes[1];
         assert_eq!(nous.display_name.as_deref(), Some("Nous Portal account"));
         assert_eq!(nous.plan_label, None);
         assert_eq!(nous.auth_kind, Some(AgentAuthKind::Oauth));
-        let google = &card(HarnessId::Antigravity, &by, &usages)[0];
-        assert_eq!(google.display_name.as_deref(), Some("Google account"));
-        assert!(google.active);
+        let antigravity = card(HarnessId::Antigravity, &by, &usages);
+        assert_eq!(antigravity.len(), 1);
+        assert_eq!(antigravity[0].id, "gemini-key:gk1");
+        assert_eq!(antigravity[0].auth_kind, Some(AgentAuthKind::ApiKey));
+        assert!(antigravity[0].active);
+        assert_eq!(usage_harness(VaultProvider::Antigravity), None);
         let meta = &card(HarnessId::Muse, &by, &usages)[0];
         assert_eq!(meta.display_name.as_deref(), Some("Meta account"));
         let pi = card(HarnessId::Pi, &by, &usages);
