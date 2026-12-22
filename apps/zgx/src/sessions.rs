@@ -1211,10 +1211,6 @@ impl Sessions {
                 let id = d["id"].as_str()?;
                 let seen = json_unix_seconds(&d["lastSeenAt"]);
                 let online = here.as_deref() == Some(id) || seen.is_some_and(|at| now - at <= ONLINE_SECS);
-                let voice_capable = d["capabilities"].as_array().is_some_and(|c| {
-                    c.iter()
-                        .any(|cap| cap.as_str() == Some(zeron_proto::voice::remote::CAPABILITY))
-                });
                 let mut fields = vec![
                     ("id", Value::from(id)),
                     ("name", Value::from(d["name"].as_str().unwrap_or("Device"))),
@@ -1222,7 +1218,6 @@ impl Sessions {
                     ("cloud", Value::Bool(is_cloud(d))),
                     ("here", Value::Bool(here.as_deref() == Some(id))),
                     ("online", Value::Bool(online)),
-                    ("voiceCapable", Value::Bool(voice_capable)),
                 ];
                 if let Some(at) = seen.filter(|_| !online) {
                     fields.push(("seen", Value::Num(at as f64)));
@@ -1586,22 +1581,6 @@ impl Sessions {
             me.publish();
         });
     }
-}
-
-pub(crate) fn local_device_id() -> Option<String> {
-    SESSIONS.with(|s| s.here.borrow().clone())
-}
-
-pub(crate) fn device_name(id: &str) -> Option<String> {
-    SESSIONS.with(|s| {
-        s.devices
-            .borrow()
-            .as_array()?
-            .iter()
-            .find(|d| d["id"].as_str() == Some(id))
-            .and_then(|d| d["name"].as_str())
-            .map(str::to_owned)
-    })
 }
 
 pub(crate) fn uses_cloud() -> bool {
@@ -3131,41 +3110,6 @@ mod bench {
         assert_eq!(s.published.get(), before + 1, "a's run shows");
         assert_eq!(*s.shown_live.borrow(), live_states(&live, now));
         CLOCK.with(|c| c.set(None));
-    }
-
-    #[test]
-    fn device_voice_capable_reflects_voice_client_media_capability() {
-        let now = 1_900_000_000;
-        let devices = json!([
-            {
-                "id": "dev-0",
-                "name": "Mac",
-                "platform": "macos",
-                "capabilities": ["voice-client-media-v1"],
-                "lastSeenAt": rfc3339(now)
-            },
-            {
-                "id": "dev-1",
-                "name": "Old Linux",
-                "platform": "linux",
-                "capabilities": ["other-cap"],
-                "lastSeenAt": rfc3339(now)
-            },
-            {
-                "id": "dev-2",
-                "name": "No Caps",
-                "platform": "linux",
-                "lastSeenAt": rfc3339(now)
-            }
-        ]);
-        let shown = devices_shown(&devices, now);
-        let Value::List(items) = shown else {
-            panic!("expected device list");
-        };
-        assert_eq!(items.len(), 3);
-        assert_eq!(items[0].field("voiceCapable"), Some(&Value::Bool(true)));
-        assert_eq!(items[1].field("voiceCapable"), Some(&Value::Bool(false)));
-        assert_eq!(items[2].field("voiceCapable"), Some(&Value::Bool(false)));
     }
 
     #[test]

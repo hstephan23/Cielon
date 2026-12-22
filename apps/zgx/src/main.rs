@@ -51,7 +51,6 @@ mod tool_details;
 mod themes;
 mod transparency;
 mod visuals;
-mod voice_session;
 #[cfg(test)]
 mod audit_shots;
 #[cfg(test)]
@@ -345,7 +344,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             quit_prompt::after_quit();
         }
         zeron_voice::release_models();
-        voice_session::shutdown_all();
         about::install_on_quit();
         relaunch::after_quit();
     }
@@ -732,7 +730,6 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         multiplayer::install(cx, &host);
         org_catalog::install(cx, &host);
         dictation::install(cx, &host);
-        voice_session::install(cx, &host);
         visuals::install(cx, &host);
         settings::install(cx, &host);
         fonts::install(&host);
