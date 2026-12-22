@@ -350,6 +350,12 @@ struct UpdateDelegatedParams {
     task_id: String,
     action: String,
     status: Option<zeron_proto::DelegatedStatus>,
+    #[serde(default)]
+    command: Option<zeron_doc::SessionCommandPayload>,
+    #[serde(default)]
+    mission_task_id: Option<String>,
+    #[serde(default)]
+    is_reviewer: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -885,6 +891,9 @@ pub struct EngineRpc {
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
     shared_targets: std::sync::Arc<std::sync::Mutex<SharedTargetCache>>,
     provisioned_worktrees: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    pending_auto_writers: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<String, Vec<(String, std::time::Instant)>>>,
+    >,
     engine_info: EngineInfo,
 }
 
@@ -978,6 +987,7 @@ impl EngineRpc {
             mcp_servers: None,
             shared_targets: std::sync::Arc::default(),
             provisioned_worktrees: std::sync::Arc::default(),
+            pending_auto_writers: std::sync::Arc::default(),
             engine_info,
         }
     }
@@ -2966,6 +2976,7 @@ impl EngineRpc {
                 .map_err(failed)
                 .map(drop),
             MutateParams::DeleteChat { chat_id } => {
+                self.clear_pending_auto_writer(&chat_id);
                 let root_scope = self
                     .workspace
                     .chat(&chat_id)
@@ -6110,31 +6121,35 @@ impl EngineRpc {
                     &parent_chat_id,
                     &child.id,
                     p.steer,
-                    || {
+                    |awaiting_slot| {
                         self.sessions
                             .delegations()
-                            .register(crate::delegation::NewTask {
-                                parent_turn_id: crate::delegation::current_turn(
-                                    &self.doc_host,
-                                    &parent_chat_id,
-                                ),
-                                parent_chat_id: parent_chat_id.clone(),
-                                target_device_id: child.device_id.clone(),
-                                message_id,
-                                harness: child.config.as_ref().map_or_else(
-                                    || self.doc_host.harness_for(&child.id),
-                                    |c| c.harness,
-                                ),
-                                model: child.config.as_ref().and_then(|c| c.model.clone()),
-                                title: title.chars().take(120).collect(),
-                                mode,
-                                completion_wake,
-                                baseline: crate::delegation::baseline_of(&sessions, &child),
-                                child_chat_id: child.id.clone(),
-                            })
+                            .register_with_slot(
+                                crate::delegation::NewTask {
+                                    parent_turn_id: crate::delegation::current_turn(
+                                        &self.doc_host,
+                                        &parent_chat_id,
+                                    ),
+                                    parent_chat_id: parent_chat_id.clone(),
+                                    target_device_id: child.device_id.clone(),
+                                    message_id,
+                                    harness: child.config.as_ref().map_or_else(
+                                        || self.doc_host.harness_for(&child.id),
+                                        |c| c.harness,
+                                    ),
+                                    model: child.config.as_ref().and_then(|c| c.model.clone()),
+                                    title: title.chars().take(120).collect(),
+                                    mode,
+                                    completion_wake,
+                                    baseline: crate::delegation::baseline_of(&sessions, &child),
+                                    child_chat_id: child.id.clone(),
+                                },
+                                awaiting_slot,
+                            )
                             .map_err(RpcError::Failed)
                     },
                 )?;
+                self.clear_pending_auto_writer(&child.id);
                 self.org_sync
                     .register_share_child(&child.id, &task.parent_chat_id, None);
                 let mut reply =
@@ -6143,6 +6158,10 @@ impl EngineRpc {
                     obj.insert(
                         "steeredActiveTurn".to_string(),
                         serde_json::Value::Bool(reg_outcome.steered_active_turn),
+                    );
+                    obj.insert(
+                        "queuedForSlot".to_string(),
+                        serde_json::Value::Bool(reg_outcome.queued_for_slot),
                     );
                 }
                 RpcReply::value(&reply)
@@ -6155,7 +6174,7 @@ impl EngineRpc {
                         Some(task) => {
                             self.navigator_store()
                                 .release_pending_retry_by_delegation(&p.task_id);
-                            if task.is_open() {
+                            if task.is_open() && !task.awaiting_slot {
                                 crate::delegation::interrupt(&self.doc_host, &task.child_chat_id);
                             }
                             true
@@ -6171,6 +6190,72 @@ impl EngineRpc {
                                 .release_pending_retry_by_delegation(&p.task_id);
                         }
                         discarded
+                    }
+                    "enqueueSlot" => {
+                        let command = p.command.ok_or_else(|| {
+                            RpcError::BadParams("enqueueSlot requires command".into())
+                        })?;
+                        let Some(task) = tasks
+                            .of_parent(&p.chat_id)
+                            .into_iter()
+                            .find(|t| t.task_id == p.task_id)
+                        else {
+                            return RpcReply::value(&serde_json::json!({ "ok": false }));
+                        };
+                        let chats = self
+                            .workspace
+                            .read_chats()
+                            .map_err(|e| RpcError::Failed(e.to_string()))?;
+                        let mission_owner_id =
+                            crate::navigator::root_navigator_chat(&chats, &p.chat_id).map(|root| {
+                                if p.chat_id != root.id
+                                    && self
+                                        .doc_host
+                                        .mission_board(&p.chat_id)
+                                        .ok()
+                                        .flatten()
+                                        .is_some()
+                                {
+                                    p.chat_id.clone()
+                                } else {
+                                    root.id.clone()
+                                }
+                            });
+                        let (mission_task_id, is_reviewer) = if let Some(tid) = p.mission_task_id {
+                            (Some(tid), p.is_reviewer.unwrap_or(false))
+                        } else if let Some(ref owner_id) = mission_owner_id
+                            && let Ok(Some(board)) = self.doc_host.mission_board(owner_id)
+                        {
+                            board
+                                .tasks
+                                .iter()
+                                .find_map(|mt| {
+                                    if mt.reviewer_chat_id.as_deref()
+                                        == Some(task.child_chat_id.as_str())
+                                    {
+                                        Some((Some(mt.id.clone()), true))
+                                    } else if mt.worker_chat_id.as_deref()
+                                        == Some(task.child_chat_id.as_str())
+                                    {
+                                        Some((Some(mt.id.clone()), false))
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or((None, false))
+                        } else {
+                            (None, false)
+                        };
+                        let cmd = crate::delegation::QueuedSlotCommand {
+                            child_chat_id: task.child_chat_id,
+                            payload: command,
+                            mission_owner_id,
+                            mission_task_id,
+                            is_reviewer,
+                        };
+                        tasks
+                            .attach_slot_command(&p.chat_id, &p.task_id, cmd)
+                            .map_err(RpcError::Failed)?
                     }
                     other => return Err(RpcError::BadParams(format!("unknown action {other:?}"))),
                 };
@@ -7642,18 +7727,22 @@ impl RpcService for EngineRpc {
                         .as_ref()
                         .is_some_and(|c| c.sandbox == zeron_proto::SandboxLevel::ReadOnly);
                     let wants_worktree = match isolation {
-                        Some(zeron_proto::TaskIsolation::Worktree) if !is_read_only => true,
+                        Some(zeron_proto::TaskIsolation::Worktree) if !is_read_only => {
+                            if let Some(parent_id) = parent_chat_id.as_deref() {
+                                self.record_pending_auto_writer(parent_id, chat_id);
+                            }
+                            true
+                        }
                         Some(zeron_proto::TaskIsolation::Auto) if !is_read_only => {
                             parent_chat_id.as_deref().is_some_and(|parent_id| {
-                                let open_writers = self
-                                    .sessions
-                                    .delegations()
-                                    .held_for(parent_id)
-                                    .into_iter()
-                                    .filter(|t| t.is_open())
-                                    .count();
-                                open_writers >= 1
+                                self.decide_auto_worktree_and_reserve(parent_id, chat_id)
                             })
+                        }
+                        Some(zeron_proto::TaskIsolation::Shared) | None if !is_read_only => {
+                            if let Some(parent_id) = parent_chat_id.as_deref() {
+                                self.record_pending_auto_writer(parent_id, chat_id);
+                            }
+                            false
                         }
                         _ => false,
                     };
@@ -7818,6 +7907,9 @@ impl RpcService for EngineRpc {
                     _ => None,
                 };
                 if let Err(err) = self.mutate(p) {
+                    if let Some((chat_id, _)) = created.as_ref() {
+                        self.clear_pending_auto_writer(chat_id);
+                    }
                     if let (Some((chat_id, _)), Some(wt_id)) =
                         (created.as_ref(), provisioned_worktree_id.as_deref())
                     {
@@ -7834,6 +7926,7 @@ impl RpcService for EngineRpc {
                     return Err(err);
                 }
                 if let Some((archived_id, reclaim_worktree_id)) = archive_sweep {
+                    self.clear_pending_auto_writer(&archived_id);
                     self.sweep_navigator_worktrees_on_archive(
                         &archived_id,
                         reclaim_worktree_id.as_deref(),
