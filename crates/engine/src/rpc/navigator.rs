@@ -39,7 +39,6 @@ struct RegisteredBinding {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RegisterGuardrailOutcome {
     pub(super) steered_active_turn: bool,
-    pub(super) pending_retry_target: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,22 +94,20 @@ fn git_worktree_toplevel(dir: &Path) -> GitToplevel {
     }
 }
 
-/// Returns true when two paths refer to the same checkout (exact, canonicalized
-/// containment, or shared Git worktree top-level). When `fail_closed` is true,
-/// any inability to canonicalize or determine checkout identity conservatively
-/// returns `true` so hibernation/reclaim guards refuse to touch uncertain paths.
-fn checkouts_overlap(
+/// Defensive overlap check for hibernation/reclaim guards ONLY: returns true when
+/// two paths share a checkout (exact, canonical containment, shared managed worktree
+/// storage ID, or overlapping Git worktree top-levels), OR when checkout identity
+/// cannot be established (fail CLOSED).
+fn checkout_overlaps_for_protection(
     a: &Path,
     b: &Path,
     storage: Option<&crate::worktree_storage::Storage>,
-    fail_closed: bool,
 ) -> bool {
     if a == b {
         return true;
     }
-    let (ca, cb) = match (a.canonicalize(), b.canonicalize()) {
-        (Ok(ca), Ok(cb)) => (ca, cb),
-        _ => return fail_closed,
+    let (Ok(ca), Ok(cb)) = (a.canonicalize(), b.canonicalize()) else {
+        return true;
     };
     if ca == cb || ca.starts_with(&cb) || cb.starts_with(&ca) {
         return true;
@@ -118,7 +115,7 @@ fn checkouts_overlap(
     if let Some(storage) = storage {
         match (storage.managed_id_for(&ca), storage.managed_id_for(&cb)) {
             (Ok(Some(id_a)), Ok(Some(id_b))) if id_a == id_b => return true,
-            (Err(_), _) | (_, Err(_)) if fail_closed => return true,
+            (Err(_), _) | (_, Err(_)) => return true,
             _ => {}
         }
     }
@@ -126,7 +123,7 @@ fn checkouts_overlap(
         (GitToplevel::Found(ta), GitToplevel::Found(tb)) => {
             ta == tb || ta.starts_with(&tb) || tb.starts_with(&ta)
         }
-        (GitToplevel::Indeterminate, _) | (_, GitToplevel::Indeterminate) => fail_closed,
+        (GitToplevel::Indeterminate, _) | (_, GitToplevel::Indeterminate) => true,
         (GitToplevel::Found(ta), GitToplevel::NotARepo) => {
             ta.starts_with(&cb) || cb.starts_with(&ta)
         }
@@ -137,35 +134,66 @@ fn checkouts_overlap(
     }
 }
 
-/// Returns true when two existing paths refer to the same checkout (for landing
-/// in-place detection, where missing worktrees must NOT be treated as in-place).
-fn paths_refer_to_same_checkout(a: &Path, b: &Path) -> bool {
-    checkouts_overlap(a, b, None, false)
+/// Exact Git checkout identity check for in-place landing in `land_mission_task`:
+/// returns true ONLY when both paths exist and resolve to the exact same Git worktree
+/// top-level (`git_worktree_toplevel(a) == git_worktree_toplevel(b)`, canonicalized),
+/// or exact canonical path equality when neither path is inside a Git repository.
+/// A nested Git worktree (e.g. `/repo/.worktrees/wt1` inside `/repo`) has its own
+/// top-level and returns `false` so its branch is merged rather than landed in-place.
+fn same_git_checkout(a: &Path, b: &Path) -> bool {
+    let (Ok(ca), Ok(cb)) = (a.canonicalize(), b.canonicalize()) else {
+        return false;
+    };
+    match (git_worktree_toplevel(&ca), git_worktree_toplevel(&cb)) {
+        (GitToplevel::Found(ta), GitToplevel::Found(tb)) => ta == tb,
+        (GitToplevel::NotARepo, GitToplevel::NotARepo) => ca == cb,
+        _ => false,
+    }
 }
 
 /// Fail-closed guard for hibernation/reclaim: returns true if `candidate` matches
 /// or overlaps any Navigator checkout `cwd` (including enclosing checkouts,
 /// subdirectories, symlinks, shared Git worktree top-levels, or shared managed
-/// worktree storage IDs), OR if checkout identity cannot be established.
+/// worktree storage IDs), OR if any Navigator `cwd` is missing/blank or checkout
+/// identity cannot be established.
 fn path_matches_navigator_cwd_with_storage(
     candidate: &Path,
     nav_cwds: &[&str],
     storage: Option<&crate::worktree_storage::Storage>,
 ) -> bool {
-    let trimmed: Vec<&str> = nav_cwds
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if trimmed.is_empty() {
-        return false;
+    if nav_cwds.is_empty() || nav_cwds.iter().any(|s| s.trim().is_empty()) {
+        return true;
     }
     if candidate.canonicalize().is_err() {
         return true;
     }
-    trimmed
-        .into_iter()
-        .any(|cwd| checkouts_overlap(candidate, Path::new(cwd), storage, true))
+    nav_cwds
+        .iter()
+        .map(|s| s.trim())
+        .any(|cwd| checkout_overlaps_for_protection(candidate, Path::new(cwd), storage))
+}
+
+/// Collects the protected Navigator `cwd`s for a Navigator chat (both its own `cwd`
+/// and its root Navigator ancestor's `cwd`). Returns `None` (fail CLOSED) when the
+/// chat's own `cwd` is missing/blank, Navigator ancestry cannot be resolved, or the
+/// root Navigator has no valid `cwd`.
+fn collect_protected_navigator_cwds<'a>(
+    chats: &'a [Chat],
+    chat_id: &str,
+    self_cwd: Option<&'a str>,
+) -> Option<Vec<&'a str>> {
+    let self_cwd = self_cwd.map(str::trim).filter(|s| !s.is_empty())?;
+    let root_nav = root_navigator_chat(chats, chat_id)?;
+    let root_cwd = root_nav
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    if root_cwd == self_cwd {
+        Some(vec![self_cwd])
+    } else {
+        Some(vec![self_cwd, root_cwd])
+    }
 }
 
 #[cfg(test)]
@@ -830,26 +858,39 @@ impl EngineRpc {
             .map(|root| self.navigator_store().registration_lock(&root.id)))
     }
 
-    /// Checks Navigator guardrails and crew caps before registering a delegated task.
-    /// Returns `steered_active_turn = true` only when this registration is a genuine
-    /// retry-exempt steer into an already-running, steerable active turn, and returns
-    /// `pending_retry_target` when the caller (still holding `registration_lock`) must
-    /// reserve a pending retry slot for this non-steer worker attempt.
-    pub(super) fn check_navigator_guardrails_on_register(
+    /// Atomically checks Navigator guardrails/crew caps, invokes `register` to
+    /// record the delegated task, and reserves any pending retry slot while
+    /// continuously holding `registration_lock` -> `board_lock` (never reversed!).
+    /// Returns `(outcome, task)` with `steered_active_turn = true` only when this
+    /// registration is a genuine retry-exempt steer into an already-running,
+    /// steerable active turn.
+    pub(super) fn register_delegated_with_navigator_guardrails<F>(
         &self,
         parent_chat_id: &str,
         child_chat_id: &str,
         is_steer: bool,
-    ) -> Result<RegisterGuardrailOutcome, RpcError> {
+        register: F,
+    ) -> Result<(RegisterGuardrailOutcome, zeron_proto::DelegatedTask), RpcError>
+    where
+        F: FnOnce() -> Result<zeron_proto::DelegatedTask, RpcError>,
+    {
+        let reg_lock = self.navigator_registration_lock(parent_chat_id)?;
+        let _reg_guard = reg_lock
+            .as_ref()
+            .map(|l| l.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let chats = self
             .workspace
             .read_chats()
             .map_err(|e| RpcError::Failed(e.to_string()))?;
         let Some(root_nav) = root_navigator_chat(&chats, parent_chat_id) else {
-            return Ok(RegisterGuardrailOutcome {
-                steered_active_turn: is_steer && self.sessions.can_steer_active_turn(child_chat_id),
-                pending_retry_target: None,
-            });
+            let steered_active_turn = is_steer && self.sessions.can_steer_active_turn(child_chat_id);
+            let task = register()?;
+            return Ok((
+                RegisterGuardrailOutcome {
+                    steered_active_turn,
+                },
+                task,
+            ));
         };
         let store = self.navigator_store();
         let eff = store.effective(root_nav.navigator.as_deref());
@@ -897,6 +938,7 @@ impl EngineRpc {
         } else {
             root_nav.id.clone()
         };
+        // Lock order is strictly `registration_lock` -> `board_lock` (matching doc_host).
         let owner_lock = store.board_lock(&board_owner_id);
         let owner_guard = owner_lock
             .lock()
@@ -960,20 +1002,31 @@ impl EngineRpc {
                         ))
                     })?;
                 drop(owner_guard);
+                drop(_reg_guard);
                 store.notify_mission_changed(&board_owner_id);
             }
             return Err(RpcError::Failed(format!(
                 "Navigator paused by guardrail ({reason:?}). Ask the user to Continue or adjust guardrails before dispatching more work."
             )));
         }
-        drop(owner_guard);
         let pending_retry_target = retry_task_id
             .filter(|tid| board.as_ref().is_some_and(|b| b.task(tid).is_some()))
             .map(|tid| (board_owner_id, tid.to_owned()));
-        Ok(RegisterGuardrailOutcome {
-            steered_active_turn: is_steer && active_steerable_turn,
-            pending_retry_target,
-        })
+        // Register the delegation and reserve the pending retry slot while STILL holding
+        // both `registration_lock` and `board_lock` so concurrent registers and steer
+        // fallbacks cannot race for the last retry slot.
+        let task = register()?;
+        if let Some((ref owner_id, ref mission_task_id)) = pending_retry_target {
+            store.reserve_pending_retry(&task.task_id, owner_id, mission_task_id, child_chat_id);
+        }
+        drop(owner_guard);
+        drop(_reg_guard);
+        Ok((
+            RegisterGuardrailOutcome {
+                steered_active_turn: is_steer && active_steerable_turn,
+            },
+            task,
+        ))
     }
 
     pub(super) async fn sweep_navigator_worktrees_on_archive(
@@ -987,7 +1040,8 @@ impl EngineRpc {
         if !chat.is_navigator() {
             // ONLY reclaim a worktree explicitly marked as freshly provisioned for THIS
             // dispatch (e.g. guardrail/delivery rejection). Never infer ownership from an
-            // empty child chat or its `cwd`, and never treat failed board reads as unreferenced.
+            // empty child chat or its `cwd`, and never treat failed board/ancestry reads
+            // or missing Navigator cwds as safe to reclaim (fail CLOSED).
             let Some(req_id) = reclaim_worktree_id else {
                 return;
             };
@@ -1000,39 +1054,51 @@ impl EngineRpc {
             let Ok(chats) = self.workspace.read_chats() else {
                 return;
             };
-            if let Some(root_nav) = root_navigator_chat(&chats, chat_id) {
-                let mut protected_cwds: Vec<&str> = Vec::new();
-                if let Some(cwd) = root_nav.cwd.as_deref() {
-                    protected_cwds.push(cwd);
-                }
-                if let Some(parent_cwd) = chat
-                    .parent_chat_id
-                    .as_deref()
-                    .and_then(|pid| chats.iter().find(|c| c.id == pid))
+            let Some(root_nav) = root_navigator_chat(&chats, chat_id) else {
+                return;
+            };
+            let Some(root_cwd) = root_nav
+                .cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return;
+            };
+            let mut protected_cwds: Vec<&str> = vec![root_cwd];
+            if let Some(pid) = chat.parent_chat_id.as_deref() {
+                let Some(parent_cwd) = chats
+                    .iter()
+                    .find(|c| c.id == pid)
                     .and_then(|c| c.cwd.as_deref())
-                {
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return;
+                };
+                if parent_cwd != root_cwd {
                     protected_cwds.push(parent_cwd);
                 }
-                if path_matches_navigator_cwd_with_storage(
-                    Path::new(wt_path),
-                    &protected_cwds,
-                    Some(self.repos.storage()),
-                ) {
-                    return;
-                }
-                let mut board_ids = navigator_tree_chat_ids(&chats, &root_nav.id);
-                if let Some(parent_id) = chat.parent_chat_id.as_deref()
-                    && !board_ids.contains(&parent_id)
-                {
-                    board_ids.push(parent_id);
-                }
-                let board_results: Vec<_> = board_ids
-                    .into_iter()
-                    .map(|id| self.doc_host.mission_board(id))
-                    .collect();
-                if !boards_confirm_worktree_unreferenced(board_results, req_id, wt_path) {
-                    return;
-                }
+            }
+            if path_matches_navigator_cwd_with_storage(
+                Path::new(wt_path),
+                &protected_cwds,
+                Some(self.repos.storage()),
+            ) {
+                return;
+            }
+            let mut board_ids = navigator_tree_chat_ids(&chats, &root_nav.id);
+            if let Some(parent_id) = chat.parent_chat_id.as_deref()
+                && !board_ids.contains(&parent_id)
+            {
+                board_ids.push(parent_id);
+            }
+            let board_results: Vec<_> = board_ids
+                .into_iter()
+                .map(|id| self.doc_host.mission_board(id))
+                .collect();
+            if !boards_confirm_worktree_unreferenced(board_results, req_id, wt_path) {
+                return;
             }
             let _ = self
                 .repos
@@ -1044,16 +1110,14 @@ impl EngineRpc {
         let Ok(Some(board)) = self.doc_host.mission_board(chat_id) else {
             return;
         };
-        let chats = self.workspace.read_chats().unwrap_or_default();
-        let mut nav_cwds: Vec<&str> = Vec::new();
-        if let Some(cwd) = chat.cwd.as_deref() {
-            nav_cwds.push(cwd);
-        }
-        if let Some(root_cwd) =
-            root_navigator_chat(&chats, chat_id).and_then(|root| root.cwd.as_deref())
-        {
-            nav_cwds.push(root_cwd);
-        }
+        let Ok(chats) = self.workspace.read_chats() else {
+            return;
+        };
+        let Some(nav_cwds) =
+            collect_protected_navigator_cwds(&chats, chat_id, chat.cwd.as_deref())
+        else {
+            return;
+        };
         let mut hibernated_ids = Vec::new();
         for task in &board.tasks {
             if task.worktree_hibernated {
@@ -1312,7 +1376,7 @@ impl EngineRpc {
             });
             let same_checkout = wt_path
                 .as_deref()
-                .is_none_or(|p| paths_refer_to_same_checkout(Path::new(p), Path::new(&target_cwd)));
+                .is_none_or(|p| same_git_checkout(Path::new(p), Path::new(&target_cwd)));
             if same_checkout {
                 // Single-writer edited target checkout directly — verify reviewer if required & mark landed.
                 let head = self
@@ -1341,6 +1405,7 @@ impl EngineRpc {
                     task.updated_at = Utc::now();
                     Ok(())
                 })?;
+                store.clear_pending_retries_for_task(&p.chat_id, &p.task_id);
                 let write_unlocked =
                     self.navigator_write_unlocked(&p.chat_id, eff.write_policy, &board);
                 let mut reply = json!({
@@ -1398,17 +1463,16 @@ impl EngineRpc {
                 diff_added,
                 diff_removed,
             } => {
-                let mut nav_cwds: Vec<&str> = vec![target_cwd.as_str()];
-                if let Some(root_cwd) =
-                    root_navigator_chat(&chats, &p.chat_id).and_then(|root| root.cwd.as_deref())
-                {
-                    nav_cwds.push(root_cwd);
-                }
-                let hibernated = match local_wt_path.as_deref() {
-                    Some(wt)
+                let nav_cwds = collect_protected_navigator_cwds(
+                    &chats,
+                    &p.chat_id,
+                    Some(target_cwd.as_str()),
+                );
+                let hibernated = match (local_wt_path.as_deref(), nav_cwds.as_deref()) {
+                    (Some(wt), Some(protected))
                         if !path_matches_navigator_cwd_with_storage(
                             Path::new(wt),
-                            &nav_cwds,
+                            protected,
                             Some(self.repos.storage()),
                         ) =>
                     {
@@ -1484,15 +1548,8 @@ impl EngineRpc {
             .iter()
             .find(|c| c.id == p.chat_id)
             .ok_or_else(|| RpcError::Failed(format!("no such chat: {}", p.chat_id)))?;
-        let mut nav_cwds: Vec<&str> = Vec::new();
-        if let Some(cwd) = nav_chat.cwd.as_deref() {
-            nav_cwds.push(cwd);
-        }
-        if let Some(root_cwd) =
-            root_navigator_chat(&chats, &p.chat_id).and_then(|root| root.cwd.as_deref())
-        {
-            nav_cwds.push(root_cwd);
-        }
+        let nav_cwds =
+            collect_protected_navigator_cwds(&chats, &p.chat_id, nav_chat.cwd.as_deref());
         let board = self
             .doc_host
             .mission_board(&p.chat_id)
@@ -1505,11 +1562,11 @@ impl EngineRpc {
         if let Some(worker_chat_id) = task_snapshot.worker_chat_id.as_deref() {
             crate::delegation::interrupt(&self.doc_host, worker_chat_id);
         }
-        let hibernated = match task_snapshot.worktree_path.as_deref() {
-            Some(wt)
+        let hibernated = match (task_snapshot.worktree_path.as_deref(), nav_cwds.as_deref()) {
+            (Some(wt), Some(protected))
                 if !path_matches_navigator_cwd_with_storage(
                     Path::new(wt),
-                    &nav_cwds,
+                    protected,
                     Some(self.repos.storage()),
                 ) =>
             {
@@ -2504,8 +2561,28 @@ mod registration_tests {
             &[repo_sub_a.to_str().unwrap()],
             Some(&storage),
         ));
-        // 4. Fail-closed: non-existent nav_cwd or candidate MUST return `true` (refuse to hibernate).
+        // 4. Fail-closed: empty/blank/non-existent nav_cwd or candidate MUST return `true` (refuse to hibernate).
         let missing = base.join("does-not-exist");
+        assert!(path_matches_navigator_cwd_with_storage(
+            &wt_dir,
+            &[],
+            Some(&storage),
+        ));
+        assert!(path_matches_navigator_cwd_with_storage(
+            &wt_dir,
+            &[""],
+            Some(&storage),
+        ));
+        assert!(path_matches_navigator_cwd_with_storage(
+            &wt_dir,
+            &["   "],
+            Some(&storage),
+        ));
+        assert!(path_matches_navigator_cwd_with_storage(
+            &wt_dir,
+            &["", repo_dir.to_str().unwrap()],
+            Some(&storage),
+        ));
         assert!(path_matches_navigator_cwd_with_storage(
             &wt_dir,
             &[missing.to_str().unwrap()],
@@ -2516,11 +2593,77 @@ mod registration_tests {
             &[repo_dir.to_str().unwrap()],
             Some(&storage),
         ));
-        // 5. In-place landing check (`paths_refer_to_same_checkout`) recognizes subdirs as same
-        //    checkout, distinct worktrees as different, and missing worktree paths as NOT in-place.
-        assert!(paths_refer_to_same_checkout(&repo_sub_a, &repo_dir));
-        assert!(!paths_refer_to_same_checkout(&wt_dir, &repo_dir));
-        assert!(!paths_refer_to_same_checkout(&missing, &repo_dir));
+
+        // 5. Nested linked Git worktree inside parent repo (`/repo/.worktrees/nested-wt`):
+        //    In-place landing check (`same_git_checkout`) compares exact Git worktree top-levels,
+        //    so a nested worktree is NOT treated as same checkout (MUST be merged, NOT landed in-place!).
+        let nested_wt = repo_dir.join(".worktrees/nested-wt");
+        let nested_wt_sub = nested_wt.join("src");
+        run_git(
+            &repo_dir,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "nested-wt-branch",
+                nested_wt.to_str().unwrap(),
+            ],
+        );
+        std::fs::create_dir_all(&nested_wt_sub).unwrap();
+        assert!(!same_git_checkout(&nested_wt, &repo_dir));
+        assert!(!same_git_checkout(&nested_wt_sub, &repo_dir));
+        assert!(same_git_checkout(&nested_wt_sub, &nested_wt));
+        assert!(same_git_checkout(&repo_sub_a, &repo_dir));
+        assert!(!same_git_checkout(&wt_dir, &repo_dir));
+        assert!(!same_git_checkout(&missing, &repo_dir));
+
+        // 6. `collect_protected_navigator_cwds` fails closed when cwd or ancestry is missing/blank.
+        let now = Utc::now();
+        let make_nav = |id: &str, parent: Option<&str>, cwd: Option<&str>| Chat {
+            id: id.into(),
+            device_id: "d1".into(),
+            title: None,
+            archived: false,
+            cwd: cwd.map(str::to_owned),
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config: None,
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: now,
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: None,
+            last_seen_at: None,
+            room_gen: None,
+            parent_chat_id: parent.map(str::to_owned),
+            child_kind: None,
+            sleep: None,
+            api_usage: None,
+            kind: ChatKind::Navigator,
+            navigator: None,
+        };
+        let repo_str = repo_dir.to_str().unwrap();
+        let wt_str = wt_dir.to_str().unwrap();
+        let chats_missing_root_cwd = vec![
+            make_nav("root-nav", None, None),
+            make_nav("sub-nav", Some("root-nav"), Some(wt_str)),
+        ];
+        assert!(collect_protected_navigator_cwds(&chats_missing_root_cwd, "root-nav", None).is_none());
+        assert!(collect_protected_navigator_cwds(&chats_missing_root_cwd, "root-nav", Some("   ")).is_none());
+        assert!(collect_protected_navigator_cwds(&chats_missing_root_cwd, "sub-nav", Some(wt_str)).is_none());
+        assert!(collect_protected_navigator_cwds(&[], "root-nav", Some(repo_str)).is_none());
+
+        let chats_valid = vec![
+            make_nav("root-nav", None, Some(repo_str)),
+            make_nav("sub-nav", Some("root-nav"), Some(wt_str)),
+        ];
+        assert_eq!(
+            collect_protected_navigator_cwds(&chats_valid, "sub-nav", Some(wt_str)),
+            Some(vec![wt_str, repo_str])
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }

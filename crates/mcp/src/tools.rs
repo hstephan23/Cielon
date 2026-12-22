@@ -1064,7 +1064,7 @@ fn paths_refer_to_same_checkout(a: &std::path::Path, b: &std::path::Path) -> boo
         return true;
     }
     match (a.canonicalize(), b.canonicalize()) {
-        (Ok(ca), Ok(cb)) => ca == cb || ca.starts_with(&cb) || cb.starts_with(&ca),
+        (Ok(ca), Ok(cb)) => navigator::canonical_paths_same_checkout(&ca, &cb, false),
         _ => false,
     }
 }
@@ -1866,9 +1866,34 @@ impl Tools {
         let mut sandbox_ceiling = SandboxLevel::DangerFullAccess;
         let mut own: Option<Chat> = None;
         let mut own_cwd: Option<String> = None;
+        let mut parent_chat: Option<Chat> = None;
         let mut parent_cwd: Option<String> = None;
         let mut max_depth: u8 = 1;
+        let mut local_device_cache: Option<String> = None;
         let mut cached_mission_board: Option<Option<zeron_proto::MissionBoard>> = None;
+        // Resolve origin and parent chats upfront so Navigator `cwd`s are available
+        // for `reuse_worktree_of` distinctness validation BEFORE configuring or creating a chat.
+        let origin_chat = if let Some(origin_id) = self.zeron.origin().chat_id.as_deref()
+            && !zeron_proto::voice::is_orchestrator_chat(origin_id)
+        {
+            let resolved = self.zeron.resolve_chat(origin_id).await?;
+            own_cwd = resolved.cwd.clone();
+            Some(resolved)
+        } else {
+            None
+        };
+        if let Some(parent_id) = parent_chat_id.as_deref() {
+            let resolved = if origin_chat
+                .as_ref()
+                .is_some_and(|origin| origin.id == parent_id)
+            {
+                origin_chat.clone().unwrap()
+            } else {
+                self.zeron.resolve_chat(parent_id).await?
+            };
+            parent_cwd = resolved.cwd.clone();
+            parent_chat = Some(resolved);
+        }
         let reused_worktree = if let Some(reuse_id) = args.reuse_worktree_of.as_deref() {
             let board_id = parent_chat_id
                 .as_deref()
@@ -1879,7 +1904,15 @@ impl Tools {
                     )
                 })?;
             let board = self.fetch_mission_board(board_id).await?;
-            let resolved = navigator::resolve_reused_worktree(board.as_ref(), reuse_id)?;
+            let mut nav_cwds: Vec<&str> = Vec::new();
+            if let Some(c) = own_cwd.as_deref() {
+                nav_cwds.push(c);
+            }
+            if let Some(c) = parent_cwd.as_deref() {
+                nav_cwds.push(c);
+            }
+            let resolved =
+                navigator::resolve_reused_worktree(board.as_ref(), reuse_id, &nav_cwds)?;
             cached_mission_board = Some(board);
             Some(resolved)
         } else {
@@ -1891,11 +1924,7 @@ impl Tools {
             .map(str::trim)
             .is_some_and(|c| !c.is_empty());
         let reusing_checkout = reused_worktree.is_some() || has_explicit_cwd;
-        if let Some(origin) = self.zeron.origin().chat_id.as_deref()
-            && !zeron_proto::voice::is_orchestrator_chat(origin)
-        {
-            let origin = self.zeron.resolve_chat(origin).await?;
-            own_cwd = origin.cwd.clone();
+        if let Some(origin) = origin_chat {
             if origin.is_navigator() {
                 let mut implementer_harness = None;
                 let lookup_task_id = args.task_id.as_deref().or(args.reuse_worktree_of.as_deref());
@@ -1938,7 +1967,12 @@ impl Tools {
                     }
                 }
                 let crew: navigator::DispatchCrew = serde_json::from_value(self.list_crew().await?)?;
-                crew.configure(&mut args, implementer_harness)?;
+                local_device_cache = self.zeron.local_device_id().await.ok();
+                crew.configure(
+                    &mut args,
+                    implementer_harness,
+                    local_device_cache.as_deref(),
+                )?;
                 max_depth = crew.max_depth.clamp(1, 3);
                 let navigator_access = origin.config.as_ref()
                     .map(|config| config.access)
@@ -1985,9 +2019,7 @@ impl Tools {
             }
             own = Some(origin);
         }
-        if let Some(parent) = parent_chat_id.as_deref() {
-            let parent = self.zeron.resolve_chat(parent).await?;
-            parent_cwd = parent.cwd.clone();
+        if let Some(parent) = parent_chat.as_ref() {
             if parent.parent_chat_id.is_some() {
                 anyhow::ensure!(
                     parent.is_navigator() && max_depth >= 2,
@@ -2016,17 +2048,28 @@ impl Tools {
             .zeron
             .resolve_target(args.project.as_deref(), args.device.as_deref())
             .await?;
+        let local_device = match local_device_cache {
+            Some(id) => Some(id),
+            None => self.zeron.local_device_id().await.ok(),
+        };
         if args.isolation == Some(zeron_proto::TaskIsolation::Remote) {
             anyhow::ensure!(
                 !cloud,
                 "isolation 'remote' cannot be combined with cloud=true"
             );
-            let local_device = self.zeron.local_device_id().await?;
+            let local_device = match local_device.as_deref() {
+                Some(id) => id.to_owned(),
+                None => self.zeron.local_device_id().await?,
+            };
             anyhow::ensure!(
                 device_id != local_device,
                 "isolation 'remote' requires a remote target device (resolved to local device {local_device})"
             );
         }
+        let is_navigator_origin = own.as_ref().is_some_and(Chat::is_navigator);
+        let is_remote_target = local_device
+            .as_deref()
+            .is_some_and(|local| device_id != local);
         let own_model = own
             .as_ref()
             .and_then(|own| own.config.as_ref())
@@ -2053,10 +2096,23 @@ impl Tools {
             None if cloud => CLOUD_HARNESSES[0],
             Some(raw) => {
                 let id: HarnessId = parse_enum("harness", raw).map_err(anyhow::Error::msg)?;
-                anyhow::ensure!(
-                    harnesses.iter().any(|h| h.id == id && h.available()),
-                    "harness {raw} is not available on device {device_id} (see list_harnesses with device)"
-                );
+                let info = harnesses
+                    .iter()
+                    .find(|h| h.id == id && h.available())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "harness {raw} is not available on device {device_id} (see list_harnesses with device)"
+                        )
+                    })?;
+                if is_navigator_origin {
+                    let remote_unverified_account = is_remote_target
+                        && id.uses_agent_accounts()
+                        && info.signed_in != Some(true);
+                    anyhow::ensure!(
+                        info.connected() && !remote_unverified_account,
+                        "harness {raw} is not connected (signed out) on device {device_id}. Sign in on device {device_id} or choose a connected harness (see list_harnesses with device)."
+                    );
+                }
                 id
             }
             None => default_harness(&harnesses).with_context(|| format!("device {device_id}"))?,
@@ -4459,24 +4515,45 @@ mod tests {
 
     #[tokio::test]
     async fn reuse_worktree_of_with_task_id_does_not_inherit_worktree_isolation() {
+        let base = std::env::temp_dir().join(format!(
+            "cielon-tools-reuse-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let nav_dir = base.join("main");
+        let wt_dir = base.join("wt-t1");
+        std::fs::create_dir_all(&nav_dir).unwrap();
+        std::fs::create_dir_all(&wt_dir).unwrap();
+        let nav_str = nav_dir.to_str().unwrap().to_owned();
+        let wt_str = wt_dir.to_str().unwrap().to_owned();
+
         let board = zeron_proto::MissionBoard {
             mission_id: "m-reuse".into(),
-            tasks: vec![zeron_proto::MissionTask {
-                id: "t1".into(),
-                title: "Implement feature".into(),
-                isolation: zeron_proto::TaskIsolation::Worktree,
-                worktree_id: Some("wt-1".into()),
-                worktree_path: Some("/repo/.worktrees/t1".into()),
-                branch: Some("cielon/t1".into()),
-                harness: Some(HarnessId::Codex),
-                ..Default::default()
-            }],
+            tasks: vec![
+                zeron_proto::MissionTask {
+                    id: "t1".into(),
+                    title: "Implement feature".into(),
+                    isolation: zeron_proto::TaskIsolation::Worktree,
+                    worktree_id: Some("wt-1".into()),
+                    worktree_path: Some(wt_str.clone()),
+                    branch: Some("cielon/t1".into()),
+                    harness: Some(HarnessId::Codex),
+                    ..Default::default()
+                },
+                zeron_proto::MissionTask {
+                    id: "t-stale".into(),
+                    title: "Stale parent checkout".into(),
+                    isolation: zeron_proto::TaskIsolation::Worktree,
+                    worktree_id: Some("wt-stale".into()),
+                    worktree_path: Some(nav_str.clone()),
+                    ..Default::default()
+                },
+            ],
             ..Default::default()
         };
         let world = Arc::new(World {
             extra_chats: vec![json!({
                 "id":"chat-nav","kind":"navigator","deviceId":"dev-local",
-                "cwd":"/repo/main",
+                "cwd": nav_str,
                 "archived":false,"spaceId":"space-1","createdAt":"2026-09-01T00:00:00Z",
                 "config":{"harness":"claude-code","sandbox":"read-only","access":"full-access"}
             })],
@@ -4492,7 +4569,32 @@ mod tests {
             },
         );
 
-        // Reviewer inspecting t1 via task_id + reuse_worktree_of MUST reuse /repo/.worktrees/t1
+        // Stale task whose worktree_path points to Navigator's own cwd MUST fail upfront
+        // BEFORE any child chat is created!
+        let err = nav_tools
+            .call(
+                "create_chat",
+                json!({
+                    "task_id": "t-stale",
+                    "reuse_worktree_of": "t-stale",
+                    "role": "reviewer",
+                    "harness": "claude-code"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("same checkout"), "{err}");
+        assert!(
+            world
+                .writes
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, w)| w["op"] != "createChat"),
+            "no child chat may be created when reuse_worktree_of points to Navigator cwd"
+        );
+
+        // Reviewer inspecting t1 via task_id + reuse_worktree_of MUST reuse wt_str
         // with isolation="shared", NOT inherit isolation="worktree".
         nav_tools
             .call(
@@ -4510,9 +4612,97 @@ mod tests {
             let writes = world.writes.lock().unwrap();
             let (_, created) = writes.iter().find(|(_, w)| w["op"] == "createChat").unwrap();
             assert_eq!(created["isolation"], "shared");
-            assert_eq!(created["cwd"], "/repo/.worktrees/t1");
+            assert_eq!(created["cwd"], wt_str);
             assert_eq!(created["branch"], "cielon/t1");
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn navigator_remote_target_skips_local_connectivity_and_enforces_destination_connectivity() {
+        // Local LIST_CREW only reports `claude-code` as connected (NOT `codex`), while
+        // remote device `Worker` (`dev-remote`) has `codex` installed and enabled.
+        // 1. When `codex` is signed out on `Worker`, Navigator dispatch MUST reject clearly
+        //    before creating a chat.
+        let world_signed_out = Arc::new(World {
+            extra_chats: vec![json!({
+                "id":"chat-nav","kind":"navigator","deviceId":"dev-local",
+                "archived":false,"spaceId":"space-1","createdAt":"2026-09-01T00:00:00Z",
+                "config":{"harness":"claude-code","sandbox":"read-only","access":"full-access"}
+            })],
+            remote_accounts: Some(json!({"accounts": [], "warnings": []})),
+            ..Default::default()
+        });
+        let nav_out = tools(
+            world_signed_out.clone(),
+            Origin {
+                chat_id: Some("chat-nav".into()),
+                delegation: Delegation::Parent,
+                ..Default::default()
+            },
+        );
+        let err = nav_out
+            .call(
+                "create_chat",
+                json!({"harness":"codex","device":"Worker","role":"implementer"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("not connected (signed out)") && err.contains("dev-remote"),
+            "{err}"
+        );
+        assert!(
+            world_signed_out
+                .writes
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, w)| w["op"] != "createChat"),
+            "signed-out remote harness must be rejected before creating chat"
+        );
+
+        // 2. When `codex` IS actively signed in on `Worker`, Navigator dispatch skips the
+        //    local crew connectivity check and succeeds on `dev-remote`.
+        let world_signed_in = Arc::new(World {
+            extra_chats: vec![json!({
+                "id":"chat-nav","kind":"navigator","deviceId":"dev-local",
+                "archived":false,"spaceId":"space-1","createdAt":"2026-09-01T00:00:00Z",
+                "config":{"harness":"claude-code","sandbox":"read-only","access":"full-access"}
+            })],
+            remote_accounts: Some(json!({"accounts": [{
+                "id": "remote-codex", "harness": "codex", "active": true,
+                "email": null, "planLabel": null
+            }], "warnings": []})),
+            ..Default::default()
+        });
+        let nav_in = tools(
+            world_signed_in.clone(),
+            Origin {
+                chat_id: Some("chat-nav".into()),
+                delegation: Delegation::Parent,
+                ..Default::default()
+            },
+        );
+        let created = nav_in
+            .call(
+                "create_chat",
+                json!({"harness":"codex","device":"Worker","role":"implementer"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created["deviceId"], "dev-remote");
+        assert_eq!(created["harness"], "codex");
+
+        // 3. Cloud dispatch with `codex` also skips originating-host connectivity check.
+        let cloud_created = nav_in
+            .call(
+                "create_chat",
+                json!({"harness":"codex","cloud":true,"role":"implementer"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cloud_created["harness"], "codex");
     }
 
     #[tokio::test]

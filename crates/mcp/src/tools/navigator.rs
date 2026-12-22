@@ -30,13 +30,92 @@ pub(super) struct ReusedWorktree {
     pub(super) branch: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GitToplevel {
+    Found(std::path::PathBuf),
+    NotARepo,
+    Indeterminate,
+}
+
+fn git_worktree_toplevel(dir: &std::path::Path) -> GitToplevel {
+    let mut cmd = std::process::Command::new("git");
+    cmd.current_dir(dir)
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "rev-parse",
+            "--show-toplevel",
+        ])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null());
+    let Ok(output) = cmd.output() else {
+        return GitToplevel::Indeterminate;
+    };
+    if output.status.success() {
+        let Ok(raw) = String::from_utf8(output.stdout) else {
+            return GitToplevel::Indeterminate;
+        };
+        let trimmed = raw.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed.is_empty() {
+            return GitToplevel::Indeterminate;
+        }
+        return match std::path::Path::new(trimmed).canonicalize() {
+            Ok(canon) => GitToplevel::Found(canon),
+            Err(_) => GitToplevel::Indeterminate,
+        };
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    if stderr.contains("not a git repository") {
+        GitToplevel::NotARepo
+    } else {
+        GitToplevel::Indeterminate
+    }
+}
+
+/// Returns true when two canonicalized paths refer to the same checkout (or when
+/// checkout identity is indeterminate and `fail_closed` is true). A nested Git
+/// worktree (e.g. `/repo/.worktrees/wt1` inside `/repo`) has its own Git top-level
+/// and is treated as distinct (`false`), whereas subdirectories or symlinks within
+/// the same checkout return `true`.
+pub(super) fn canonical_paths_same_checkout(
+    ca: &std::path::Path,
+    cb: &std::path::Path,
+    fail_closed: bool,
+) -> bool {
+    if ca == cb {
+        return true;
+    }
+    match (git_worktree_toplevel(ca), git_worktree_toplevel(cb)) {
+        (GitToplevel::Found(ta), GitToplevel::Found(tb)) => ta == tb,
+        (GitToplevel::NotARepo, GitToplevel::NotARepo) => ca.starts_with(cb) || cb.starts_with(ca),
+        (GitToplevel::Indeterminate, _) | (_, GitToplevel::Indeterminate) => fail_closed,
+        (GitToplevel::Found(ta), GitToplevel::NotARepo) => {
+            ta.starts_with(cb) || cb.starts_with(&ta)
+        }
+        (GitToplevel::NotARepo, GitToplevel::Found(tb)) => {
+            ca.starts_with(&tb) || tb.starts_with(ca)
+        }
+    }
+}
+
 /// Validates and extracts the worktree metadata referenced by `reuse_worktree_of`
-/// BEFORE dispatch configuration so missing tasks, hibernated checkouts, or tasks
-/// without a recorded worktree path fail fast instead of falling back to the
-/// parent checkout.
+/// BEFORE dispatch configuration or child-chat creation so missing tasks,
+/// hibernated checkouts, pathless/non-existent checkouts, or paths pointing to the
+/// Navigator's own checkout fail fast.
 pub(super) fn resolve_reused_worktree(
     board: Option<&MissionBoard>,
     reuse_task_id: &str,
+    navigator_cwds: &[&str],
 ) -> anyhow::Result<ReusedWorktree> {
     let reuse_id = reuse_task_id.trim();
     anyhow::ensure!(
@@ -67,6 +146,26 @@ pub(super) fn resolve_reused_worktree(
                 "Cannot reuse worktree of task '{reuse_id}': task has no valid worktree path"
             )
         })?;
+    let wt_canon = std::path::Path::new(path).canonicalize().map_err(|err| {
+        anyhow::anyhow!(
+            "Cannot reuse worktree of task '{reuse_id}': worktree path '{path}' does not exist or cannot be canonicalized ({err})"
+        )
+    })?;
+    for nav_cwd in navigator_cwds
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        let nav_canon = std::path::Path::new(nav_cwd).canonicalize().map_err(|err| {
+            anyhow::anyhow!(
+                "Cannot reuse worktree of task '{reuse_id}': cannot canonicalize Navigator checkout '{nav_cwd}' to verify distinctness ({err})"
+            )
+        })?;
+        anyhow::ensure!(
+            !canonical_paths_same_checkout(&wt_canon, &nav_canon, true),
+            "Cannot reuse worktree of task '{reuse_id}': worktree path '{path}' points to the same checkout as Navigator cwd '{nav_cwd}'"
+        );
+    }
     Ok(ReusedWorktree {
         path: path.to_owned(),
         worktree_id: prev.worktree_id.clone(),
@@ -897,6 +996,7 @@ impl DispatchCrew {
         &self,
         args: &mut super::CreateChatArgs,
         implementer_harness: Option<HarnessId>,
+        local_device: Option<&str>,
     ) -> anyhow::Result<()> {
         use zeron_proto::ExecutionTarget;
         let (role, role_name) = args
@@ -957,42 +1057,80 @@ impl DispatchCrew {
             && self
                 .preset
                 .should_enforce_cross_harness_review(implementer_harness, &eligibilities);
-        let id = if let Some(raw) = &args.harness {
+        let (id, target_resolved) = if let Some(raw) = &args.harness {
             let id = super::parse_enum("harness", raw).map_err(anyhow::Error::msg)?;
             anyhow::ensure!(
                 self.preset.allows_harness(id),
                 "Harness {raw} is disallowed by {}. Choose an allowed harness from list_crew.",
                 self.preset.name
             );
-            let status = self
-                .harnesses
-                .iter()
-                .find(|h| h.harness == id)
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "Harness {raw} is unavailable on this host. Choose a connected harness from list_crew."
-                    )
-                })?;
             anyhow::ensure!(
-                status.installed,
-                "Harness {raw} is not installed on this host. Choose an installed, connected harness from list_crew."
-            );
-            anyhow::ensure!(
-                status.enabled,
-                "Harness {raw} is disabled in settings. Choose an enabled, connected harness from list_crew."
-            );
-            anyhow::ensure!(
-                status.connected,
-                "Harness {raw} is not connected (signed out). Sign in or choose a connected harness from list_crew."
-            );
-            anyhow::ensure!(
-                self.preset.is_eligible_crew_harness(status.eligibility()),
+                id != HarnessId::Mock,
                 "Harness {raw} is not eligible for crew {}. Choose a connected harness from list_crew.",
                 self.preset.name
             );
-            id
+            let target = preferred.iter().find(|t| t.harness == id);
+            if args.device.is_none() && args.cloud.is_none() {
+                match target
+                    .map(|t| &t.target)
+                    .unwrap_or(&self.preset.default_target)
+                {
+                    ExecutionTarget::Cloud => {
+                        args.cloud = Some(true);
+                        if args.isolation.is_none() {
+                            args.isolation = Some(TaskIsolation::Cloud);
+                        }
+                    }
+                    ExecutionTarget::Device { device_id } => {
+                        args.device = Some(device_id.clone());
+                    }
+                    ExecutionTarget::SameHost => {}
+                }
+            }
+            // Only validate explicit harness connectivity against the local `crew.harnesses`
+            // snapshot when the resolved execution target is the originating/local host.
+            // Remote device and Cloud dispatches rely on the destination host's check.
+            let resolved_cloud = args.cloud == Some(true);
+            let resolved_device = args
+                .device
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let local_id = local_device.map(str::trim).filter(|s| !s.is_empty());
+            let targets_local_host =
+                !resolved_cloud && (resolved_device.is_none() || resolved_device == local_id);
+            if targets_local_host {
+                let status = self
+                    .harnesses
+                    .iter()
+                    .find(|h| h.harness == id)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "Harness {raw} is unavailable on this host. Choose a connected harness from list_crew."
+                        )
+                    })?;
+                anyhow::ensure!(
+                    status.installed,
+                    "Harness {raw} is not installed on this host. Choose an installed, connected harness from list_crew."
+                );
+                anyhow::ensure!(
+                    status.enabled,
+                    "Harness {raw} is disabled in settings. Choose an enabled, connected harness from list_crew."
+                );
+                anyhow::ensure!(
+                    status.connected,
+                    "Harness {raw} is not connected (signed out). Sign in or choose a connected harness from list_crew."
+                );
+                anyhow::ensure!(
+                    self.preset.is_eligible_crew_harness(status.eligibility()),
+                    "Harness {raw} is not eligible for crew {}. Choose a connected harness from list_crew.",
+                    self.preset.name
+                );
+            }
+            (id, true)
         } else {
-            self.harnesses
+            let id = self
+                .harnesses
                 .iter()
                 .filter(|h| self.preset.is_eligible_crew_harness(h.eligibility()))
                 .filter(|h| args.cloud != Some(true) || super::CLOUD_HARNESSES.contains(&h.harness))
@@ -1020,7 +1158,8 @@ impl DispatchCrew {
                         self.preset.name
                     )
                 })?
-                .harness
+                .harness;
+            (id, false)
         };
         args.harness = Some(id.as_str().to_owned());
         let target = preferred.iter().find(|t| t.harness == id);
@@ -1034,7 +1173,7 @@ impl DispatchCrew {
                     .map(|level| format!("{level:?}").to_ascii_lowercase());
             }
         }
-        if args.device.is_none() && args.cloud.is_none() {
+        if !target_resolved && args.device.is_none() && args.cloud.is_none() {
             match target
                 .map(|t| &t.target)
                 .unwrap_or(&self.preset.default_target)
@@ -1087,7 +1226,7 @@ mod routing_tests {
         }))
         .unwrap();
         let mut args = serde_json::from_value(json!({})).unwrap();
-        crew.configure(&mut args, None).unwrap();
+        crew.configure(&mut args, None, None).unwrap();
         assert_eq!(args.harness.as_deref(), Some("codex"));
         assert_eq!(args.model.as_deref(), Some("example"));
         assert_eq!(args.reasoning.as_deref(), Some("xhigh"));
@@ -1096,19 +1235,19 @@ mod routing_tests {
         let mut explicit =
             serde_json::from_value(json!({"harness":"codex","model":"custom","cloud":false}))
                 .unwrap();
-        crew.configure(&mut explicit, None).unwrap();
+        crew.configure(&mut explicit, None, None).unwrap();
         assert_eq!(explicit.cloud, Some(false));
         assert_eq!(explicit.model.as_deref(), Some("custom"));
         assert_eq!(explicit.reasoning.as_deref(), Some("xhigh"));
         for raw in [json!({"role":"tester"}), json!({"harness":"cursor"})] {
             assert!(
-                crew.configure(&mut serde_json::from_value(raw).unwrap(), None)
+                crew.configure(&mut serde_json::from_value(raw).unwrap(), None, None)
                     .is_err()
             );
         }
         crew.preset.roles.clear();
         let mut fallback = serde_json::from_value(json!({})).unwrap();
-        crew.configure(&mut fallback, None).unwrap();
+        crew.configure(&mut fallback, None, None).unwrap();
         assert_eq!(fallback.harness.as_deref(), Some("codex"));
     }
 
@@ -1126,7 +1265,7 @@ mod routing_tests {
         }))
         .unwrap();
         let mut args = serde_json::from_value(json!({"role":"ui-and-visual-specialist"})).unwrap();
-        crew.configure(&mut args, None).unwrap();
+        crew.configure(&mut args, None, None).unwrap();
         assert_eq!(args.harness.as_deref(), Some("claude-code"));
         assert_eq!(args.model.as_deref(), Some("opus"));
         assert_eq!(args.reasoning.as_deref(), Some("high"));
@@ -1136,7 +1275,7 @@ mod routing_tests {
             zeron_proto::AccessMode::FullAccess
         );
         let mut disabled = serde_json::from_value(json!({"role":"blocked-specialist"})).unwrap();
-        assert!(crew.configure(&mut disabled, None).is_err());
+        assert!(crew.configure(&mut disabled, None, None).is_err());
     }
 
     #[test]
@@ -1155,13 +1294,13 @@ mod routing_tests {
 
         let mut args_cross = serde_json::from_value(json!({"role":"reviewer"})).unwrap();
         make_crew(true)
-            .configure(&mut args_cross, Some(HarnessId::Codex))
+            .configure(&mut args_cross, Some(HarnessId::Codex), None)
             .unwrap();
         assert_eq!(args_cross.harness.as_deref(), Some("claude-code"));
 
         let mut args_same = serde_json::from_value(json!({"role":"reviewer"})).unwrap();
         make_crew(false)
-            .configure(&mut args_same, Some(HarnessId::Codex))
+            .configure(&mut args_same, Some(HarnessId::Codex), None)
             .unwrap();
         assert_eq!(args_same.harness.as_deref(), Some("codex"));
     }
@@ -1183,7 +1322,7 @@ mod routing_tests {
         .unwrap();
 
         let mut args = serde_json::from_value(json!({"role":"reviewer"})).unwrap();
-        crew.configure(&mut args, Some(HarnessId::Codex)).unwrap();
+        crew.configure(&mut args, Some(HarnessId::Codex), None).unwrap();
         assert_eq!(args.harness.as_deref(), Some("codex"));
     }
 
@@ -1202,11 +1341,11 @@ mod routing_tests {
         .unwrap();
 
         let mut typo = serde_json::from_value(json!({"role":"reveiwer"})).unwrap();
-        let err = crew.configure(&mut typo, None).unwrap_err();
+        let err = crew.configure(&mut typo, None, None).unwrap_err();
         assert!(err.to_string().contains("Unknown role 'reveiwer'"), "{err}");
 
         let mut declared = serde_json::from_value(json!({"role":"ui-specialist"})).unwrap();
-        crew.configure(&mut declared, None).unwrap();
+        crew.configure(&mut declared, None, None).unwrap();
         assert_eq!(declared.harness.as_deref(), Some("codex"));
     }
 
@@ -1225,31 +1364,31 @@ mod routing_tests {
 
         // Role with default_isolation=cloud automatically enables cloud=true.
         let mut cloud_role = serde_json::from_value(json!({"role":"implementer"})).unwrap();
-        crew.configure(&mut cloud_role, None).unwrap();
+        crew.configure(&mut cloud_role, None, None).unwrap();
         assert_eq!(cloud_role.isolation, Some(TaskIsolation::Cloud));
         assert_eq!(cloud_role.cloud, Some(true));
 
         // Explicit cloud=false overrides role default_isolation=cloud without leaving cloud label.
         let mut forced_local =
             serde_json::from_value(json!({"role":"implementer","cloud":false})).unwrap();
-        crew.configure(&mut forced_local, None).unwrap();
+        crew.configure(&mut forced_local, None, None).unwrap();
         assert_eq!(forced_local.cloud, Some(false));
         assert_ne!(forced_local.isolation, Some(TaskIsolation::Cloud));
 
         // Explicit isolation=cloud with cloud=false is rejected.
         let mut conflict =
             serde_json::from_value(json!({"isolation":"cloud","cloud":false})).unwrap();
-        assert!(crew.configure(&mut conflict, None).is_err());
+        assert!(crew.configure(&mut conflict, None, None).is_err());
 
         // Task with isolation=remote and no device target fails fast instead of running locally.
         let mut remote_missing = serde_json::from_value(json!({"role":"tester"})).unwrap();
-        let err = crew.configure(&mut remote_missing, None).unwrap_err();
+        let err = crew.configure(&mut remote_missing, None, None).unwrap_err();
         assert!(err.to_string().contains("remote"), "{err}");
 
         // Task with isolation=remote and an explicit device target succeeds.
         let mut remote_ok =
             serde_json::from_value(json!({"role":"tester","device":"linux-box"})).unwrap();
-        crew.configure(&mut remote_ok, None).unwrap();
+        crew.configure(&mut remote_ok, None, None).unwrap();
         assert_eq!(remote_ok.isolation, Some(TaskIsolation::Remote));
         assert_eq!(remote_ok.device.as_deref(), Some("linux-box"));
     }
@@ -1437,26 +1576,26 @@ mod routing_tests {
 
         // Read-only scout honors defaultIsolation=cloud.
         let mut scout_args = serde_json::from_value(json!({"role":"scout"})).unwrap();
-        crew.configure(&mut scout_args, None).unwrap();
+        crew.configure(&mut scout_args, None, None).unwrap();
         assert_eq!(scout_args.isolation, Some(TaskIsolation::Cloud));
         assert_eq!(scout_args.cloud, Some(true));
 
         // Read-only reviewer honors defaultIsolation=remote when a device is provided.
         let mut rev_args =
             serde_json::from_value(json!({"role":"reviewer","device":"linux-box"})).unwrap();
-        crew.configure(&mut rev_args, None).unwrap();
+        crew.configure(&mut rev_args, None, None).unwrap();
         assert_eq!(rev_args.isolation, Some(TaskIsolation::Remote));
         assert_eq!(rev_args.device.as_deref(), Some("linux-box"));
 
         // Writable integrator with defaultIsolation=worktree skips Worktree when reusing a checkout.
         let mut reuse_args =
             serde_json::from_value(json!({"role":"integrator","reuse_worktree_of":"t1"})).unwrap();
-        crew.configure(&mut reuse_args, None).unwrap();
+        crew.configure(&mut reuse_args, None, None).unwrap();
         assert_eq!(reuse_args.isolation, None);
 
         let mut explicit_cwd_args =
             serde_json::from_value(json!({"role":"integrator","cwd":"/tmp/existing-wt"})).unwrap();
-        crew.configure(&mut explicit_cwd_args, None).unwrap();
+        crew.configure(&mut explicit_cwd_args, None, None).unwrap();
         assert_eq!(explicit_cwd_args.isolation, None);
 
         // Read-only role with defaultIsolation=worktree skips Worktree.
@@ -1470,20 +1609,94 @@ mod routing_tests {
         }))
         .unwrap();
         let mut ro_wt_args = serde_json::from_value(json!({"role":"reviewer"})).unwrap();
-        ro_wt_crew.configure(&mut ro_wt_args, None).unwrap();
+        ro_wt_crew.configure(&mut ro_wt_args, None, None).unwrap();
         assert_eq!(ro_wt_args.isolation, None);
     }
 
     #[test]
-    fn reuse_worktree_fails_fast_for_missing_hibernated_or_pathless_tasks() {
+    fn reuse_worktree_fails_fast_for_missing_hibernated_pathless_or_navigator_cwd() {
+        let base_raw = std::env::temp_dir().join(format!(
+            "cielon-mcp-reuse-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&base_raw).unwrap();
+        let base = base_raw.canonicalize().unwrap();
+        let nav_repo = base.join("repo");
+        let nav_sub = nav_repo.join("src");
+        let sibling_wt = base.join("wt-1");
+        let nested_wt = nav_repo.join(".worktrees/wt-nested");
+        let missing_wt = base.join("does-not-exist");
+        std::fs::create_dir_all(&nav_sub).unwrap();
+
+        let run_git = |dir: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("git runs");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&nav_repo, &["init", "-b", "main"]);
+        std::fs::write(nav_sub.join("lib.rs"), "pub fn x() {}\n").unwrap();
+        run_git(&nav_repo, &["add", "."]);
+        run_git(&nav_repo, &["commit", "-m", "init"]);
+        run_git(
+            &nav_repo,
+            &["worktree", "add", "-b", "wt-sib", sibling_wt.to_str().unwrap()],
+        );
+        run_git(
+            &nav_repo,
+            &["worktree", "add", "-b", "wt-nested", nested_wt.to_str().unwrap()],
+        );
+
+        let nav_str = nav_repo.to_str().unwrap();
+        let nav_sub_str = nav_sub.to_str().unwrap();
+        let sib_str = sibling_wt.to_str().unwrap();
+        let nested_str = nested_wt.to_str().unwrap();
+        let missing_str = missing_wt.to_str().unwrap();
+
         let board = MissionBoard {
             mission_id: "m-reuse".into(),
             tasks: vec![
                 MissionTask {
                     id: "ok".into(),
                     worktree_id: Some("wt-1".into()),
-                    worktree_path: Some("/tmp/wt-1".into()),
+                    worktree_path: Some(sib_str.into()),
                     branch: Some("cielon/ok".into()),
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "nested".into(),
+                    worktree_id: Some("wt-nested".into()),
+                    worktree_path: Some(nested_str.into()),
+                    branch: Some("cielon/nested".into()),
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "same-as-nav".into(),
+                    worktree_id: Some("wt-stale".into()),
+                    worktree_path: Some(nav_str.into()),
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "same-as-nav-sub".into(),
+                    worktree_id: Some("wt-sub".into()),
+                    worktree_path: Some(nav_sub_str.into()),
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "nonexistent".into(),
+                    worktree_id: Some("wt-gone".into()),
+                    worktree_path: Some(missing_str.into()),
                     ..Default::default()
                 },
                 MissionTask {
@@ -1499,7 +1712,7 @@ mod routing_tests {
                 MissionTask {
                     id: "sleeping".into(),
                     worktree_id: Some("wt-2".into()),
-                    worktree_path: Some("/tmp/wt-2".into()),
+                    worktree_path: Some(sib_str.into()),
                     worktree_hibernated: true,
                     ..Default::default()
                 },
@@ -1507,25 +1720,47 @@ mod routing_tests {
             ..Default::default()
         };
 
-        assert!(resolve_reused_worktree(None, "ok").is_err());
-        assert!(resolve_reused_worktree(Some(&board), "  ").is_err());
-        assert!(resolve_reused_worktree(Some(&board), "missing").is_err());
-        assert!(resolve_reused_worktree(Some(&board), "shared").is_err());
-        assert!(resolve_reused_worktree(Some(&board), "blank").is_err());
-        let hib_err = resolve_reused_worktree(Some(&board), "sleeping")
+        assert!(resolve_reused_worktree(None, "ok", &[nav_str]).is_err());
+        assert!(resolve_reused_worktree(Some(&board), "  ", &[nav_str]).is_err());
+        assert!(resolve_reused_worktree(Some(&board), "missing", &[nav_str]).is_err());
+        assert!(resolve_reused_worktree(Some(&board), "shared", &[nav_str]).is_err());
+        assert!(resolve_reused_worktree(Some(&board), "blank", &[nav_str]).is_err());
+        let hib_err = resolve_reused_worktree(Some(&board), "sleeping", &[nav_str])
             .unwrap_err()
             .to_string();
         assert!(hib_err.contains("hibernated"), "{hib_err}");
 
-        let resolved = resolve_reused_worktree(Some(&board), "ok").unwrap();
+        // Non-existent worktree path fails fast.
+        let missing_err = resolve_reused_worktree(Some(&board), "nonexistent", &[nav_str])
+            .unwrap_err()
+            .to_string();
+        assert!(missing_err.contains("does not exist"), "{missing_err}");
+
+        // Worktree pointing to Navigator's own checkout (or subdir) fails fast upfront!
+        let same_err = resolve_reused_worktree(Some(&board), "same-as-nav", &[nav_str])
+            .unwrap_err()
+            .to_string();
+        assert!(same_err.contains("same checkout"), "{same_err}");
+        let sub_err = resolve_reused_worktree(Some(&board), "same-as-nav-sub", &[nav_str])
+            .unwrap_err()
+            .to_string();
+        assert!(sub_err.contains("same checkout"), "{sub_err}");
+
+        // Distinct sibling worktree AND nested Git worktree inside repo are accepted!
+        let resolved = resolve_reused_worktree(Some(&board), "ok", &[nav_str]).unwrap();
         assert_eq!(
             resolved,
             ReusedWorktree {
-                path: "/tmp/wt-1".into(),
+                path: sib_str.into(),
                 worktree_id: Some("wt-1".into()),
                 branch: Some("cielon/ok".into()),
             }
         );
+        let resolved_nested =
+            resolve_reused_worktree(Some(&board), "nested", &[nav_str]).unwrap();
+        assert_eq!(resolved_nested.path, nested_str);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1600,7 +1835,7 @@ mod routing_tests {
         .unwrap();
 
         let mut connected = serde_json::from_value(json!({"harness":"codex"})).unwrap();
-        crew.configure(&mut connected, None).unwrap();
+        crew.configure(&mut connected, None, Some("dev-local")).unwrap();
         assert_eq!(connected.harness.as_deref(), Some("codex"));
 
         for (raw, needle) in [
@@ -1612,7 +1847,7 @@ mod routing_tests {
         ] {
             let mut args = serde_json::from_value(json!({"harness": raw})).unwrap();
             let err = crew
-                .configure(&mut args, None)
+                .configure(&mut args, None, Some("dev-local"))
                 .expect_err(&format!("explicit harness {raw} must be rejected"))
                 .to_string();
             assert!(
@@ -1620,5 +1855,58 @@ mod routing_tests {
                 "expected '{needle}' in error for {raw}, got: {err}"
             );
         }
+
+        // Explicitly targeting local_device still validates local connectivity.
+        let mut explicit_local =
+            serde_json::from_value(json!({"harness":"claude-code","device":"dev-local"})).unwrap();
+        assert!(
+            crew.configure(&mut explicit_local, None, Some("dev-local"))
+                .unwrap_err()
+                .to_string()
+                .contains("not connected")
+        );
+
+        // Targeting a remote device or Cloud skips the originating-host connectivity check!
+        let mut remote_args =
+            serde_json::from_value(json!({"harness":"claude-code","device":"dev-remote"})).unwrap();
+        crew.configure(&mut remote_args, None, Some("dev-local"))
+            .unwrap();
+        assert_eq!(remote_args.harness.as_deref(), Some("claude-code"));
+
+        let mut cloud_args =
+            serde_json::from_value(json!({"harness":"claude-code","cloud":true})).unwrap();
+        crew.configure(&mut cloud_args, None, Some("dev-local"))
+            .unwrap();
+        assert_eq!(cloud_args.harness.as_deref(), Some("claude-code"));
+
+        // Preset-routed remote ExecutionTarget::Device also skips originating-host check.
+        let remote_preset_crew: DispatchCrew = serde_json::from_value(json!({
+            "preset":{
+                "id":"remote-crew","name":"Remote","denyHarnesses":["grok"],
+                "roles":[{"role":"implementer","preferred":[
+                    {"harness":"claude-code","target":{"kind":"device","deviceId":"dev-remote"}}
+                ]}]
+            },
+            "maxDepth":1,"workerAccess":"inherit","harnesses":[
+                {"harness":"claude-code","installed":true,"enabled":true,"connected":false,"headroom":"unknown"}
+            ]
+        }))
+        .unwrap();
+        let mut preset_remote = serde_json::from_value(json!({"harness":"claude-code"})).unwrap();
+        remote_preset_crew
+            .configure(&mut preset_remote, None, Some("dev-local"))
+            .unwrap();
+        assert_eq!(preset_remote.device.as_deref(), Some("dev-remote"));
+
+        // Preset denyHarnesses policy is STILL enforced even for remote targets!
+        let mut denied_remote =
+            serde_json::from_value(json!({"harness":"grok","device":"dev-remote"})).unwrap();
+        assert!(
+            remote_preset_crew
+                .configure(&mut denied_remote, None, Some("dev-local"))
+                .unwrap_err()
+                .to_string()
+                .contains("disallowed")
+        );
     }
 }
