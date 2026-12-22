@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
@@ -362,6 +362,60 @@ impl ResolvedChatMeta {
     }
 }
 
+#[derive(Default)]
+struct TeardownTracker {
+    active: Mutex<HashMap<String, usize>>,
+    done: Condvar,
+}
+
+struct TeardownGuard {
+    tracker: Arc<TeardownTracker>,
+    chat_id: String,
+}
+
+impl Drop for TeardownGuard {
+    fn drop(&mut self) {
+        let mut active = lock(&self.tracker.active);
+        if let Some(count) = active.get_mut(&self.chat_id) {
+            *count -= 1;
+            if *count == 0 {
+                active.remove(&self.chat_id);
+            }
+        }
+        self.tracker.done.notify_all();
+    }
+}
+
+impl TeardownTracker {
+    fn begin(self: &Arc<Self>, chat_id: &str) -> TeardownGuard {
+        *lock(&self.active).entry(chat_id.to_owned()).or_insert(0) += 1;
+        TeardownGuard {
+            tracker: self.clone(),
+            chat_id: chat_id.to_owned(),
+        }
+    }
+
+    fn wait_chat(&self, chat_id: &str) {
+        let mut active = lock(&self.active);
+        while active.get(chat_id).copied().unwrap_or(0) > 0 {
+            active = self
+                .done
+                .wait(active)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn wait_all(&self) {
+        let mut active = lock(&self.active);
+        while !active.is_empty() {
+            active = self
+                .done
+                .wait(active)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
 pub(crate) struct ClientInner {
     pub(crate) config: ClientConfig,
     pub(crate) credentials: Credentials,
@@ -371,6 +425,7 @@ pub(crate) struct ClientInner {
     pub(crate) attachment_cache: AttachmentCache,
     backend: OnceLock<Backend>,
     sessions: Mutex<HashMap<String, Arc<SessionCore>>>,
+    teardowns: Arc<TeardownTracker>,
     pub(crate) cancel: CancellationToken,
     connectivity_tracker: Mutex<ConnectivityTracker>,
     connectivity: RwLock<Connectivity>,
@@ -1113,22 +1168,38 @@ impl ClientInner {
     }
 
     pub(crate) fn evict_sessions(&self) {
-        let mut sessions = lock(&self.sessions);
-        let mut idle: Vec<(i64, String)> = sessions
-            .values()
-            .filter(|core| {
-                !core.view_attached() && !core.has_pending_sends() && !core.snapshot().streaming
-            })
-            .map(|core| (core.touched_ms(), core.chat_id.clone()))
-            .collect();
-        if idle.len() <= WARM_SESSION_CAP {
-            return;
-        }
-        idle.sort();
-        let excess = idle.len() - WARM_SESSION_CAP;
-        for (_, chat_id) in idle.into_iter().take(excess) {
-            tracing::debug!(chat = %chat_id, "evicting warm session");
-            sessions.remove(&chat_id);
+        let evicted: Vec<(Arc<SessionCore>, TeardownGuard)> = {
+            let mut sessions = lock(&self.sessions);
+            let mut idle: Vec<(i64, String)> = sessions
+                .values()
+                .filter(|core| {
+                    !core.view_attached() && !core.has_pending_sends() && !core.snapshot().streaming
+                })
+                .map(|core| (core.touched_ms(), core.chat_id.clone()))
+                .collect();
+            if idle.len() <= WARM_SESSION_CAP {
+                return;
+            }
+            idle.sort();
+            let excess = idle.len() - WARM_SESSION_CAP;
+            idle.into_iter()
+                .take(excess)
+                .filter_map(|(_, chat_id)| {
+                    tracing::debug!(chat = %chat_id, "evicting warm session");
+                    sessions.remove(&chat_id).map(|core| {
+                        let guard = self.teardowns.begin(&chat_id);
+                        (core, guard)
+                    })
+                })
+                .collect()
+        };
+        if !evicted.is_empty() {
+            crate::runtime::shared().spawn_blocking(move || {
+                for (core, guard) in evicted {
+                    drop(core);
+                    drop(guard);
+                }
+            });
         }
     }
 
@@ -1329,6 +1400,7 @@ impl Client {
             attachment_cache: AttachmentCache::new(ATTACHMENT_CACHE_BYTES),
             backend: OnceLock::new(),
             sessions: Mutex::new(HashMap::new()),
+            teardowns: Arc::new(TeardownTracker::default()),
             cancel: CancellationToken::new(),
             connectivity_tracker: Mutex::new(ConnectivityTracker::default()),
             connectivity: RwLock::new(Connectivity {
@@ -1449,7 +1521,15 @@ impl Client {
             }
         }
         self.inner.cancel.cancel();
-        lock(&self.inner.sessions).clear();
+        let drained: Vec<Arc<SessionCore>> = lock(&self.inner.sessions)
+            .drain()
+            .map(|(_, core)| core)
+            .collect();
+        for core in drained {
+            core.close_room();
+            drop(core);
+        }
+        self.inner.teardowns.wait_all();
         self.inner.attachment_cache.clear();
     }
 
@@ -1788,16 +1868,26 @@ impl Client {
     }
 
     fn forget_local_session(&self, chat_id: &str) {
-        let core = lock(&self.inner.sessions).remove(chat_id);
-        if let Some(core) = &core {
-            core.close_room();
-        }
-        drop(core);
-        if let Some(live) = self.inner.live()
-            && let Err(err) = live.store.delete_snapshot(chat_id)
-        {
-            tracing::debug!(error = %err, "local chat snapshot delete failed");
-        }
+        let (core, guard) = {
+            let mut sessions = lock(&self.inner.sessions);
+            let core = sessions.remove(chat_id);
+            let guard = self.inner.teardowns.begin(chat_id);
+            (core, guard)
+        };
+        let store = self.inner.live().map(|live| live.store.clone());
+        let chat_id = chat_id.to_owned();
+        crate::runtime::shared().spawn_blocking(move || {
+            if let Some(core) = core {
+                core.close_room();
+                drop(core);
+            }
+            if let Some(store) = store
+                && let Err(err) = store.delete_snapshot(&chat_id)
+            {
+                tracing::debug!(error = %err, "local chat snapshot delete failed");
+            }
+            drop(guard);
+        });
     }
 
     pub async fn switch_session_ref(&self, chat_id: &str, reference: RepoRef) -> Result<()> {
@@ -2030,9 +2120,27 @@ impl Client {
             doc.delete_space(space_id)
         })?;
         self.delete_cloud_machines(cloud_chats);
-        let mut sessions = lock(&self.inner.sessions);
-        for chat_id in deleted.chat_ids {
-            sessions.remove(&chat_id);
+        let removed: Vec<(Arc<SessionCore>, TeardownGuard)> = {
+            let mut sessions = lock(&self.inner.sessions);
+            deleted
+                .chat_ids
+                .into_iter()
+                .filter_map(|chat_id| {
+                    sessions.remove(&chat_id).map(|core| {
+                        let guard = self.inner.teardowns.begin(&chat_id);
+                        (core, guard)
+                    })
+                })
+                .collect()
+        };
+        if !removed.is_empty() {
+            crate::runtime::shared().spawn_blocking(move || {
+                for (core, guard) in removed {
+                    core.close_room();
+                    drop(core);
+                    drop(guard);
+                }
+            });
         }
         Ok(())
     }
@@ -2045,6 +2153,7 @@ impl Client {
             .inner
             .resolve_chat_meta(chat_id)
             .ok_or_else(|| ClientError::NotFound(chat_id.to_owned()))?;
+        self.inner.teardowns.wait_chat(chat_id);
         let mut journaled = 0;
         let (doc, cursor, hydrated) = match self.inner.backend() {
             Backend::Demo(demo) => (demo.session_doc(chat_id)?, 0, true),
@@ -3179,5 +3288,95 @@ mod tests {
         assert_eq!(me.state, PresenceState::Left);
         assert_eq!(me.open_door, None);
         assert_eq!(me.typing_draft, None);
+    }
+
+    #[test]
+    fn close_session_eviction_releases_sessions_lock_and_serializes_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = ClientConfig::new("https://edge.invalid", dir.path());
+        config.device_id = "ios-evict-test".into();
+        let client = Client::new(
+            config,
+            Credentials::Demo(Default::default()),
+            Arc::new(crate::events::NullListener),
+        )
+        .unwrap();
+
+        // Open more than WARM_SESSION_CAP sessions so closing/opening triggers eviction.
+        let ids = [
+            "chat-home",
+            "chat-cjk",
+            "chat-deploy",
+            "chat-blog",
+            "chat-ios-scroll",
+            "chat-ios-keyboard",
+            "chat-tabs",
+            "chat-picker",
+        ];
+        let mut weaks = Vec::new();
+        for id in ids {
+            let handle = client.open_session(id).unwrap();
+            let weak = Arc::downgrade(&client.inner.session_core(id).unwrap());
+            weaks.push((id, weak));
+            drop(handle);
+            client.close_session(id);
+        }
+
+        // Wait for background eviction teardown to finish and verify evicted SessionCores dropped.
+        client.inner.teardowns.wait_all();
+        let open_now = client.open_session_ids();
+        assert!(
+            open_now.len() <= WARM_SESSION_CAP,
+            "idle sessions should be capped at WARM_SESSION_CAP, got {open_now:?}"
+        );
+        let evicted_id = weaks
+            .iter()
+            .find(|(id, weak)| !open_now.iter().any(|o| o == id) && weak.upgrade().is_none())
+            .map(|(id, _)| *id)
+            .expect("at least one evicted SessionCore should have been dropped off-thread");
+
+        // Verify per-chat TeardownTracker: an in-flight teardown for `evicted_id` must NOT
+        // block opening/closing unrelated chats, while reopening `evicted_id` waits cleanly
+        // until its teardown completes.
+        let blocker = client.inner.teardowns.begin(evicted_id);
+        let unrelated = client.open_session("chat-picker").unwrap();
+        drop(unrelated);
+
+        let client_for_reopen = client.clone();
+        let reopen_id = evicted_id.to_owned();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let join = std::thread::spawn(move || {
+            let reopened = client_for_reopen.open_session(&reopen_id).unwrap();
+            let _ = done_tx.send(reopened.chat_id().to_owned());
+        });
+
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(60))
+                .is_err(),
+            "reopen of chat with active teardown must wait for teardown completion"
+        );
+        drop(blocker);
+        let reopened_id = done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("reopen should proceed once teardown completes");
+        assert_eq!(reopened_id, evicted_id);
+        join.join().unwrap();
+
+        // Verify forget_local_session removes from `sessions` synchronously without holding
+        // the lock across background cleanup.
+        let target_weak = Arc::downgrade(&client.inner.session_core(evicted_id).unwrap());
+        client.forget_local_session(evicted_id);
+        assert!(
+            client.inner.session_core(evicted_id).is_none(),
+            "forget_local_session must remove session from map before returning"
+        );
+        client.inner.teardowns.wait_chat(evicted_id);
+        assert!(
+            target_weak.upgrade().is_none(),
+            "forgotten SessionCore should be dropped by background teardown"
+        );
+
+        client.shutdown();
     }
 }

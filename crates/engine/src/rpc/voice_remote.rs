@@ -62,7 +62,8 @@ impl EngineRpc {
                             }
                             if engine
                                 .doc_host
-                                .open(&chat)
+                                .open_async(&chat)
+                                .await
                                 .ok()
                                 .is_some_and(|d| d.watch_messages().borrow().entries.is_empty())
                             {
@@ -163,7 +164,8 @@ impl EngineRpc {
             .ok_or(VoiceRejection::InvalidLease)?;
         let doc = self
             .doc_host
-            .open(&chat)
+            .open_async(&chat)
+            .await
             .map_err(|_| VoiceRejection::Protocol)?;
         self.voice
             .connect_remote(

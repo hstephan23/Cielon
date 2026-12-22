@@ -7521,18 +7521,21 @@ async fn drive_run(
                 }
             }
             if opens_sink {
-                let opened = inner.doc_host().and_then(|host| match host.open(&sub_id) {
-                    Ok(handle) => {
-                        if let Some(org_sync) = host.org_sync() {
-                            org_sync.register_share_child(&sub_id, &chat_id, None);
+                let opened = match inner.doc_host() {
+                    Some(host) => match host.open_async(&sub_id).await {
+                        Ok(handle) => {
+                            if let Some(org_sync) = host.org_sync() {
+                                org_sync.register_share_child(&sub_id, &chat_id, None);
+                            }
+                            Some(handle.writer())
                         }
-                        Some(handle.writer())
-                    }
-                    Err(err) => {
-                        tracing::warn!(doc = %sub_id, error = %err, "subagent doc open failed (chip-only)");
-                        None
-                    }
-                });
+                        Err(err) => {
+                            tracing::warn!(doc = %sub_id, error = %err, "subagent doc open failed (chip-only)");
+                            None
+                        }
+                    },
+                    None => None,
+                };
                 if let Some(sub_doc) = opened {
                     subagents.insert(
                         parent_tool_use_id.clone(),

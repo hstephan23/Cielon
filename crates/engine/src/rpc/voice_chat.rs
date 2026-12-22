@@ -36,7 +36,8 @@ impl EngineRpc {
         }
         let entries = self
             .doc_host
-            .open(&chat.id)
+            .open_async(&chat.id)
+            .await
             .map_err(|_| VoiceRejection::Protocol)?
             .doc()
             .read_entries()
@@ -81,7 +82,7 @@ impl EngineRpc {
             }
             let _ = self.sessions.interrupt(&old.id).await;
             let _ = self.workspace.delete_chat(&old.id);
-            self.doc_host.purge_chat(&old.id);
+            self.doc_host.purge_chat_async(&old.id).await;
         }
     }
 

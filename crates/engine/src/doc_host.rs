@@ -2829,7 +2829,7 @@ impl DocHost {
                     }
                     None => {
                         tracing::debug!(chat = %chat.id, "migration sweep: opening cold s2 chat to seed");
-                        if let Err(err) = host.open(&chat.id) {
+                        if let Err(err) = host.open_async(&chat.id).await {
                             tracing::warn!(chat = %chat.id, error = %err, "migration sweep open failed");
                         }
                     }
@@ -2888,7 +2888,7 @@ impl DocHost {
                     if !host.is_host(&chat_id) {
                         continue;
                     }
-                    match host.open(&chat_id) {
+                    match host.open_async(&chat_id).await {
                         Ok(_) => tracing::info!(chat = %chat_id,
                             "reopened as chat2 after cutover drop (host, pending work possible)"),
                         Err(err) => tracing::warn!(chat = %chat_id, error = %err,
@@ -2907,6 +2907,16 @@ impl DocHost {
         &self.inner.config.device_id
     }
 
+    /// Returns an already-open document handle with a brief `handles` lock lookup.
+    /// Never acquires the global `opening` mutex or touches SQLite.
+    pub fn get_open(&self, chat_id: &str) -> Option<Arc<ChatDocHandle>> {
+        let handle = lock(&self.inner.handles).get(chat_id).cloned()?;
+        if handle.retired.load(Ordering::Relaxed) {
+            return None;
+        }
+        Some(handle)
+    }
+
     pub fn open(&self, chat_id: &str) -> Result<Arc<ChatDocHandle>, EngineError> {
         let handle = self.open_local(chat_id)?;
         Self::note_reopen(&handle);
@@ -2914,8 +2924,56 @@ impl DocHost {
         Ok(handle)
     }
 
+    /// Async variant of [`Self::open`] that never blocks a Tokio worker thread on the
+    /// global `opening` mutex, SQLite snapshot loading, or Loro import/compaction.
+    pub async fn open_async(&self, chat_id: &str) -> Result<Arc<ChatDocHandle>, EngineError> {
+        if chat_id.is_empty() {
+            return Err(EngineError::Other("a chat needs an id".into()));
+        }
+        if let Some(handle) = self.get_open(chat_id)
+            && handle.room_gen >= 2
+        {
+            handle.touch();
+            Self::note_reopen(&handle);
+            self.activate_sync(&handle);
+            return Ok(handle);
+        }
+        let host = self.clone();
+        let id = chat_id.to_owned();
+        tokio::task::spawn_blocking(move || host.open(&id))
+            .await
+            .map_err(|e| EngineError::Other(format!("doc open task failed: {e}")))?
+    }
+
+    /// Async variant of [`Self::open_local`] for background workers and schedulers.
+    pub async fn open_local_async(&self, chat_id: &str) -> Result<Arc<ChatDocHandle>, EngineError> {
+        if chat_id.is_empty() {
+            return Err(EngineError::Other("a chat needs an id".into()));
+        }
+        if let Some(handle) = self.get_open(chat_id)
+            && handle.room_gen >= 2
+        {
+            handle.touch();
+            return Ok(handle);
+        }
+        let host = self.clone();
+        let id = chat_id.to_owned();
+        tokio::task::spawn_blocking(move || host.open_local(&id))
+            .await
+            .map_err(|e| EngineError::Other(format!("doc open_local task failed: {e}")))?
+    }
+
     pub fn focus_chat(&self, chat_id: &str) -> Result<(), EngineError> {
         let handle = self.open_local(chat_id)?;
+        let focus = self.inner.focus_clock.fetch_add(1, Ordering::AcqRel) + 1;
+        handle.last_focus.fetch_max(focus, Ordering::AcqRel);
+        Self::note_reopen(&handle);
+        self.activate_sync(&handle);
+        Ok(())
+    }
+
+    pub async fn focus_chat_async(&self, chat_id: &str) -> Result<(), EngineError> {
+        let handle = self.open_local_async(chat_id).await?;
         let focus = self.inner.focus_clock.fetch_add(1, Ordering::AcqRel) + 1;
         handle.last_focus.fetch_max(focus, Ordering::AcqRel);
         Self::note_reopen(&handle);
@@ -3484,7 +3542,7 @@ impl DocHost {
                 for rx in [&mut registry_synced].into_iter().flatten() {
                     rx.borrow_and_update();
                 }
-                busy = host.evict_over_budget();
+                busy = host.evict_over_budget_async().await;
                 if host.inner.edge_disconnected.load(Ordering::Acquire) {
                     continue;
                 }
@@ -3753,7 +3811,7 @@ impl DocHost {
                     let (id, cached, wake_version) = waiting.remove(0);
                     let handle = match cached {
                         Some(h) => h,
-                        None => match host.open_local(&id) {
+                        None => match host.open_local_async(&id).await {
                             Ok(h) => {
                                 h.sync_background.store(true, Ordering::Release);
                                 h.sync_requested.store(true, Ordering::Release);
@@ -3809,7 +3867,7 @@ impl DocHost {
                     || unsettled
                     || handles.iter().any(|h| h.publication_failed.load(Ordering::Acquire));
                 drop(waiting);
-                busy |= host.evict_over_budget();
+                busy |= host.evict_over_budget_async().await;
             }
         });
     }
@@ -4839,6 +4897,13 @@ impl DocHost {
         });
     }
 
+    pub async fn evict_over_budget_async(&self) -> bool {
+        let host = self.clone();
+        tokio::task::spawn_blocking(move || host.evict_over_budget())
+            .await
+            .unwrap_or(false)
+    }
+
     fn evict_over_budget(&self) -> bool {
         let _opening = lock(&self.inner.opening);
         let mut by_age: Vec<(i64, String)> = {
@@ -5204,6 +5269,17 @@ impl DocHost {
 
     pub fn purge_chat(&self, chat_id: &str) {
         let removed = lock(&self.inner.handles).remove(chat_id);
+        self.finish_purge_chat(chat_id, removed);
+    }
+
+    pub async fn purge_chat_async(&self, chat_id: &str) {
+        let removed = lock(&self.inner.handles).remove(chat_id);
+        let host = self.clone();
+        let id = chat_id.to_owned();
+        let _ = tokio::task::spawn_blocking(move || host.finish_purge_chat(&id, removed)).await;
+    }
+
+    fn finish_purge_chat(&self, chat_id: &str, removed: Option<Arc<ChatDocHandle>>) {
         drop(removed);
         if let Err(err) = self.inner.store.delete_snapshot(chat_id) {
             tracing::warn!(chat = %chat_id, error = %err, "snapshot delete failed");
@@ -9947,6 +10023,64 @@ mod transfer_progress_tests {
             },
         );
         (dir, host)
+    }
+
+    #[tokio::test]
+    async fn open_async_fast_path_skips_opening_lock_and_cache_miss_runs_off_worker() {
+        use std::sync::atomic::Ordering;
+
+        let (_dir, host) = host();
+        assert!(host.get_open("chat-fast").is_none());
+        assert_eq!(host.inner.document_loads.load(Ordering::Relaxed), 0);
+
+        // Cache miss loads via spawn_blocking and populates the handles map.
+        let first = host.open_async("chat-fast").await.unwrap();
+        assert!(host.get_open("chat-fast").is_some());
+        assert_eq!(host.inner.document_loads.load(Ordering::Relaxed), 1);
+
+        // Hold the global `opening` mutex (simulating another chat doing slow SQLite + Loro
+        // compaction) and verify open_async fast-path returns the cached handle immediately
+        // without blocking on `opening` or reloading from SQLite.
+        let opening_guard = super::lock(&host.inner.opening);
+        let fast = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            host.open_async("chat-fast"),
+        )
+        .await
+        .expect("open_async cache hit must not wait on global opening mutex")
+        .unwrap();
+        assert!(Arc::ptr_eq(&first, &fast));
+        assert_eq!(host.inner.document_loads.load(Ordering::Relaxed), 1);
+
+        // A cache miss while `opening` is held must run on spawn_blocking so async tasks on
+        // the Tokio worker keep making progress concurrently.
+        let miss_host = host.clone();
+        let miss_task = tokio::spawn(async move { miss_host.open_async("chat-cold").await });
+        tokio::task::yield_now().await;
+        // Another async task runs freely while `miss_task` waits on `opening` inside spawn_blocking.
+        let still_fast = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            host.open_async("chat-fast"),
+        )
+        .await
+        .expect("async worker must not starve while cache miss waits on opening")
+        .unwrap();
+        assert!(Arc::ptr_eq(&first, &still_fast));
+        assert!(!miss_task.is_finished());
+
+        drop(opening_guard);
+        let cold = tokio::time::timeout(std::time::Duration::from_secs(2), miss_task)
+            .await
+            .expect("cache miss should finish once opening lock is released")
+            .unwrap()
+            .unwrap();
+        assert_eq!(cold.chat_id(), "chat-cold");
+        assert!(host.get_open("chat-cold").is_some());
+        assert_eq!(host.inner.document_loads.load(Ordering::Relaxed), 2);
+
+        // purge_chat_async removes the open handle and deletes its snapshot off the worker thread.
+        host.purge_chat_async("chat-cold").await;
+        assert!(host.get_open("chat-cold").is_none());
     }
 
     #[tokio::test]
