@@ -8975,13 +8975,20 @@ impl DocHost {
         let Some(root_nav) = crate::navigator::root_navigator_chat(&chats, parent_id) else {
             return Ok(None);
         };
+        let eff = store.effective(root_nav.navigator.as_deref());
+        // Acquire locks in strict `registration_lock` -> `board_lock` order (matching
+        // `REGISTER_DELEGATED_TASK`) so steer fallback and concurrent worker registration
+        // cannot race for the last retry slot or invert lock order.
+        let reg_lock = store.registration_lock(&root_nav.id);
+        let _reg_guard = reg_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let board_owner_id =
             if parent_id != root_nav.id && self.mission_board(parent_id)?.is_some() {
                 parent_id.to_string()
             } else {
                 root_nav.id.clone()
             };
-        let eff = store.effective(root_nav.navigator.as_deref());
         let lock = store.board_lock(&board_owner_id);
         let _guard = lock
             .lock()
@@ -9006,12 +9013,14 @@ impl DocHost {
             Ok(true) => {
                 self.set_mission_board(&board_owner_id, &board)?;
                 drop(_guard);
+                drop(_reg_guard);
                 store.notify_mission_changed(&board_owner_id);
                 Ok(None)
             }
             Err(reason) => {
                 self.set_mission_board(&board_owner_id, &board)?;
                 drop(_guard);
+                drop(_reg_guard);
                 store.notify_mission_changed(&board_owner_id);
                 Ok(Some((
                     SessionCommandStatus::Rejected,

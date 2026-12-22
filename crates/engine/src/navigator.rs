@@ -1683,6 +1683,123 @@ mod tests {
         board.task_mut("t1").unwrap().attempts = 3;
         assert_eq!(store.release_pending_retries_for_task("nav-1", "t1", 1), 1);
         assert_eq!(store.pending_retry_count("nav-1", "t1", None), 0);
+
+        // In-place landing (and terminal discard) clears any remaining pending retries for the task.
+        store.reserve_pending_retry("d3", "nav-1", "t1", "w1");
+        assert_eq!(store.pending_retry_count("nav-1", "t1", None), 1);
+        store.clear_pending_retries_for_task("nav-1", "t1");
+        assert_eq!(store.pending_retry_count("nav-1", "t1", None), 0);
+    }
+
+    #[test]
+    fn registration_lock_then_board_lock_serializes_concurrent_register_and_steer_fallback() {
+        let store = NavigatorStore::open(
+            &std::env::temp_dir().join(format!("cielon-lock-order-{}", uuid::Uuid::new_v4())),
+        );
+        let cfg = store.effective(None);
+        let shared_board = Arc::new(Mutex::new(MissionBoard {
+            mission_id: "m-race".into(),
+            tasks: vec![MissionTask {
+                id: "t1".into(),
+                title: "Race task".into(),
+                worker_chat_id: Some("w1".into()),
+                attempts: 2,
+                max_attempts: 3,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+
+        // Thread 1 mimics REGISTER_DELEGATED_TASK: registration_lock -> board_lock -> check -> reserve.
+        let s1 = store.clone();
+        let b1 = shared_board.clone();
+        let bar1 = barrier.clone();
+        let cfg1 = cfg.clone();
+        let t_register = std::thread::spawn(move || {
+            bar1.wait();
+            let reg_lock = s1.registration_lock("root-nav");
+            let _reg_guard = reg_lock.lock().unwrap();
+            let board_lock = s1.board_lock("root-nav");
+            let _board_guard = board_lock.lock().unwrap();
+            let board = b1.lock().unwrap();
+            let pending = s1.pending_retry_count("root-nav", "t1", None);
+            let allowed = check_dispatch_guardrails_with_pending(
+                &cfg1,
+                Some(&board),
+                0,
+                0,
+                0.0,
+                Some("t1"),
+                pending,
+            )
+            .is_ok();
+            if allowed {
+                s1.reserve_pending_retry("d-race", "root-nav", "t1", "w1");
+            }
+            allowed
+        });
+
+        // Thread 2 mimics doc_host enforce_and_record_navigator_steer_fallback:
+        // registration_lock -> board_lock -> apply_steer_fallback_accounting_with_pending.
+        let s2 = store.clone();
+        let b2 = shared_board.clone();
+        let bar2 = barrier.clone();
+        let t_fallback = std::thread::spawn(move || {
+            bar2.wait();
+            let reg_lock = s2.registration_lock("root-nav");
+            let _reg_guard = reg_lock.lock().unwrap();
+            let board_lock = s2.board_lock("root-nav");
+            let _board_guard = board_lock.lock().unwrap();
+            let mut board = b2.lock().unwrap();
+            apply_steer_fallback_accounting_with_pending(&mut board, "w1", 3, |tid| {
+                s2.pending_retry_count("root-nav", tid, None)
+            })
+            .is_ok()
+        });
+
+        let register_won = t_register.join().unwrap();
+        let fallback_won = t_fallback.join().unwrap();
+        assert_ne!(
+            register_won, fallback_won,
+            "exactly one of concurrent register / steer-fallback must claim the final retry slot"
+        );
+    }
+
+    #[test]
+    fn delegation_cancel_and_discard_ownership_gate_pending_retry_release() {
+        let dir =
+            std::env::temp_dir().join(format!("cielon-del-own-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = NavigatorStore::open(&dir);
+        let delegations = crate::delegation::Delegations::open(&dir);
+        let registered = delegations
+            .register(crate::delegation::NewTask {
+                parent_turn_id: "turn-1".into(),
+                parent_chat_id: "nav-owner".into(),
+                target_device_id: "dev-1".into(),
+                message_id: "msg-1".into(),
+                harness: HarnessId::Codex,
+                model: None,
+                title: "Worker".into(),
+                mode: zeron_proto::DelegationMode::default(),
+                completion_wake: zeron_proto::CompletionWake::Always,
+                baseline: zeron_proto::DelegationBaseline::default(),
+                child_chat_id: "worker-1".into(),
+            })
+            .unwrap();
+        store.reserve_pending_retry(&registered.task_id, "nav-owner", "t1", "worker-1");
+
+        // Non-owner cancel / discard MUST fail and leave the pending retry reservation intact.
+        assert!(delegations.cancel("other-chat", &registered.task_id).is_none());
+        assert!(!delegations.discard("other-chat", &registered.task_id));
+        assert_eq!(store.pending_retry_count("nav-owner", "t1", None), 1);
+
+        // Owner cancel succeeds and allows releasing the pending retry reservation.
+        assert!(delegations.cancel("nav-owner", &registered.task_id).is_some());
+        assert!(store.release_pending_retry_by_delegation(&registered.task_id));
+        assert_eq!(store.pending_retry_count("nav-owner", "t1", None), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

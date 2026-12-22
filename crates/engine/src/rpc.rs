@@ -6095,48 +6095,46 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?
                     .filter(|child| child.parent_chat_id.as_deref() == Some(p.chat_id.as_str()))
                     .ok_or_else(|| RpcError::Failed("That chat isn't a child of this one".into()))?;
-                let reg_lock = self.navigator_registration_lock(&p.chat_id)?;
-                let _reg_guard = reg_lock
-                    .as_ref()
-                    .map(|l| l.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-                let reg_outcome =
-                    self.check_navigator_guardrails_on_register(&p.chat_id, &child.id, p.steer)?;
                 let sessions = self.workspace.merged_sessions(&self.sessions.watch_sessions());
-                let title = [p.title.as_deref(), child.title.as_deref()]
+                let title: String = [p.title.as_deref(), child.title.as_deref()]
                     .into_iter()
                     .flatten()
                     .map(zeron_proto::view::single_line)
                     .find(|t| !t.trim().is_empty())
                     .unwrap_or_else(|| "Subagent".into());
-                let task = self
-                    .sessions
-                    .delegations()
-                    .register(crate::delegation::NewTask {
-                        parent_turn_id: crate::delegation::current_turn(&self.doc_host, &p.chat_id),
-                        parent_chat_id: p.chat_id,
-                        target_device_id: child.device_id.clone(),
-                        message_id: p.message_id,
-                        harness: child
-                            .config
-                            .as_ref()
-                            .map_or_else(|| self.doc_host.harness_for(&child.id), |c| c.harness),
-                        model: child.config.as_ref().and_then(|c| c.model.clone()),
-                        title: title.chars().take(120).collect(),
-                        mode: p.mode.unwrap_or_default(),
-                        completion_wake: p.completion_wake.unwrap_or_default(),
-                        baseline: crate::delegation::baseline_of(&sessions, &child),
-                        child_chat_id: child.id.clone(),
-                    })
-                    .map_err(RpcError::Failed)?;
-                if let Some((board_owner_id, mission_task_id)) = reg_outcome.pending_retry_target {
-                    self.navigator_store().reserve_pending_retry(
-                        &task.task_id,
-                        &board_owner_id,
-                        &mission_task_id,
-                        &child.id,
-                    );
-                }
-                drop(_reg_guard);
+                let parent_chat_id = p.chat_id;
+                let message_id = p.message_id;
+                let mode = p.mode.unwrap_or_default();
+                let completion_wake = p.completion_wake.unwrap_or_default();
+                let (reg_outcome, task) = self.register_delegated_with_navigator_guardrails(
+                    &parent_chat_id,
+                    &child.id,
+                    p.steer,
+                    || {
+                        self.sessions
+                            .delegations()
+                            .register(crate::delegation::NewTask {
+                                parent_turn_id: crate::delegation::current_turn(
+                                    &self.doc_host,
+                                    &parent_chat_id,
+                                ),
+                                parent_chat_id: parent_chat_id.clone(),
+                                target_device_id: child.device_id.clone(),
+                                message_id,
+                                harness: child.config.as_ref().map_or_else(
+                                    || self.doc_host.harness_for(&child.id),
+                                    |c| c.harness,
+                                ),
+                                model: child.config.as_ref().and_then(|c| c.model.clone()),
+                                title: title.chars().take(120).collect(),
+                                mode,
+                                completion_wake,
+                                baseline: crate::delegation::baseline_of(&sessions, &child),
+                                child_chat_id: child.id.clone(),
+                            })
+                            .map_err(RpcError::Failed)
+                    },
+                )?;
                 self.org_sync
                     .register_share_child(&child.id, &task.parent_chat_id, None);
                 let mut reply =
@@ -6153,25 +6151,26 @@ impl EngineRpc {
                 let p: UpdateDelegatedParams = parse_params(params)?;
                 let tasks = self.sessions.delegations();
                 let ok = match p.action.as_str() {
-                    "cancel" => {
-                        self.navigator_store()
-                            .release_pending_retry_by_delegation(&p.task_id);
-                        match tasks.cancel(&p.chat_id, &p.task_id) {
-                            Some(task) => {
-                                if task.is_open() {
-                                    crate::delegation::interrupt(&self.doc_host, &task.child_chat_id);
-                                }
-                                true
+                    "cancel" => match tasks.cancel(&p.chat_id, &p.task_id) {
+                        Some(task) => {
+                            self.navigator_store()
+                                .release_pending_retry_by_delegation(&p.task_id);
+                            if task.is_open() {
+                                crate::delegation::interrupt(&self.doc_host, &task.child_chat_id);
                             }
-                            None => false,
+                            true
                         }
-                    }
+                        None => false,
+                    },
                     "acknowledge" => tasks.acknowledge(&p.chat_id, &p.task_id, p.status),
                     "async" => tasks.make_async(&p.chat_id, &p.task_id),
                     "discard" => {
-                        self.navigator_store()
-                            .release_pending_retry_by_delegation(&p.task_id);
-                        tasks.discard(&p.chat_id, &p.task_id)
+                        let discarded = tasks.discard(&p.chat_id, &p.task_id);
+                        if discarded {
+                            self.navigator_store()
+                                .release_pending_retry_by_delegation(&p.task_id);
+                        }
+                        discarded
                     }
                     other => return Err(RpcError::BadParams(format!("unknown action {other:?}"))),
                 };
