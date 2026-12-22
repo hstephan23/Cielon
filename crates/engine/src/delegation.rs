@@ -645,7 +645,8 @@ impl Supervisor {
             };
             let there = self
                 .doc_host
-                .open(&task.parent_chat_id)
+                .open_async(&task.parent_chat_id)
+                .await
                 .ok()
                 .and_then(|handle| handle.doc().read_entries_shared().ok())
                 .is_some_and(|entries| entries.iter().any(|e| e.id == message));

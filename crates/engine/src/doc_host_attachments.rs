@@ -130,6 +130,20 @@ impl DocHost {
         Ok((handle.changes.clone(), self.watch_held_sends()))
     }
 
+    pub async fn watch_waiting_messages_async(
+        &self,
+        chat_id: &str,
+    ) -> Result<
+        (
+            tokio::sync::watch::Receiver<u64>,
+            tokio::sync::watch::Receiver<Vec<HeldSendStatus>>,
+        ),
+        EngineError,
+    > {
+        let handle = self.open_async(chat_id).await?;
+        Ok((handle.changes.clone(), self.watch_held_sends()))
+    }
+
     fn attachment_route(&self, chat_id: &str) -> AttachmentRoute {
         if self.inner.config.edge.is_none() {
             return AttachmentRoute::Peer;

@@ -1493,4 +1493,119 @@ mod tests {
         drop(agent);
         server.abort();
     }
+
+    #[tokio::test]
+    async fn stalled_stream_over_queue_cap_does_not_deadlock_concurrent_calls() {
+        let client = memory_client(Arc::new(TestService));
+
+        // Open a stream that immediately produces far more than STREAM_QUEUE_CAP (256) items,
+        // and intentionally do NOT consume from it.
+        let mut stalled = client
+            .subscribe_scoped("Count", serde_json::json!({"n": 1000}))
+            .await
+            .unwrap();
+
+        // A concurrent unary call on the same RpcClient must still resolve promptly instead of
+        // deadlocking behind the stalled stream's bounded channel.
+        for i in 0..5 {
+            let reply = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                client.call("Echo", serde_json::json!({"probe": i})),
+            )
+            .await
+            .expect("concurrent RPC call deadlocked behind stalled stream")
+            .unwrap();
+            assert_eq!(reply, serde_json::json!({"probe": i}));
+        }
+
+        // Wait until the lagged stream is cancelled and its sender closed; draining must yield
+        // a contiguous prefix with no silent gaps and then terminate cleanly with None.
+        let drained = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let mut items = Vec::new();
+            while let Some(v) = stalled.recv().await {
+                items.push(v.as_u64().unwrap());
+            }
+            items
+        })
+        .await
+        .expect("lagged stream should close cleanly");
+        assert!(
+            drained.len() <= 256,
+            "lagged stream should cap buffered items at STREAM_QUEUE_CAP, got {}",
+            drained.len()
+        );
+        for (idx, val) in drained.iter().enumerate() {
+            assert_eq!(*val, idx as u64, "lagged stream must not have silent gaps");
+        }
+    }
+
+    #[tokio::test]
+    async fn route_frame_cancel_does_not_deadlock_when_outbound_channel_is_full() {
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<String>(1);
+        let (in_tx, in_rx) = tokio::sync::mpsc::channel::<String>(512);
+        let client = RpcClient::new(out_tx.clone(), in_rx);
+
+        // Start a subscription (id=1) and a unary call (id=2), draining their request frames.
+        let mut sub = client
+            .subscribe_scoped("Burst", serde_json::Value::Null)
+            .await
+            .unwrap();
+        let _sub_req = out_rx.recv().await.unwrap();
+
+        let call_task = tokio::spawn({
+            let call_fut = async move {
+                client.call("Echo", serde_json::json!("ok")).await
+            };
+            call_fut
+        });
+        let call_req_json = out_rx.recv().await.unwrap();
+        let call_req: ClientFrame = serde_json::from_str(&call_req_json).unwrap();
+
+        // Completely fill the outbound channel without draining it.
+        out_tx.try_send("blocker".into()).unwrap();
+
+        // Flood subscription id=1 past STREAM_QUEUE_CAP (256) so route_frame triggers cancel
+        // while `out` is full, then deliver the unary call reply.
+        for i in 0..300u64 {
+            let frame = serde_json::to_string(&ServerFrame {
+                id: 1,
+                item: Some(serde_json::json!(i)),
+                ..Default::default()
+            })
+            .unwrap();
+            in_tx.send(frame).await.unwrap();
+        }
+        let reply_frame = serde_json::to_string(&ServerFrame {
+            id: call_req.id,
+            ok: Some(serde_json::json!("ok")),
+            ..Default::default()
+        })
+        .unwrap();
+        in_tx.send(reply_frame).await.unwrap();
+
+        // Unary call must still complete even though `out` was full during stream cancellation.
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(2), call_task)
+            .await
+            .expect("reader deadlocked trying to send cancel on full outbound channel")
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply, serde_json::json!("ok"));
+
+        // Drain the blocker and verify the spawned cancel frame eventually lands.
+        assert_eq!(out_rx.recv().await.as_deref(), Some("blocker"));
+        let cancel_json = tokio::time::timeout(std::time::Duration::from_secs(2), out_rx.recv())
+            .await
+            .expect("cancel frame should be delivered once outbound drains")
+            .unwrap();
+        let cancel: ClientFrame = serde_json::from_str(&cancel_json).unwrap();
+        assert_eq!(cancel.id, 1);
+        assert!(cancel.cancel);
+
+        // Stream receiver terminates cleanly after its buffered prefix.
+        let mut count = 0usize;
+        while sub.recv().await.is_some() {
+            count += 1;
+        }
+        assert_eq!(count, 256);
+    }
 }

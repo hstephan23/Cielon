@@ -1528,7 +1528,7 @@ impl EngineRpc {
             )));
         }
 
-        let source_handle = self.doc_host.open(source_chat_id).map_err(failed)?;
+        let source_handle = self.doc_host.open_async(source_chat_id).await.map_err(failed)?;
         let mut all_entries = source_handle.doc().read_entries().map_err(failed)?;
         let remote_backed = source_chat
             .as_ref()
@@ -1823,7 +1823,7 @@ impl EngineRpc {
             sliced,
         );
 
-        let target_handle = self.doc_host.open(&new_chat_id).map_err(failed)?;
+        let target_handle = self.doc_host.open_async(&new_chat_id).await.map_err(failed)?;
         target_handle.doc().set_forked_from(&origin).map_err(failed)?;
         target_handle
             .doc()
@@ -2014,10 +2014,10 @@ impl EngineRpc {
         Err(unknown())
     }
 
-    fn featured_file_paths(&self, chat_id: &str) -> Vec<String> {
+    async fn featured_file_paths(&self, chat_id: &str) -> Vec<String> {
         let mut paths = Vec::new();
         let mut seen = HashSet::new();
-        if let Ok(handle) = self.doc_host.open(chat_id)
+        if let Ok(handle) = self.doc_host.open_async(chat_id).await
             && let Ok(entries) = handle.doc().read_entries()
         {
             for entry in entries.into_iter().rev() {
@@ -2757,7 +2757,7 @@ impl EngineRpc {
             .ok_or(VoiceRejection::Unsupported)
     }
 
-    fn mutate(&self, params: MutateParams) -> Result<(), RpcError> {
+    async fn mutate(&self, params: MutateParams) -> Result<(), RpcError> {
         let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
         match params {
             MutateParams::CreateChat {
@@ -2878,7 +2878,7 @@ impl EngineRpc {
                     if let Err(err) = self.workspace.delete_chat(orphan) {
                         tracing::warn!(chat = %orphan, error = %err, "deleting a Cloud chat's child failed");
                     }
-                    self.doc_host.purge_chat(orphan);
+                    self.doc_host.purge_chat_async(orphan).await;
                 }
                 cloud_chats.extend(orphans);
                 self.delete_cloud_machines(cloud_chats);
@@ -2890,7 +2890,7 @@ impl EngineRpc {
                         if let Err(err) = sessions.terminate(&chat_id).await {
                             tracing::debug!(chat = %chat_id, error = %err, "deleteSpace teardown skipped");
                         }
-                        doc_host.purge_chat(&chat_id);
+                        doc_host.purge_chat_async(&chat_id).await;
                     }
                 });
                 Ok(())
@@ -2996,13 +2996,13 @@ impl EngineRpc {
                 let children: Vec<String> = children.into_iter().map(|(id, _)| id).collect();
                 self.voice.retire_chat(&chat_id);
                 self.workspace.delete_chat(&chat_id).map_err(failed)?;
-                self.doc_host.purge_chat(&chat_id);
+                self.doc_host.purge_chat_async(&chat_id).await;
                 for child in &children {
                     self.voice.retire_chat(child);
                     if let Err(err) = self.workspace.delete_chat(child) {
                         tracing::warn!(chat = %child, error = %err, "deleting a deleted chat's child failed");
                     }
-                    self.doc_host.purge_chat(child);
+                    self.doc_host.purge_chat_async(child).await;
                 }
                 if let Some(root_scope) = root_scope {
                     self.delete_cloud_machines(
@@ -6862,7 +6862,7 @@ impl RpcService for EngineRpc {
                     }
                     return Err(RpcError::Failed("Chat id already exists".into()));
                 }
-                let source_doc = self.doc_host.open(&p.source_chat_id).map_err(failed)?;
+                let source_doc = self.doc_host.open_async(&p.source_chat_id).await.map_err(failed)?;
                 let entries = source_doc
                     .doc()
                     .read_entries()
@@ -6890,7 +6890,7 @@ impl RpcService for EngineRpc {
                 chat.harness_session_id = None;
                 chat.harness_session_cwd = None;
                 chat.room_gen = Some(2);
-                let target = self.doc_host.open(&chat.id).map_err(failed)?;
+                let target = self.doc_host.open_async(&chat.id).await.map_err(failed)?;
                 let existing = target
                     .doc()
                     .read_entries()
@@ -6997,7 +6997,8 @@ impl RpcService for EngineRpc {
             methods::FOCUS_CHAT => {
                 let p: ChatParams = parse_params(params)?;
                 self.doc_host
-                    .focus_chat(&p.chat_id)
+                    .focus_chat_async(&p.chat_id)
+                    .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({}))
             }
@@ -7049,7 +7050,8 @@ impl RpcService for EngineRpc {
                 } else {
                     let handle = self
                         .doc_host
-                        .open(&p.chat_id)
+                        .open_async(&p.chat_id)
+                        .await
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
                     doc_messages_stream(handle.watch_messages(), handle.doc_arc(), options)
                 };
@@ -7070,7 +7072,8 @@ impl RpcService for EngineRpc {
                 let p: ChatParams = parse_params(params)?;
                 let handle = self
                     .doc_host
-                    .open(&p.chat_id)
+                    .open_async(&p.chat_id)
+                    .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 let rx = handle.watch_queue();
                 Ok(RpcReply::Stream(
@@ -7408,7 +7411,8 @@ impl RpcService for EngineRpc {
                 let p: ChatParams = parse_params(params)?;
                 let (changes, held) = self
                     .doc_host
-                    .watch_waiting_messages(&p.chat_id)
+                    .watch_waiting_messages_async(&p.chat_id)
+                    .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 let host = self.doc_host.clone();
                 let chat = p.chat_id;
@@ -7906,7 +7910,7 @@ impl RpcService for EngineRpc {
                     } => Some((chat_id.clone(), parent_chat_id.clone())),
                     _ => None,
                 };
-                if let Err(err) = self.mutate(p) {
+                if let Err(err) = self.mutate(p).await {
                     if let Some((chat_id, _)) = created.as_ref() {
                         self.clear_pending_auto_writer(chat_id);
                     }
@@ -8773,12 +8777,10 @@ impl RpcService for EngineRpc {
                 }
                 let matches = tokio::time::timeout(FILE_SEARCH_RPC_TIMEOUT, async {
                     let root = self.file_search_root(&p).await?;
-                    let featured_paths = p
-                        .chat_id
-                        .as_deref()
-                        .filter(|_| p.query.is_empty())
-                        .map(|chat_id| self.featured_file_paths(chat_id))
-                        .unwrap_or_default();
+                    let featured_paths = match p.chat_id.as_deref().filter(|_| p.query.is_empty()) {
+                        Some(chat_id) => self.featured_file_paths(chat_id).await,
+                        None => Vec::new(),
+                    };
                     self.repos
                         .search_files(root, p.query, featured_paths)
                         .await
@@ -9157,8 +9159,11 @@ impl RpcService for EngineRpc {
             }
             methods::CLOSE_TERMINAL => {
                 let p: TerminalIdParams = parse_params(params)?;
-                self.terminals
-                    .close(&p.terminal_id)
+                let terminals = self.terminals.clone();
+                let terminal_id = p.terminal_id;
+                tokio::task::spawn_blocking(move || terminals.close(&terminal_id))
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
@@ -9891,7 +9896,11 @@ impl RpcService for EngineRpc {
             }
             methods::WATCH_CHAT_PRESENCE => {
                 let p: ChatParams = parse_params(params)?;
-                let handle = self.doc_host.open(&p.chat_id).map_err(engine_rpc_error)?;
+                let handle = self
+                    .doc_host
+                    .open_async(&p.chat_id)
+                    .await
+                    .map_err(engine_rpc_error)?;
                 Ok(RpcReply::Stream(chat_presence_stream(
                     handle,
                     self.doc_host.edge_config().is_some(),
@@ -9939,13 +9948,39 @@ impl RpcService for EngineRpc {
                     Some(serde_json::Value::String(s)) => Some(Some(s)),
                     Some(_) => return Err(RpcError::BadParams("invalid typingDraft".into())),
                 };
-                let handle = self.doc_host.open(&p.chat_id).map_err(engine_rpc_error)?;
-                handle.chat2_send_presence_update_full(p.state, viewport, pointer, open_door, typing_draft);
+                if p.state == zeron_proto::PresenceState::Left {
+                    if let Some(handle) = self.doc_host.get_open(&p.chat_id) {
+                        handle.chat2_send_presence_update_full(
+                            p.state,
+                            viewport,
+                            pointer,
+                            open_door,
+                            typing_draft,
+                        );
+                    }
+                } else {
+                    let handle = self
+                        .doc_host
+                        .open_async(&p.chat_id)
+                        .await
+                        .map_err(engine_rpc_error)?;
+                    handle.chat2_send_presence_update_full(
+                        p.state,
+                        viewport,
+                        pointer,
+                        open_door,
+                        typing_draft,
+                    );
+                }
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::WATCH_CHAT_COMMENTS => {
                 let p: ChatParams = parse_params(params)?;
-                let handle = self.doc_host.open(&p.chat_id).map_err(engine_rpc_error)?;
+                let handle = self
+                    .doc_host
+                    .open_async(&p.chat_id)
+                    .await
+                    .map_err(engine_rpc_error)?;
                 let org_sync = self.org_sync.clone();
                 let (initial_head, initial_comments, initial_state, initial_error, initial_synced) =
                     if !org_sync.has_edge() {
@@ -10134,7 +10169,11 @@ impl RpcService for EngineRpc {
             }
             methods::WATCH_CHAT_REACTIONS => {
                 let p: ChatParams = parse_params(params)?;
-                let handle = self.doc_host.open(&p.chat_id).map_err(engine_rpc_error)?;
+                let handle = self
+                    .doc_host
+                    .open_async(&p.chat_id)
+                    .await
+                    .map_err(engine_rpc_error)?;
                 let org_sync = self.org_sync.clone();
                 let (initial_head, initial_reactions, initial_state, initial_error, initial_synced) =
                     if !org_sync.has_edge() {
@@ -10213,7 +10252,11 @@ impl RpcService for EngineRpc {
             }
             methods::WATCH_CHAT_PROPOSALS => {
                 let p: ChatParams = parse_params(params)?;
-                let handle = self.doc_host.open(&p.chat_id).map_err(engine_rpc_error)?;
+                let handle = self
+                    .doc_host
+                    .open_async(&p.chat_id)
+                    .await
+                    .map_err(engine_rpc_error)?;
                 let org_sync = self.org_sync.clone();
                 let (
                     initial_head,
@@ -10279,7 +10322,7 @@ impl RpcService for EngineRpc {
                     .fetch_proposals(&p.chat_id, p.after_seq)
                     .await
                     .map_err(engine_rpc_error)?;
-                if let Ok(handle) = self.doc_host.open(&p.chat_id) {
+                if let Ok(handle) = self.doc_host.open_async(&p.chat_id).await {
                     handle.chat2_merge_reconciled_proposals(
                         head_seq,
                         current_room_head_seq,
@@ -10422,7 +10465,11 @@ impl RpcService for EngineRpc {
             }
             methods::WATCH_CHAT_CONTROL_GRANTS => {
                 let p: ChatParams = parse_params(params)?;
-                let handle = self.doc_host.open(&p.chat_id).map_err(engine_rpc_error)?;
+                let handle = self
+                    .doc_host
+                    .open_async(&p.chat_id)
+                    .await
+                    .map_err(engine_rpc_error)?;
                 let org_sync = self.org_sync.clone();
                 let share = org_sync.share_for(&p.chat_id);
                 let share_supports = share.as_ref().is_some_and(|s| s.supports_control_grants);
@@ -10490,7 +10537,7 @@ impl RpcService for EngineRpc {
                     .fetch_control_grants(&p.chat_id, p.after_seq)
                     .await
                     .map_err(engine_rpc_error)?;
-                if let Ok(handle) = self.doc_host.open(&p.chat_id) {
+                if let Ok(handle) = self.doc_host.open_async(&p.chat_id).await {
                     handle.chat2_merge_reconciled_control_grants(
                         head_seq,
                         Some(supports_control_grants),
@@ -16710,5 +16757,74 @@ mod m3_tests {
 
         core.shutdown().await;
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn set_chat_presence_left_does_not_reopen_closed_or_unopened_chat() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            std::sync::Arc::new(crate::HarnessRegistry::new()),
+            zeron_proto::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let chat_id = "chat-presence-leave-test";
+        core.workspace
+            .create_chat(chat_id, None, Some(core.doc_host.device_id()), None, None)
+            .unwrap();
+        assert!(
+            core.doc_host.get_open(chat_id).is_none(),
+            "chat should not be open before first open"
+        );
+
+        let rpc = core.rpc_service();
+        // Sending Left for an unopened chat must succeed without re-opening it from SQLite.
+        rpc.handle(
+            methods::SET_CHAT_PRESENCE,
+            serde_json::json!({ "chatId": chat_id, "state": "left" }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            core.doc_host.get_open(chat_id).is_none(),
+            "SetChatPresence(Left) must not re-open an unopened chat"
+        );
+
+        // Sending Viewing opens the chat normally.
+        rpc.handle(
+            methods::SET_CHAT_PRESENCE,
+            serde_json::json!({ "chatId": chat_id, "state": "viewing" }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            core.doc_host.get_open(chat_id).is_some(),
+            "SetChatPresence(Viewing) should open the chat"
+        );
+
+        // Sending Left while open succeeds and leaves the open handle intact.
+        rpc.handle(
+            methods::SET_CHAT_PRESENCE,
+            serde_json::json!({ "chatId": chat_id, "state": "left" }),
+        )
+        .await
+        .unwrap();
+
+        // After purging/closing the chat, a delayed Left frame must not re-open it.
+        core.doc_host.purge_chat_async(chat_id).await;
+        assert!(core.doc_host.get_open(chat_id).is_none());
+        rpc.handle(
+            methods::SET_CHAT_PRESENCE,
+            serde_json::json!({ "chatId": chat_id, "state": "left" }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            core.doc_host.get_open(chat_id).is_none(),
+            "SetChatPresence(Left) must not re-open a closed/purged chat"
+        );
+
+        core.shutdown().await;
     }
 }

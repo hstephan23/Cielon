@@ -54,23 +54,27 @@ impl Drop for RpcSubscription {
         if self.shared.lock().remove(&self.id).is_none() {
             return;
         }
-        let Ok(frame) = serde_json::to_string(&ClientFrame {
-            id: self.id,
-            method: None,
-            params: serde_json::Value::Null,
-            cancel: true,
-        }) else {
-            return;
-        };
-        match self.out.try_send(frame) {
-            Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
-            Err(mpsc::error::TrySendError::Full(frame)) => {
-                let out = self.out.clone();
-                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    runtime.spawn(async move {
-                        let _ = out.send(frame).await;
-                    });
-                }
+        send_cancel_nonblocking(&self.out, self.id);
+    }
+}
+
+fn send_cancel_nonblocking(out: &mpsc::Sender<String>, id: u64) {
+    let Ok(frame) = serde_json::to_string(&ClientFrame {
+        id,
+        method: None,
+        params: serde_json::Value::Null,
+        cancel: true,
+    }) else {
+        return;
+    };
+    match out.try_send(frame) {
+        Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
+        Err(mpsc::error::TrySendError::Full(frame)) => {
+            let out = out.clone();
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move {
+                    let _ = out.send(frame).await;
+                });
             }
         }
     }
@@ -98,7 +102,7 @@ impl RpcClient {
                             continue;
                         }
                     };
-                    route_frame(&reader_shared, &reader_out, frame).await;
+                    route_frame(&reader_shared, &reader_out, frame);
                 }
             }
             let drained: Vec<Pending> = {
@@ -266,11 +270,12 @@ impl Drop for RpcClient {
     }
 }
 
-async fn route_frame(shared: &Arc<Shared>, out: &mpsc::Sender<String>, frame: ServerFrame) {
+fn route_frame(shared: &Arc<Shared>, out: &mpsc::Sender<String>, frame: ServerFrame) {
     let id = frame.id;
     if let Some(err) = frame.err {
         let error = wire_error(err);
-        match shared.lock().remove(&id) {
+        let removed = shared.lock().remove(&id);
+        match removed {
             Some(Pending::Call(tx)) => {
                 let _ = tx.send(Err(error));
             }
@@ -286,54 +291,91 @@ async fn route_frame(shared: &Arc<Shared>, out: &mpsc::Sender<String>, frame: Se
         return;
     }
     if let Some(value) = frame.ok {
-        let mut pending = shared.lock();
-        if matches!(pending.get(&id), Some(Pending::Call(_))) {
-            if let Some(Pending::Call(tx)) = pending.remove(&id) {
+        let call_tx = {
+            let mut pending = shared.lock();
+            if matches!(pending.get(&id), Some(Pending::Call(_))) {
+                match pending.remove(&id) {
+                    Some(Pending::Call(tx)) => Some((Some(tx), None)),
+                    _ => None,
+                }
+            } else if let Some(Pending::CheckedStream { ready, .. }) = pending.get_mut(&id) {
+                ready.take().map(|r| (None, Some(r)))
+            } else {
+                None
+            }
+        };
+        if let Some((call, ready)) = call_tx {
+            if let Some(tx) = call {
                 let _ = tx.send(Ok(value));
             }
-        } else if let Some(Pending::CheckedStream { ready, .. }) = pending.get_mut(&id)
-            && let Some(ready) = ready.take()
-        {
-            let _ = ready.send(Ok(()));
+            if let Some(ready) = ready {
+                let _ = ready.send(Ok(()));
+            }
         }
         return;
     }
     if let Some(item) = frame.item {
-        let ready = match shared.lock().get_mut(&id) {
-            Some(Pending::CheckedStream { ready, .. }) => ready.take(),
-            _ => None,
+        enum Deliver {
+            Delivered,
+            Closed,
+            Full,
+            Missing,
+        }
+        let (ready, outcome, removed) = {
+            let mut pending = shared.lock();
+            match pending.get_mut(&id) {
+                Some(Pending::Stream(tx)) => match tx.try_send(item) {
+                    Ok(()) => (None, Deliver::Delivered, None),
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        (None, Deliver::Closed, pending.remove(&id))
+                    }
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        (None, Deliver::Full, pending.remove(&id))
+                    }
+                },
+                Some(Pending::CheckedStream { items, ready }) => {
+                    let ready = ready.take();
+                    match items.try_send(item) {
+                        Ok(()) => (ready, Deliver::Delivered, None),
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                            (ready, Deliver::Closed, pending.remove(&id))
+                        }
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            (ready, Deliver::Full, pending.remove(&id))
+                        }
+                    }
+                }
+                _ => (None, Deliver::Missing, None),
+            }
         };
+        drop(removed);
         if let Some(ready) = ready {
             let _ = ready.send(Ok(()));
         }
-        let tx = match shared.lock().get(&id) {
-            Some(Pending::Stream(tx)) => Some(tx.clone()),
-            Some(Pending::CheckedStream { items, .. }) => Some(items.clone()),
-            _ => None,
-        };
-        let dead = match tx {
-            Some(tx) => tx.send(item).await.is_err(),
-            None => false,
-        };
-        if dead {
-            shared.lock().remove(&id);
-            if let Ok(json) = serde_json::to_string(&ClientFrame {
-                id,
-                method: None,
-                params: serde_json::Value::Null,
-                cancel: true,
-            }) {
-                let _ = out.send(json).await;
+        match outcome {
+            Deliver::Delivered | Deliver::Missing => {}
+            Deliver::Closed => {
+                send_cancel_nonblocking(out, id);
+            }
+            Deliver::Full => {
+                tracing::warn!(
+                    id,
+                    cap = STREAM_QUEUE_CAP,
+                    "rpc: stream subscriber lagged (queue full); cancelling stream to prevent reader head-of-line stall"
+                );
+                send_cancel_nonblocking(out, id);
             }
         }
         return;
     }
-    if frame.done
-        && let Some(Pending::CheckedStream {
+    if frame.done {
+        let removed = shared.lock().remove(&id);
+        if let Some(Pending::CheckedStream {
             ready: Some(ready), ..
-        }) = shared.lock().remove(&id)
-    {
-        let _ = ready.send(Ok(()));
+        }) = removed
+        {
+            let _ = ready.send(Ok(()));
+        }
     }
 }
 
