@@ -254,9 +254,11 @@
   const list = one('#results')
   const commands = [
     ['Home', 'top'],
-    ['Try the playground', 'demo'],
-    ['Sharing and access', 'sharing'],
+    ['Multiplayer playground', 'demo'],
     ['Meet Navigators', 'navigators'],
+    ['Hand it to Cielon (Workflow)', 'orchestrate'],
+    ['Capabilities showcase', 'showcase'],
+    ['Sharing and access', 'sharing'],
     ['Explore agents', 'agents'],
     ['Devices', 'devices'],
     ['Why I built Cielon', 'story'],
@@ -284,6 +286,14 @@
       icon: 'book',
       run: () => {
         location.href = '/docs'
+      },
+    },
+    {
+      label: 'Multiplayer Sessions',
+      group: 'Docs',
+      icon: 'book',
+      run: () => {
+        location.href = '/docs/multiplayer'
       },
     },
     {

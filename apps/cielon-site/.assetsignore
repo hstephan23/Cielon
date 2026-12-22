@@ -7,10 +7,12 @@
 !/marks.css
 !/experience.css
 !/navigators.css
+!/showcase.css
 !/appearance.js
 !/motion.js
 !/site.js
 !/navigators.js
+!/showcase.js
 !/assets/
 !/docs/
 .DS_Store

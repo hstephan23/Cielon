@@ -76,7 +76,7 @@ for (const [source, output] of [
       '</body>',
       () =>
         (source === 'index.html'
-          ? ['site.js', 'navigators.js', 'motion.js']
+          ? ['site.js', 'navigators.js', 'showcase.js', 'motion.js']
               .map((f) => '<script>\n' + read(f) + '\n</script>\n')
               .join('')
           : '') + '</body>',

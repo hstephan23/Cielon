@@ -3,18 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Cielon · Build together. With any agent. From anywhere.</title>
-  <meta name="description" content="Open-source workspace for Claude Code, Codex and more. Start locally on Apple silicon Mac with Cielon Community, or collaborate with accountless teams on edge.cielon.dev or your own self-hosted Edge.">
+  <title>Cielon · Build together. Command a crew. From anywhere.</title>
+  <meta name="description" content="Open-source workspace built for Multiplayer coding sessions and autonomous Navigators. Share a live thread with teammates or hand a goal to a Captain orchestrating your AI agents across isolated worktrees.">
   <meta name="theme-color" content="#080f2d">
   <link rel="canonical" href="https://cielon.dev/">
-  <meta property="og:title" content="Cielon · Build together. With any agent. From anywhere.">
-  <meta property="og:description" content="One shared workspace for your team and your AI coding agents.">
+  <meta property="og:title" content="Cielon · Build together. Command a crew. From anywhere.">
+  <meta property="og:description" content="Multiplayer coding sessions and autonomous Navigators in one open-source workspace.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://cielon.dev/">
   <meta property="og:image" content="https://cielon.dev/assets/social.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Cielon. Build together. With any agent. From anywhere.">
+  <meta property="og:image:alt" content="Cielon. Build together. Command a crew. From anywhere.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="assets/cielon.svg" type="image/svg+xml">
   <link rel="preload" as="image" href="assets/sky.webp">
@@ -23,9 +23,11 @@
   <link rel="stylesheet" href="sharing.css">
   <link rel="stylesheet" href="experience.css">
   <link rel="stylesheet" href="navigators.css">
+  <link rel="stylesheet" href="showcase.css">
   <link rel="stylesheet" href="marks.css">
   <script src="site.js" defer></script>
   <script src="navigators.js" defer></script>
+  <script src="showcase.js" defer></script>
   <script src="motion.js" defer></script>
 </head>
 <body id="top">
@@ -53,6 +55,11 @@
     <symbol id="compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="15.8,8.2 13.7,13.7 8.2,15.8 10.3,10.3"/></symbol>
     <symbol id="shuffle" viewBox="0 0 24 24"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></symbol>
     <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z"/><path d="M12 8v4m0 3.5h.01"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="chat" viewBox="0 0 24 24"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7A2.5 2.5 0 0 1 17.5 16H10l-4.5 3.5V16H6.5A2.5 2.5 0 0 1 4 13.5Z"/></symbol>
+    <symbol id="layers" viewBox="0 0 24 24"><path d="m12 3 9 4.5-9 4.5-9-4.5L12 3ZM3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></symbol>
+    <symbol id="key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8m-3 3 2.5 2.5M17 6l2 2"/></symbol>
+    <symbol id="unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 7.4-2"/></symbol>
   </svg>
   <div class="prelude" aria-hidden="true"><img src="assets/cielon.svg" alt="" width="86" height="86"></div>
   <a class="skip" href="#main">Skip to content</a>
@@ -61,11 +68,11 @@
       <a href="#top" class="brand" aria-label="Cielon home"><img src="assets/cielon.svg" width="40" height="40" alt="">Cielon</a>
       <button type="button" id="menu" aria-controls="navigation" aria-expanded="false" aria-label="Menu"><span></span><span></span></button>
       <nav id="navigation" aria-label="Main">
-        <a href="#demo">Playground</a>
-        <a href="#sharing">Access</a>
+        <a href="#demo">Multiplayer</a>
         <a href="#navigators">Navigators</a>
-        <a href="#agents">Agents</a>
-        <a href="#devices">Devices</a>
+        <a href="#orchestrate">Workflow</a>
+        <a href="#showcase">Capabilities</a>
+        <a href="#sharing">Access</a>
         <a href="#changelog">Changelog</a>
         <a href="/docs">Docs</a>
       </nav>
@@ -100,11 +107,11 @@
       </div>
       <div class="wrap hero-inner">
         <div class="introduction">
-          <h1 id="hero-title"><span>Build together.</span> <span>With any agent.</span> <span>From anywhere.</span></h1>
-          <p>An open-source workspace for your AI coding agents — start locally on your Mac with Community, and create or join accountless teams via edge.cielon.dev or your own self-hosted Edge.</p>
+          <h1 id="hero-title"><span>Build together.</span> <span>Command a crew.</span> <span>From anywhere.</span></h1>
+          <p>An open-source workspace built for Multiplayer coding sessions and autonomous Navigators — share a live thread with teammates, or hand a goal to a Captain orchestrating your AI agents across isolated worktrees.</p>
           <div class="actions">
-            <a class="button primary" href="#demo">Try the playground <svg class="icon" aria-hidden="true"><use href="#up"/></svg></a>
-            <a class="button glass" href="https://github.com/hstephan23/Cielon"><img alt="" src="assets/marks/github.svg"> GitHub</a>
+            <a class="button primary" href="#demo">Try Multiplayer <svg class="icon" aria-hidden="true"><use href="#up"/></svg></a>
+            <a class="button glass" href="#navigators">Meet Navigators <svg class="icon" aria-hidden="true"><use href="#compass"/></svg></a>
           </div>
         </div>
         <div class="constellation" aria-hidden="true">
@@ -131,7 +138,14 @@
           </svg>
           <div class="perspective">
             <div class="pane">
-              <div class="chrome"><span class="traffic"><i></i><i></i><i></i></span><b>Checkout retries</b><svg class="icon" aria-hidden="true"><use href="#members"/></svg></div>
+              <div class="chrome">
+                <span class="traffic"><i></i><i></i><i></i></span>
+                <span class="pane-title-group">
+                  <b>Checkout retries</b>
+                  <span class="pane-nav-chip"><img src="assets/navigators/14-cosmic-navy.webp" width="20" height="20" alt="">Navigator</span>
+                </span>
+                <svg class="icon" aria-hidden="true"><use href="#members"/></svg>
+              </div>
               <div class="pane-chat">
                 <div class="by"><img alt="" src="assets/marks/claude.svg"> Claude Code</div>
                 <div class="patch"><span><svg class="icon" aria-hidden="true"><use href="#branch"/></svg> checkout.ts</span>
@@ -219,28 +233,6 @@
         </div>
         <p class="demo-note">Interactive demo · Nothing is sent to an agent.</p>
         <span class="sr" id="demo-status" role="status"></span>
-      </div>
-    </section>
-
-    <section id="sharing" aria-labelledby="sharing-title">
-      <div class="sharing-inner">
-        <h2 id="sharing-title"><span>Share your coding session.</span><br><span>Choose who can steer it.</span></h2>
-        <div class="motion-stage">
-          <ul class="permissions" role="list">
-            <li data-model="viewer"><img src="assets/sharing/viewer.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Viewer access by default</span></li>
-            <li data-model="history"><img src="assets/sharing/history.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Complete thread history</span></li>
-            <li data-model="notes"><img src="assets/sharing/notes.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Team-only comments</span></li>
-            <li data-model="review"><img src="assets/sharing/review.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Review in composer</span></li>
-            <li data-model="driver"><img src="assets/sharing/driver.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Optional Driver access</span></li>
-            <li data-model="approval"><img src="assets/sharing/approval.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Owner-only approvals</span></li>
-          </ul>
-        </div>
-        <div class="sharing-note">
-          <p>On your computer, Drivers use your AI account. Only you can answer approval requests. Team sharing works via invite links on edge.cielon.dev (creating new teams requires a server password) or your own self-hosted Cielon Edge.</p>
-          <button type="button" class="motion-replay" aria-label="Replay icon animations" hidden>
-            <svg class="icon" aria-hidden="true"><use href="#replay"/></svg>Replay
-          </button>
-        </div>
       </div>
     </section>
 
@@ -482,9 +474,214 @@
       </div>
     </section>
 
+    <section class="orchestrate" id="orchestrate" aria-labelledby="orchestrate-title">
+      <div class="wrap orch-inner">
+        <h2 id="orchestrate-title">Hand it to Cielon.</h2>
+
+        <article class="orch-row" data-orchid-row="0" data-active="true">
+          <div class="orch-copy">
+            <h3>One thread. The whole room.</h3>
+            <p>Pull up a chair beside a teammate working with an agent. Comments stay between humans until you decide to promote them into a prompt.</p>
+            <a class="orch-cta" href="#demo">Try Multiplayer <svg class="icon" aria-hidden="true"><use href="#up"/></svg></a>
+            <ul class="orch-list" role="list">
+              <li><svg class="icon" aria-hidden="true"><use href="#eye"/></svg><span>Viewer access by default — share a link without handing over control</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#chat"/></svg><span>Team-only whispers stay hidden from the agent until drafted</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#shield"/></svg><span>Optional Driver handoff with strictly owner-only approvals</span></li>
+            </ul>
+          </div>
+          <div class="orch-visual orch-visual-multiplayer" aria-hidden="true">
+            <div class="orch-cluster">
+              <div class="orch-tile orch-tile-a"><img src="assets/marks/claude.svg" width="32" height="32" alt=""></div>
+              <div class="orch-tile orch-tile-b"><img src="assets/marks/openai.svg" width="32" height="32" alt=""></div>
+              <div class="orch-tile orch-tile-c"><img src="assets/marks/antigravity.svg" width="32" height="32" alt=""></div>
+              <span class="orch-pill orch-pill-viewers">2 viewers</span>
+              <span class="orch-pill orch-pill-whisper">1 whisper</span>
+              <span class="orch-pill orch-pill-live"><i class="orch-live-dot"></i>live</span>
+              <div class="orch-whisper-tile">
+                <span class="initial">M</span>
+                <div>
+                  <strong>Maya <small>Team only</small></strong>
+                  <span>Reuse the payment key before retrying.</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <div class="orch-divider" data-orchid-divider="0" aria-hidden="true">
+          <span class="orch-rule"></span>
+          <svg class="orch-petals" viewBox="0 0 116 20" width="116" height="20" fill="none">
+            <path class="orch-petal" data-petal="0" d="M12 10c4.5-3.2 9.5-3.2 14 0-4.5 3.2-9.5 3.2-14 0Z"/>
+            <path class="orch-petal" data-petal="1" d="M32 10c4.5-3.8 9.5-3.8 14 0-4.5 3.8-9.5 3.8-14 0Z"/>
+            <path class="orch-petal" data-petal="2" d="M51 10c4.7-4.5 9.3-4.5 14 0-4.7 4.5-9.3 4.5-14 0Z"/>
+            <path class="orch-petal" data-petal="3" d="M70 10c4.5-3.8 9.5-3.8 14 0-4.5 3.8-9.5 3.8-14 0Z"/>
+            <path class="orch-petal" data-petal="4" d="M90 10c4.5-3.2 9.5-3.2 14 0-4.5 3.2-9.5 3.2-14 0Z"/>
+          </svg>
+          <span class="orch-rule"></span>
+        </div>
+
+        <article class="orch-row" data-orchid-row="1" data-active="false">
+          <div class="orch-copy">
+            <h3>The work moves without you in every thread.</h3>
+            <p>Hand over an outcome and step back. Your Navigator stays read-only at the helm, fans workers into isolated git worktrees, and verifies every commit before landing.</p>
+            <a class="orch-cta" href="#navigators">Meet the 16 Captains <svg class="icon" aria-hidden="true"><use href="#up"/></svg></a>
+            <ul class="orch-list" role="list">
+              <li><svg class="icon" aria-hidden="true"><use href="#branch"/></svg><span>Parallel writers automatically receive clean managed worktrees</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#check"/></svg><span>Cross-harness Reviewer audits each HEAD SHA before mission_land</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#layers"/></svg><span>Finished worktrees hibernate immediately with recovery refs kept</span></li>
+            </ul>
+          </div>
+          <div class="orch-visual orch-visual-navigators" aria-hidden="true">
+            <div class="orch-dialogue">
+              <div class="orch-msg-in">
+                <img class="orch-avatar" src="assets/navigators/01-glacier-blue.webp" width="34" height="34" alt="">
+                <div class="orch-bubble orch-bubble-light">Implementer B wants to run <code>cargo test --workspace</code>. Allow once or deny?</div>
+              </div>
+              <div class="orch-msg-out">
+                <div class="orch-bubble orch-bubble-blue">Allow once — keep main clean</div>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <div class="orch-divider" data-orchid-divider="1" aria-hidden="true">
+          <span class="orch-rule"></span>
+          <svg class="orch-petals" viewBox="0 0 116 20" width="116" height="20" fill="none">
+            <path class="orch-petal" data-petal="0" d="M12 10c4.5-3.2 9.5-3.2 14 0-4.5 3.2-9.5 3.2-14 0Z"/>
+            <path class="orch-petal" data-petal="1" d="M32 10c4.5-3.8 9.5-3.8 14 0-4.5 3.8-9.5 3.8-14 0Z"/>
+            <path class="orch-petal" data-petal="2" d="M51 10c4.7-4.5 9.3-4.5 14 0-4.7 4.5-9.3 4.5-14 0Z"/>
+            <path class="orch-petal" data-petal="3" d="M70 10c4.5-3.8 9.5-3.8 14 0-4.5 3.8-9.5 3.8-14 0Z"/>
+            <path class="orch-petal" data-petal="4" d="M90 10c4.5-3.2 9.5-3.2 14 0-4.5 3.2-9.5 3.2-14 0Z"/>
+          </svg>
+          <span class="orch-rule"></span>
+        </div>
+
+        <article class="orch-row" data-orchid-row="2" data-active="false">
+          <div class="orch-copy">
+            <h3>Leave your desk. Keep the mission moving.</h3>
+            <p>Approve a worker command from your phone, invite teammates into accountless Ed25519 rooms, and come back to verified commits already merged on main.</p>
+            <a class="orch-cta" href="/docs/navigators">Read the guides <svg class="icon" aria-hidden="true"><use href="#up"/></svg></a>
+            <ul class="orch-list" role="list">
+              <li><svg class="icon" aria-hidden="true"><use href="#phone"/></svg><span>Live Mission Boards &amp; Multiplayer threads synced across Mac and mobile</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#key"/></svg><span>Accountless teams on edge.cielon.dev or your own self-hosted Edge</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#unlock"/></svg><span>Direct write access unlocks automatically once the mission is quiescent</span></li>
+            </ul>
+          </div>
+          <div class="orch-visual orch-visual-sync" aria-hidden="true">
+            <div class="orch-notif">
+              <img class="orch-notif-icon" src="assets/navigators/14-cosmic-navy.webp" width="44" height="44" alt="">
+              <div class="orch-notif-body">
+                <div class="orch-notif-head"><strong>Cielon</strong><span>now</span></div>
+                <p>Mission landed on main: 2 worktrees merged &amp; hibernated, Maya approved checkout retry.</p>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="showcase" id="showcase" aria-labelledby="showcase-title">
+      <div class="showcase-models" data-models-root>
+        <div class="showcase-track" data-models-track>
+          <div class="showcase-intro" data-models-intro>
+            <div class="showcase-heading" data-models-heading>
+              <h2 id="showcase-title">Built for Multiplayer.<br>Built for Navigators.</h2>
+            </div>
+          </div>
+          <div class="showcase-stage" data-models-stage>
+            <div class="showcase-comp" data-models-comp>
+              <div class="showcase-grid" data-models-grid>
+                <article class="showcase-card" data-models-card>
+                  <span class="showcase-cat">Multiplayer</span>
+                  <div class="showcase-art showcase-art-float"><img src="assets/sharing/viewer.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                  <h3>Viewer-first sharing</h3>
+                  <p>Invite teammates by link as Viewers with full thread history and zero risk to your machine.</p>
+                  <a class="showcase-more" href="/docs/multiplayer">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                </article>
+                <article class="showcase-card" data-models-card>
+                  <span class="showcase-cat">Multiplayer</span>
+                  <div class="showcase-art showcase-art-float"><img src="assets/sharing/notes.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                  <h3>Team-only whispers</h3>
+                  <p>Discuss edge cases privately with teammates before drafting a single word to the agent.</p>
+                  <a class="showcase-more" href="/docs/multiplayer">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                </article>
+                <article class="showcase-card" data-models-card>
+                  <span class="showcase-cat">Multiplayer</span>
+                  <div class="showcase-art showcase-art-float"><img src="assets/sharing/driver.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                  <h3>Accountless teams</h3>
+                  <p>Create or join teams with local Ed25519 keys on edge.cielon.dev or your own self-hosted Edge.</p>
+                  <a class="showcase-more" href="/docs/accountless-teams">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                </article>
+                <article class="showcase-card" data-models-card>
+                  <span class="showcase-cat">Navigators</span>
+                  <div class="showcase-art showcase-art-captain"><img src="assets/navigators/14-cosmic-navy.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                  <h3>Auto &amp; custom crews</h3>
+                  <p>Balance connected harnesses by live rate-limit headroom or pin role failover chains in Crew presets.</p>
+                  <a class="showcase-more" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                </article>
+                <article class="showcase-card" data-models-card>
+                  <span class="showcase-cat">Navigators</span>
+                  <div class="showcase-art showcase-art-captain"><img src="assets/navigators/01-glacier-blue.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                  <h3>Adaptive worktrees</h3>
+                  <p>Single writers stay warm on your checkout; two or more parallel writers isolate in managed git worktrees.</p>
+                  <a class="showcase-more" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                </article>
+                <article class="showcase-card" data-models-card>
+                  <span class="showcase-cat">Navigators</span>
+                  <div class="showcase-art showcase-art-captain"><img src="assets/navigators/04-cyberpunk-violet.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                  <h3>Cross-harness review</h3>
+                  <p>Audit every worker’s exact commit SHA with an independent read-only Reviewer before mission_land merges.</p>
+                  <a class="showcase-more" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                </article>
+                <article class="showcase-card" data-models-card>
+                  <span class="showcase-cat">Safety</span>
+                  <div class="showcase-art showcase-art-float"><img src="assets/sharing/approval.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                  <h3>Human-only approvals</h3>
+                  <p>Neither Drivers nor Navigators can self-approve tool commands; every approval routes directly to you.</p>
+                  <a class="showcase-more" href="/docs/navigators">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                </article>
+                <article class="showcase-card" data-models-card>
+                  <span class="showcase-cat">Everywhere</span>
+                  <div class="showcase-art showcase-art-captain"><img src="assets/navigators/06-coral-sunset.webp" width="116" height="116" decoding="async" loading="lazy" alt=""></div>
+                  <h3>Cloud &amp; mobile sync</h3>
+                  <p>Dispatch heavy parallel runs to Cloud sandboxes with git-bundle landing and approve from your phone.</p>
+                  <a class="showcase-more" href="/docs/cloud-and-usage">Learn more <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+                </article>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="showcase-cta" data-models-cta>
+          <a class="button glass" href="/docs">Explore all guides <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+        </div>
+      </div>
+    </section>
+
+    <section id="sharing" aria-labelledby="sharing-title">
+      <div class="sharing-inner">
+        <h2 id="sharing-title"><span>Share your coding session.</span><br><span>Choose who can steer it.</span></h2>
+        <div class="motion-stage">
+          <ul class="permissions" role="list">
+            <li data-model="viewer"><img src="assets/sharing/viewer.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Viewer access by default</span></li>
+            <li data-model="history"><img src="assets/sharing/history.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Complete thread history</span></li>
+            <li data-model="notes"><img src="assets/sharing/notes.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Team-only comments</span></li>
+            <li data-model="review"><img src="assets/sharing/review.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Review in composer</span></li>
+            <li data-model="driver"><img src="assets/sharing/driver.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Optional Driver access</span></li>
+            <li data-model="approval"><img src="assets/sharing/approval.webp" width="108" height="108" decoding="async" loading="lazy" alt=""><span>Owner-only approvals</span></li>
+          </ul>
+        </div>
+        <div class="sharing-note">
+          <p>On your computer, Drivers use your AI account. Only you can answer approval requests. Team sharing works via invite links on edge.cielon.dev (creating new teams requires a server password) or your own self-hosted Cielon Edge.</p>
+          <button type="button" class="motion-replay" aria-label="Replay icon animations" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#replay"/></svg>Replay
+          </button>
+        </div>
+      </div>
+    </section>
+
     <section class="wrap chapter agents" id="agents" aria-labelledby="agents-title">
       <h2 id="agents-title">Bring the agents you already use.</h2>
-      <p>Keep your accounts and settings. Switch agents and Cielon brings the earlier messages along.</p>
+      <p>Switch agents mid-thread with teammates, or let a Navigator route them in parallel as a Crew.</p>
       <ul class="agent-list" aria-label="Explore agent capabilities">
         <li><button type="button" aria-pressed="true" data-effect="turn" data-detail="Plan a change before editing, then steer the agent between steps."><span class="metal" data-mark="claude" aria-hidden="true"></span>Claude Code</button></li>
         <li><button type="button" aria-pressed="false" data-effect="float" data-detail="Review an implementation in the same thread and adjust reasoning effort."><span class="metal" data-mark="openai" aria-hidden="true"></span>Codex</button></li>
