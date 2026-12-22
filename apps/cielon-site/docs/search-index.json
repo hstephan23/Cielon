@@ -265,11 +265,11 @@
   },
   {
     "title": "Navigators & Fleets",
-    "section": "Event-driven wakes & anomaly watchdogs",
+    "section": "Parallel waves, pipelined wakes & anomaly watchdogs",
     "category": "Core Workspace",
-    "url": "/docs/navigators#event-driven-wakes-anomaly-watchdogs",
-    "snippet": "After dispatching workers, the Navigator ends its turn and sleeps with zero idle token burn. The engine wakes the Navigator with a compact <mission-board> snaps…",
-    "text": "After dispatching workers, the Navigator ends its turn and sleeps with zero idle token burn. The engine wakes the Navigator with a compact <mission-board> snapshot whenever a worker finishes, asks a technical question, or triggers a deterministic anomaly watchdog: Anomaly watchdog Detection signal Navigator recovery Rate-limit / quota / auth failure Worker fails with 429, quota, usage-limit, or credit-exhausted error Navigator fails the task over to the next healthy harness in the Fleet's failover chain, reusing the same worktree (reuse_worktree_of). Stall / silence watchdog Running worker sho"
+    "url": "/docs/navigators#parallel-waves-pipelined-wakes-anomaly-watchdogs",
+    "snippet": "Navigators decompose non-trivial work upfront into disjoint tasks and dispatch the full independent wave in a single create_chats call rather than spawning work…",
+    "text": "Navigators decompose non-trivial work upfront into disjoint tasks and dispatch the full independent wave in a single create_chats call rather than spawning workers one by one. If a wave contains more tasks than Max concurrent workers, excess tasks queue automatically in the engine and launch as active slots free up. Independent tasks default to wake: \"each\" so finished workers are verified, reviewed, and landed as soon as they settle — freeing slots and advancing downstream work without waiting on the slowest straggler — while wake: \"all\" is reserved for all-or-nothing synthesis steps. After d"
   },
   {
     "title": "Navigators & Fleets",
@@ -292,8 +292,8 @@
     "section": "Engine-owned landing (mission_land)",
     "category": "Core Workspace",
     "url": "/docs/navigators#engine-owned-landing-missionland",
-    "snippet": "Landing is executed deterministically by the Cielon engine under a host Git lock rather than by ad-hoc shell commands from the Navigator: Pre-land verification:…",
-    "text": "Landing is executed deterministically by the Cielon engine under a host Git lock rather than by ad-hoc shell commands from the Navigator: Pre-land verification: On isolated worktrees, the engine commits any unstaged worker edits onto the task branch if needed. When the Reviewer gate is enabled, mission_land requires an approved Reviewer verdict matching the worker's exact HEAD commit SHA — stale approvals from older commits are automatically rejected. Remote & Cloud transfer: For workers on another device or a Cloud sandbox, the host engine requests an exported git bundle over peer relay, impo"
+    "snippet": "Landing is executed deterministically by the Cielon engine under a host Git lock rather than by ad-hoc shell commands from the Navigator: Pre-land verification …",
+    "text": "Landing is executed deterministically by the Cielon engine under a host Git lock rather than by ad-hoc shell commands from the Navigator: Pre-land verification & warm worker reuse: On isolated worktrees, the engine commits any unstaged worker edits onto the task branch if needed. Whenever a Reviewer pass runs (always when the Reviewer gate is enabled, or selectively for high-risk/cross-cutting tasks when optional), the Reviewer audits the worker's unlanded worktree/branch (reuse_worktree_of) before mission_land so requested fixes can be sent directly to the same warm worker and worktree via se"
   },
   {
     "title": "Navigators & Fleets",
@@ -317,7 +317,7 @@
     "category": "Core Workspace",
     "url": "/docs/navigators#engine-enforced-soft-pause-guardrails",
     "snippet": "Configure global defaults in Settings → Navigator → Guardrails & Landing (with per-fleet and per-chat overrides where supported): Setting Default Range / option…",
-    "text": "Configure global defaults in Settings → Navigator → Guardrails & Landing (with per-fleet and per-chat overrides where supported): Setting Default Range / options Behavior when hit Max concurrent workers 4 1–12 (2, 4, 6, 8, 12 in dropdown) Caps simultaneous active workers across the Navigator tree; pauses new dispatches on cap. Max fix waves per task 3 2, 3, 5, 8 waves Blocks further retry attempts on the same task and pauses for confirmation. Max delegation depth 1 1 (flat star) · 2 (sub-Navigators) · 3 (deep nested) Depth 1 keeps a flat fleet. Depth 2–3 allows workers created with sub_navigat"
+    "text": "Configure global defaults in Settings → Navigator → Guardrails & Landing (with per-fleet and per-chat overrides where supported): Setting Default Range / options Behavior when hit Max concurrent workers 4 1–12 (2, 4, 6, 8, 12 in dropdown) Caps simultaneous active workers across the Navigator tree; excess tasks in a create_chats batch queue automatically in the engine and launch as slots free up. Max fix waves per task 3 2, 3, 5, 8 waves Blocks further retry attempts on the same task and pauses for confirmation. Max delegation depth 1 1 (flat star) · 2 (sub-Navigators) · 3 (deep nested) Depth 1"
   },
   {
     "title": "Navigators & Fleets",
