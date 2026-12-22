@@ -4,8 +4,12 @@ import { decodeFrame, encodeFrame, FRAME, type Frame } from "../../src/chat-fram
 import { decodeDeviceFrame, encodeDeviceFrame, type DeviceFrameHeader } from "../../src/device-room";
 import { orgRoomName } from "../../src/org-policies";
 import {
+  CLAUDE_OWNER_DRIVEN_TOS_MESSAGE,
+  CODEX_OWNER_DRIVEN_TOS_MESSAGE,
   OWNER_DRIVEN_TOS_MESSAGE,
+  ownerDrivenTosMessage,
   type ControlGrant,
+  type OwnerDrivenReason,
   type ShareRecord
 } from "../../src/share-types";
 import { signWorkOsPayload } from "../../src/user-directory";
@@ -964,4 +968,406 @@ describe("Multiplayer owner-driven shares & control-grant reservation release", 
     expect(runnerDispatch.status).toBe(200);
     expect((await runnerDispatch.json<{ consumed: boolean }>()).consumed).toBe(true);
   });
+
+  it.each([
+    {
+      reason: "codex_consumer_oauth" as OwnerDrivenReason,
+      expectedMessage: CODEX_OWNER_DRIVEN_TOS_MESSAGE,
+      label: "OpenAI Codex"
+    },
+    {
+      reason: "claude_consumer_oauth" as OwnerDrivenReason,
+      expectedMessage: CLAUDE_OWNER_DRIVEN_TOS_MESSAGE,
+      label: "Anthropic Claude Code"
+    }
+  ])(
+    "enforces $reason ($label) identically on local & personal_cloud shares while preserving Viewer access, Team Notes, Proposals, human_only posts, and Owner commands",
+    async ({ reason, expectedMessage }) => {
+      expect(ownerDrivenTosMessage(reason)).toBe(expectedMessage);
+
+      const orgId = newId("org");
+      const ownerId = newUserId("owner");
+      const viewerId = newUserId("viewer");
+      const permDriverId = newUserId("driver");
+      const newcomerId = newUserId("newcomer");
+      const localChat = newId("chat_local_prov");
+      const cloudChat = newId("chat_cloud_prov");
+      const orgCloudChat = newId("chat_orgcloud_prov");
+      const cloudDevice = `cloud-${newId("mac")}`;
+      const orgCloudDevice = `org-cloud-${newId("runner")}`;
+      await seedOrg(orgId, [
+        { userId: ownerId, role: "admin" },
+        { userId: viewerId, role: "member" },
+        { userId: permDriverId, role: "member" },
+        { userId: newcomerId, role: "member" }
+      ]);
+      const ownerTok = bearerOf(ownerId, orgId);
+      const viewerTok = bearerOf(viewerId, orgId);
+      const driverTok = bearerOf(permDriverId, orgId);
+
+      expect(
+        (await api("PATCH", `/org/${orgId}/policies`, ownerTok, { allowLocalHostDrivers: true })).status
+      ).toBe(200);
+
+      // 1. Org Cloud shares must reject ownerDrivenReason with 400 invalid_owner_driven_reason.
+      await seedDriverHost(orgId, ownerId, orgCloudChat, orgCloudDevice);
+      const badOrgCloud = await api("PUT", `/org/${orgId}/shares/${orgCloudChat}`, ownerTok, {
+        hostDeviceId: orgCloudDevice,
+        hostKind: "org_cloud",
+        spaceId: "test",
+        title: "Org cloud share",
+        ownerDrivenReason: reason
+      });
+      expect(badOrgCloud.status).toBe(400);
+      expect((await badOrgCloud.json<{ error: string }>()).error).toBe("invalid_owner_driven_reason");
+
+      // 2. Local share: creating with orgRole: driver + ownerDrivenReason fails with provider-specific 403.
+      const initWs = await connectChatWs(localChat, ownerTok, "host-mac");
+      initWs.close();
+      const createDriverOrg = await api("PUT", `/org/${orgId}/shares/${localChat}`, ownerTok, {
+        hostDeviceId: "host-mac",
+        hostKind: "local",
+        orgRole: "driver",
+        ownerOnlyApprovals: true,
+        supportsControlGrants: true,
+        ownerDrivenReason: reason,
+        confirmLocalDriver: true
+      });
+      expect(createDriverOrg.status).toBe(403);
+      expect(await createDriverOrg.json()).toEqual({
+        error: "provider_tos_owner_only",
+        reason,
+        message: expectedMessage
+      });
+
+      // Create local share as Viewer-only with ownerDrivenReason.
+      const created = await api("PUT", `/org/${orgId}/shares/${localChat}`, ownerTok, {
+        hostDeviceId: "host-mac",
+        hostKind: "local",
+        orgRole: "viewer",
+        ownerOnlyApprovals: true,
+        supportsControlGrants: true,
+        ownerDrivenReason: reason,
+        members: [{ userId: viewerId, role: "viewer" }]
+      });
+      expect(created.status).toBe(200);
+      expect((await created.json<{ share: ShareRecord }>()).share.ownerDrivenReason).toBe(reason);
+
+      // Verify /acl-sync propagated reason into ChatRoom's cached ACL state.
+      const localChatStub = env.CHAT_ROOMS.get(env.CHAT_ROOMS.idFromName(`chat2/${localChat}`));
+      const cachedAcl = await runInDurableObject(localChatStub, (_instance, state) => {
+        const row = state.storage.sql
+          .exec("SELECT value FROM meta WHERE key = 'aclState'")
+          .toArray()[0] as { value: string } | undefined;
+        return row ? (JSON.parse(row.value) as { ownerDrivenReason?: string | null }) : null;
+      });
+      expect(cachedAcl?.ownerDrivenReason).toBe(reason);
+
+      // Driver promotions (orgRole, PUT members, POST /members) and control grant requests all fail with provider-specific 403.
+      const orgPromote = await api("PUT", `/org/${orgId}/shares/${localChat}`, ownerTok, {
+        orgRole: "driver",
+        confirmLocalDriver: true
+      });
+      expect(orgPromote.status).toBe(403);
+      expect(await orgPromote.json()).toEqual({
+        error: "provider_tos_owner_only",
+        reason,
+        message: expectedMessage
+      });
+
+      const putPromote = await api("PUT", `/org/${orgId}/shares/${localChat}`, ownerTok, {
+        members: [{ userId: viewerId, role: "driver" }],
+        confirmLocalDriver: true
+      });
+      expect(putPromote.status).toBe(403);
+      expect(await putPromote.json()).toEqual({
+        error: "provider_tos_owner_only",
+        reason,
+        message: expectedMessage
+      });
+
+      const postPromote = await api("POST", `/org/${orgId}/shares/${localChat}/members`, ownerTok, {
+        userId: viewerId,
+        role: "driver",
+        confirmLocalDriver: true
+      });
+      expect(postPromote.status).toBe(403);
+      expect(await postPromote.json()).toEqual({
+        error: "provider_tos_owner_only",
+        reason,
+        message: expectedMessage
+      });
+
+      const grantReq = await api("POST", `/chat2/${localChat}/control-grants`, viewerTok, {
+        scope: "one_turn",
+        reason: "Run tests"
+      });
+      expect(grantReq.status).toBe(403);
+      expect(await grantReq.json()).toEqual({
+        error: "provider_tos_owner_only",
+        reason,
+        message: expectedMessage
+      });
+
+      // Adding new Viewer, reading thread, posting Team Notes, and posting Fork & Propose proposals all remain available!
+      expect(
+        (
+          await api("POST", `/org/${orgId}/shares/${localChat}/members`, ownerTok, {
+            userId: newcomerId,
+            role: "viewer"
+          })
+        ).status
+      ).toBe(200);
+      expect((await api("GET", `/org/${orgId}/shares/${localChat}`, viewerTok)).status).toBe(200);
+      expect((await api("GET", `/chat2/${localChat}/rows?after=0`, viewerTok)).status).toBe(200);
+
+      const teamNote = await api("POST", `/chat2/${localChat}/comments`, viewerTok, {
+        body: "Looks good from viewer review!"
+      });
+      expect(teamNote.status).toBe(200);
+
+      const proposal = await api("POST", `/chat2/${localChat}/proposals`, viewerTok, {
+        title: "Refactor auth helper",
+        rationale: "Keep non-consumer detection modular.",
+        changes: [
+          {
+            id: "chg_1",
+            kind: "note",
+            title: "Suggested patch",
+            content: "Move helper into dedicated function."
+          }
+        ]
+      });
+      expect(proposal.status).toBe(201);
+
+      // Pending grant approval fails with provider-specific 403 while decline stays allowed.
+      expect(
+        (await api("PUT", `/org/${orgId}/shares/${localChat}`, ownerTok, { ownerDrivenReason: null })).status
+      ).toBe(200);
+      const pendingGrant = (
+        await (
+          await api("POST", `/chat2/${localChat}/control-grants`, viewerTok, { scope: "one_turn" })
+        ).json<{ grant: ControlGrant }>()
+      ).grant;
+      const orgStub = env.ORG_ROOMS.get(env.ORG_ROOMS.idFromName(orgRoomName(orgId)));
+      await runInDurableObject(orgStub, (_instance, state) => {
+        state.storage.sql.exec(
+          "UPDATE shares SET owner_driven_reason = ? WHERE chat_id = ?",
+          reason,
+          localChat
+        );
+      });
+      const approveBlocked = await api(
+        "PATCH",
+        `/chat2/${localChat}/control-grants/${pendingGrant.id}`,
+        ownerTok,
+        { action: "approve", confirmLocalDriver: true }
+      );
+      expect(approveBlocked.status).toBe(403);
+      expect(await approveBlocked.json()).toEqual({
+        error: "provider_tos_owner_only",
+        reason,
+        message: expectedMessage
+      });
+      const declineOk = await api(
+        "PATCH",
+        `/chat2/${localChat}/control-grants/${pendingGrant.id}`,
+        ownerTok,
+        { action: "decline" }
+      );
+      expect(declineOk.status).toBe(200);
+
+      // 3. Personal Cloud share: toggling ownerDrivenReason expires temporary grants, blocks viewer & permanent driver run/steer commands,
+      //    preserves permanent driver membership, human_only posts, and Owner commands, and re-enables when cleared.
+      await seedDriverHost(orgId, ownerId, cloudChat, cloudDevice);
+      expect(
+        (
+          await api("PUT", `/org/${orgId}/shares/${cloudChat}`, ownerTok, {
+            hostKind: "personal_cloud",
+            hostDeviceId: cloudDevice,
+            spaceId: "test",
+            title: "Shared thread",
+            supportsControlGrants: true,
+            localWriteOptIn: false,
+            localTerminalOptIn: false,
+            ownerOnlyApprovals: true,
+            members: [
+              { userId: permDriverId, role: "viewer" },
+              { userId: viewerId, role: "viewer" }
+            ]
+          })
+        ).status
+      ).toBe(200);
+      expect(
+        (
+          await api("POST", `/org/${orgId}/shares/${cloudChat}/members`, ownerTok, {
+            userId: permDriverId,
+            role: "driver"
+          })
+        ).status
+      ).toBe(200);
+
+      const approvedGrant = (
+        await (
+          await api("POST", `/chat2/${cloudChat}/control-grants`, viewerTok, { scope: "fifteen_minutes" })
+        ).json<{ grant: ControlGrant }>()
+      ).grant;
+      expect(
+        (
+          await api("PATCH", `/chat2/${cloudChat}/control-grants/${approvedGrant.id}`, ownerTok, {
+            action: "approve"
+          })
+        ).status
+      ).toBe(200);
+
+      const driverChatWs = await connectChatWs(cloudChat, driverTok, "driver-laptop");
+      const wsBase = `/org/${orgId}/device/${cloudDevice}/ws?role=`;
+      const host = await dialDevice(`${wsBase}host`, ownerTok);
+      const tempPeer = await dialDevice(`${wsBase}client&chatId=${cloudChat}`, viewerTok);
+      expect(host.status).toBe(101);
+      expect(tempPeer.status).toBe(101);
+
+      try {
+        const toggleOn = await api("PUT", `/org/${orgId}/shares/${cloudChat}`, ownerTok, {
+          ownerDrivenReason: reason
+        });
+        expect(toggleOn.status).toBe(200);
+        const toggledShare = (await toggleOn.json<{ share: ShareRecord }>()).share;
+        expect(toggledShare.ownerDrivenReason).toBe(reason);
+        expect(toggledShare.members.find((m) => m.userId === permDriverId)?.role).toBe("driver");
+
+        await expect.poll(() => tempPeer.getClosed(), { timeout: 2000 }).toEqual({
+          code: 4403,
+          reason: "policy_denied"
+        });
+
+        // Viewer command-authors & authorize-command both return provider-specific message.
+        const viewerReserve = await api("POST", `/chat2/${cloudChat}/command-authors`, viewerTok, {
+          commandId: `cmd_viewer_res_${reason}`
+        });
+        expect(viewerReserve.status).toBe(403);
+        expect(await viewerReserve.json()).toEqual({
+          error: "provider_tos_owner_only",
+          reason,
+          message: expectedMessage
+        });
+
+        const viewerDispatch = await api(
+          "POST",
+          `/chat2/${cloudChat}/control-grants/authorize-command`,
+          ownerTok,
+          {
+            commandId: `cmd_viewer_disp_${reason}`,
+            userId: viewerId,
+            phase: "dispatch"
+          }
+        );
+        expect(viewerDispatch.status).toBe(403);
+        expect(await viewerDispatch.json()).toMatchObject({
+          allowed: false,
+          reason: "provider_tos_owner_only",
+          message: expectedMessage
+        });
+
+        // Preserved permanent Driver run/steer commands are blocked over HTTP, WS, and authorize-command with provider-specific message.
+        const driverRunAuthor = await api("POST", `/chat2/${cloudChat}/command-authors`, driverTok, {
+          commandId: `cmd_driver_run_${reason}`,
+          commandKind: "run"
+        });
+        expect(driverRunAuthor.status).toBe(403);
+        expect(await driverRunAuthor.json()).toEqual({
+          error: "provider_tos_owner_only",
+          reason,
+          message: expectedMessage
+        });
+
+        const driverSteerAuthor = await api("POST", `/chat2/${cloudChat}/command-authors`, driverTok, {
+          commandId: `cmd_driver_steer_${reason}`,
+          commandKind: "steer"
+        });
+        expect(driverSteerAuthor.status).toBe(403);
+        expect(await driverSteerAuthor.json()).toEqual({
+          error: "provider_tos_owner_only",
+          reason,
+          message: expectedMessage
+        });
+
+        const driverDispatch = await api(
+          "POST",
+          `/chat2/${cloudChat}/control-grants/authorize-command`,
+          ownerTok,
+          {
+            commandId: `cmd_driver_disp_${reason}`,
+            userId: permDriverId,
+            phase: "dispatch",
+            commandKind: "run"
+          }
+        );
+        expect(driverDispatch.status).toBe(403);
+        expect(await driverDispatch.json()).toMatchObject({
+          allowed: false,
+          reason: "provider_tos_owner_only",
+          message: expectedMessage
+        });
+
+        driverChatWs.sendFrame(FRAME.driverCmd, {
+          commandId: `cmd_driver_ws_${reason}`,
+          commandKind: "run"
+        });
+        const driverWsErr = await driverChatWs.waitFor(
+          (f) => f.type === FRAME.error && f.header.commandId === `cmd_driver_ws_${reason}`
+        );
+        expect(driverWsErr.header).toMatchObject({
+          code: "provider_tos_owner_only",
+          reason,
+          message: expectedMessage
+        });
+
+        // Permanent Driver human_only PostMessage and Owner Run commands remain allowed!
+        const driverHumanOnly = await api("POST", `/chat2/${cloudChat}/command-authors`, driverTok, {
+          commandId: `cmd_driver_human_${reason}`,
+          commandKind: "human_only"
+        });
+        expect(driverHumanOnly.status).toBe(200);
+
+        const ownerRunAuthor = await api("POST", `/chat2/${cloudChat}/command-authors`, ownerTok, {
+          commandId: `cmd_owner_run_${reason}`,
+          commandKind: "run"
+        });
+        expect(ownerRunAuthor.status).toBe(200);
+
+        const ownerDispatch = await api(
+          "POST",
+          `/chat2/${cloudChat}/control-grants/authorize-command`,
+          ownerTok,
+          {
+            commandId: `cmd_owner_run_${reason}`,
+            userId: ownerId,
+            phase: "dispatch",
+            commandKind: "run"
+          }
+        );
+        expect(ownerDispatch.status).toBe(200);
+        expect((await ownerDispatch.json<{ allowed: boolean }>()).allowed).toBe(true);
+
+        // Clearing ownerDrivenReason back to null re-enables Driver commands & control grant requests!
+        expect(
+          (await api("PUT", `/org/${orgId}/shares/${cloudChat}`, ownerTok, { ownerDrivenReason: null })).status
+        ).toBe(200);
+        const driverRunAfterClear = await api("POST", `/chat2/${cloudChat}/command-authors`, driverTok, {
+          commandId: `cmd_driver_after_clear_${reason}`,
+          commandKind: "run"
+        });
+        expect(driverRunAfterClear.status).toBe(200);
+        const viewerReqAfterClear = await api("POST", `/chat2/${cloudChat}/control-grants`, viewerTok, {
+          scope: "one_turn"
+        });
+        expect(viewerReqAfterClear.status).toBe(201);
+      } finally {
+        driverChatWs.close();
+        tempPeer.ws?.close();
+        host.ws?.close();
+      }
+    }
+  );
 });

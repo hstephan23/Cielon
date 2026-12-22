@@ -58,6 +58,17 @@ const REOPEN_REFRESH_DEADLINE_MS: i64 = 20_000;
 const QUIESCE_LEASE: std::time::Duration = std::time::Duration::from_secs(180);
 
 const ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION: &str = "Google Antigravity Terms of Service do not allow sharing an individual Antigravity account across users. Use Team Notes or Fork & Propose onto your own machine, or configure GEMINI_API_KEY / enterprise auth for shared driving.";
+const CODEX_SHARED_DRIVER_TOS_REJECTION: &str = "OpenAI Terms of Use do not allow sharing an individual ChatGPT/Codex account across users. Use Team Notes or Fork & Propose onto your own machine, or configure OPENAI_API_KEY / Org Cloud for shared driving.";
+const CLAUDE_SHARED_DRIVER_TOS_REJECTION: &str = "Anthropic Consumer Terms do not allow sharing an individual Claude account across users. Use Team Notes or Fork & Propose onto your own machine, or configure ANTHROPIC_API_KEY / enterprise auth / Org Cloud for shared driving.";
+
+fn provider_shared_driver_tos_rejection(harness: HarnessId) -> Option<&'static str> {
+    match harness {
+        HarnessId::Antigravity => Some(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION),
+        HarnessId::Codex => Some(CODEX_SHARED_DRIVER_TOS_REJECTION),
+        HarnessId::ClaudeCode => Some(CLAUDE_SHARED_DRIVER_TOS_REJECTION),
+        _ => None,
+    }
+}
 
 fn read_antigravity_settings_auth_method(path: &Path) -> Option<String> {
     let raw = std::fs::read_to_string(path).ok()?;
@@ -97,6 +108,21 @@ fn env_has_non_empty(
         || env_var(key).is_some_and(|v| !v.trim().is_empty())
 }
 
+fn env_is_truthy(
+    request: Option<&zeron_proto::RunRequest>,
+    env_var: &impl Fn(&str) -> Option<String>,
+    key: &str,
+) -> bool {
+    let truthy = |v: &str| {
+        let trimmed = v.trim();
+        trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+    };
+    request
+        .and_then(|r| r.env.get(key))
+        .is_some_and(|v| truthy(v))
+        || env_var(key).is_some_and(|v| truthy(&v))
+}
+
 fn antigravity_uses_non_consumer_auth_with_env(
     host_kind: zeron_proto::SessionHostKind,
     request: Option<&zeron_proto::RunRequest>,
@@ -128,10 +154,101 @@ pub(crate) fn antigravity_uses_non_consumer_auth(
     })
 }
 
+fn read_codex_auth_json_has_api_key(path: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    value
+        .get("OPENAI_API_KEY")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn resolved_codex_home(
+    request: Option<&zeron_proto::RunRequest>,
+    user_home: Option<&Path>,
+    env_var: &impl Fn(&str) -> Option<String>,
+) -> Option<std::path::PathBuf> {
+    if let Some(dir) = request
+        .and_then(|r| r.env.get("CODEX_HOME"))
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+    {
+        return Some(std::path::PathBuf::from(dir));
+    }
+    if let Some(dir) = env_var("CODEX_HOME")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+    {
+        return Some(std::path::PathBuf::from(dir));
+    }
+    user_home.map(|home| home.join(".codex"))
+}
+
+fn codex_uses_non_consumer_auth_with_env(
+    host_kind: zeron_proto::SessionHostKind,
+    request: Option<&zeron_proto::RunRequest>,
+    user_home: Option<&Path>,
+    env_var: impl Fn(&str) -> Option<String>,
+) -> bool {
+    if host_kind == zeron_proto::SessionHostKind::OrgCloud {
+        return true;
+    }
+    if env_has_non_empty(request, &env_var, "OPENAI_API_KEY")
+        || env_has_non_empty(request, &env_var, "CODEX_API_KEY")
+    {
+        return true;
+    }
+    resolved_codex_home(request, user_home, &env_var)
+        .is_some_and(|dir| read_codex_auth_json_has_api_key(&dir.join("auth.json")))
+}
+
+/// Returns `true` when a Codex session is configured with non-consumer
+/// authentication (`OPENAI_API_KEY`, `CODEX_API_KEY`, API-key `auth.json`,
+/// or Org Cloud) rather than an individual consumer ChatGPT OAuth subscription.
+pub(crate) fn codex_uses_non_consumer_auth(
+    host_kind: zeron_proto::SessionHostKind,
+    request: Option<&zeron_proto::RunRequest>,
+    user_home: Option<&Path>,
+) -> bool {
+    codex_uses_non_consumer_auth_with_env(host_kind, request, user_home, |key| {
+        std::env::var(key).ok()
+    })
+}
+
+fn claude_uses_non_consumer_auth_with_env(
+    host_kind: zeron_proto::SessionHostKind,
+    request: Option<&zeron_proto::RunRequest>,
+    env_var: impl Fn(&str) -> Option<String>,
+) -> bool {
+    if host_kind == zeron_proto::SessionHostKind::OrgCloud {
+        return true;
+    }
+    env_has_non_empty(request, &env_var, "ANTHROPIC_API_KEY")
+        || env_has_non_empty(request, &env_var, "ANTHROPIC_AUTH_TOKEN")
+        || env_is_truthy(request, &env_var, "CLAUDE_CODE_USE_BEDROCK")
+        || env_is_truthy(request, &env_var, "CLAUDE_CODE_USE_VERTEX")
+        || env_is_truthy(request, &env_var, "CLAUDE_CODE_USE_FOUNDRY")
+}
+
+/// Returns `true` when a Claude Code session is configured with non-consumer
+/// authentication (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, Bedrock, Vertex,
+/// Foundry, or Org Cloud) rather than an individual consumer Claude OAuth subscription.
+pub(crate) fn claude_uses_non_consumer_auth(
+    host_kind: zeron_proto::SessionHostKind,
+    request: Option<&zeron_proto::RunRequest>,
+) -> bool {
+    claude_uses_non_consumer_auth_with_env(host_kind, request, |key| std::env::var(key).ok())
+}
+
 #[cfg(test)]
 #[derive(Clone, Default)]
-struct AntigravityAuthTestOverride {
-    home: Option<std::path::PathBuf>,
+struct ProviderAuthTestOverride {
+    antigravity_home: Option<std::path::PathBuf>,
+    user_home: Option<std::path::PathBuf>,
     env: std::collections::BTreeMap<String, String>,
 }
 
@@ -394,7 +511,7 @@ struct DocHostInner {
     #[cfg(test)]
     remote_wake_scans: AtomicUsize,
     #[cfg(test)]
-    antigravity_auth_test_override: Mutex<Option<AntigravityAuthTestOverride>>,
+    provider_auth_test_override: Mutex<Option<ProviderAuthTestOverride>>,
     tasks: TaskTracker,
     handles: Mutex<HashMap<String, Arc<ChatDocHandle>>>,
     document_loads: AtomicU64,
@@ -2167,7 +2284,7 @@ impl DocHost {
                 #[cfg(test)]
                 remote_wake_scans: AtomicUsize::new(0),
                 #[cfg(test)]
-                antigravity_auth_test_override: Mutex::new(None),
+                provider_auth_test_override: Mutex::new(None),
                 tasks: TaskTracker::new(),
                 handles: Mutex::new(HashMap::new()),
                 document_loads: AtomicU64::new(0),
@@ -6705,16 +6822,18 @@ impl DocHost {
             })
             .or_else(|| sessions.last_request(chat_id).and_then(|r| r.harness))
             .unwrap_or_else(|| self.harness_for(chat_id));
-            if let Some((_, reason)) = self.antigravity_shared_driver_rejection(
+            if let Some((_, reason)) = self.provider_shared_driver_rejection(
                 share.as_ref(),
                 Some(uid),
                 queued_harness,
                 held.as_ref(),
             ) {
                 let _ = handle.doc.clear_queued_meta(&message_id);
-                return Err(EngineError::PermissionDenied(
-                    reason.unwrap_or_else(|| ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION.into()),
-                ));
+                return Err(EngineError::PermissionDenied(reason.unwrap_or_else(|| {
+                    provider_shared_driver_tos_rejection(queued_harness)
+                        .unwrap_or(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION)
+                        .into()
+                })));
             }
         }
         let raw_prompt = if held.is_some() {
@@ -8645,7 +8764,7 @@ impl DocHost {
                 _ => None,
             };
             if let Some(harness) = stopped_harness
-                && let Some(rejected) = self.antigravity_shared_driver_rejection(
+                && let Some(rejected) = self.provider_shared_driver_rejection(
                     share.as_ref(),
                     verified_uid.as_deref(),
                     harness,
@@ -8736,7 +8855,7 @@ impl DocHost {
                 request.code_mode = false;
                 request.zeron_mcp_only = false;
                 let harness = self.harness_for_request(chat_id, &request);
-                if let Some(rejected) = self.antigravity_shared_driver_rejection(
+                if let Some(rejected) = self.provider_shared_driver_rejection(
                     share.as_ref(),
                     verified_uid.as_deref(),
                     harness,
@@ -9093,7 +9212,7 @@ impl DocHost {
                 request.resume = None;
                 request.attachments = Vec::new();
                 let harness = self.harness_for_request(chat_id, &request);
-                if let Some(rejected) = self.antigravity_shared_driver_rejection(
+                if let Some(rejected) = self.provider_shared_driver_rejection(
                     share.as_ref(),
                     verified_uid.as_deref(),
                     harness,
@@ -9269,52 +9388,83 @@ impl DocHost {
     }
 
     #[cfg(test)]
+    fn set_provider_auth_test_override(
+        &self,
+        antigravity_home: Option<std::path::PathBuf>,
+        user_home: Option<std::path::PathBuf>,
+        env: std::collections::BTreeMap<String, String>,
+    ) {
+        *lock(&self.inner.provider_auth_test_override) = Some(ProviderAuthTestOverride {
+            antigravity_home,
+            user_home,
+            env,
+        });
+    }
+
+    #[cfg(test)]
     fn set_antigravity_auth_test_override(
         &self,
         home: Option<std::path::PathBuf>,
         env: std::collections::BTreeMap<String, String>,
     ) {
-        *lock(&self.inner.antigravity_auth_test_override) =
-            Some(AntigravityAuthTestOverride { home, env });
+        self.set_provider_auth_test_override(home, None, env);
     }
 
-    fn antigravity_shared_driver_rejection(
+    fn provider_shared_driver_rejection(
         &self,
         share: Option<&zeron_proto::ShareSummary>,
         verified_uid: Option<&str>,
         harness: HarnessId,
         request: Option<&zeron_proto::RunRequest>,
     ) -> Option<(SessionCommandStatus, Option<String>)> {
-        if harness != HarnessId::Antigravity {
-            return None;
-        }
+        let rejection_msg = provider_shared_driver_tos_rejection(harness)?;
         let share = share?;
         if verified_uid == Some(share.owner_user_id.as_str()) {
             return None;
         }
         #[cfg(test)]
-        if let Some(probe) = lock(&self.inner.antigravity_auth_test_override).clone() {
-            if antigravity_uses_non_consumer_auth_with_env(
-                share.host_kind,
-                request,
-                probe.home.as_deref(),
-                |key| probe.env.get(key).cloned(),
-            ) {
+        if let Some(probe) = lock(&self.inner.provider_auth_test_override).clone() {
+            let non_consumer = match harness {
+                HarnessId::Antigravity => antigravity_uses_non_consumer_auth_with_env(
+                    share.host_kind,
+                    request,
+                    probe.antigravity_home.as_deref(),
+                    |key| probe.env.get(key).cloned(),
+                ),
+                HarnessId::Codex => codex_uses_non_consumer_auth_with_env(
+                    share.host_kind,
+                    request,
+                    probe.user_home.as_deref(),
+                    |key| probe.env.get(key).cloned(),
+                ),
+                HarnessId::ClaudeCode => claude_uses_non_consumer_auth_with_env(
+                    share.host_kind,
+                    request,
+                    |key| probe.env.get(key).cloned(),
+                ),
+                _ => true,
+            };
+            if non_consumer {
                 return None;
             }
-            return Some((
-                SessionCommandStatus::Rejected,
-                Some(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION.into()),
-            ));
+            return Some((SessionCommandStatus::Rejected, Some(rejection_msg.into())));
         }
-        let home = zeron_harness::acp::antigravity_home().ok();
-        if antigravity_uses_non_consumer_auth(share.host_kind, request, home.as_deref()) {
+        let non_consumer = match harness {
+            HarnessId::Antigravity => {
+                let home = zeron_harness::acp::antigravity_home().ok();
+                antigravity_uses_non_consumer_auth(share.host_kind, request, home.as_deref())
+            }
+            HarnessId::Codex => {
+                let home = crate::repos::user_home_dir();
+                codex_uses_non_consumer_auth(share.host_kind, request, home.as_deref())
+            }
+            HarnessId::ClaudeCode => claude_uses_non_consumer_auth(share.host_kind, request),
+            _ => true,
+        };
+        if non_consumer {
             return None;
         }
-        Some((
-            SessionCommandStatus::Rejected,
-            Some(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION.into()),
-        ))
+        Some((SessionCommandStatus::Rejected, Some(rejection_msg.into())))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -9346,7 +9496,7 @@ impl DocHost {
                     .map(|req| self.harness_for_request(chat_id, req))
             })
             .unwrap_or_else(|| self.harness_for(chat_id));
-        if let Some(rejected) = self.antigravity_shared_driver_rejection(
+        if let Some(rejected) = self.provider_shared_driver_rejection(
             share,
             verified_uid.as_deref(),
             steer_harness,
@@ -14596,6 +14746,8 @@ mod m3_co_driving_tests {
         fn display_name(&self) -> &str {
             match self.id {
                 HarnessId::Antigravity => "Antigravity",
+                HarnessId::Codex => "Codex",
+                HarnessId::ClaudeCode => "Claude Code",
                 _ => "Mock",
             }
         }
@@ -15432,6 +15584,1416 @@ mod m3_co_driving_tests {
         .await
         .expect("driver run on non-Antigravity thread should succeed");
         assert_eq!(prompts.lock().unwrap()[0].0, HarnessId::Mock);
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[test]
+    fn codex_uses_non_consumer_auth_classifies_auth_modes() {
+        let no_env = |_: &str| -> Option<String> { None };
+        let empty_home = tempfile::tempdir().unwrap();
+        let base_req = dummy_run_req("/tmp", "hello");
+
+        // Empty / missing auth.json -> false on Local, PersonalCloud, and Unknown.
+        assert!(!codex_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(empty_home.path()),
+            no_env,
+        ));
+        assert!(!codex_uses_non_consumer_auth_with_env(
+            SessionHostKind::PersonalCloud,
+            Some(&base_req),
+            Some(empty_home.path()),
+            no_env,
+        ));
+        assert!(!codex_uses_non_consumer_auth_with_env(
+            SessionHostKind::Unknown,
+            Some(&base_req),
+            Some(empty_home.path()),
+            no_env,
+        ));
+
+        // ChatGPT OAuth tokens in $HOME/.codex/auth.json -> false.
+        let oauth_home = tempfile::tempdir().unwrap();
+        let oauth_codex = oauth_home.path().join(".codex");
+        std::fs::create_dir_all(&oauth_codex).unwrap();
+        std::fs::write(
+            oauth_codex.join("auth.json"),
+            r#"{"OPENAI_API_KEY": null, "tokens": {"access_token": "ey-chatgpt"}}"#,
+        )
+        .unwrap();
+        assert!(!codex_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(oauth_home.path()),
+            no_env,
+        ));
+
+        // Blank OPENAI_API_KEY in auth.json or env does not count.
+        let blank_home = tempfile::tempdir().unwrap();
+        let blank_codex = blank_home.path().join(".codex");
+        std::fs::create_dir_all(&blank_codex).unwrap();
+        std::fs::write(
+            blank_codex.join("auth.json"),
+            r#"{"OPENAI_API_KEY": "   "}"#,
+        )
+        .unwrap();
+        let mut blank_req = dummy_run_req("/tmp", "hello");
+        blank_req
+            .env
+            .insert("OPENAI_API_KEY".into(), "   ".into());
+        blank_req.env.insert("CODEX_API_KEY".into(), "".into());
+        assert!(!codex_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&blank_req),
+            Some(blank_home.path()),
+            no_env,
+        ));
+
+        // Non-empty OPENAI_API_KEY in $HOME/.codex/auth.json -> true.
+        let apikey_home = tempfile::tempdir().unwrap();
+        let apikey_codex = apikey_home.path().join(".codex");
+        std::fs::create_dir_all(&apikey_codex).unwrap();
+        std::fs::write(
+            apikey_codex.join("auth.json"),
+            r#"{"OPENAI_API_KEY": "sk-test-codex-home"}"#,
+        )
+        .unwrap();
+        assert!(codex_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(apikey_home.path()),
+            no_env,
+        ));
+
+        // CODEX_HOME pointing to ChatGPT OAuth fails closed even if $HOME/.codex/auth.json has OPENAI_API_KEY.
+        let oauth_codex_home_str = oauth_codex.to_string_lossy().into_owned();
+        assert!(!codex_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(apikey_home.path()),
+            |k| (k == "CODEX_HOME").then(|| oauth_codex_home_str.clone()),
+        ));
+
+        // CODEX_HOME pointing to API-key auth.json -> true (via env or request.env).
+        let apikey_codex_home_str = apikey_codex.to_string_lossy().into_owned();
+        assert!(codex_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(oauth_home.path()),
+            |k| (k == "CODEX_HOME").then(|| apikey_codex_home_str.clone()),
+        ));
+        let mut codex_home_req = dummy_run_req("/tmp", "hello");
+        codex_home_req
+            .env
+            .insert("CODEX_HOME".into(), apikey_codex_home_str);
+        assert!(codex_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&codex_home_req),
+            Some(oauth_home.path()),
+            no_env,
+        ));
+
+        // OPENAI_API_KEY and CODEX_API_KEY in request.env or process env -> true.
+        let mut openai_req = dummy_run_req("/tmp", "hello");
+        openai_req
+            .env
+            .insert("OPENAI_API_KEY".into(), "sk-req-key".into());
+        assert!(codex_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&openai_req),
+            Some(oauth_home.path()),
+            no_env,
+        ));
+        let mut codex_key_req = dummy_run_req("/tmp", "hello");
+        codex_key_req
+            .env
+            .insert("CODEX_API_KEY".into(), "sk-codex-req-key".into());
+        assert!(codex_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&codex_key_req),
+            Some(oauth_home.path()),
+            no_env,
+        ));
+        assert!(codex_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(oauth_home.path()),
+            |k| (k == "OPENAI_API_KEY").then(|| "sk-env-key".into()),
+        ));
+        assert!(codex_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(oauth_home.path()),
+            |k| (k == "CODEX_API_KEY").then(|| "sk-codex-env-key".into()),
+        ));
+
+        // OrgCloud always returns true.
+        assert!(codex_uses_non_consumer_auth_with_env(
+            SessionHostKind::OrgCloud,
+            Some(&base_req),
+            Some(oauth_home.path()),
+            no_env,
+        ));
+        assert!(codex_uses_non_consumer_auth(
+            SessionHostKind::OrgCloud,
+            None,
+            None,
+        ));
+    }
+
+    #[test]
+    fn claude_uses_non_consumer_auth_classifies_auth_modes() {
+        let no_env = |_: &str| -> Option<String> { None };
+        let base_req = dummy_run_req("/tmp", "hello");
+
+        // Default / no env -> false on Local, PersonalCloud, Unknown.
+        assert!(!claude_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            no_env,
+        ));
+        assert!(!claude_uses_non_consumer_auth_with_env(
+            SessionHostKind::PersonalCloud,
+            Some(&base_req),
+            no_env,
+        ));
+        assert!(!claude_uses_non_consumer_auth_with_env(
+            SessionHostKind::Unknown,
+            Some(&base_req),
+            no_env,
+        ));
+
+        // CLAUDE_CODE_OAUTH_TOKEN is consumer OAuth and MUST NOT satisfy non-consumer auth.
+        let mut oauth_req = dummy_run_req("/tmp", "hello");
+        oauth_req
+            .env
+            .insert("CLAUDE_CODE_OAUTH_TOKEN".into(), "sk-ant-oat01-consumer".into());
+        assert!(!claude_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&oauth_req),
+            |k| (k == "CLAUDE_CODE_OAUTH_TOKEN").then(|| "sk-ant-oat01-consumer".into()),
+        ));
+
+        // Blank keys and non-truthy enterprise flags do not count.
+        let mut falsy_req = dummy_run_req("/tmp", "hello");
+        falsy_req
+            .env
+            .insert("ANTHROPIC_API_KEY".into(), "  ".into());
+        falsy_req
+            .env
+            .insert("ANTHROPIC_AUTH_TOKEN".into(), "".into());
+        falsy_req
+            .env
+            .insert("CLAUDE_CODE_USE_BEDROCK".into(), "0".into());
+        falsy_req
+            .env
+            .insert("CLAUDE_CODE_USE_VERTEX".into(), "false".into());
+        falsy_req
+            .env
+            .insert("CLAUDE_CODE_USE_FOUNDRY".into(), "yes".into());
+        assert!(!claude_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&falsy_req),
+            no_env,
+        ));
+
+        // ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN -> true.
+        for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
+            let mut req = dummy_run_req("/tmp", "hello");
+            req.env.insert(key.into(), "sk-ant-test".into());
+            assert!(
+                claude_uses_non_consumer_auth_with_env(SessionHostKind::Local, Some(&req), no_env),
+                "{key} in request.env should count as non-consumer auth"
+            );
+            assert!(
+                claude_uses_non_consumer_auth_with_env(
+                    SessionHostKind::Local,
+                    Some(&base_req),
+                    |k| (k == key).then(|| "sk-ant-env".into()),
+                ),
+                "{key} in process env should count as non-consumer auth"
+            );
+        }
+
+        // Bedrock, Vertex, and Foundry truthy ("1" / "true" / "TRUE") -> true.
+        for key in [
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_USE_FOUNDRY",
+        ] {
+            for val in ["1", "true", "TRUE", " 1 "] {
+                let mut req = dummy_run_req("/tmp", "hello");
+                req.env.insert(key.into(), val.into());
+                assert!(
+                    claude_uses_non_consumer_auth_with_env(
+                        SessionHostKind::Local,
+                        Some(&req),
+                        no_env,
+                    ),
+                    "{key}={val} in request.env should count as non-consumer auth"
+                );
+                assert!(
+                    claude_uses_non_consumer_auth_with_env(
+                        SessionHostKind::Local,
+                        Some(&base_req),
+                        |k| (k == key).then(|| val.into()),
+                    ),
+                    "{key}={val} in process env should count as non-consumer auth"
+                );
+            }
+        }
+
+        // OrgCloud always returns true.
+        assert!(claude_uses_non_consumer_auth_with_env(
+            SessionHostKind::OrgCloud,
+            Some(&base_req),
+            no_env,
+        ));
+        assert!(claude_uses_non_consumer_auth(
+            SessionHostKind::OrgCloud,
+            None,
+        ));
+    }
+
+    #[tokio::test]
+    async fn consumer_codex_blocks_non_owner_driver_run_steer_and_queued_but_allows_owner_and_non_consumer_auth() {
+        let mut authors = HashMap::new();
+        for cmd_id in [
+            "cmd-codex-driver-run-local",
+            "cmd-codex-driver-run-spoof-env",
+            "cmd-codex-driver-steer-idle",
+            "cmd-codex-driver-steer-live",
+            "cmd-codex-driver-post",
+            "cmd-codex-driver-queued",
+            "cmd-codex-driver-run-personal-cloud",
+            "cmd-codex-driver-run-openai-env",
+            "cmd-codex-driver-steer-openai-env",
+            "cmd-codex-driver-run-codex-env",
+            "cmd-codex-driver-run-auth-json",
+            "cmd-codex-driver-run-org-cloud",
+        ] {
+            authors.insert(
+                cmd_id.into(),
+                serde_json::json!({
+                    "commandId": cmd_id,
+                    "authorUserId": "u-alice",
+                    "role": "driver",
+                    "createdAt": 100
+                }),
+            );
+        }
+        let (addr, server) = spawn_author_edge_stub(authors).await;
+
+        let root = tempfile::tempdir().unwrap();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::<(HarnessId, String)>::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let codex_gate = Arc::new(tokio::sync::Notify::new());
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(ConfigurableCaptureHarness {
+            id: HarnessId::Codex,
+            prompts: prompts.clone(),
+            notify: notify.clone(),
+            gate: Some(codex_gate.clone()),
+        }));
+
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("host-dev")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Codex,
+            Some(edge),
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+
+        let oauth_home = tempfile::tempdir().unwrap();
+        let oauth_codex = oauth_home.path().join(".codex");
+        std::fs::create_dir_all(&oauth_codex).unwrap();
+        std::fs::write(
+            oauth_codex.join("auth.json"),
+            r#"{"OPENAI_API_KEY": null, "tokens": {"access_token": "ey-chatgpt-oauth"}}"#,
+        )
+        .unwrap();
+        core.doc_host.set_provider_auth_test_override(
+            None,
+            Some(oauth_home.path().to_path_buf()),
+            std::collections::BTreeMap::new(),
+        );
+
+        let cwd = root.path().to_string_lossy().into_owned();
+        core.workspace
+            .create_chat("c-shared", None, Some(&core.device_id), None, Some(cwd.clone()))
+            .unwrap();
+        core.workspace
+            .set_chat_config(
+                "c-shared",
+                &zeron_proto::ChatConfig {
+                    harness: HarnessId::Codex,
+                    model: Some("model-1".into()),
+                    reasoning: None,
+                    unrecognized_reasoning: None,
+                    unrecognized_sandbox: None,
+                    model_options: Default::default(),
+                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    access: AccessMode::FullAccess,
+                    plan: false,
+                },
+            )
+            .unwrap();
+        core.org_sync.register_member_name("u-alice", "Alice");
+        core.org_sync.register_member_name("u-owner", "Owner");
+        let members = vec![
+            ShareMember {
+                user_id: "u-owner".into(),
+                role: ShareRole::Owner,
+                invited_by: "u-owner".into(),
+                created_at: 1,
+            },
+            ShareMember {
+                user_id: "u-alice".into(),
+                role: ShareRole::Driver,
+                invited_by: "u-owner".into(),
+                created_at: 2,
+            },
+        ];
+        core.org_sync
+            .seed_shares_for_test(vec![shared_summary(&core.device_id, true, members.clone())]);
+
+        let handle = core.doc_host.open("c-shared").unwrap();
+
+        let codex_req = |prompt: &str| {
+            let mut req = dummy_run_req(&cwd, prompt);
+            req.harness = Some(HarnessId::Codex);
+            req
+        };
+
+        // 1. Non-owner Driver Run on local consumer ChatGPT OAuth Codex thread is rejected.
+        let driver_run = SessionCommandEntry {
+            id: "cmd-codex-driver-run-local".into(),
+            payload: SessionCommandPayload::Run {
+                request: codex_req("Driver local Codex run"),
+                message_id: "msg-codex-driver-local".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 100,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(CODEX_SHARED_DRIVER_TOS_REJECTION));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 2. Remote Driver cannot bypass the gate by smuggling OPENAI_API_KEY, CODEX_API_KEY, or CODEX_HOME in request.env.
+        let spoof_codex_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            spoof_codex_dir.path().join("auth.json"),
+            r#"{"OPENAI_API_KEY": "sk-spoofed-dir"}"#,
+        )
+        .unwrap();
+        let mut spoofed_req = codex_req("Spoofed Codex env run");
+        spoofed_req
+            .env
+            .insert("OPENAI_API_KEY".into(), "sk-spoofed".into());
+        spoofed_req
+            .env
+            .insert("CODEX_API_KEY".into(), "sk-spoofed-2".into());
+        spoofed_req.env.insert(
+            "CODEX_HOME".into(),
+            spoof_codex_dir.path().to_string_lossy().into_owned(),
+        );
+        let driver_spoof_run = SessionCommandEntry {
+            id: "cmd-codex-driver-run-spoof-env".into(),
+            payload: SessionCommandPayload::Run {
+                request: spoofed_req,
+                message_id: "msg-codex-driver-spoof".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 101,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_spoof_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(CODEX_SHARED_DRIVER_TOS_REJECTION));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 3. Non-owner Driver Steer (idle fallback) on consumer Codex is rejected.
+        let driver_steer_idle = SessionCommandEntry {
+            id: "cmd-codex-driver-steer-idle".into(),
+            payload: SessionCommandPayload::Steer {
+                prompt: "Driver idle steer".into(),
+                message_id: Some("msg-codex-steer-idle".into()),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 102,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_steer_idle)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(CODEX_SHARED_DRIVER_TOS_REJECTION));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 4. Queued Driver message on consumer Codex is rejected with PermissionDenied and OpenAI ToS message.
+        handle
+            .doc()
+            .push_queued(&QueuedMessage {
+                id: "msg-codex-queued".into(),
+                text: "Queued driver prompt".into(),
+                attachments: Vec::new(),
+                hold_for_turn_end: false,
+                issued_by: "remote-driver-dev".into(),
+                issued_at: 103,
+                edited_at: None,
+                delivery_gate: None,
+                config: None,
+                proposal_apply: None,
+            })
+            .unwrap();
+        handle.record_queued_author_with_command(
+            "msg-codex-queued",
+            Some("u-alice".into()),
+            Some("Alice".into()),
+            Some("cmd-codex-driver-queued".into()),
+        );
+        let queued_err = core
+            .doc_host
+            .send_queued_now("c-shared", "msg-codex-queued")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(queued_err, EngineError::PermissionDenied(ref msg) if msg == CODEX_SHARED_DRIVER_TOS_REJECTION),
+            "expected PermissionDenied with OpenAI ToS message, got {queued_err:?}"
+        );
+        let _ = handle.doc().take_queued("msg-codex-queued");
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 5. Human-only PostMessage from non-owner Driver is never blocked.
+        let driver_post = SessionCommandEntry {
+            id: "cmd-codex-driver-post".into(),
+            payload: SessionCommandPayload::PostMessage {
+                text: "@owner check Codex diff".into(),
+                message_id: "msg-codex-driver-post".into(),
+                mentions: Vec::new(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 104,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_post)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 6. Owner Run on consumer Codex passes the gate; while live, non-owner Driver Steer is rejected without queuing.
+        let owner_run = SessionCommandEntry {
+            id: "cmd-codex-owner-run".into(),
+            payload: SessionCommandPayload::Run {
+                request: codex_req("Owner Codex run"),
+                message_id: "msg-codex-owner-1".into(),
+            },
+            issued_by: core.device_id.clone(),
+            issued_at: 105,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &owner_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("owner run should reach Codex harness");
+        assert_eq!(prompts.lock().unwrap()[0].0, HarnessId::Codex);
+
+        let driver_steer_live = SessionCommandEntry {
+            id: "cmd-codex-driver-steer-live".into(),
+            payload: SessionCommandPayload::Steer {
+                prompt: "Driver live steer".into(),
+                message_id: Some("msg-codex-steer-live".into()),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 106,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_steer_live)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(CODEX_SHARED_DRIVER_TOS_REJECTION));
+        assert!(handle.doc().read_queue().unwrap().is_empty());
+
+        codex_gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("c-shared") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        // 7. PersonalCloud consumer Codex also blocks non-owner Driver Run.
+        let mut personal_cloud_share = shared_summary(&core.device_id, false, members.clone());
+        personal_cloud_share.host_kind = SessionHostKind::PersonalCloud;
+        core.org_sync
+            .seed_shares_for_test(vec![personal_cloud_share]);
+        let driver_pc_run = SessionCommandEntry {
+            id: "cmd-codex-driver-run-personal-cloud".into(),
+            payload: SessionCommandPayload::Run {
+                request: codex_req("Driver PersonalCloud Codex run"),
+                message_id: "msg-codex-driver-pc".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 107,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_pc_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(CODEX_SHARED_DRIVER_TOS_REJECTION));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 8. Local Codex with host OPENAI_API_KEY allows non-owner Driver Run & Steer.
+        core.org_sync
+            .seed_shares_for_test(vec![shared_summary(&core.device_id, true, members.clone())]);
+        core.doc_host.set_provider_auth_test_override(
+            None,
+            Some(oauth_home.path().to_path_buf()),
+            std::collections::BTreeMap::from([(
+                "OPENAI_API_KEY".into(),
+                "sk-host-openai-key".into(),
+            )]),
+        );
+        let driver_key_run = SessionCommandEntry {
+            id: "cmd-codex-driver-run-openai-env".into(),
+            payload: SessionCommandPayload::Run {
+                request: codex_req("Driver with host OPENAI_API_KEY"),
+                message_id: "msg-codex-driver-key-1".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 108,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_key_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .unwrap();
+        codex_gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("c-shared") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        let driver_key_steer = SessionCommandEntry {
+            id: "cmd-codex-driver-steer-openai-env".into(),
+            payload: SessionCommandPayload::Steer {
+                prompt: "Driver steer with host OPENAI_API_KEY".into(),
+                message_id: Some("msg-codex-driver-key-steer".into()),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 109,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_key_steer)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .unwrap();
+        codex_gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("c-shared") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        // 9. Local Codex with host CODEX_API_KEY allows non-owner Driver Run.
+        core.doc_host.set_provider_auth_test_override(
+            None,
+            Some(oauth_home.path().to_path_buf()),
+            std::collections::BTreeMap::from([(
+                "CODEX_API_KEY".into(),
+                "sk-host-codex-key".into(),
+            )]),
+        );
+        let driver_codex_key_run = SessionCommandEntry {
+            id: "cmd-codex-driver-run-codex-env".into(),
+            payload: SessionCommandPayload::Run {
+                request: codex_req("Driver with host CODEX_API_KEY"),
+                message_id: "msg-codex-driver-codex-key".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 110,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_codex_key_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .unwrap();
+        codex_gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("c-shared") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        // 10. Local Codex with API-key auth.json in $HOME/.codex allows non-owner Driver Run.
+        let apikey_home = tempfile::tempdir().unwrap();
+        let apikey_codex = apikey_home.path().join(".codex");
+        std::fs::create_dir_all(&apikey_codex).unwrap();
+        std::fs::write(
+            apikey_codex.join("auth.json"),
+            r#"{"OPENAI_API_KEY": "sk-codex-auth-json"}"#,
+        )
+        .unwrap();
+        core.doc_host.set_provider_auth_test_override(
+            None,
+            Some(apikey_home.path().to_path_buf()),
+            std::collections::BTreeMap::new(),
+        );
+        let driver_auth_json_run = SessionCommandEntry {
+            id: "cmd-codex-driver-run-auth-json".into(),
+            payload: SessionCommandPayload::Run {
+                request: codex_req("Driver with auth.json OPENAI_API_KEY"),
+                message_id: "msg-codex-driver-auth-json".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 111,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_auth_json_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .unwrap();
+        codex_gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("c-shared") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        // 11. OrgCloud Codex allows non-owner Driver even with consumer OAuth auth.json.
+        core.doc_host.set_provider_auth_test_override(
+            None,
+            Some(oauth_home.path().to_path_buf()),
+            std::collections::BTreeMap::new(),
+        );
+        let mut org_cloud_share = shared_summary(&core.device_id, false, members);
+        org_cloud_share.host_kind = SessionHostKind::OrgCloud;
+        core.org_sync.seed_shares_for_test(vec![org_cloud_share]);
+        let driver_org_run = SessionCommandEntry {
+            id: "cmd-codex-driver-run-org-cloud".into(),
+            payload: SessionCommandPayload::Run {
+                request: codex_req("Driver on OrgCloud Codex"),
+                message_id: "msg-codex-driver-org-cloud".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 112,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_org_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .unwrap();
+        codex_gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("c-shared") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn consumer_claude_code_blocks_non_owner_driver_run_steer_and_queued_but_allows_owner_and_non_consumer_auth() {
+        let mut authors = HashMap::new();
+        for cmd_id in [
+            "cmd-claude-driver-run-local",
+            "cmd-claude-driver-run-spoof-env",
+            "cmd-claude-driver-steer-idle",
+            "cmd-claude-driver-steer-live",
+            "cmd-claude-driver-post",
+            "cmd-claude-driver-queued",
+            "cmd-claude-driver-run-personal-cloud",
+            "cmd-claude-driver-run-api-key",
+            "cmd-claude-driver-steer-api-key",
+            "cmd-claude-driver-run-auth-token",
+            "cmd-claude-driver-run-bedrock",
+            "cmd-claude-driver-run-vertex",
+            "cmd-claude-driver-run-foundry",
+            "cmd-claude-driver-run-org-cloud",
+        ] {
+            authors.insert(
+                cmd_id.into(),
+                serde_json::json!({
+                    "commandId": cmd_id,
+                    "authorUserId": "u-alice",
+                    "role": "driver",
+                    "createdAt": 100
+                }),
+            );
+        }
+        let (addr, server) = spawn_author_edge_stub(authors).await;
+
+        let root = tempfile::tempdir().unwrap();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::<(HarnessId, String)>::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let claude_gate = Arc::new(tokio::sync::Notify::new());
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(ConfigurableCaptureHarness {
+            id: HarnessId::ClaudeCode,
+            prompts: prompts.clone(),
+            notify: notify.clone(),
+            gate: Some(claude_gate.clone()),
+        }));
+
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("host-dev")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::ClaudeCode,
+            Some(edge),
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+
+        // Simulate consumer Claude OAuth (both CLAUDE_CODE_OAUTH_TOKEN env and ~/.claude/.credentials.json claudeAiOauth).
+        let oauth_home = tempfile::tempdir().unwrap();
+        let claude_dir = oauth_home.path().join(".claude");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::write(
+            claude_dir.join(".credentials.json"),
+            r#"{"claudeAiOauth": {"accessToken": "sk-ant-oat01-consumer", "refreshToken": "rt"}}"#,
+        )
+        .unwrap();
+        let consumer_env = std::collections::BTreeMap::from([(
+            "CLAUDE_CODE_OAUTH_TOKEN".into(),
+            "sk-ant-oat01-consumer".into(),
+        )]);
+        core.doc_host.set_provider_auth_test_override(
+            None,
+            Some(oauth_home.path().to_path_buf()),
+            consumer_env.clone(),
+        );
+
+        let cwd = root.path().to_string_lossy().into_owned();
+        core.workspace
+            .create_chat("c-shared", None, Some(&core.device_id), None, Some(cwd.clone()))
+            .unwrap();
+        core.workspace
+            .set_chat_config(
+                "c-shared",
+                &zeron_proto::ChatConfig {
+                    harness: HarnessId::ClaudeCode,
+                    model: Some("model-1".into()),
+                    reasoning: None,
+                    unrecognized_reasoning: None,
+                    unrecognized_sandbox: None,
+                    model_options: Default::default(),
+                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    access: AccessMode::FullAccess,
+                    plan: false,
+                },
+            )
+            .unwrap();
+        core.org_sync.register_member_name("u-alice", "Alice");
+        core.org_sync.register_member_name("u-owner", "Owner");
+        let members = vec![
+            ShareMember {
+                user_id: "u-owner".into(),
+                role: ShareRole::Owner,
+                invited_by: "u-owner".into(),
+                created_at: 1,
+            },
+            ShareMember {
+                user_id: "u-alice".into(),
+                role: ShareRole::Driver,
+                invited_by: "u-owner".into(),
+                created_at: 2,
+            },
+        ];
+        core.org_sync
+            .seed_shares_for_test(vec![shared_summary(&core.device_id, true, members.clone())]);
+
+        let handle = core.doc_host.open("c-shared").unwrap();
+
+        let claude_req = |prompt: &str| {
+            let mut req = dummy_run_req(&cwd, prompt);
+            req.harness = Some(HarnessId::ClaudeCode);
+            req
+        };
+
+        // 1. Non-owner Driver Run on local consumer Claude OAuth thread is rejected.
+        let driver_run = SessionCommandEntry {
+            id: "cmd-claude-driver-run-local".into(),
+            payload: SessionCommandPayload::Run {
+                request: claude_req("Driver local Claude run"),
+                message_id: "msg-claude-driver-local".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 100,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(CLAUDE_SHARED_DRIVER_TOS_REJECTION));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 2. Remote Driver cannot bypass the gate by smuggling ANTHROPIC_API_KEY / Bedrock / Vertex / Foundry in request.env.
+        let mut spoofed_req = claude_req("Spoofed Claude env run");
+        spoofed_req
+            .env
+            .insert("ANTHROPIC_API_KEY".into(), "sk-ant-spoofed".into());
+        spoofed_req
+            .env
+            .insert("ANTHROPIC_AUTH_TOKEN".into(), "tok-spoofed".into());
+        spoofed_req
+            .env
+            .insert("CLAUDE_CODE_USE_BEDROCK".into(), "1".into());
+        spoofed_req
+            .env
+            .insert("CLAUDE_CODE_USE_VERTEX".into(), "true".into());
+        spoofed_req
+            .env
+            .insert("CLAUDE_CODE_USE_FOUNDRY".into(), "1".into());
+        let driver_spoof_run = SessionCommandEntry {
+            id: "cmd-claude-driver-run-spoof-env".into(),
+            payload: SessionCommandPayload::Run {
+                request: spoofed_req,
+                message_id: "msg-claude-driver-spoof".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 101,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_spoof_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(CLAUDE_SHARED_DRIVER_TOS_REJECTION));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 3. Non-owner Driver Steer (idle fallback) on consumer Claude Code is rejected.
+        let driver_steer_idle = SessionCommandEntry {
+            id: "cmd-claude-driver-steer-idle".into(),
+            payload: SessionCommandPayload::Steer {
+                prompt: "Driver idle steer".into(),
+                message_id: Some("msg-claude-steer-idle".into()),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 102,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_steer_idle)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(CLAUDE_SHARED_DRIVER_TOS_REJECTION));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 4. Queued Driver message on consumer Claude Code is rejected with PermissionDenied and Anthropic ToS message.
+        handle
+            .doc()
+            .push_queued(&QueuedMessage {
+                id: "msg-claude-queued".into(),
+                text: "Queued driver prompt".into(),
+                attachments: Vec::new(),
+                hold_for_turn_end: false,
+                issued_by: "remote-driver-dev".into(),
+                issued_at: 103,
+                edited_at: None,
+                delivery_gate: None,
+                config: None,
+                proposal_apply: None,
+            })
+            .unwrap();
+        handle.record_queued_author_with_command(
+            "msg-claude-queued",
+            Some("u-alice".into()),
+            Some("Alice".into()),
+            Some("cmd-claude-driver-queued".into()),
+        );
+        let queued_err = core
+            .doc_host
+            .send_queued_now("c-shared", "msg-claude-queued")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(queued_err, EngineError::PermissionDenied(ref msg) if msg == CLAUDE_SHARED_DRIVER_TOS_REJECTION),
+            "expected PermissionDenied with Anthropic ToS message, got {queued_err:?}"
+        );
+        let _ = handle.doc().take_queued("msg-claude-queued");
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 5. Human-only PostMessage from non-owner Driver is never blocked.
+        let driver_post = SessionCommandEntry {
+            id: "cmd-claude-driver-post".into(),
+            payload: SessionCommandPayload::PostMessage {
+                text: "@owner check Claude diff".into(),
+                message_id: "msg-claude-driver-post".into(),
+                mentions: Vec::new(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 104,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_post)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 6. Owner Run on consumer Claude Code passes the gate; while live, non-owner Driver Steer is rejected without queuing.
+        let owner_run = SessionCommandEntry {
+            id: "cmd-claude-owner-run".into(),
+            payload: SessionCommandPayload::Run {
+                request: claude_req("Owner Claude run"),
+                message_id: "msg-claude-owner-1".into(),
+            },
+            issued_by: core.device_id.clone(),
+            issued_at: 105,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &owner_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("owner run should reach Claude Code harness");
+        assert_eq!(prompts.lock().unwrap()[0].0, HarnessId::ClaudeCode);
+
+        let driver_steer_live = SessionCommandEntry {
+            id: "cmd-claude-driver-steer-live".into(),
+            payload: SessionCommandPayload::Steer {
+                prompt: "Driver live steer".into(),
+                message_id: Some("msg-claude-steer-live".into()),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 106,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_steer_live)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(CLAUDE_SHARED_DRIVER_TOS_REJECTION));
+        assert!(handle.doc().read_queue().unwrap().is_empty());
+
+        claude_gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("c-shared") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        // 7. PersonalCloud consumer Claude Code also blocks non-owner Driver Run.
+        let mut personal_cloud_share = shared_summary(&core.device_id, false, members.clone());
+        personal_cloud_share.host_kind = SessionHostKind::PersonalCloud;
+        core.org_sync
+            .seed_shares_for_test(vec![personal_cloud_share]);
+        let driver_pc_run = SessionCommandEntry {
+            id: "cmd-claude-driver-run-personal-cloud".into(),
+            payload: SessionCommandPayload::Run {
+                request: claude_req("Driver PersonalCloud Claude run"),
+                message_id: "msg-claude-driver-pc".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 107,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_pc_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(CLAUDE_SHARED_DRIVER_TOS_REJECTION));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 8. Local Claude Code with host ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, Bedrock, Vertex, or Foundry allows non-owner Driver.
+        core.org_sync
+            .seed_shares_for_test(vec![shared_summary(&core.device_id, true, members.clone())]);
+        let allowed_cases = [
+            ("cmd-claude-driver-run-api-key", "msg-claude-api-key", "ANTHROPIC_API_KEY", "sk-ant-host-key"),
+            ("cmd-claude-driver-run-auth-token", "msg-claude-auth-tok", "ANTHROPIC_AUTH_TOKEN", "ant-auth-token"),
+            ("cmd-claude-driver-run-bedrock", "msg-claude-bedrock", "CLAUDE_CODE_USE_BEDROCK", "1"),
+            ("cmd-claude-driver-run-vertex", "msg-claude-vertex", "CLAUDE_CODE_USE_VERTEX", "true"),
+            ("cmd-claude-driver-run-foundry", "msg-claude-foundry", "CLAUDE_CODE_USE_FOUNDRY", "1"),
+        ];
+        for (idx, (cmd_id, msg_id, env_key, env_val)) in allowed_cases.iter().enumerate() {
+            core.doc_host.set_provider_auth_test_override(
+                None,
+                Some(oauth_home.path().to_path_buf()),
+                std::collections::BTreeMap::from([((*env_key).into(), (*env_val).into())]),
+            );
+            let run = SessionCommandEntry {
+                id: (*cmd_id).into(),
+                payload: SessionCommandPayload::Run {
+                    request: claude_req(&format!("Driver with {env_key}")),
+                    message_id: (*msg_id).into(),
+                },
+                issued_by: "remote-driver-dev".into(),
+                issued_at: 108 + idx as i64,
+                based_on: None,
+                expires_at: None,
+                status: SessionCommandStatus::Pending,
+                resolution: None,
+                author_user_id: Some("u-alice".into()),
+                verified_by_edge: None,
+            };
+            let (status, _) = core
+                .doc_host
+                .execute(&core.sessions, &handle, &run)
+                .await
+                .unwrap();
+            assert_eq!(status, SessionCommandStatus::Applied, "{env_key}={env_val} should allow Driver Run");
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if !prompts.lock().unwrap().is_empty() {
+                        break;
+                    }
+                    notify.notified().await;
+                }
+            })
+            .await
+            .unwrap();
+            claude_gate.notify_one();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while core.sessions.turn_in_flight("c-shared") {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            prompts.lock().unwrap().clear();
+        }
+
+        // Also verify Driver Steer succeeds with host ANTHROPIC_API_KEY.
+        core.doc_host.set_provider_auth_test_override(
+            None,
+            Some(oauth_home.path().to_path_buf()),
+            std::collections::BTreeMap::from([("ANTHROPIC_API_KEY".into(), "sk-ant-host-key".into())]),
+        );
+        let driver_key_steer = SessionCommandEntry {
+            id: "cmd-claude-driver-steer-api-key".into(),
+            payload: SessionCommandPayload::Steer {
+                prompt: "Driver steer with ANTHROPIC_API_KEY".into(),
+                message_id: Some("msg-claude-driver-key-steer".into()),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 120,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_key_steer)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .unwrap();
+        claude_gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("c-shared") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        // 9. OrgCloud Claude Code allows non-owner Driver even with only CLAUDE_CODE_OAUTH_TOKEN.
+        core.doc_host.set_provider_auth_test_override(
+            None,
+            Some(oauth_home.path().to_path_buf()),
+            consumer_env,
+        );
+        let mut org_cloud_share = shared_summary(&core.device_id, false, members);
+        org_cloud_share.host_kind = SessionHostKind::OrgCloud;
+        core.org_sync.seed_shares_for_test(vec![org_cloud_share]);
+        let driver_org_run = SessionCommandEntry {
+            id: "cmd-claude-driver-run-org-cloud".into(),
+            payload: SessionCommandPayload::Run {
+                request: claude_req("Driver on OrgCloud Claude"),
+                message_id: "msg-claude-driver-org-cloud".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 121,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_org_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .unwrap();
+        claude_gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("c-shared") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
 
         core.shutdown().await;
         server.abort();
