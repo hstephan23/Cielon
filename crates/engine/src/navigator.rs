@@ -812,43 +812,43 @@ pub fn format_navigator_instructions(
     match (cfg.write_policy, phase) {
         (_, NavigatorWritePhase::WritableQuiescent) => {
             out.push_str(
-                "EXECUTION BOUNDARY (QUIESCENT — DIRECT WRITE UNLOCKED): All mission tasks are landed on the target branch with zero active workers. Direct file edits, final verification builds/tests, and git commit/push are unlocked on this checkout (bounded by this chat's Access pill). For substantial new multi-file or parallel work, start a new wave on the Mission Board (`mission_plan`) and delegate to Fleet workers via `create_chat` / `create_chats` (read-only protection automatically re-engages while workers run).\n",
+                "EXECUTION BOUNDARY (QUIESCENT — DIRECT WRITE UNLOCKED): All mission tasks are landed on the target branch with zero active workers. Direct writes on this checkout (bounded by this chat's Access pill) are ONLY for quick final verification builds/tests, git commit/push, or tiny 1-file touch-ups. Any new feature, redesign, or multi-file follow-up request from the user MUST start a new `mission_plan` wave and delegate in parallel via `create_chats` (read-only protection automatically re-engages while workers run) — NEVER implement whole features solo in the Navigator thread.\n",
             );
         }
         (NavigatorWritePolicy::WhenQuiescent, NavigatorWritePhase::ReadOnlyDelegated) => {
             out.push_str(
-                "EXECUTION BOUNDARY (DELEGATING — READ-ONLY): You are READ-ONLY while planning or while worker tasks/unlanded branches are active. Read files, search code, and inspect git status/diffs locally to plan and verify accurately, and delegate code edits and mutating test/build work to worker chats via `create_chat` / `create_chats`. Once all mission tasks are landed on the target branch with zero active workers, direct write/verification access unlocks automatically on your next turn.\n",
+                "EXECUTION BOUNDARY (DELEGATING — READ-ONLY): You are READ-ONLY while planning or while worker tasks/unlanded branches are active. Read files, search code, and inspect git status/diffs locally to plan and verify accurately, and delegate code edits and mutating test/build work to Fleet workers via `create_chats` / `create_chat`. Once all mission tasks are landed on the target branch with zero active workers, direct write access unlocks automatically on your next turn for quick final verification or git commit/push.\n",
             );
         }
         (NavigatorWritePolicy::ReadOnly, NavigatorWritePhase::ReadOnlyDelegated) => {
             out.push_str(
-                "EXECUTION BOUNDARY: You are strictly READ-ONLY. You may read files, search code, and inspect git status/diffs locally to plan and verify accurately, but NEVER edit source files or run mutating commands directly. Delegate all code edits and mutating test/build work to worker chats via `create_chat` / `create_chats`.\n",
+                "EXECUTION BOUNDARY: You are strictly READ-ONLY. You may read files, search code, and inspect git status/diffs locally to plan and verify accurately, but NEVER edit source files or run mutating commands directly. Delegate all code edits and mutating test/build work to Fleet workers via `create_chats` / `create_chat`.\n",
             );
         }
     }
     out.push_str("OPERATING CADENCE:\n");
     out.push_str(
-        "1. Act autonomously from message 1: inspect only what you need, record a clear plan on the Mission Board (`mission_plan`), and immediately dispatch workers.\n",
+        "1. PARALLEL-FIRST DECOMPOSITION & DISPATCH: Act autonomously from message 1. Inspect only what you need, split non-trivial work upfront into disjoint parallel tasks (targeting up to `MaxConcurrent` active workers), record them via `mission_plan`, and dispatch the entire independent wave in ONE `create_chats` call — never 1-by-1 with sequential `create_chat` calls. Excess tasks in `create_chats` queue automatically in the engine and launch as slots free up. Use `isolation: \"auto\"` (2+ concurrent writers automatically receive isolated managed worktrees; read-only scouts/reviewers share the checkout).\n",
     );
     out.push_str(
-        "2. Reuse workers in their worktrees across review/fix waves via `send_message`; use `isolation: \"auto\"` (2+ concurrent writers automatically receive isolated managed worktrees; read-only scouts/reviewers share the checkout).\n",
+        "2. PIPELINE WITH `wake: \"each\"`: Default to `wake: \"each\"` on independent tasks so finished workers can be verified, reviewed, or landed immediately — freeing slots and advancing downstream work instead of sitting idle behind the slowest straggler. Reserve `wake: \"all\"` strictly for all-or-nothing synthesis steps. After dispatching, end your turn to sleep at zero idle token burn; Cielon wakes you on completions, worker questions, stalls, or provider rate limits.\n",
     );
     out.push_str(
-        "3. After dispatching, end your turn so you sleep with zero idle token burn; Cielon wakes you on completions, worker questions, stalls, or provider rate limits.\n",
+        "3. CIELON DELEGATION ONLY (NO NATIVE SUBAGENT BYPASS): Always delegate coding, research, and review work through Cielon `create_chats` / `create_chat` so tasks appear on the Mission Board and run in managed worktrees. NEVER use harness-native subagent tools (`invoke_subagent`, `define_subagent`, `run_workflow`, `swarm`, `Agent`/`Task`) for mission tasks (only harness-exclusive utilities with no Cielon equivalent, such as image generation, may run natively).\n",
     );
     if cfg.require_reviewer {
         if cfg.crew_preset.cross_harness_review {
             out.push_str(
-                "4. REVIEW GATE (REQUIRED, CROSS-HARNESS): Before calling `mission_land` on any code-modifying task, dispatch an independent read-only Reviewer worker on a different harness than the implementer to audit the worker's exact HEAD commit and record its verdict via `mission_update`. Loop fixes on rejection.\n",
+                "4. PRE-LAND REVIEW GATE (REQUIRED, CROSS-HARNESS) & WARM REUSE: Before calling `mission_land` on any code-modifying task, dispatch an independent read-only Reviewer worker on a different harness than the implementer (`reuse_worktree_of`) to audit the worker's unlanded worktree/branch at its exact HEAD commit and record its verdict via `mission_update`. On rejection, send fixes to the same warm worker and worktree via `send_message` (avoid cold respawns and redundant rebuilds).\n",
             );
         } else {
             out.push_str(
-                "4. REVIEW GATE (REQUIRED): Before calling `mission_land` on any code-modifying task, dispatch an independent read-only Reviewer worker (same or different harness) to audit the worker's exact HEAD commit and record its verdict via `mission_update`. Loop fixes on rejection.\n",
+                "4. PRE-LAND REVIEW GATE (REQUIRED) & WARM REUSE: Before calling `mission_land` on any code-modifying task, dispatch an independent read-only Reviewer worker (same or different harness, `reuse_worktree_of`) to audit the worker's unlanded worktree/branch at its exact HEAD commit and record its verdict via `mission_update`. On rejection, send fixes to the same warm worker and worktree via `send_message` (avoid cold respawns and redundant rebuilds).\n",
             );
         }
     } else {
         out.push_str(
-            "4. VERIFICATION: Always inspect actual diffs and verify test results before calling `mission_land`.\n",
+            "4. VERIFICATION, OPTIONAL REVIEW & WARM REUSE: Inspect actual diffs and worker test results yourself before calling `mission_land` rather than running serial Reviewer waves on every small wave; reserve optional Reviewers for high-risk or cross-cutting changes. Whenever you do run a Reviewer pass, review the worker's unlanded worktree/branch (`reuse_worktree_of`) BEFORE calling `mission_land` so any fixes reuse the same warm worker and worktree via `send_message` (avoiding cold respawns and redundant rebuilds).\n",
         );
     }
     out.push_str(
@@ -1903,5 +1903,115 @@ mod tests {
         );
         assert!(rendered.contains("- codex (connected"));
         assert!(!rendered.contains("- claude-code ("));
+    }
+
+    #[test]
+    fn instructions_enforce_parallel_first_pipelining_and_block_native_subagents() {
+        let store = NavigatorStore::open(
+            &std::env::temp_dir().join(format!("cielon-nav-parallel-{}", uuid::Uuid::new_v4())),
+        );
+        let cfg = store.effective(Some(&NavigatorConfig {
+            require_reviewer: Some(false),
+            max_concurrent_workers: Some(4),
+            ..Default::default()
+        }));
+
+        let prompt = format_navigator_instructions(
+            &cfg,
+            None,
+            &[],
+            NavigatorWritePhase::ReadOnlyDelegated,
+        );
+        for expected in [
+            "DELEGATING — READ-ONLY",
+            "MaxConcurrent",
+            "ONE `create_chats` call",
+            "never 1-by-1 with sequential `create_chat` calls",
+            "queue automatically in the engine",
+            "Default to `wake: \"each\"`",
+            "Reserve `wake: \"all\"` strictly for all-or-nothing synthesis",
+            "NEVER use harness-native subagent tools",
+            "`invoke_subagent`, `define_subagent`, `run_workflow`, `swarm`, `Agent`/`Task`",
+            "Inspect actual diffs and worker test results yourself",
+            "rather than running serial Reviewer waves on every small wave",
+            "high-risk or cross-cutting changes",
+            "unlanded worktree/branch (`reuse_worktree_of`) BEFORE calling `mission_land`",
+            "warm worker and worktree via `send_message`",
+        ] {
+            assert!(prompt.contains(expected), "missing `{expected}` in:\n{prompt}");
+        }
+        assert!(!prompt.contains("CROSS-HARNESS"));
+    }
+
+    #[test]
+    fn instructions_pre_land_review_and_warm_reuse_when_reviewer_required() {
+        let store = NavigatorStore::open(
+            &std::env::temp_dir().join(format!("cielon-nav-preland-{}", uuid::Uuid::new_v4())),
+        );
+        let mut cfg = store.effective(Some(&NavigatorConfig {
+            require_reviewer: Some(true),
+            write_policy: Some(NavigatorWritePolicy::ReadOnly),
+            ..Default::default()
+        }));
+
+        for cross_harness in [true, false] {
+            cfg.crew_preset.cross_harness_review = cross_harness;
+            let prompt = format_navigator_instructions(
+                &cfg,
+                None,
+                &[],
+                NavigatorWritePhase::ReadOnlyDelegated,
+            );
+            assert!(prompt.contains("strictly READ-ONLY"));
+            assert!(prompt.contains("PRE-LAND REVIEW GATE"));
+            assert!(prompt.contains("Before calling `mission_land`"));
+            assert!(prompt.contains("`reuse_worktree_of`"));
+            assert!(prompt.contains("unlanded worktree/branch at its exact HEAD commit"));
+            assert!(prompt.contains("same warm worker and worktree via `send_message`"));
+            assert!(prompt.contains("avoid cold respawns and redundant rebuilds"));
+            assert!(prompt.contains("Default to `wake: \"each\"`"));
+            assert!(prompt.contains("NEVER use harness-native subagent tools"));
+            assert!(!prompt.contains("rather than running serial Reviewer waves"));
+            if cross_harness {
+                assert!(prompt.contains("CROSS-HARNESS"));
+                assert!(prompt.contains("different harness than the implementer"));
+            } else {
+                assert!(!prompt.contains("CROSS-HARNESS"));
+                assert!(prompt.contains("same or different harness"));
+            }
+        }
+    }
+
+    #[test]
+    fn instructions_quiescent_write_phase_prevents_solo_coder_drift() {
+        let store = NavigatorStore::open(
+            &std::env::temp_dir().join(format!("cielon-nav-quiescent-{}", uuid::Uuid::new_v4())),
+        );
+        let cfg = store.effective(Some(&NavigatorConfig {
+            require_reviewer: Some(false),
+            write_policy: Some(NavigatorWritePolicy::WhenQuiescent),
+            ..Default::default()
+        }));
+
+        let quiescent = format_navigator_instructions(
+            &cfg,
+            None,
+            &[],
+            NavigatorWritePhase::WritableQuiescent,
+        );
+        for expected in [
+            "QUIESCENT — DIRECT WRITE UNLOCKED",
+            "ONLY for quick final verification builds/tests, git commit/push, or tiny 1-file touch-ups",
+            "Any new feature, redesign, or multi-file follow-up request from the user MUST start a new `mission_plan` wave and delegate in parallel via `create_chats`",
+            "NEVER implement whole features solo in the Navigator thread",
+            "Default to `wake: \"each\"`",
+            "NEVER use harness-native subagent tools",
+        ] {
+            assert!(
+                quiescent.contains(expected),
+                "missing `{expected}` in:\n{quiescent}"
+            );
+        }
+        assert!(!quiescent.contains("DELEGATING — READ-ONLY"));
     }
 }

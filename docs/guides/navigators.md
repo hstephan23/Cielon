@@ -34,7 +34,7 @@ Every worker has its own chat. You can open it from the Mission Board to inspect
 
 You control when a Navigator is allowed to touch the target checkout directly in **Settings → Navigator → Guardrails & Landing → Navigator write access**:
 
-- **Writable when quiescent (`whenQuiescent`, default):** The Navigator stays strictly read-only while planning or while any worker or unlanded task is active — it reads files, searches code, and inspects diffs while delegating all edits and mutating builds/tests to workers. Once all mission tasks are landed on the target branch (or the mission is marked completed) with zero active workers and no guardrail pause, direct write access unlocks automatically on the next turn (bounded by the chat's live **Access** pill) so the Navigator can make small final tweaks, run verification checks, or commit and push. Starting a new wave or dispatching workers re-engages read-only delegation protection automatically.
+- **Writable when quiescent (`whenQuiescent`, default):** The Navigator stays strictly read-only while planning or while any worker or unlanded task is active — it reads files, searches code, and inspects diffs while delegating all edits and mutating builds/tests to workers. Once all mission tasks are landed on the target branch (or the mission is marked completed) with zero active workers and no guardrail pause, direct write access unlocks automatically on the next turn (bounded by the chat's live **Access** pill) for quick final verification checks, tiny 1-file touch-ups, or git commit and push. Any new feature, redesign, or multi-file follow-up starts a new `mission_plan` wave and delegates in parallel via `create_chats`, automatically re-engaging read-only delegation protection while workers run.
 - **Always read-only (`readOnly`):** The Navigator never edits files directly, even after all mission tasks are landed. Every edit and mutating command is delegated to Fleet workers.
 
 > [!NOTE]
@@ -97,7 +97,9 @@ When you open a Navigator chat, its **Mission Board** appears in the right Compa
 - **Task cards:** Each task shows its live status (`Planned`, `Running`, `Needs approval`, `Question`, `Reviewing`, `Fix wave`, `Landing`, `Landed`, `Failed`, `Discarded`), role, harness and model, branch or isolation mode (`shared`, `worktree`, `Cloud`, `remote`, `hibernated`), diff stats (`+N -M`), dependency hints (`Waiting on: ...`), Reviewer verdict badge (`Reviewer approved` / `Changes requested`), and error details. Quick actions let you **Inspect** the worker in a side Lane, trigger **Land** on isolated tasks, **Restore worktree** on hibernated tasks, or **Cancel** a task.
 - **Footer & 1-click Live Studio Split:** Shows cumulative fleet API cost (rolled up across the Navigator and all child workers; see [Cloud & API Usage](cloud-and-usage.md)), active/total task counts, and **Open fleet in Split**. Clicking **Open fleet in Split** arranges the Navigator and active workers into Cielon's split workspace (`columns` for 2 chats, `studio` for 3, `grid` for 4+) on demand — Cielon never auto-hijacks your window layout.
 
-### Event-driven wakes & anomaly watchdogs
+### Parallel waves, pipelined wakes & anomaly watchdogs
+
+Navigators decompose non-trivial work upfront into disjoint tasks and dispatch the full independent wave in a single `create_chats` call rather than spawning workers one by one. If a wave contains more tasks than **Max concurrent workers**, excess tasks queue automatically in the engine and launch as active slots free up. Independent tasks default to `wake: "each"` so finished workers are verified, reviewed, and landed as soon as they settle — freeing slots and advancing downstream work without waiting on the slowest straggler — while `wake: "all"` is reserved for all-or-nothing synthesis steps.
 
 After dispatching workers, the Navigator ends its turn and sleeps with **zero idle token burn**. The engine wakes the Navigator with a compact `<mission-board>` snapshot whenever a worker finishes, asks a technical question, or triggers a deterministic anomaly watchdog:
 
@@ -127,7 +129,7 @@ When a Navigator dispatches workers without forcing a specific mode, `isolation:
 
 Landing is executed deterministically by the Cielon engine under a host Git lock rather than by ad-hoc shell commands from the Navigator:
 
-1. **Pre-land verification:** On isolated worktrees, the engine commits any unstaged worker edits onto the task branch if needed. When the **Reviewer gate** is enabled, `mission_land` requires an `approved` Reviewer verdict matching the worker's exact `HEAD` commit SHA — stale approvals from older commits are automatically rejected.
+1. **Pre-land verification & warm worker reuse:** On isolated worktrees, the engine commits any unstaged worker edits onto the task branch if needed. Whenever a Reviewer pass runs (always when the **Reviewer gate** is enabled, or selectively for high-risk/cross-cutting tasks when optional), the Reviewer audits the worker's unlanded worktree/branch (`reuse_worktree_of`) *before* `mission_land` so requested fixes can be sent directly to the same warm worker and worktree via `send_message` without cold respawns or redundant rebuilds. When the **Reviewer gate** is enabled, `mission_land` requires an `approved` Reviewer verdict matching the worker's exact `HEAD` commit SHA — stale approvals from older commits are automatically rejected.
 2. **Remote & Cloud transfer:** For workers on another device or a Cloud sandbox, the host engine requests an exported `git bundle` over peer relay, imports it into a temporary local ref (`refs/cielon/nav-import/<task-id>`), and runs the exact same host landing pipeline.
 3. **Landing commit style:** Configured in **Settings → Navigator → Guardrails & Landing → Git landing commit style**:
    - **Merge commit (`merge`, default):** Preserves the worker branch's commit history.
@@ -152,7 +154,7 @@ Configure global defaults in **Settings → Navigator → Guardrails & Landing**
 
 | Setting | Default | Range / options | Behavior when hit |
 | --- | --- | --- | --- |
-| **Max concurrent workers** | `4` | `1–12` (`2`, `4`, `6`, `8`, `12` in dropdown) | Caps simultaneous active workers across the Navigator tree; pauses new dispatches on cap. |
+| **Max concurrent workers** | `4` | `1–12` (`2`, `4`, `6`, `8`, `12` in dropdown) | Caps simultaneous active workers across the Navigator tree; excess tasks in a `create_chats` batch queue automatically in the engine and launch as slots free up. |
 | **Max fix waves per task** | `3` | `2`, `3`, `5`, `8` waves | Blocks further retry attempts on the same task and pauses for confirmation. |
 | **Max delegation depth** | `1` | `1` (flat star) · `2` (sub-Navigators) · `3` (deep nested) | Depth `1` keeps a flat fleet. Depth `2–3` allows workers created with `sub_navigator: true` to spawn their own sub-workers — **sharing the root concurrency cap, USD budget, and Stop cascade**. |
 | **Stall watchdog timeout** | `5 minutes` | `2`, `5`, `10`, `15` minutes (`60–3600s`) | Wakes Navigator when a running worker shows no progress (excluding active background builds/tests). |
@@ -230,14 +232,14 @@ Inside a Navigator session, the orchestrating agent manages its Fleet and Missio
 
 #### Navigator fields on `create_chat` & `create_chats`
 
-When dispatching workers via `create_chat` or parallel `create_chats`, Navigators use these Navigator-specific parameters alongside standard `harness`, `model`, `reasoning`, `access`, `cloud`, `device`, `prompt`, and `wait`:
+When dispatching workers via `create_chat` or parallel `create_chats`, Navigators use these Navigator-specific parameters alongside standard `harness`, `model`, `reasoning`, `access`, `cloud`, `device`, `prompt`, `wake`, and `wait` (excess tasks in `create_chats` queue automatically past `MaxConcurrent`, and independent waves default to `wake: "each"` for pipelined verification/landing instead of `wake: "all"` barriers):
 
 | Field | Values / type | Purpose |
 | --- | --- | --- |
 | `task_id` | `string` | Automatically binds the spawned worker (or Reviewer) to the matching Mission Board task. |
 | `role` | `implementer \| reviewer \| scout \| tester \| integrator \| custom` | Selects the Fleet role's failover chain, concurrency cap, and isolation defaults (`scout` and `reviewer` clamp to read-only sandbox). |
 | `isolation` | `auto \| shared \| worktree \| cloud \| remote` | Controls workspace provisioning (`auto` shares for read-only/single writer and allocates managed worktrees for 2+ concurrent writers). |
-| `reuse_worktree_of` | `string` | Reuses another Mission Board task's worktree path and branch — ideal for Reviewers, Integrators, or rate-limit failover workers. |
+| `reuse_worktree_of` | `string` | Reuses another Mission Board task's worktree path and branch — ideal for pre-land Reviewers (keeping the implementer warm for `send_message` fixes), Integrators, or rate-limit failover workers. |
 | `sub_navigator` | `boolean` *(default `false`)* | Spawns the worker as a nested sub-Navigator when `max_depth >= 2` is enabled in Navigator settings. |
 
 > [!TIP]
