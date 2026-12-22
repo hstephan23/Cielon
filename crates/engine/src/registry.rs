@@ -143,6 +143,10 @@ pub trait RunEnvironment: Send + Sync {
         None
     }
 
+    async fn has_cloud_vault_credential(&self, _harness: HarnessId) -> bool {
+        false
+    }
+
     async fn record_usage(
         &self,
         _harness: HarnessId,
@@ -351,6 +355,15 @@ impl HarnessRegistry {
             }
         }
         None
+    }
+
+    pub async fn has_cloud_vault_credential(&self, harness: HarnessId) -> bool {
+        for environment in self.environments() {
+            if environment.has_cloud_vault_credential(harness).await {
+                return true;
+            }
+        }
+        false
     }
 
     pub async fn record_plan_usage(

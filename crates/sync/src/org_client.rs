@@ -1006,6 +1006,7 @@ mod tests {
             role,
             members: Vec::new(),
             supports_control_grants: false,
+            owner_driven_reason: None,
         }
     }
 

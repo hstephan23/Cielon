@@ -1946,6 +1946,8 @@ pub struct ShareSummary {
     pub members: Vec<ShareMember>,
     #[serde(default)]
     pub supports_control_grants: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_driven_reason: Option<String>,
 }
 
 impl ShareSummary {
@@ -3725,6 +3727,7 @@ mod org_policy_tests {
                 created_at: 1_700_000_000_000,
             }],
             supports_control_grants: true,
+            owner_driven_reason: None,
         };
         let encoded = serde_json::to_value(&share).unwrap();
         assert_eq!(encoded["chatId"], "chat-1");
@@ -3732,9 +3735,24 @@ mod org_policy_tests {
         assert_eq!(encoded["orgRole"], "driver");
         assert_eq!(encoded["role"], "owner");
         assert!(encoded.get("repoId").is_none());
+        assert!(encoded.get("ownerDrivenReason").is_none());
         let decoded: ShareSummary = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded, share);
         assert!(!decoded.is_read_only());
+
+        // ownerDrivenReason round-trips cleanly when present and defaults to None when absent or null.
+        let mut owner_driven = share.clone();
+        owner_driven.owner_driven_reason = Some("antigravity_consumer_oauth".to_string());
+        let od_encoded = serde_json::to_value(&owner_driven).unwrap();
+        assert_eq!(od_encoded["ownerDrivenReason"], "antigravity_consumer_oauth");
+        let od_decoded: ShareSummary = serde_json::from_value(od_encoded).unwrap();
+        assert_eq!(od_decoded, owner_driven);
+        let od_null: ShareSummary = serde_json::from_value(serde_json::json!({
+            "chatId": "chat-null",
+            "ownerDrivenReason": null
+        }))
+        .unwrap();
+        assert_eq!(od_null.owner_driven_reason, None);
 
         // Additive safety & unknown enum variants
         let partial: ShareSummary = serde_json::from_value(serde_json::json!({
@@ -4467,6 +4485,7 @@ mod cross_version_compat_tests {
                 created_at: 1_700_000_000_000,
             }],
             supports_control_grants: true,
+            owner_driven_reason: Some("antigravity_consumer_oauth".into()),
         };
         let legacy_share: LegacyShareSummary =
             serde_json::from_value(serde_json::to_value(&current_share).unwrap()).unwrap();

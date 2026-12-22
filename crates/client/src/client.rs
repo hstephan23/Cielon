@@ -316,7 +316,11 @@ impl MultiplayerState {
             return None;
         }
         let share = self.shares.get(chat_id)?;
-        if share.frozen || share.archived || !share.supports_control_grants {
+        if share.frozen
+            || share.archived
+            || !share.supports_control_grants
+            || share.owner_driven_reason.is_some()
+        {
             return None;
         }
         self.control_grants
@@ -351,6 +355,12 @@ impl MultiplayerState {
         self.shares
             .get(chat_id)
             .is_some_and(|share| share.supports_control_grants)
+    }
+
+    pub(crate) fn owner_driven_reason(&self, chat_id: &str) -> Option<String> {
+        self.shares
+            .get(chat_id)
+            .and_then(|share| share.owner_driven_reason.clone())
     }
 
     pub(crate) fn rebuild_items(&mut self, user_id: &str, workspace: &WorkspaceSnapshot) {
@@ -399,6 +409,7 @@ pub(crate) struct ResolvedChatMeta {
     pub(crate) frozen: bool,
     pub(crate) archived: bool,
     pub(crate) supports_control_grants: bool,
+    pub(crate) owner_driven_reason: Option<String>,
     pub(crate) has_active_control_grant: bool,
     pub(crate) teammate_share: bool,
 }
@@ -414,7 +425,9 @@ impl ResolvedChatMeta {
         if !self.share_role.is_read_only() {
             return false;
         }
-        !(self.supports_control_grants && self.has_active_control_grant)
+        !(self.owner_driven_reason.is_none()
+            && self.supports_control_grants
+            && self.has_active_control_grant)
     }
 }
 
@@ -588,6 +601,10 @@ impl ClientInner {
 
     pub(crate) fn share_supports_control_grants(&self, chat_id: &str) -> bool {
         read(&self.multiplayer).supports_control_grants(chat_id)
+    }
+
+    pub(crate) fn share_owner_driven_reason(&self, chat_id: &str) -> Option<String> {
+        read(&self.multiplayer).owner_driven_reason(chat_id)
     }
 
     pub(crate) fn active_control_grant(&self, chat_id: &str) -> Option<zeron_proto::ControlGrant> {
@@ -841,6 +858,7 @@ impl ClientInner {
                     frozen: share.frozen,
                     archived: chat.archived || share.archived,
                     supports_control_grants: share.supports_control_grants,
+                    owner_driven_reason: share.owner_driven_reason.clone(),
                     has_active_control_grant: has_active_grant(&share.chat_id),
                     teammate_share: false,
                 })
@@ -864,6 +882,7 @@ impl ClientInner {
                     frozen,
                     parent_archived,
                     supports_control_grants,
+                    owner_driven_reason,
                     has_active_control_grant,
                 ) = match parent_share {
                     Some(parent_share) => (
@@ -871,9 +890,10 @@ impl ClientInner {
                         parent_share.frozen,
                         parent_share.archived,
                         parent_share.supports_control_grants,
+                        parent_share.owner_driven_reason.clone(),
                         has_active_grant(&parent_share.chat_id),
                     ),
-                    None => (zeron_proto::ShareRole::Owner, false, false, false, false),
+                    None => (zeron_proto::ShareRole::Owner, false, false, false, None, false),
                 };
                 Some(ResolvedChatMeta {
                     device_id: chat.device_id,
@@ -887,6 +907,7 @@ impl ClientInner {
                     frozen,
                     archived: chat.archived || parent_archived,
                     supports_control_grants,
+                    owner_driven_reason,
                     has_active_control_grant,
                     teammate_share: false,
                 })
@@ -903,6 +924,7 @@ impl ClientInner {
                 frozen: share.frozen,
                 archived: share.archived,
                 supports_control_grants: share.supports_control_grants,
+                owner_driven_reason: share.owner_driven_reason.clone(),
                 has_active_control_grant: has_active_grant(&share.chat_id),
                 teammate_share: true,
             }),
@@ -1628,6 +1650,10 @@ impl Client {
 
     pub fn share_supports_control_grants(&self, chat_id: &str) -> bool {
         self.inner.share_supports_control_grants(chat_id)
+    }
+
+    pub fn share_owner_driven_reason(&self, chat_id: &str) -> Option<String> {
+        self.inner.share_owner_driven_reason(chat_id)
     }
 
     pub fn active_control_grant(&self, chat_id: &str) -> Option<zeron_proto::ControlGrant> {
@@ -3249,6 +3275,7 @@ mod tests {
             role: zeron_proto::ShareRole::Driver,
             members: Vec::new(),
             supports_control_grants: true,
+            owner_driven_reason: None,
         };
         let encoded = serde_json::to_value(&current_share).unwrap();
         let old_share: OldClientShare = serde_json::from_value(encoded).unwrap();
@@ -3450,6 +3477,7 @@ mod tests {
             role: zeron_proto::ShareRole::Viewer,
             members: Vec::new(),
             supports_control_grants: false,
+            owner_driven_reason: None,
         }
     }
 
@@ -3904,5 +3932,65 @@ mod tests {
                 ("great-org".into(), Some(zeron_proto::CloudScope::Org)),
             ]
         );
+    }
+
+    #[test]
+    fn owner_driven_reason_exposed_and_blocks_viewer_active_control_grant() {
+        let creds = Credentials::Dev {
+            user_id: "user-viewer".into(),
+            org_id: "org-1".into(),
+        };
+        let mut mp = MultiplayerState::new(&creds);
+        let mut share = make_test_share("chat-agy", 1, false);
+        share.supports_control_grants = true;
+        share.owner_driven_reason = Some("antigravity_consumer_oauth".into());
+        assert!(mp.upsert_share(share));
+
+        mp.merge_control_grants(
+            "chat-agy",
+            vec![zeron_proto::ControlGrant {
+                seq: 1,
+                rev_seq: Some(1),
+                id: "cg-1".into(),
+                chat_id: "chat-agy".into(),
+                requester_user_id: "user-viewer".into(),
+                scope: zeron_proto::ControlGrantScope::FifteenMinutes,
+                status: zeron_proto::ControlGrantStatus::Approved,
+                created_at: 100,
+                updated_at: 100,
+                decided_at: Some(100),
+                decided_by_user_id: Some("user-owner".into()),
+                expires_at: Some(9_999_999_999_999),
+                ..Default::default()
+            }],
+        );
+
+        assert_eq!(
+            mp.owner_driven_reason("chat-agy").as_deref(),
+            Some("antigravity_consumer_oauth")
+        );
+        assert!(
+            mp.active_control_grant_for("chat-agy", "user-viewer", 200)
+                .is_none(),
+            "owner_driven_reason must disable viewer temporary control grants"
+        );
+
+        let meta = ResolvedChatMeta {
+            device_id: "host-1".into(),
+            cwd: None,
+            config: None,
+            room_gen: 2,
+            has_messages: true,
+            title: Some("Agy".into()),
+            share_role: zeron_proto::ShareRole::Viewer,
+            host_kind: zeron_proto::SessionHostKind::Local,
+            frozen: false,
+            archived: false,
+            supports_control_grants: true,
+            owner_driven_reason: Some("antigravity_consumer_oauth".into()),
+            has_active_control_grant: true,
+            teammate_share: true,
+        };
+        assert!(meta.is_read_only());
     }
 }

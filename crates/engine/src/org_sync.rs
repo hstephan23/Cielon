@@ -129,6 +129,7 @@ struct OrgSyncInner {
     children: Mutex<HashMap<String, String>>,
     title_sync_pending: Mutex<HashMap<String, String>>,
     archived_sync_pending: Mutex<HashMap<String, bool>>,
+    owner_driven_sync_pending: Mutex<HashMap<String, Option<String>>>,
     member_names: Mutex<HashMap<String, String>>,
     members_fetched_at_ms: Mutex<Option<i64>>,
     disconnected: std::sync::atomic::AtomicBool,
@@ -254,6 +255,7 @@ impl OrgSync {
                 children: Mutex::new(HashMap::new()),
                 title_sync_pending: Mutex::new(HashMap::new()),
                 archived_sync_pending: Mutex::new(HashMap::new()),
+                owner_driven_sync_pending: Mutex::new(HashMap::new()),
                 member_names: Mutex::new(HashMap::new()),
                 members_fetched_at_ms: Mutex::new(None),
                 disconnected: std::sync::atomic::AtomicBool::new(false),
@@ -1549,6 +1551,76 @@ impl OrgSync {
                 }
                 let mut pending = lock(&org_sync.inner.title_sync_pending);
                 if pending.get(&chat).map(String::as_str) == Some(next_title.as_str()) {
+                    pending.remove(&chat);
+                    return;
+                }
+            }
+        });
+    }
+
+    pub fn sync_share_owner_driven_reason(&self, chat_id: &str, reason: Option<String>) {
+        if chat_id.is_empty() || self.inner.device_id.is_empty() {
+            return;
+        }
+        let Some(share) = self.direct_share_for(chat_id) else {
+            return;
+        };
+        if share.role != ShareRole::Owner || share.host_device_id != self.inner.device_id {
+            return;
+        }
+        let normalized = reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self.inner.edge.is_none() || self.active_org_id().is_none() {
+            return;
+        }
+        let should_spawn = {
+            let mut pending = lock(&self.inner.owner_driven_sync_pending);
+            let already_running = pending.contains_key(chat_id);
+            if !already_running && share.owner_driven_reason == normalized {
+                return;
+            }
+            pending.insert(chat_id.to_string(), normalized);
+            !already_running
+        };
+        if !should_spawn {
+            return;
+        }
+        let org_sync = self.clone();
+        let chat = chat_id.to_string();
+        rt.spawn(async move {
+            loop {
+                if org_sync.inner.shutdown.is_cancelled() {
+                    lock(&org_sync.inner.owner_driven_sync_pending).remove(&chat);
+                    return;
+                }
+                let next_reason = lock(&org_sync.inner.owner_driven_sync_pending)
+                    .get(&chat)
+                    .cloned();
+                let Some(next_reason) = next_reason else {
+                    return;
+                };
+                let value = match next_reason.as_deref() {
+                    Some(r) => serde_json::Value::String(r.to_owned()),
+                    None => serde_json::Value::Null,
+                };
+                if let Err(err) = org_sync
+                    .update_share(&chat, serde_json::json!({ "ownerDrivenReason": value }))
+                    .await
+                {
+                    tracing::debug!(
+                        chat = %chat,
+                        error = %err,
+                        "org share ownerDrivenReason sync failed"
+                    );
+                }
+                let mut pending = lock(&org_sync.inner.owner_driven_sync_pending);
+                if pending.get(&chat) == Some(&next_reason) {
                     pending.remove(&chat);
                     return;
                 }
@@ -2981,6 +3053,58 @@ impl OrgSync {
         ))
     }
 
+    pub async fn release_command_reservation(
+        &self,
+        chat_id: &str,
+        user_id: &str,
+        command_id: &str,
+    ) {
+        if !self.has_edge()
+            || chat_id.trim().is_empty()
+            || user_id.trim().is_empty()
+            || command_id.trim().is_empty()
+        {
+            return;
+        }
+        let path = format!("/chat2/{chat_id}/control-grants/authorize-command");
+        let body = serde_json::json!({
+            "userId": user_id,
+            "commandId": command_id,
+            "phase": "release",
+        });
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            self.http_send(reqwest::Method::POST, &path, Some(body)),
+        )
+        .await
+        {
+            Ok(Ok(res)) if res.status().is_success() => {}
+            Ok(Ok(res)) => {
+                tracing::debug!(
+                    chat = %chat_id,
+                    command_id = %command_id,
+                    status = res.status().as_u16(),
+                    "best-effort release_command_reservation returned non-success"
+                );
+            }
+            Ok(Err(err)) => {
+                tracing::debug!(
+                    chat = %chat_id,
+                    command_id = %command_id,
+                    error = %err,
+                    "best-effort release_command_reservation failed"
+                );
+            }
+            Err(_) => {
+                tracing::debug!(
+                    chat = %chat_id,
+                    command_id = %command_id,
+                    "best-effort release_command_reservation timed out"
+                );
+            }
+        }
+    }
+
     pub fn current_user_id(&self) -> Option<String> {
         lock(&self.inner.auth)
             .as_ref()
@@ -4031,6 +4155,7 @@ mod tests {
             role,
             members: Vec::new(),
             supports_control_grants: false,
+            owner_driven_reason: None,
         }
     }
 
@@ -5542,6 +5667,216 @@ mod tests {
             *captured.lock().unwrap(),
             vec!["Intermediate".to_string(), "Original".to_string()]
         );
+
+        sync.shutdown();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn release_command_reservation_posts_release_phase_and_ignores_errors() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        let cap_srv = captured.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let cap = cap_srv.clone();
+                tokio::spawn(async move {
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(
+                            hyper_util_compat_io(stream),
+                            hyper::service::service_fn(move |req: Request<Incoming>| {
+                                let cap = cap.clone();
+                                async move {
+                                    let path = req.uri().path().to_string();
+                                    let bytes = req
+                                        .into_body()
+                                        .collect()
+                                        .await
+                                        .map(|c| c.to_bytes())
+                                        .unwrap_or_default();
+                                    let body: serde_json::Value =
+                                        serde_json::from_slice(&bytes).unwrap_or_default();
+                                    cap.lock().unwrap().push((path.clone(), body));
+                                    if path.contains("chat-err") {
+                                        Ok::<_, hyper::Error>(json_resp(
+                                            StatusCode::INTERNAL_SERVER_ERROR,
+                                            serde_json::json!({ "error": "boom" }),
+                                        ))
+                                    } else {
+                                        Ok::<_, hyper::Error>(json_resp(
+                                            StatusCode::OK,
+                                            serde_json::json!({ "allowed": false, "released": true }),
+                                        ))
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                });
+            }
+        });
+
+        let edge = EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("dev-host")
+            .with_org(Some("org-1".into()));
+        let sync = OrgSync::new(WorkspaceScope::Local, Some(edge), "dev-host".into());
+
+        sync.release_command_reservation("chat-ok", "u-viewer", "cmd-1")
+            .await;
+        // Errors are best-effort and ignored without panicking.
+        sync.release_command_reservation("chat-err", "u-viewer", "cmd-2")
+            .await;
+
+        let calls = captured.lock().unwrap().clone();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "/chat2/chat-ok/control-grants/authorize-command");
+        assert_eq!(
+            calls[0].1,
+            serde_json::json!({
+                "userId": "u-viewer",
+                "commandId": "cmd-1",
+                "phase": "release"
+            })
+        );
+        assert_eq!(calls[1].0, "/chat2/chat-err/control-grants/authorize-command");
+        assert_eq!(calls[1].1["phase"], "release");
+
+        sync.shutdown();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn sync_share_owner_driven_reason_updates_owned_local_share_and_ignores_others() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        let cap_srv = captured.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let cap = cap_srv.clone();
+                tokio::spawn(async move {
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(
+                            hyper_util_compat_io(stream),
+                            hyper::service::service_fn(move |req: Request<Incoming>| {
+                                let cap = cap.clone();
+                                async move {
+                                    let path = req.uri().path().to_string();
+                                    let bytes = req
+                                        .into_body()
+                                        .collect()
+                                        .await
+                                        .map(|c| c.to_bytes())
+                                        .unwrap_or_default();
+                                    let body: serde_json::Value =
+                                        serde_json::from_slice(&bytes).unwrap_or_default();
+                                    cap.lock().unwrap().push((path.clone(), body.clone()));
+                                    let chat_id = path.rsplit('/').next().unwrap_or_default();
+                                    let reason = body.get("ownerDrivenReason").cloned().unwrap_or(serde_json::Value::Null);
+                                    Ok::<_, hyper::Error>(json_resp(
+                                        StatusCode::OK,
+                                        serde_json::json!({
+                                            "share": {
+                                                "chatId": chat_id,
+                                                "rootChatId": chat_id,
+                                                "orgId": "org-1",
+                                                "ownerUserId": "u-owner",
+                                                "hostDeviceId": "dev-local",
+                                                "hostKind": "local",
+                                                "title": "Owned",
+                                                "orgRole": "viewer",
+                                                "localTerminalOptIn": false,
+                                                "localWriteOptIn": false,
+                                                "ownerOnlyApprovals": true,
+                                                "frozen": false,
+                                                "aclVersion": 2,
+                                                "updatedAt": 2000,
+                                                "role": "owner",
+                                                "members": [],
+                                                "supportsControlGrants": true,
+                                                "ownerDrivenReason": reason
+                                            }
+                                        }),
+                                    ))
+                                }
+                            }),
+                        )
+                        .await;
+                });
+            }
+        });
+
+        let edge = EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("dev-local")
+            .with_org(Some("org-1".into()));
+        let sync = OrgSync::new(WorkspaceScope::Local, Some(edge), "dev-local".into());
+
+        let mut owned_local = test_share("chat-owned", ShareRole::Owner, false);
+        owned_local.host_device_id = "dev-local".into();
+        let mut owned_remote = test_share("chat-remote", ShareRole::Owner, false);
+        owned_remote.host_device_id = "dev-other".into();
+        let mut viewer = test_share("chat-viewer", ShareRole::Viewer, false);
+        viewer.host_device_id = "dev-local".into();
+        sync.seed_shares_for_test(vec![owned_local, owned_remote, viewer]);
+
+        // Unshared, non-owner, remote-hosted, and unchanged no-op are ignored.
+        sync.sync_share_owner_driven_reason("chat-unshared", Some("antigravity_consumer_oauth".into()));
+        sync.sync_share_owner_driven_reason("chat-remote", Some("antigravity_consumer_oauth".into()));
+        sync.sync_share_owner_driven_reason("chat-viewer", Some("antigravity_consumer_oauth".into()));
+        sync.sync_share_owner_driven_reason("chat-owned", None);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(captured.lock().unwrap().is_empty());
+
+        // Setting ownerDrivenReason on owned local share sends PUT and updates share cache.
+        sync.sync_share_owner_driven_reason(
+            "chat-owned",
+            Some("antigravity_consumer_oauth".into()),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if sync
+                    .direct_share_for("chat-owned")
+                    .and_then(|s| s.owner_driven_reason)
+                    .as_deref()
+                    == Some("antigravity_consumer_oauth")
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("ownerDrivenReason set should sync");
+
+        // Clearing ownerDrivenReason sends null and clears share cache.
+        sync.sync_share_owner_driven_reason("chat-owned", None);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if sync
+                    .direct_share_for("chat-owned")
+                    .is_some_and(|s| s.owner_driven_reason.is_none())
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("ownerDrivenReason clear should sync");
+
+        let calls = captured.lock().unwrap().clone();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "/org/org-1/shares/chat-owned");
+        assert_eq!(calls[0].1["ownerDrivenReason"], "antigravity_consumer_oauth");
+        assert_eq!(calls[1].0, "/org/org-1/shares/chat-owned");
+        assert_eq!(calls[1].1["ownerDrivenReason"], serde_json::Value::Null);
 
         sync.shutdown();
         server.abort();

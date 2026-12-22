@@ -2480,6 +2480,7 @@ mod tests {
             role: zeron_proto::ShareRole::Driver,
             members: Vec::new(),
             supports_control_grants: true,
+            owner_driven_reason: None,
         }]);
         host.set_org_sync(org_sync);
 

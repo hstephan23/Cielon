@@ -106,6 +106,6 @@ Individual consumer OAuth sessions for **Google Antigravity**, **OpenAI Codex**,
 
 On those sessions, teammates still have full **Viewer** access, **Team Notes**, **Catch me up**, **Follow & Point**, and **Fork & Propose** (running agents on their own subscription and machine). Shared **Driver** turns require API-key billing, enterprise authentication, or an **Org Cloud** sandbox:
 
-- **Google Antigravity:** `GEMINI_API_KEY`, enterprise auth (`agent-platform` / `GOOGLE_CLOUD_PROJECT`), or **Org Cloud**.
+- **Google Antigravity:** `GEMINI_API_KEY`, enterprise auth (`agent-platform` / `vertex-ai`), or **Org Cloud**.
 - **OpenAI Codex:** `OPENAI_API_KEY` / `CODEX_API_KEY` (env or API-key login in `auth.json`), or **Org Cloud**.
 - **Anthropic Claude Code:** `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, enterprise cloud auth (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`), or **Org Cloud**.

@@ -71,6 +71,10 @@ pub struct QueuedSlotCommand {
     pub mission_task_id: Option<String>,
     #[serde(default)]
     pub is_reviewer: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_share_chat_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -770,7 +774,7 @@ impl Supervisor {
                 }
             }
         }
-        self.promote_queued_slots(sessions, chats);
+        self.promote_queued_slots(sessions, chats).await;
         for parent in self.tasks.parents() {
             if let Some(due) = self.wake(&parent) {
                 next = Some(next.map_or(due, |n| n.min(due)));
@@ -779,7 +783,7 @@ impl Supervisor {
         next
     }
 
-    fn promote_queued_slots(&self, sessions: &[Session], chats: &[Chat]) {
+    async fn promote_queued_slots(&self, sessions: &[Session], chats: &[Chat]) {
         let Some(nav_store) = self.navigator.as_ref() else {
             return;
         };
@@ -804,7 +808,7 @@ impl Supervisor {
 
         for root_nav_id in root_ids {
             let reg_lock = nav_store.registration_lock(&root_nav_id);
-            let to_launch: Vec<(String, QueuedSlotCommand)> = {
+            let to_launch: Vec<(String, String, QueuedSlotCommand)> = {
                 let _reg_guard = lock(&reg_lock);
                 let Some(root_nav) = chats.iter().find(|c| c.id == root_nav_id && !c.archived) else {
                     continue;
@@ -935,14 +939,53 @@ impl Supervisor {
                                 .entry(role_name.to_ascii_lowercase())
                                 .or_default() += 1;
                         }
-                        promoted.push((task.task_id, cmd));
+                        promoted.push((task.task_id, task.parent_chat_id, cmd));
                     }
                 }
                 promoted
             };
 
-            for (task_id, cmd) in to_launch {
-                match self.doc_host.queue_command(&cmd.child_chat_id, cmd.payload) {
+            for (task_id, parent_chat_id, cmd) in to_launch {
+                let origin = match (cmd.origin_user_id.clone(), cmd.origin_share_chat_id.clone()) {
+                    (Some(user_id), Some(share_chat_id)) => {
+                        Some(crate::doc_host::DelegatedOrigin {
+                            user_id,
+                            share_chat_id,
+                        })
+                    }
+                    (Some(user_id), None) => {
+                        let share_chat_id = self
+                            .doc_host
+                            .shared_non_owner_origin_for_chat(&parent_chat_id)
+                            .map(|(_, o)| o.share_chat_id)
+                            .unwrap_or_else(|| parent_chat_id.clone());
+                        Some(crate::doc_host::DelegatedOrigin {
+                            user_id,
+                            share_chat_id,
+                        })
+                    }
+                    (None, _) => self
+                        .doc_host
+                        .shared_non_owner_origin_for_chat(&parent_chat_id)
+                        .map(|(_, o)| o),
+                };
+                if let Some(reason) = self
+                    .doc_host
+                    .provider_delegation_rejection_for_command(
+                        &cmd.child_chat_id,
+                        &cmd.payload,
+                        origin.as_ref(),
+                    )
+                    .await
+                {
+                    nav_store.release_pending_retry_by_delegation(&task_id);
+                    self.settle(&task_id, DelegatedStatus::Failed, Some(reason));
+                    continue;
+                }
+                match self
+                    .doc_host
+                    .queue_command_with_origin(&cmd.child_chat_id, cmd.payload, origin)
+                {
                     Ok(_) => {
                         if let (Some(owner_id), Some(mission_task_id)) = (
                             cmd.mission_owner_id.as_deref(),
@@ -1770,6 +1813,8 @@ mod tests {
             mission_owner_id: Some("parent".into()),
             mission_task_id: Some(format!("mt-{child}")),
             is_reviewer: false,
+            origin_user_id: None,
+            origin_share_chat_id: None,
         };
 
         let t1 = store.register_with_slot(new_task("a", "t1"), true).unwrap();
