@@ -1089,7 +1089,15 @@ fn assert_captain_stage(app: &mut TestApp) -> Rect {
     let pane = app.bounds("#chat-home");
     let logo = app.bounds("#home-navigator-logo");
     let headline = app.bounds("#home-headline-row");
-    let preferred: f32 = if pane.height >= 560. { 156. } else if pane.height >= 460. { 112. } else { 72. };
+    let preferred: f32 = if pane.height >= 640. {
+        204.
+    } else if pane.height >= 520. {
+        164.
+    } else if pane.height >= 440. {
+        120.
+    } else {
+        76.
+    };
     let available = headline.y - pane.y - 20.;
     assert!(
         logo.width == logo.height && logo.width >= 60. && (logo.width - preferred.min(available)).abs() <= 1.,
@@ -1097,8 +1105,9 @@ fn assert_captain_stage(app: &mut TestApp) -> Rect {
     );
     assert!(
         (logo.x + logo.width / 2. - (pane.x + pane.width / 2.)).abs() <= 1.
-            && logo.y >= pane.y + 8. && logo.y + logo.height <= headline.y - 8.,
-        "Captain {logo:?} must be centered and clear of the top of {pane:?} and {headline:?}"
+            && logo.y >= pane.y + 8.
+            && (logo.y + logo.height - (headline.y - 8.)).abs() <= 1.,
+        "Captain {logo:?} must be centered and anchored 8px above {headline:?} in {pane:?}"
     );
     logo
 }
@@ -1149,7 +1158,14 @@ fn navigator_home_and_settings_render_cleanly() {
     app.click("#home-kind-switch >> \"Navigator\"");
     app.frames(15);
     let home_logo = assert_captain_stage(&mut app);
-    assert_eq!(home_logo.width, 156.);
+    assert_eq!(home_logo.width, 160., "At 1200x800, 204px preferred Captain clamps cleanly to headline_top - 20 (160px)");
+    // On a tall window with headroom >= 204px, the Captain renders at the full 204px preferred size
+    app.ui.scene.borrow_mut().resize(W, 900.);
+    app.frames(15);
+    assert_eq!(assert_captain_stage(&mut app).width, 204., "Tall window should render full 204px Captain");
+    app.ui.scene.borrow_mut().resize(W, H);
+    app.frames(15);
+    assert_eq!(assert_captain_stage(&mut app), home_logo);
     let nav_headline = app.bounds("#home-headline-row");
     let nav_switcher = app.bounds("#home-kind-switch");
     let nav_seg = app.bounds("#home-kind-segmented");
@@ -1180,10 +1196,32 @@ fn navigator_home_and_settings_render_cleanly() {
         "Navigator controls ({controls:?}) must sit cleanly below composer ({composer:?})"
     );
 
-    // Switching Fleet preset to Cross-Review Fleet automatically reflects Reviewer: On
+    // #home-navigator-controls renders the clean 3-item strip with NO duplicate "Icon:" button
+    let control_buttons = zgx_script::driver::find_all(
+        &app.ui,
+        &app.handle,
+        &zgx_script::driver::parse("#home-navigator-controls >> role:button").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        control_buttons.len(),
+        3,
+        "Navigator controls strip should render exactly 3 buttons (Fleet preset, Mission options, Configure fleet)"
+    );
+    assert!(app.find("#home-navigator-controls >> role:button \"Fleet preset\"").is_some());
+    assert!(app.find("#home-navigator-options").is_some());
+    assert!(app.find("#home-navigator-configure").is_some());
+    assert!(app.find("#home-navigator-controls >> role:button \"Configure fleet\"").is_some());
     assert!(
-        app.find("#home-navigator-controls >> \"Reviewer: Off\"").is_some(),
-        "Auto Fleet starts with Reviewer: Off"
+        app.find("#home-navigator-controls >> \"Icon:\"").is_none(),
+        "Duplicate Icon button must be removed from #home-navigator-controls"
+    );
+
+    // Switching Fleet preset to Cross-Review Fleet automatically reflects Reviewer in #home-navigator-options
+    assert_eq!(
+        app.text("#home-navigator-options"),
+        "Match Navigator",
+        "Auto Fleet starts with Match Navigator summary and no Reviewer badge"
     );
     app.click("#home-navigator-controls >> role:button \"Fleet preset\"");
     app.frames(15);
@@ -1191,17 +1229,20 @@ fn navigator_home_and_settings_render_cleanly() {
     app.click("role:listbox >> \"Cross-Review Fleet\"");
     app.frames(20);
     assert!(
-        app.find("#home-navigator-controls >> \"Reviewer: On\"").is_some(),
-        "Switching to Cross-Review Fleet should automatically show Reviewer: On"
+        app.text("#home-navigator-options").contains("Reviewer"),
+        "Switching to Cross-Review Fleet should include Reviewer in #home-navigator-options, got {:?}",
+        app.text("#home-navigator-options")
     );
     app.click("#home-navigator-controls >> role:button \"Fleet preset\"");
     app.frames(15);
     app.click("role:listbox >> \"Auto Fleet\"");
     app.frames(20);
     assert!(
-        app.find("#home-navigator-controls >> \"Reviewer: Off\"").is_some(),
-        "Switching back to Auto Fleet should restore Reviewer: Off"
+        !app.text("#home-navigator-options").contains("Reviewer"),
+        "Switching back to Auto Fleet should remove Reviewer from #home-navigator-options, got {:?}",
+        app.text("#home-navigator-options")
     );
+    assert_eq!(app.text("#home-navigator-options"), "Match Navigator");
 
     // Clicking the Captain twice toggles the picker. Both keyboard activation
     // keys reach the same choices and Escape returns focus to the trigger.
@@ -1228,18 +1269,44 @@ fn navigator_home_and_settings_render_cleanly() {
     app.frames(15);
     assert!(!app.shown("#home-avatar-picker"));
     assert_eq!(state_json(&app, "navigator_new_avatar"), "navigator_agent_14_cosmic_navy");
-    assert!(app.find("#home-navigator-controls >> \"Icon: Cosmic Navy\"").is_some());
+    assert!(
+        app.find("#home-navigator-controls >> \"Icon: Cosmic Navy\"").is_none(),
+        "No duplicate Icon: Cosmic Navy button should render on #home-navigator-controls"
+    );
     assert_eq!(assert_captain_stage(&mut app), home_logo);
     assert_eq!(app.bounds("#home-headline-row"), nav_headline);
     assert_eq!(app.bounds("#home-kind-switch"), nav_switcher);
     assert_eq!(app.bounds("#chat-composer"), composer);
 
-    // Verify quick Threads dropdown, Worker Access chip, and Configure button render on #home-navigator-controls
-    assert!(app.find("#home-navigator-controls >> \"Threads: Auto\"").is_some(), "Threads dropdown should render");
-    assert!(app.find("#home-navigator-controls >> \"Workers: Match Navigator\"").is_some(), "Workers access chip should render");
-    assert!(app.find("#home-navigator-configure").is_some(), "Configure button should render on Navigator bar");
+    // Open #home-navigator-options popover and verify Threads, Worker access, and Reviewer gate controls
+    app.click("#home-navigator-options");
+    app.frames(15);
+    assert!(app.shown("#home-navigator-options-popover"), "Mission options popover should open");
+    assert!(app.find("#home-navigator-options-popover >> role:button \"Threads\"").is_some(), "Threads select should render");
+    assert!(app.find("#home-navigator-options-popover >> role:button \"Worker access\"").is_some(), "Worker access select should render");
+    assert!(app.find("#home-navigator-options-popover >> role:switch \"Reviewer gate\"").is_some(), "Reviewer gate switch should render");
+    // Changing Threads inside the popover updates the compact summary
+    app.click("#home-navigator-options-popover >> role:button \"Threads\"");
+    app.frames(12);
+    app.click("role:menuitem \"4\"");
+    app.frames(12);
+    assert_eq!(app.text("#home-navigator-options"), "Match Navigator · 4 threads");
+    app.click("#home-navigator-options-popover >> role:button \"Threads\"");
+    app.frames(12);
+    app.click("role:menuitem \"Auto\"");
+    app.frames(12);
+    assert_eq!(app.text("#home-navigator-options"), "Match Navigator");
+    app.keys("Escape");
+    app.frames(15);
+    assert!(!app.shown("#home-navigator-options-popover"));
 
-    // Clicking Configure opens Settings -> Navigator with #navigator-crew-editor for Auto Fleet
+    // Clicking icon-only Configure fleet button opens Settings -> Navigator with #navigator-crew-editor for Auto Fleet
+    assert!(
+        app.find("#home-navigator-configure >> \"Configure fleet\"").is_none(),
+        "Configure fleet button on Home should be icon-only without visible text"
+    );
+    let home_cfg = app.bounds("#home-navigator-configure");
+    assert_eq!(home_cfg.width, home_cfg.height, "Home Configure fleet button should be square icon-only: {home_cfg:?}");
     app.click("#home-navigator-configure");
     app.frames(25);
     assert!(app.find("#settings").is_some(), "Configure button should navigate to Settings");
@@ -1276,12 +1343,32 @@ fn navigator_home_and_settings_render_cleanly() {
     );
     assert!(app.find("#crew-role-implementer").is_some(), "Auto Fleet should render implementer role");
     assert!(
+        app.find("#crew-role-implementer >> \"Enabled\"").is_none(),
+        "Decluttered RoleCard header should not render literal Enabled text"
+    );
+    assert!(
         app.find("#crew-role-implementer >> \"Access: Follow Fleet\"").is_some(),
         "Per-role Access dropdown should render inside role card"
     );
     assert!(app.find("#crew-role-scout").is_some(), "Auto Fleet should render scout role");
     assert!(app.find("#crew-role-reviewer").is_some(), "Auto Fleet should render reviewer role");
     assert!(app.find("#crew-role-integrator").is_some(), "Auto Fleet should render integrator role");
+
+    // RoleCard ⋯ menu exposes Move up / Move down / Remove role
+    let role_actions_sel = "#crew-role-implementer >> role:button \"Actions for implementer\"";
+    scroll_into_view(&mut app, "#settings-navigator-tabs", role_actions_sel);
+    app.click(role_actions_sel);
+    app.frames(15);
+    assert!(app.find("role:menuitem \"Move up\"").is_some(), "Role actions menu should show Move up");
+    assert!(app.find("role:menuitem \"Move down\"").is_some(), "Role actions menu should show Move down");
+    assert!(app.find("role:menuitem \"Remove role\"").is_some(), "Role actions menu should show Remove role");
+    let move_up_item = app.target("role:menuitem \"Move up\"").unwrap();
+    assert!(
+        app.ui.semantics.borrow().get(move_up_item).unwrap().disabled,
+        "Move up should be disabled for the first role"
+    );
+    app.keys("Escape");
+    app.frames(12);
 
     // Scroll the settings scroll view into #crew-editor-roles and pin a harness & model on implementer
     let pin_sel = "#crew-role-implementer >> \"+ Pin harness & model\"";
@@ -1321,16 +1408,23 @@ fn navigator_home_and_settings_render_cleanly() {
         app.frames(15);
     }
 
-    // Return to Home, set an explicit Reviewer: On override on Auto Fleet, then verify changing
-    // Default Fleet Preset in Settings clears the stale override cleanly.
+    // Return to Home, set an explicit Reviewer gate override on Auto Fleet via #home-navigator-options-popover,
+    // then verify changing Default Fleet Preset in Settings clears the stale override cleanly.
     app.click("#settings-nav >> \"Back to chats\"");
     app.frames(15);
-    app.click("#home-navigator-controls >> \"Reviewer: Off\"");
-    app.frames(10);
+    assert_eq!(app.text("#home-navigator-options"), "Match Navigator");
+    app.click("#home-navigator-options");
+    app.frames(15);
+    assert!(app.find("#home-navigator-options-popover").is_some());
+    app.click("#home-navigator-options-popover >> role:switch \"Reviewer gate\"");
+    app.frames(15);
     assert!(
-        app.find("#home-navigator-controls >> \"Reviewer: On\"").is_some(),
-        "Explicit Reviewer toggle should show Reviewer: On on Auto Fleet"
+        app.text("#home-navigator-options").contains("Reviewer"),
+        "Enabling Reviewer gate switch should update #home-navigator-options summary, got {:?}",
+        app.text("#home-navigator-options")
     );
+    app.keys("Escape");
+    app.frames(15);
 
     // Open Settings -> Navigator and verify BOTH tabs render completely
     app.click("#shell-sidebar >> role:button \"Local\"");
@@ -1347,7 +1441,7 @@ fn navigator_home_and_settings_render_cleanly() {
     assert!(app.find("#settings >> \"Default Navigator Icon\"").is_some(), "Avatar picker section should render");
     assert!(app.find("#settings >> \"Random (default)\"").is_some(), "Random default avatar option should render");
 
-    // Switching Default Fleet Preset in Settings to Cloud Parallel Fleet clears the stale Reviewer: On override
+    // Switching Default Fleet Preset in Settings to Cloud Parallel Fleet clears the stale Reviewer gate override
     app.click("#settings >> role:button \"Choose default fleet\"");
     app.frames(15);
     app.click("role:menuitem \"Cloud Parallel Fleet\"");
@@ -1360,13 +1454,15 @@ fn navigator_home_and_settings_render_cleanly() {
     assert!(app.find("#settings >> \"Navigator write access\"").is_some(), "Navigator write access row should render");
     assert!(app.find("#settings >> \"Git landing commit style\"").is_some(), "Landing style row should render");
 
-    // Return to Home: stale Reviewer: On override was cleared by Settings Default Fleet Preset change
+    // Return to Home: stale Reviewer override was cleared by Settings Default Fleet Preset change
     app.click("#settings-nav >> \"Back to chats\"");
     app.frames(15);
     assert!(
-        app.find("#home-navigator-controls >> \"Reviewer: Off\"").is_some(),
-        "Changing Default Fleet Preset in Settings should clear stale Reviewer override"
+        !app.text("#home-navigator-options").contains("Reviewer"),
+        "Changing Default Fleet Preset in Settings should clear stale Reviewer override, got {:?}",
+        app.text("#home-navigator-options")
     );
+    assert_eq!(app.text("#home-navigator-options"), "Match Navigator");
     // Switch back to standard Chat so persisted state is clean
     app.click("#home-kind-switch >> \"Chat\"");
     app.frames(10);
@@ -1431,6 +1527,13 @@ fn navigator_home_and_settings_render_cleanly() {
                                 "status": "planned",
                                 "isolation": "auto",
                                 "dependsOn": ["t1", "t2"]
+                            },
+                            {
+                                "id": "t4",
+                                "title": "Bootstrap mission state",
+                                "role": "scout",
+                                "status": "landed",
+                                "isolation": "shared"
                             }
                         ]
                     }
@@ -1443,8 +1546,8 @@ fn navigator_home_and_settings_render_cleanly() {
     assert!(app.find("#mission-navigator-logo").is_some(), "Prominent Navigator logo should render on Mission Board");
     let mission_logo = app.bounds("#mission-navigator-logo");
     assert!(
-        mission_logo.width >= 40. && mission_logo.height >= 40.,
-        "Mission Board Navigator logo must be >= 40x40: {mission_logo:?}"
+        mission_logo.width >= 50. && mission_logo.height >= 50.,
+        "Mission Board Navigator logo must be >= 50x50: {mission_logo:?}"
     );
     assert!(app.find("#mission-board-tab >> \"Mission · Wave 2\"").is_some(), "Mission wave header should render");
     assert!(app.find("#mission-board-tab >> \"Guardrail pause\"").is_some(), "Guardrail pause banner should render");
@@ -1455,7 +1558,17 @@ fn navigator_home_and_settings_render_cleanly() {
         "Mission Board on cross-review with omitted requireReviewer should still show Reviewer gate badge"
     );
     assert!(app.find("#mission-board-tab >> \"Max 6 threads\"").is_some(), "Mission Board should show effective thread cap badge");
-    assert!(app.find("#mission-configure-crew >> \"Configure fleet\"").is_some());
+    assert!(app.find("#mission-configure-crew").is_some(), "Mission Configure fleet button should render");
+    assert!(
+        app.find("#mission-board-header >> role:button \"Configure fleet\"").is_some(),
+        "Mission Configure fleet icon button should carry Configure fleet accessible label"
+    );
+    assert!(
+        app.find("#mission-configure-crew >> \"Configure fleet\"").is_none(),
+        "Mission Configure fleet button should be icon-only without visible text"
+    );
+    let mission_cfg = app.bounds("#mission-configure-crew");
+    assert_eq!(mission_cfg.width, mission_cfg.height, "Mission Configure fleet button should be square icon-only: {mission_cfg:?}");
     assert!(app.find("#mission-board-footer >> \"Open fleet in Split (3)\"").is_some());
 
     // Header shows resolved Match Navigator (Full access) badge instead of confusing standalone Read-only
@@ -1472,7 +1585,29 @@ fn navigator_home_and_settings_render_cleanly() {
         "Direct write unlocked badge must not appear while mission has active/paused tasks"
     );
 
-    // Long mission goal wraps cleanly within panel width across multiple lines
+    // Long mission goal (>115 chars) renders a 2-line preview with click-to-expand that wraps cleanly across lines
+    let full_goal = "Refactor the authentication parser, wire live Match Navigator permission inheritance across workers, and verify complete test coverage before landing.";
+    let preview_goal = app.text("#mission-board-goal");
+    assert!(
+        preview_goal.ends_with('…') && preview_goal.len() < full_goal.len(),
+        "Long mission goal should start as a truncated preview, got {preview_goal:?}"
+    );
+    assert!(
+        app.find("#mission-board-tab >> role:button \"Show more\"").is_some(),
+        "Collapsed long goal should expose Show more toggle"
+    );
+    let preview_bounds = app.bounds("#mission-board-goal");
+    app.click("#mission-board-tab >> role:button \"Show more\"");
+    app.frames(15);
+    assert!(
+        app.find("#mission-board-tab >> role:button \"Show less\"").is_some(),
+        "Expanded goal should expose Show less toggle"
+    );
+    assert_eq!(
+        app.text("#mission-board-goal"),
+        full_goal,
+        "Clicking Show more should reveal the full mission goal"
+    );
     let tab_bounds = app.bounds("#mission-board-tab");
     let goal_bounds = app.bounds("#mission-board-goal");
     assert!(
@@ -1480,8 +1615,15 @@ fn navigator_home_and_settings_render_cleanly() {
         "Mission goal ({goal_bounds:?}) must stay within panel width ({tab_bounds:?})"
     );
     assert!(
-        goal_bounds.height >= 30.,
-        "Long mission goal must wrap across multiple lines instead of clipping: {goal_bounds:?}"
+        goal_bounds.height >= 36. && goal_bounds.height > preview_bounds.height,
+        "Expanded long mission goal must wrap cleanly across multiple lines: preview={preview_bounds:?}, expanded={goal_bounds:?}"
+    );
+
+    // Completed shelf defaults collapsed while active/planned/needs tasks exist
+    assert!(app.find("#mission-shelf-completed-head").is_some(), "Completed shelf header should render");
+    assert!(
+        app.find("#mission-task-t4").is_none(),
+        "Completed shelf must start collapsed while active tasks exist"
     );
 
     // Settled worktree task shows Land button; running shared task does NOT show Land
@@ -1566,6 +1708,17 @@ fn navigator_home_and_settings_render_cleanly() {
         app.find("#mission-write-phase >> \"Direct write unlocked\"").is_some(),
         "Quiescent Navigator with all tasks landed should display Direct write unlocked badge"
     );
+    // Completed shelf auto-opens once all tasks complete and supports manual collapse/expand
+    assert!(
+        app.find("#mission-task-t1").is_some(),
+        "Completed shelf should auto-open when all tasks complete"
+    );
+    app.click("#mission-shelf-completed-head");
+    app.frames(15);
+    assert!(app.find("#mission-task-t1").is_none(), "Manual click should collapse Completed shelf");
+    app.click("#mission-shelf-completed-head");
+    app.frames(15);
+    assert!(app.find("#mission-task-t1").is_some(), "Manual click should re-open Completed shelf");
 }
 
 fn open_navigator_settings(app: &mut TestApp) {
@@ -1678,7 +1831,12 @@ fn navigator_home_inherits_the_profile_until_a_choice_is_made() {
     app.click("#home-kind-switch >> \"Navigator\"");
     app.frames(15);
     assert_eq!(config(&app)["crewPresetId"], "cross-review");
-    app.click("#home-navigator-controls >> \"Icon: Glacier Blue\"");
+    assert_eq!(state_json(&app, "navigator_new_avatar"), "navigator_agent_01_glacier_blue");
+    assert!(
+        app.find("#home-navigator-controls >> \"Icon: Glacier Blue\"").is_none(),
+        "Duplicate Icon button was removed from #home-navigator-controls"
+    );
+    app.click("#home-navigator-logo");
     app.frames(10);
     app.click("#home-avatar-picker >> role:radio \"Random (default)\"");
     app.frames(10);
@@ -2785,7 +2943,7 @@ fn navigator_mission_board_activity_shelves_and_guardrails() {
         app.tree()
     );
 
-    // 5. Land eligibility: reviewing worktree task DOES show Land; failed worktree task does NOT show Land
+    // 5. Land eligibility & Completed shelf default-collapsed behavior
     assert!(
         app.find("#mission-task-t1 >> \"Land\"").is_some(),
         "Reviewing worktree task MUST render Land button"
@@ -2795,12 +2953,26 @@ fn navigator_mission_board_activity_shelves_and_guardrails() {
         "Running shared task must NOT render Land button"
     );
     assert!(
+        app.find("#mission-task-t4").is_none(),
+        "Completed shelf should start collapsed while active tasks exist"
+    );
+    assert!(
+        app.find("#mission-task-t5").is_none(),
+        "Landed task in Completed shelf should stay hidden until opened"
+    );
+    app.click("#mission-shelf-completed-head");
+    app.frames(15);
+    assert!(
         app.find("#mission-task-t4 >> \"Failed\"").is_some(),
-        "Failed task should render Failed badge in Completed shelf"
+        "Opening Completed shelf should render Failed badge on failed task"
     );
     assert!(
         app.find("#mission-task-t4 >> \"Land\"").is_none(),
         "Failed task must NOT render Land button"
+    );
+    assert!(
+        app.find("#mission-task-t5").is_some(),
+        "Opening Completed shelf should reveal landed task"
     );
 
     // 6. Reason-specific Guardrail pause buttons & exact ContinueNavigator RPC payloads
@@ -3055,8 +3227,19 @@ fn navigator_home_captain_waves_without_overlapping_or_flickering_across_sizes()
         let controls = app.bounds("#home-navigator-controls");
 
         assert_eq!(headline.y, chat_headline.y, "{label}: headline shifted vertically between Chat and Navigator");
-        assert_eq!(logo.y, chat_arc.y, "{label}: hero top anchor shifted between Chat Horizon Arc and Navigator Captain");
-        assert_eq!(logo.height, chat_arc.height, "{label}: hero height shifted between Chat Horizon Arc and Navigator Captain");
+        assert_eq!(
+            logo.y + logo.height,
+            chat_arc.y + chat_arc.height,
+            "{label}: hero bottom anchor shifted between Chat Horizon Arc and Navigator Captain"
+        );
+        assert_eq!(
+            logo.y + logo.height,
+            headline.y - 8.,
+            "{label}: Navigator Captain must anchor 8px above headline"
+        );
+        if label == "wide" {
+            assert_eq!(logo.width, 204., "{label}: wide window should render full 204px Navigator Captain");
+        }
 
         assert!(
             headline.y + headline.height <= switcher.y,
