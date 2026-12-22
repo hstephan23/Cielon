@@ -209,6 +209,8 @@ pub struct SharedChatItem {
     pub member_count: u32,
     #[uniffi(default = false)]
     pub supports_control_grants: bool,
+    #[uniffi(default = false)]
+    pub archived: bool,
 }
 
 impl From<zeron_proto::SharedChatItem> for SharedChatItem {
@@ -241,6 +243,7 @@ impl From<zeron_proto::SharedChatItem> for SharedChatItem {
             last_activity_at: item.last_activity_at,
             member_count: item.member_count,
             supports_control_grants: false,
+            archived: item.archived,
         }
     }
 }
@@ -429,6 +432,7 @@ impl CoreClient {
                 let mut ffi: SharedChatItem = item.into();
                 ffi.supports_control_grants = supports_control_grants;
                 if !ffi.frozen
+                    && !ffi.archived
                     && supports_control_grants
                     && self.client.active_control_grant(&ffi.chat_id).is_some()
                 {
@@ -478,6 +482,14 @@ impl SessionHandle {
 
     pub fn is_frozen(&self) -> bool {
         self.inner.is_frozen()
+    }
+
+    pub fn is_archived(&self) -> bool {
+        self.inner.is_archived()
+    }
+
+    pub fn share_removal_reason(&self) -> Option<String> {
+        self.inner.share_removal_reason()
     }
 
     pub fn supports_control_grants(&self) -> bool {
@@ -711,6 +723,7 @@ mod tests {
             branch: Some("main".into()),
             status: Some("idle".into()),
             frozen: false,
+            archived: false,
             local_terminal_opt_in: false,
             local_write_opt_in: false,
             owner_only_approvals: true,
@@ -907,7 +920,10 @@ mod tests {
             .unwrap();
         assert_eq!(driver.share_role(), ShareRole::Driver);
         assert!(!driver.is_read_only());
+        assert!(!driver.is_archived());
+        assert_eq!(driver.share_removal_reason(), None);
         assert_eq!(driver.host_kind(), SessionHostKind::OrgCloud);
+        assert!(shared.iter().all(|item| !item.archived));
 
         client.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

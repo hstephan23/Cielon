@@ -139,12 +139,44 @@ impl Client {
     }
 
     pub async fn cloud_delete_session(&self, chat_id: &str) -> Result<CloudSession> {
+        let scope = self
+            .inner
+            .workspace
+            .chat(chat_id)
+            .map(|c| {
+                if zeron_proto::is_org_cloud_device(&c.device_id) {
+                    zeron_proto::CloudScope::Org
+                } else {
+                    zeron_proto::CloudScope::Personal
+                }
+            })
+            .or_else(|| {
+                self.inner.resolve_chat_meta(chat_id).map(|m| {
+                    if m.host_kind == zeron_proto::SessionHostKind::OrgCloud
+                        || zeron_proto::is_org_cloud_device(&m.device_id)
+                    {
+                        zeron_proto::CloudScope::Org
+                    } else {
+                        zeron_proto::CloudScope::Personal
+                    }
+                })
+            })
+            .unwrap_or(zeron_proto::CloudScope::Personal);
+        self.cloud_delete_session_for_scope(chat_id, scope).await
+    }
+
+    pub async fn cloud_delete_session_for_scope(
+        &self,
+        chat_id: &str,
+        scope: zeron_proto::CloudScope,
+    ) -> Result<CloudSession> {
         if self.inner.is_demo() {
             return Err(ClientError::Unsupported(
                 "No Cloud machines in the demo.".into(),
             ));
         }
-        self.cloud_call::<CloudSession>(
+        self.cloud_call_scoped::<CloudSession>(
+            scope,
             reqwest::Method::DELETE,
             &["cloud", "sessions", chat_id],
             &[],
@@ -155,15 +187,15 @@ impl Client {
         .map_err(Failure::into_error)
     }
 
-    pub(crate) fn delete_cloud_machines(&self, chat_ids: Vec<String>) {
-        if chat_ids.is_empty() || self.inner.is_demo() {
+    pub(crate) fn delete_cloud_machines(&self, chats: Vec<(String, zeron_proto::CloudScope)>) {
+        if chats.is_empty() || self.inner.is_demo() {
             return;
         }
         let client = self.clone();
         crate::runtime::handle().spawn(async move {
-            for chat_id in chat_ids {
-                if let Err(err) = client.cloud_delete_session(&chat_id).await {
-                    tracing::warn!(chat = %chat_id, error = %err, "Cloud machine not deleted");
+            for (chat_id, scope) in chats {
+                if let Err(err) = client.cloud_delete_session_for_scope(&chat_id, scope).await {
+                    tracing::warn!(chat = %chat_id, ?scope, error = %err, "Cloud machine not deleted");
                 }
             }
         });
@@ -680,6 +712,26 @@ impl Client {
         body: Option<serde_json::Value>,
         what: &str,
     ) -> std::result::Result<T, Failure> {
+        self.cloud_call_scoped(
+            zeron_proto::CloudScope::Personal,
+            method,
+            segments,
+            query,
+            body,
+            what,
+        )
+        .await
+    }
+
+    async fn cloud_call_scoped<T: DeserializeOwned>(
+        &self,
+        scope: zeron_proto::CloudScope,
+        method: reqwest::Method,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        body: Option<serde_json::Value>,
+        what: &str,
+    ) -> std::result::Result<T, Failure> {
         let live = self.inner.live().ok_or_else(|| {
             Failure::Error(ClientError::Unsupported("Cloud needs an account.".into()))
         })?;
@@ -691,9 +743,19 @@ impl Client {
                 .map_err(|_| Failure::Error(ClientError::Internal("invalid edge url".into())))?;
             path.pop_if_empty();
             let (root, rest) = segments.split_first().expect("a route root");
-            path.push(root);
-            path.push(self.inner.credentials.org_id());
-            path.extend(rest);
+            match scope {
+                zeron_proto::CloudScope::Personal => {
+                    path.push(root);
+                    path.push(self.inner.credentials.org_id());
+                    path.extend(rest);
+                }
+                zeron_proto::CloudScope::Org => {
+                    path.push("org");
+                    path.push(self.inner.credentials.org_id());
+                    path.push(root);
+                    path.extend(rest);
+                }
+            }
         }
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);

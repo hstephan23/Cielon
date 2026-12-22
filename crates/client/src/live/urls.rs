@@ -83,6 +83,64 @@ pub(crate) fn org_ws(edge: &str, org_id: &str, token: &str, device_id: &str) -> 
     )
 }
 
+pub(crate) fn org_share(edge: &str, org_id: &str, chat_id: &str) -> String {
+    format!(
+        "{}/org/{}/shares/{}",
+        edge.trim_end_matches('/'),
+        encode(org_id),
+        encode(chat_id)
+    )
+}
+
+pub(crate) fn org_share_delete(
+    edge: &str,
+    org_id: &str,
+    chat_id: &str,
+    reason: Option<&str>,
+    purge_room: bool,
+) -> String {
+    let mut qs = Vec::new();
+    if let Some(r) = reason.map(str::trim).filter(|s| !s.is_empty()) {
+        qs.push(format!("reason={}", encode(r)));
+    }
+    if purge_room {
+        qs.push("purgeRoom=1".into());
+    }
+    let base = org_share(edge, org_id, chat_id);
+    if qs.is_empty() {
+        base
+    } else {
+        format!("{base}?{}", qs.join("&"))
+    }
+}
+
+pub(crate) fn org_share_child_delete(
+    edge: &str,
+    org_id: &str,
+    child_chat_id: &str,
+    reason: Option<&str>,
+    purge_room: bool,
+) -> String {
+    let mut qs = Vec::new();
+    if let Some(r) = reason.map(str::trim).filter(|s| !s.is_empty()) {
+        qs.push(format!("reason={}", encode(r)));
+    }
+    if purge_room {
+        qs.push("purgeRoom=1".into());
+    }
+    let base = format!(
+        "{}/org/{}/shares/children/{}",
+        edge.trim_end_matches('/'),
+        encode(org_id),
+        encode(child_chat_id)
+    );
+    if qs.is_empty() {
+        base
+    } else {
+        format!("{base}?{}", qs.join("&"))
+    }
+}
+
 pub(crate) fn chat_comments(edge: &str, chat_id: &str) -> String {
     format!(
         "{}/chat2/{}/comments",

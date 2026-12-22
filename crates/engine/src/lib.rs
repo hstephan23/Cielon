@@ -472,6 +472,7 @@ impl EngineCore {
             harness_updates::HarnessUpdateCoordinator::new(data_dir, registry.clone());
         harness_updates.start();
         let org_sync = OrgSync::new(profile.scope(), edge.clone(), device_id.clone());
+        org_sync.set_workspace(workspace.clone());
         sessions.set_titles(TitleGenerator::with_org_sync(
             workspace.clone(),
             registry.clone(),
@@ -486,6 +487,8 @@ impl EngineCore {
             turn_diff.note_turn_start(chat_id, cwd);
         }));
         let spaces_sync = SpacesSync::start(repos.clone(), workspace.clone(), &device_id);
+        spaces_sync.set_org_sync(org_sync.clone());
+        spaces_sync.set_doc_host(doc_host.clone());
         plugins.start();
         Ok(Self {
             sessions,
@@ -1340,7 +1343,7 @@ impl Engine {
                 let shared_rooms = move |shares: &[zeron_proto::ShareSummary]| -> Vec<(String, bool)> {
                     shares
                         .iter()
-                        .filter(|share| !share.frozen)
+                        .filter(|share| !share.frozen && !share.archived)
                         .filter_map(|share| {
                             if share.role == zeron_proto::ShareRole::Owner
                                 && share.host_device_id == device_id

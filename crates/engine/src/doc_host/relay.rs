@@ -2474,6 +2474,7 @@ mod tests {
             local_write_opt_in: false,
             owner_only_approvals: true,
             frozen: false,
+            archived: false,
             acl_version: 2,
             updated_at: 100,
             role: zeron_proto::ShareRole::Driver,

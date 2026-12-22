@@ -72,6 +72,8 @@ pub struct SessionSnapshot {
     pub share_role: zeron_proto::ShareRole,
     pub read_only: bool,
     pub frozen: bool,
+    pub archived: bool,
+    pub share_removal_reason: Option<String>,
     pub host_kind: zeron_proto::SessionHostKind,
     pub presence: Vec<zeron_proto::PresenceMember>,
     pub comments: Vec<zeron_proto::SessionComment>,

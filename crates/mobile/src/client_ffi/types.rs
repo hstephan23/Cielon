@@ -39,7 +39,7 @@ impl From<zc::ClientError> for CoreError {
             E::Unsupported(message) => CoreError::Unsupported { message },
             E::Network(message) => CoreError::Network { message },
             E::HostError(message) => CoreError::HostError { message },
-            E::Auth(message) => CoreError::Auth { message },
+            E::Auth(message) | E::PermissionDenied(message) => CoreError::Auth { message },
             E::Storage(message) => CoreError::Storage { message },
             E::NotImplemented(message) => CoreError::NotImplemented { message },
             E::Closed => CoreError::Closed,

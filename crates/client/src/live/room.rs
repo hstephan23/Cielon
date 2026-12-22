@@ -1528,6 +1528,23 @@ pub(crate) struct RoomStatus {
     pub caught_up: AtomicBool,
     pub retry_at_ms: AtomicI64,
     pub last_failure: Mutex<Option<String>>,
+    pub removal_reason: Mutex<Option<String>>,
+}
+
+fn parse_room_removal_reason(detail: &str) -> Option<String> {
+    if detail.contains("chat_deleted") {
+        Some("chat_deleted".to_owned())
+    } else if detail.contains("access_revoked")
+        || detail.contains("membership_revoked")
+        || detail.contains("org_deleted")
+        || detail.contains("4403")
+        || detail.contains("http 403")
+        || detail.contains("forbidden")
+    {
+        Some("access_revoked".to_owned())
+    } else {
+        None
+    }
 }
 
 impl RoomRelay {
@@ -1822,7 +1839,15 @@ impl Room {
                 match result {
                     Ok(Ok(client)) => {
                         status.retry_at_ms.store(0, Ordering::Release);
+                        *lock(&status.removal_reason) = None;
                         break client;
+                    }
+                    Ok(Err(SyncError::JoinRefused(detail))) => {
+                        let reason = parse_room_removal_reason(&detail)
+                            .unwrap_or_else(|| "access_revoked".to_owned());
+                        *lock(&status.removal_reason) = Some(reason);
+                        *lock(&status.last_failure) = Some(detail);
+                        on_multiplayer();
                     }
                     Ok(Err(err)) => *lock(&status.last_failure) = Some(err.to_string()),
                     Err(_) => *lock(&status.last_failure) = Some("join timed out".into()),
@@ -1914,6 +1939,10 @@ impl Room {
     pub(crate) fn retry_at_ms(&self) -> Option<i64> {
         let at = self.status.retry_at_ms.load(Ordering::Acquire);
         (at > 0).then_some(at)
+    }
+
+    pub(crate) fn removal_reason(&self) -> Option<String> {
+        lock(&self.status.removal_reason).clone()
     }
 
     pub(crate) fn flush(&self) {
@@ -2195,6 +2224,7 @@ async fn run_room_event_loop_with_relay(
                     Ok(ChatEvent::Connected) => {
                         status.connected.store(true, Ordering::Release);
                         *lock(&status.last_failure) = None;
+                        *lock(&status.removal_reason) = None;
                         observe_relay(&sink, relay.as_ref());
                         drain_pending(&sink, &mut pending_retry_at, &mut pending_backoff, false);
                         start_checkpoint(
@@ -2257,7 +2287,16 @@ async fn run_room_event_loop_with_relay(
                     | Ok(ChatEvent::CommentsCached { .. }) => {
                         on_multiplayer();
                     }
-                    Ok(ChatEvent::StateChanged { .. }) => {
+                    Ok(ChatEvent::StateChanged { state, error }) => {
+                        if state == zeron_proto::SubscriptionState::Failed {
+                            if let Some(reason) =
+                                error.as_deref().and_then(parse_room_removal_reason)
+                            {
+                                *lock(&status.removal_reason) = Some(reason);
+                            }
+                        } else if state == zeron_proto::SubscriptionState::Ready {
+                            *lock(&status.removal_reason) = None;
+                        }
                         observe_relay(&sink, relay.as_ref());
                         on_status();
                         on_multiplayer();

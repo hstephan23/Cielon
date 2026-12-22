@@ -24,6 +24,8 @@ struct SpaceEntry {
 struct SpacesSyncInner {
     repos: Repos,
     workspace: WorkspaceHost,
+    org_sync: Mutex<Option<crate::org_sync::OrgSync>>,
+    doc_host: Mutex<Option<crate::doc_host::DocHost>>,
     device_id: String,
     entries: Mutex<HashMap<String, Arc<SpaceEntry>>>,
     #[cfg(test)]
@@ -47,6 +49,8 @@ impl SpacesSync {
             inner: Arc::new(SpacesSyncInner {
                 repos,
                 workspace: workspace.clone(),
+                org_sync: Mutex::new(None),
+                doc_host: Mutex::new(None),
                 device_id: device_id.to_string(),
                 entries: Mutex::new(HashMap::new()),
                 #[cfg(test)]
@@ -62,6 +66,14 @@ impl SpacesSync {
         ));
         *lock(&sync.inner.supervisor) = Some(task);
         sync
+    }
+
+    pub fn set_org_sync(&self, org_sync: crate::org_sync::OrgSync) {
+        *lock(&self.inner.org_sync) = Some(org_sync);
+    }
+
+    pub fn set_doc_host(&self, doc_host: crate::doc_host::DocHost) {
+        *lock(&self.inner.doc_host) = Some(doc_host);
     }
 
     pub async fn shutdown(&self) {
@@ -398,6 +410,16 @@ fn sweep_orphans(inner: &Arc<SpacesSyncInner>) {
         tracing::info!(chat = %chat.id, space = %space_id, "deleting orphaned chat (space gone)");
         if let Err(err) = inner.workspace.delete_chat(&chat.id) {
             tracing::warn!(chat = %chat.id, error = %err, "spaces: orphan delete failed");
+        } else {
+            if let Some(org_sync) = lock(&inner.org_sync).clone() {
+                org_sync.delete_share_on_chat_delete(&chat.id, &[]);
+            }
+            if let Some(doc_host) = lock(&inner.doc_host).clone() {
+                let chat_id = chat.id.clone();
+                tokio::spawn(async move {
+                    doc_host.purge_chat_async(&chat_id).await;
+                });
+            }
         }
     }
 }
