@@ -139,16 +139,29 @@ local function close(key: string)
 	local at = table.find(before, key)
 	local alone = #splits.panes(key) == 1
 	local was_showing = splits.current_key() == key
-	splits.close_tabs({ key })
-	if was_showing then
-		local after = shown:peek()
-		local next_key = if at and not alone then after[math.min(at, #after)] else nil
+	local next_target: string? = nil
+	if was_showing and at and not alone then
+		local after: { string } = {}
+		for _, k in before do
+			if k ~= key then
+				table.insert(after, k)
+			end
+		end
+		local next_key = after[math.min(at, #after)]
 		if next_key then
-			route.open_session(face(next_key))
-		else
-			route.new_chat()
+			next_target = face(next_key)
 		end
 	end
+	ui.batch(function()
+		splits.close_tabs({ key })
+		if was_showing then
+			if next_target then
+				route.open_session(next_target)
+			else
+				route.new_chat()
+			end
+		end
+	end)
 end
 
 function M.close_showing(): boolean
@@ -165,10 +178,13 @@ local function close_many(list: { string }, keep: string)
 		return
 	end
 	local was_showing = table.find(list, splits.current_key() or "") ~= nil
-	splits.close_tabs(list)
-	if was_showing then
-		route.open_session(face(keep))
-	end
+	local target = if was_showing then face(keep) else nil
+	ui.batch(function()
+		splits.close_tabs(list)
+		if target then
+			route.open_session(target)
+		end
+	end)
 end
 
 local function others(id: string, side: string?): { string }

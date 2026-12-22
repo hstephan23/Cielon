@@ -267,7 +267,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 		end
 	end
-	local chosen = if split then ui.use_state({} :: { [string]: boolean }) else ui.state(`chat_lane_chosen_{chat}`, {} :: { [string]: boolean })
+	local chosen = if split then ui.use_state(Shared.peek_chosen_of(chat)) else ui.state(`chat_lane_chosen_{chat}`, {} :: { [string]: boolean })
 	if split then
 		local pulled, pushed, known = nil :: number?, nil :: number?, -1
 		ui.effect(function()
@@ -283,7 +283,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				pulled, known = size, size
 				ComposerAtoms.apply(draft, atoms, d.text, d.atoms)
 			end
-			chosen:set(d.chosen)
+			if not same(chosen:peek(), d.chosen) then
+				chosen:set(d.chosen)
+			end
 		end)
 		local first = true
 		ui.effect(function()
@@ -297,7 +299,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local text = draft:peek()
 			if first then
 				first = false
-				if Shared.draft_of(chat).text == text then
+				if Shared.peek_text_of(chat) == text then
 					return
 				end
 			end
@@ -306,7 +308,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end)
 		ui.effect(function()
 			local picked = chosen:get()
-			if Shared.chosen_of(chat) ~= picked then
+			if not same(Shared.peek_chosen_of(chat), picked) then
 				Shared.set_draft_of(chat, "chosen", picked)
 			end
 		end)

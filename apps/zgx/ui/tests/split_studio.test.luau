@@ -748,3 +748,373 @@ test("split studio: composer emits typing privately by default, Share draft and 
 	expect(saw_cleared).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
+
+local function has_entry(list: { any }, target: any): boolean
+	for _, v in list do
+		if v == target then
+			return true
+		end
+	end
+	return false
+end
+
+test("split studio: closing focused middle pane keeps surviving panes mounted without grouped flip or closed Session mount", function()
+	local app = mount("split_close_telemetry_fixture.luau")
+	app:resize(1500, 860)
+	app:frames(30)
+	app:command("fixture.start_close_telemetry")
+	app:set_state("fixture.chats", {
+		a1 = {
+			session = { id = "a1", state = "ready", title = "Fix the build", running = true },
+			messages = { { id = "a1-m1", role = "user", text = "Keep building" } },
+			draft = { id = "a1-stream", text = "Compiling..." },
+		},
+		a2 = {
+			session = { id = "a2", state = "ready", title = "Write the docs", running = true },
+			messages = { { id = "a2-m1", role = "user", text = "Draft docs" } },
+			draft = { id = "a2-stream", text = "Mid-turn streaming reply..." },
+		},
+		a3 = {
+			session = { id = "a3", state = "ready", title = "Tidy the tests" },
+			messages = { { id = "a3-m1", role = "assistant", text = "Tests tidy" } },
+		},
+	})
+	app:set_state("inset_split_trees", {
+		{
+			kind = "row",
+			key = "triple",
+			children = {
+				{ kind = "leaf", id = "a1" },
+				{ kind = "leaf", id = "a2" },
+				{ kind = "leaf", id = "a3" },
+			},
+		},
+	})
+	open_chat(app, "Write the docs")
+	app:frames(45)
+	expect(app:state("fixture_open_chat")).to_be("a2")
+	expect(app:has("#lane-split-a1")).to_be(true)
+	expect(app:has("#lane-split-a2")).to_be(true)
+	expect(app:has("#lane-split-a3")).to_be(true)
+
+	-- Reset telemetry right before closing the focused middle mid-stream pane a2
+	app:command("fixture.clear_close_telemetry")
+	app:command("shell.close")
+	app:frames(60)
+
+	expect(app:state("fixture_open_chat")).to_be("a3")
+	expect(app:has("#split-pane-a1")).to_be(true)
+	expect(app:has("#split-pane-a3")).to_be(true)
+	expect(app:has("#split-pane-a2")).to_be(false)
+	expect(app:has("#lane-split-a1")).to_be(true)
+	expect(app:has("#lane-split-a3")).to_be(true)
+
+	local grouped_hist: { boolean } = (app:state("fixture_grouped_history") :: any) or {}
+	expect(has_entry(grouped_hist, false)).to_be(false)
+
+	local session_mounts: { string } = (app:state("fixture_session_mounts") :: any) or {}
+	expect(#session_mounts).to_be(0)
+
+	local pane_mounts: { string } = (app:state("fixture_split_pane_mounts") :: any) or {}
+	expect(#pane_mounts).to_be(0)
+
+	local pane_unmounts: { string } = (app:state("fixture_split_pane_unmounts") :: any) or {}
+	expect(#pane_unmounts).to_be(1)
+	expect(pane_unmounts[1]).to_be("a2")
+
+	local watch_log: { string } = (app:state("fixture_lane_watch_log") :: any) or {}
+	expect(#watch_log).to_be(1)
+	expect(watch_log[1]).to_be("split-a2=nil")
+	expect(app:error()).to_be_nil()
+
+	-- Also verify closing a zoomed focused middle pane clears zoom in the same batch without a grouped flip
+	app:set_state("inset_split_trees", {
+		{
+			kind = "row",
+			key = "triple",
+			children = {
+				{ kind = "leaf", id = "a1" },
+				{ kind = "leaf", id = "a2" },
+				{ kind = "leaf", id = "a3" },
+			},
+		},
+	})
+	open_chat(app, "Write the docs")
+	app:frames(30)
+	app:command("shell.split_zoom")
+	app:frames(30)
+	expect(app:has("#titlebar-split-unzoom")).to_be(true)
+
+	app:command("fixture.clear_close_telemetry")
+	app:command("shell.close")
+	app:frames(60)
+	expect(app:state("fixture_open_chat")).to_be("a3")
+	expect(app:has("#titlebar-split-unzoom")).to_be(false)
+	expect(app:has("#lane-split-a1")).to_be(true)
+	expect(app:has("#lane-split-a3")).to_be(true)
+	expect(has_entry((app:state("fixture_grouped_history") :: any) or {}, false)).to_be(false)
+	expect(#((app:state("fixture_session_mounts") :: any) or {})).to_be(0)
+	local zoomed_watch_log: { string } = (app:state("fixture_lane_watch_log") :: any) or {}
+	expect(#zoomed_watch_log).to_be(1)
+	expect(zoomed_watch_log[1]).to_be("split-a2=nil")
+	expect(app:error()).to_be_nil()
+end)
+
+test("split studio: closing focused middle pane in multiplayer keeps pane presence and surviving Follow intact", function()
+	local app = mount("split_close_telemetry_fixture.luau")
+	app:resize(1560, 860)
+	app:command("settings_stub.sign_in")
+	app:command("multiplayer_stub.seed_default")
+	app:command("fixture.start_close_telemetry")
+	app:frames(30)
+
+	local sh1 = "sh_org_cloud_driver"
+	local sh2 = "sh_direct_viewer"
+	local sh3 = "sh_frozen_local"
+	local cur_chats = table.clone((app:state("fixture.chats") :: any) or {})
+	cur_chats[sh1] = {
+		session = {
+			id = sh1,
+			state = "ready",
+			title = "Org auth refactor",
+			project = "atlas",
+			cloud = true,
+			device = "cloud-org-1",
+			role = "driver",
+			shared = true,
+			frozen = false,
+			owner_user_id = "user_grace",
+			host_kind = "org_cloud",
+		},
+		messages = long_shared_messages(12),
+	}
+	cur_chats[sh2] = {
+		session = {
+			id = sh2,
+			state = "ready",
+			title = "Billing webhook audit",
+			project = "borealis",
+			cloud = true,
+			device = "cloud-personal-1",
+			role = "viewer",
+			shared = true,
+			frozen = false,
+			running = true,
+			owner_user_id = "user_alan",
+			host_kind = "personal_cloud",
+		},
+		messages = long_shared_messages(8),
+		draft = { id = "sh2-stream", text = "Streaming shared update..." },
+	}
+	cur_chats[sh3] = {
+		session = {
+			id = sh3,
+			state = "ready",
+			title = "Frozen prod trace",
+			project = "atlas",
+			cloud = false,
+			device = "grace-mbp",
+			role = "driver",
+			shared = true,
+			frozen = true,
+			owner_user_id = "user_grace",
+			host_kind = "local",
+		},
+		messages = long_shared_messages(8),
+	}
+	app:set_state("fixture.chats", cur_chats)
+	app:set_state("multiplayer_stub_presence", {
+		[sh1] = {
+			{
+				user_id = "user_grace",
+				device_id = "dev-laptop",
+				state = "viewing",
+				role = "owner",
+				updated_at = os.time() * 1000,
+				viewport = { kind = "message", message_id = "sm_04", seq = 2, updated_at = os.time() * 1000 },
+			},
+		},
+		[sh2] = {
+			{
+				user_id = "user_alan",
+				device_id = "dev-desk",
+				state = "viewing",
+				role = "owner",
+				updated_at = os.time() * 1000,
+			},
+		},
+		[sh3] = {
+			{
+				user_id = "user_grace",
+				device_id = "dev-laptop",
+				state = "viewing",
+				role = "owner",
+				updated_at = os.time() * 1000,
+			},
+		},
+	})
+	app:command("multiplayer_stub.sync_presence")
+	app:set_state("inset_split_trees", {
+		{
+			kind = "row",
+			key = "mp3",
+			children = {
+				{ kind = "leaf", id = sh1 },
+				{ kind = "leaf", id = sh2 },
+				{ kind = "leaf", id = sh3 },
+			},
+		},
+	})
+	app:click(`#shared-row-{sh2}`)
+	app:frames(60)
+	expect(app:state("fixture_open_chat")).to_be(sh2)
+	expect(app:has(`#lane-split-{sh1}`)).to_be(true)
+	expect(app:has(`#lane-split-{sh2}`)).to_be(true)
+	expect(app:has(`#lane-split-{sh3}`)).to_be(true)
+
+	-- Start following Grace in surviving pane sh1 while middle pane sh2 is focused
+	app:click(`#split-follow-{sh1}`)
+	app:frames(30)
+	expect(app:has(`#lane-split-{sh1} >> #follow-active-banner`)).to_be(true)
+
+	app:command("fixture.clear_close_telemetry")
+	app:set_state("multiplayer_stub_pane_watch_log", {})
+	app:command("shell.close")
+	app:frames(60)
+
+	expect(app:state("fixture_open_chat")).to_be(sh3)
+	expect(app:has(`#split-pane-{sh1}`)).to_be(true)
+	expect(app:has(`#split-pane-{sh3}`)).to_be(true)
+	expect(app:has(`#split-pane-{sh2}`)).to_be(false)
+	expect(app:has(`#lane-split-{sh1} >> #follow-active-banner`)).to_be(true)
+
+	expect(has_entry((app:state("fixture_grouped_history") :: any) or {}, false)).to_be(false)
+	expect(#((app:state("fixture_session_mounts") :: any) or {})).to_be(0)
+	expect(#((app:state("fixture_split_pane_mounts") :: any) or {})).to_be(0)
+	local unmounts: { string } = (app:state("fixture_split_pane_unmounts") :: any) or {}
+	expect(#unmounts).to_be(1)
+	expect(unmounts[1]).to_be(sh2)
+
+	local watch_log: { string } = (app:state("fixture_lane_watch_log") :: any) or {}
+	expect(#watch_log).to_be(1)
+	expect(watch_log[1]).to_be(`split-{sh2}=nil`)
+
+	local pane_watch: { string } = (app:state("multiplayer_stub_pane_watch_log") :: any) or {}
+	expect(has_entry(pane_watch, "")).to_be(false)
+	expect(#pane_watch).to_be(1)
+	expect(pane_watch[1]).to_be(`{sh1},{sh3}`)
+	expect(app:error()).to_be_nil()
+end)
+
+test("split studio: closing 1 of 2 split panes alongside another solo tab keeps surviving pane without eviction or reorder", function()
+	local app = mount("split_close_telemetry_fixture.luau")
+	app:resize(1500, 860)
+	app:frames(30)
+	app:command("fixture.start_close_telemetry")
+
+	-- Case A: [pair(a1, a2), solo(b1)] -> focus a1 -> close a1 -> surviving a2 stays with key "pair", solo b1 evicted
+	app:set_state("inset_split_trees", {
+		{ kind = "row", key = "pair", children = { { kind = "leaf", id = "a1" }, { kind = "leaf", id = "a2" } } },
+		{ kind = "leaf", id = "b1", key = "solo_b1" },
+	})
+	open_chat(app, "Fix the build")
+	app:frames(45)
+	expect(app:state("fixture_open_chat")).to_be("a1")
+
+	app:command("fixture.clear_close_telemetry")
+	app:command("shell.close")
+	app:frames(60)
+
+	expect(app:state("shell_route_path")).to_be("/session/a2")
+	local trees_a: { any } = (app:state("inset_split_trees") :: any) or {}
+	expect(#trees_a).to_be(1)
+	expect(trees_a[1].kind).to_be("leaf")
+	expect(trees_a[1].id).to_be("a2")
+	expect(trees_a[1].key).to_be("pair")
+	-- Session() should only mount for surviving chat a2, never for closed chat a1
+	local mounts_a: { string } = (app:state("fixture_session_mounts") :: any) or {}
+	expect(has_entry(mounts_a, "a1")).to_be(false)
+	expect(has_entry(mounts_a, "a2")).to_be(true)
+
+	-- Case B: [pair(a1, a2), other(a3, b2), solo(b1)] -> close focused a1 -> surviving a2 stays in slot 1 before "other"
+	app:set_state("inset_split_trees", {
+		{ kind = "row", key = "pair", children = { { kind = "leaf", id = "a1" }, { kind = "leaf", id = "a2" } } },
+		{ kind = "row", key = "other", children = { { kind = "leaf", id = "a3" }, { kind = "leaf", id = "b2" } } },
+		{ kind = "leaf", id = "b1", key = "solo_b1" },
+	})
+	open_chat(app, "Fix the build")
+	app:frames(45)
+	expect(app:state("fixture_open_chat")).to_be("a1")
+
+	app:command("fixture.clear_close_telemetry")
+	app:command("shell.close")
+	app:frames(60)
+
+	expect(app:state("shell_route_path")).to_be("/session/a2")
+	local trees_b: { any } = (app:state("inset_split_trees") :: any) or {}
+	expect(#trees_b).to_be(2)
+	expect(trees_b[1].kind).to_be("leaf")
+	expect(trees_b[1].id).to_be("a2")
+	expect(trees_b[1].key).to_be("pair")
+	expect(trees_b[2].key).to_be("other")
+	local mounts_b: { string } = (app:state("fixture_session_mounts") :: any) or {}
+	expect(has_entry(mounts_b, "a1")).to_be(false)
+	expect(has_entry(mounts_b, "a2")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("split studio: lane_tab does not redundantly rewrite chat.composer.drafts when chosen is unchanged", function()
+	local app = mount("split_close_telemetry_fixture.luau")
+	app:resize(1500, 860)
+	app:frames(30)
+	app:command("fixture.start_close_telemetry")
+
+	app:set_state("inset_split_trees", {
+		{
+			kind = "row",
+			key = "triple",
+			children = {
+				{ kind = "leaf", id = "a1" },
+				{ kind = "leaf", id = "a2" },
+				{ kind = "leaf", id = "a3" },
+			},
+		},
+	})
+	open_chat(app, "Fix the build")
+	app:frames(45)
+
+	-- Mounting 3 split panes with unchanged empty chosen must not pollute chat.composer.drafts
+	local drafts_after_mount: { [string]: any } = (app:state("chat.composer.drafts") :: any) or {}
+	expect(drafts_after_mount.a1).to_be_nil()
+	expect(drafts_after_mount.a2).to_be_nil()
+	expect(drafts_after_mount.a3).to_be_nil()
+
+	-- Focus switches and pane close with unchanged chosen must cause zero chat.composer.drafts rewrites
+	app:command("fixture.clear_close_telemetry")
+	app:click("#split-pane-a2")
+	app:frames(30)
+	app:click("#split-pane-a3")
+	app:frames(30)
+	app:click("#split-pane-a2")
+	app:frames(30)
+	app:command("shell.close")
+	app:frames(45)
+
+	expect(app:state("fixture_drafts_writes")).to_be(0)
+	local drafts_after_close: { [string]: any } = (app:state("chat.composer.drafts") :: any) or {}
+	expect(drafts_after_close.a1).to_be_nil()
+	expect(drafts_after_close.a2).to_be_nil()
+	expect(drafts_after_close.a3).to_be_nil()
+
+	-- With a real draft in a1, focusing a3 and closing a1 does not spuriously write empty chosen entries for other panes
+	app:click("#split-pane-a1")
+	app:frames(20)
+	app:type('#shell-page >> role:textbox "Message"', "Draft kept in a1")
+	app:frames(15)
+	app:click("#split-pane-a3")
+	app:frames(20)
+	local drafts_with_a1: { [string]: any } = (app:state("chat.composer.drafts") :: any) or {}
+	expect(drafts_with_a1.a1 ~= nil and drafts_with_a1.a1.text == "Draft kept in a1").to_be(true)
+	expect(drafts_with_a1.a3).to_be_nil()
+	expect(app:error()).to_be_nil()
+end)
