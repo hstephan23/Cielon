@@ -1075,6 +1075,14 @@ function M.chosen_of(key: string): { [string]: boolean }
 	return if d and type(d.chosen) == "table" then d.chosen else {}
 end
 
+function M.peek_chosen_of(key: string): { [string]: boolean }
+	if here:peek() == key then
+		return M.chosen:peek()
+	end
+	local d = kept:peek()[key]
+	return if d and type(d.chosen) == "table" then d.chosen else {}
+end
+
 function M.has_new_draft(): boolean
 	if here:peek() == "" then
 		return M.text:peek() ~= "" or #M.cargo:peek() > 0

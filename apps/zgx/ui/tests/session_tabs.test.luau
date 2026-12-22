@@ -665,3 +665,120 @@ test("the arrows go from tab to tab, choosing each", function()
 	expect(app:tree("#session-tab-b1")).to_contain("focused")
 	expect(app:error()).to_be_nil()
 end)
+
+local function list_has(list: { any }, target: any): boolean
+	for _, v in list do
+		if v == target then
+			return true
+		end
+	end
+	return false
+end
+
+test("split studio: session tabs closing active middle split tab does not transiently mount closed chat", function()
+	local app = mount("split_close_telemetry_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	app:command("partner_chats")
+	app:command("fixture.start_close_telemetry")
+	app:frames(10)
+	app:set_state("inset_split_trees", {
+		{ kind = "row", key = "a1", children = { { kind = "leaf", id = "a1" }, { kind = "leaf", id = "p1" } } },
+		{ kind = "row", key = "a2", children = { { kind = "leaf", id = "a2" }, { kind = "leaf", id = "p2" } } },
+		{ kind = "row", key = "a3", children = { { kind = "leaf", id = "a3" }, { kind = "leaf", id = "p3" } } },
+	})
+	open(app, "Write the docs")
+	app:frames(30)
+	expect(app:state("shell_route_path")).to_be("/session/a2")
+	expect(app:has("#split-pane-a2")).to_be(true)
+	expect(app:has("#split-pane-p2")).to_be(true)
+
+	-- Close active middle split tab a2 -> transitions atomically to a3 without flipping grouped=false or mounting Session(a2)
+	app:command("fixture.clear_close_telemetry")
+	choose(app, "a2", "Close Tab")
+
+	local now = tabs_shown(app)
+	expect(now.a2).to_be_nil()
+	expect(now.a1).to_be(true)
+	expect(now.a3).to_be(true)
+	expect(app:has("#split-pane-a3")).to_be(true)
+	expect(app:has("#split-pane-p3")).to_be(true)
+	expect(list_has((app:state("fixture_grouped_history") :: any) or {}, false)).to_be(false)
+	expect(#((app:state("fixture_session_mounts") :: any) or {})).to_be(0)
+
+	-- Close remaining split tabs down to empty -> navigating to home must never mount Session() for the closed chat
+	choose(app, "a1", "Close Tab")
+	app:command("fixture.clear_close_telemetry")
+	choose(app, "a3", "Close Tab")
+	expect(app:state("shell_route_path")).to_be("/")
+	expect(#((app:state("fixture_session_mounts") :: any) or {})).to_be(0)
+
+	-- Closing a solo tab via Cmd+W alongside a split tab still navigates to "/" and preserves the split tab
+	app:set_state("inset_split_trees", {
+		{ kind = "leaf", id = "a1", key = "solo" },
+		{ kind = "row", key = "pair", children = { { kind = "leaf", id = "a3" }, { kind = "leaf", id = "b1" } } },
+	})
+	app:frames(20)
+	open(app, "Fix the build")
+	app:command("fixture.clear_close_telemetry")
+	app:command("shell.close")
+	app:frames(40)
+	expect(app:state("shell_route_path")).to_be("/")
+	now = tabs_shown(app)
+	expect(now.solo).to_be_nil()
+	expect(now.pair).to_be(true)
+	expect(#((app:state("fixture_session_mounts") :: any) or {})).to_be(0)
+	expect(app:error()).to_be_nil()
+end)
+
+test("split studio: session tabs close_many on active split tab does not transiently mount closed chat", function()
+	local app = mount("split_close_telemetry_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	app:command("partner_chats")
+	app:frames(10)
+	open(app, CHATS[#CHATS])
+	local tabs = {}
+	for i, id in IDS do
+		table.insert(tabs, { kind = "row", key = id, children = { { kind = "leaf", id = id }, { kind = "leaf", id = `p{i}` } } })
+	end
+	app:set_state("inset_split_trees", tabs)
+	app:frames(30)
+	app:command("fixture.start_close_telemetry")
+	app:frames(20)
+	expect(tostring(app:state("shell_route_path")):find("b2", 1, true) ~= nil).to_be(true)
+
+	-- Close Other Tabs from a2 while b2 is active -> switches atomically to a2 without mounting Session(b2)
+	app:command("fixture.clear_close_telemetry")
+	choose(app, "a2", "Close Other Tabs")
+
+	local now = tabs_shown(app)
+	expect(now.a2).to_be(true)
+	expect(now.b2).to_be_nil()
+	expect(app:has("#split-pane-a2")).to_be(true)
+	expect(app:has("#split-pane-p2")).to_be(true)
+	expect(list_has((app:state("fixture_grouped_history") :: any) or {}, false)).to_be(false)
+	expect(#((app:state("fixture_session_mounts") :: any) or {})).to_be(0)
+
+	-- Also verify Close Tabs to the Right when the active split tab is on the right
+	app:set_state("inset_split_trees", {
+		{ kind = "row", key = "a1", children = { { kind = "leaf", id = "a1" }, { kind = "leaf", id = "p1" } } },
+		{ kind = "row", key = "a2", children = { { kind = "leaf", id = "a2" }, { kind = "leaf", id = "p2" } } },
+		{ kind = "row", key = "b2", children = { { kind = "leaf", id = "b2" }, { kind = "leaf", id = "p5" } } },
+	})
+	app:frames(20)
+	app:click("#session-tab-b2")
+	app:frames(30)
+	app:command("fixture.clear_close_telemetry")
+	choose(app, "a2", "Close Tabs to the Right")
+
+	now = tabs_shown(app)
+	expect(now.a1).to_be(true)
+	expect(now.a2).to_be(true)
+	expect(now.b2).to_be_nil()
+	expect(app:has("#split-pane-a2")).to_be(true)
+	expect(app:has("#split-pane-p2")).to_be(true)
+	expect(list_has((app:state("fixture_grouped_history") :: any) or {}, false)).to_be(false)
+	expect(#((app:state("fixture_session_mounts") :: any) or {})).to_be(0)
+	expect(app:error()).to_be_nil()
+end)

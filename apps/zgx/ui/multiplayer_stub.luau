@@ -211,6 +211,7 @@ local function visible_visits_for(org: string?, uid: string): { multiplayer.Chat
 end
 
 local watched_pane_chats = ui.state("multiplayer_stub_pane_chats", {} :: { string })
+local pane_watch_log = ui.state("multiplayer_stub_pane_watch_log", {} :: { string })
 
 local function sync_pane_presence()
 	local org = auth_org_id()
@@ -727,6 +728,7 @@ mp.watch_pane_presence = function(chat_ids: { string })
 		end
 	end
 	watched_pane_chats:set(next_ids)
+	pane_watch_log:push(table.concat(next_ids, ","))
 	sync_pane_presence()
 end
 

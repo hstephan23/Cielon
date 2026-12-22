@@ -491,12 +491,33 @@ end
 
 function M.close_tabs(keys: { string })
 	local list: { Node } = {}
+	local removed_zoom = false
+	local removed_lenses: { string } = {}
+	local z = M.zoomed:peek()
+	local cur_lenses = M.lenses:peek()
 	for _, t in trees:peek() do
 		if not table.find(keys, key_of(t)) then
 			table.insert(list, t)
+		else
+			if z and holds(t, z) then
+				removed_zoom = true
+			end
+			for _, id in leaves(t) do
+				if cur_lenses[id] ~= nil then
+					table.insert(removed_lenses, id)
+				end
+			end
 		end
 	end
-	trees:set(list)
+	ui.batch(function()
+		for _, id in removed_lenses do
+			M.lenses:set_key(id, nil)
+		end
+		if removed_zoom then
+			M.zoomed:set(nil)
+		end
+		trees:set(list)
+	end)
 end
 
 function M.move_tab(key: string, onto: string)
@@ -856,11 +877,13 @@ function M.drop(id: string, target: string, side: string, focus: boolean)
 	if not replaced then
 		table.insert(list, keyed(tree, key))
 	end
-	M.zoomed:set(nil)
-	trees:set(list)
-	if focus then
-		route.open_session(id)
-	end
+	ui.batch(function()
+		M.zoomed:set(nil)
+		trees:set(list)
+		if focus then
+			route.open_session(id)
+		end
+	end)
 end
 
 function M.can_join(id: string, key: string): boolean
@@ -883,8 +906,13 @@ function M.join_tab(id: string, key: string)
 			table.insert(out, t)
 		end
 	end
-	trees:set(out)
-	route.open_session(id)
+	ui.batch(function()
+		if M.zoomed:peek() ~= nil then
+			M.zoomed:set(nil)
+		end
+		trees:set(out)
+		route.open_session(id)
+	end)
 end
 
 function M.close(id: string)
@@ -909,6 +937,7 @@ function M.close(id: string)
 			table.insert(list, keyed(rest, key))
 		end
 	end
+	local next_id = if focused == id then (order[at + 1] or order[at - 1]) else nil
 	ui.batch(function()
 		M.lenses:set_key(id, nil)
 		if rest and #leaves(rest) < 2 then
@@ -916,14 +945,14 @@ function M.close(id: string)
 				M.lenses:set_key(rem, nil)
 			end
 		end
+		if M.zoomed:peek() == id or (rest and #leaves(rest) < 2 and M.zoomed:peek() ~= nil) then
+			M.zoomed:set(nil)
+		end
 		trees:set(list)
-	end)
-	if focused == id then
-		local next_id = order[at + 1] or order[at - 1]
 		if next_id then
 			route.open_session(next_id)
 		end
-	end
+	end)
 end
 
 export type Preset = "studio" | "grid" | "columns"
@@ -1093,11 +1122,12 @@ function M.open_beside(id: string, side: string?)
 		return
 	end
 	if not focused or focused == id or not M.can_take(id) then
-		M.zoomed:set(nil)
-		route.open_session(id)
+		ui.batch(function()
+			M.zoomed:set(nil)
+			route.open_session(id)
+		end)
 		return
 	end
-	M.zoomed:set(nil)
 	if side then
 		M.drop(id, focused, side, true)
 		return
@@ -1125,8 +1155,10 @@ function M.open_many(ids: { string }, preset: Preset?)
 		return
 	end
 	if #unique == 1 then
-		M.zoomed:set(nil)
-		route.open_session(unique[1])
+		ui.batch(function()
+			M.zoomed:set(nil)
+			route.open_session(unique[1])
+		end)
 		return
 	end
 	local chosen: Preset = preset or (if #unique == 2 then "columns" elseif #unique == 3 then "studio" else "grid")
@@ -1208,7 +1240,11 @@ end)
 
 function M.focus(id: string)
 	if M.zoom_active:peek() ~= nil and M.zoom_active:peek() ~= id then
-		M.zoomed:set(nil)
+		ui.batch(function()
+			M.zoomed:set(nil)
+			route.open_session(id)
+		end)
+		return
 	end
 	route.open_session(id)
 end
