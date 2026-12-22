@@ -83,7 +83,7 @@ test('published project notes match the standalone site, including the local mer
   const merges = [[8, '2026-12-17T13:32:41Z'], [6, '2026-12-17T13:32:19Z'],
     [5, '2026-12-17T13:32:02Z'], [4, '2026-12-17T05:32:21Z']]
   const notes = merges.map(([number, merged_at]) => noteFor(pr(number, '', { merged_at })))
-  assert.ok(readFileSync(new URL('../index.html', import.meta.url), 'utf8').includes(render(notes)))
+  assert.ok(readFileSync(new URL('../changelog/index.html', import.meta.url), 'utf8').includes(render(notes)))
   assert.match(render(notes), /datetime="2026-12-16"/)
 })
 

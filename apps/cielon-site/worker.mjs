@@ -133,6 +133,37 @@ async function serveCommunity(request, env, path) {
   return response
 }
 
+function cleanAssetHeaders(request) {
+  const headers = new Headers(request.headers)
+  for (const name of ['if-none-match', 'if-modified-since', 'range', 'if-range']) headers.delete(name)
+  return headers
+}
+
+async function serveChangelog(request, env) {
+  if (!['GET', 'HEAD'].includes(request.method)) {
+    return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } })
+  }
+  const headers = cleanAssetHeaders(request)
+  const assetReq = new Request(new URL('/changelog/index.html', request.url), {
+    method: request.method,
+    headers,
+  })
+  const [page, entries] = await Promise.all([
+    env.ASSETS.fetch(assetReq),
+    env.CHANGELOG?.get(feedKey, 'json').catch(() => null) ?? null,
+  ])
+  if (!page.ok || !valid(entries)) return page
+  const response = new Response(page.body, page)
+  for (const name of ['etag', 'last-modified', 'content-length']) response.headers.delete(name)
+  response.headers.set('Cache-Control', 'public, max-age=0, must-revalidate, no-transform')
+  if (request.method === 'HEAD' || typeof HTMLRewriter !== 'function') return response
+  const rewrite = new HTMLRewriter()
+  rewrite.on('#changelog ol', {
+    element(list) { list.setInnerContent('\n' + render(entries) + '\n      ', { html: true }) },
+  })
+  return rewrite.transform(response)
+}
+
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname
@@ -141,27 +172,27 @@ export default {
     if (path === '/community' || path === '/community/' || path === '/community/install.rb') {
       return serveCommunity(request, env, path)
     }
+    if (path === '/changelog/') {
+      return Response.redirect(new URL('/changelog', request.url), 301)
+    }
+    if (path === '/changelog') {
+      return serveChangelog(request, env)
+    }
     if (path !== '/' || !['GET', 'HEAD'].includes(request.method)) return env.ASSETS.fetch(request)
 
     // The asset's ETag only describes the static HTML.
-    const headers = new Headers(request.headers)
-    for (const name of ['if-none-match', 'if-modified-since', 'range', 'if-range']) headers.delete(name)
-    const [page, entries, version, community] = await Promise.all([
+    const headers = cleanAssetHeaders(request)
+    const [page, version, community] = await Promise.all([
       env.ASSETS.fetch(new Request(request, { headers })),
-      env.CHANGELOG?.get(feedKey, 'json').catch(() => null) ?? null,
       teamVersion(env.TEAM_INSTALLER),
       currentCommunityRelease(env),
     ])
-    const hasEntries = valid(entries)
-    if (!page.ok || (!hasEntries && !version && !community)) return page
+    if (!page.ok || (!version && !community)) return page
     const response = new Response(page.body, page)
     for (const name of ['etag', 'last-modified', 'content-length']) response.headers.delete(name)
     response.headers.set('Cache-Control', 'public, max-age=0, must-revalidate, no-transform')
     if (request.method === 'HEAD' || typeof HTMLRewriter !== 'function') return response
     const rewrite = new HTMLRewriter()
-    if (hasEntries) rewrite.on('#changelog ol', {
-      element(list) { list.setInnerContent('\n' + render(entries) + '\n      ', { html: true }) },
-    })
     if (version) rewrite.on('[data-team-version]', {
       element(span) { span.setInnerContent(' v' + version) },
     })

@@ -190,3 +190,62 @@ test('routes /community, /community/, /community/install.rb and rejects unauthor
   assert.equal((await worker.fetch(request(fakeEnv, { path: communityEndpoint }), env)).status, 422)
   assert.equal(kv.has(communityKeyName), false)
 })
+
+test('redirects /changelog/ -> /changelog and serves static fallback or live KV rewrite on /changelog', async () => {
+  const staticHtml = '<section id="changelog"><ol><li>static</li></ol></section>'
+  const fetched = []
+  const ASSETS = {
+    fetch: async (req) => {
+      fetched.push(new URL(req.url).pathname)
+      return new Response(staticHtml, { headers: { ETag: '"static-cl"', 'Content-Type': 'text/html' } })
+    },
+  }
+
+  // 301 trailing-slash redirect
+  const slash = await worker.fetch(new Request(origin + '/changelog/'), { ASSETS })
+  assert.equal(slash.status, 301)
+  assert.equal(slash.headers.get('location'), origin + '/changelog')
+
+  // Static fallback when KV is missing, invalid, or throws
+  for (const get of [async () => null, async () => [null], async () => { throw Error('kv down') }]) {
+    const res = await worker.fetch(new Request(origin + '/changelog'), { ASSETS, CHANGELOG: { get } })
+    assert.equal(res.status, 200)
+    assert.equal(await res.text(), staticHtml)
+    assert.equal(res.headers.get('ETag'), '"static-cl"')
+  }
+  assert.equal(fetched.every((p) => p === '/changelog/index.html'), true)
+
+  // Live KV rewrite via HTMLRewriter + Cache-Control revalidation header
+  const originalRewriter = globalThis.HTMLRewriter
+  try {
+    globalThis.HTMLRewriter = class MockHTMLRewriter {
+      constructor() { this.handlers = [] }
+      on(selector, handler) { this.handlers.push([selector, handler]); return this }
+      async transform(response) {
+        let html = await response.text()
+        for (const [selector, handler] of this.handlers) {
+          if (selector === '#changelog ol') {
+            let replacement = null
+            handler.element({ setInnerContent(content) { replacement = content } })
+            if (replacement !== null) html = html.replace(/<ol>[\s\S]*?<\/ol>/, `<ol>${replacement}</ol>`)
+          }
+        }
+        return new Response(html, { status: response.status, headers: response.headers })
+      }
+    }
+
+    const res = await worker.fetch(new Request(origin + '/changelog'), {
+      ASSETS,
+      CHANGELOG: { get: async (key) => (key === feedKey ? records : null) },
+    })
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('ETag'), null)
+    assert.equal(res.headers.get('Cache-Control'), 'public, max-age=0, must-revalidate, no-transform')
+    const body = await res.text()
+    assert.match(body, /New chat themes/)
+    assert.match(body, /https:\/\/github\.com\/hstephan23\/Cielon\/pull\/12/)
+  } finally {
+    if (originalRewriter === undefined) delete globalThis.HTMLRewriter
+    else globalThis.HTMLRewriter = originalRewriter
+  }
+})
