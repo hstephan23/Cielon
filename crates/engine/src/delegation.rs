@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionCommandPayload};
 use zeron_proto::{
     Chat, CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask, DelegatedTaskView,
-    DelegationBaseline, DelegationMode, DeliveryState, DoneStatus, HarnessId, Session, SessionStatus, WaitingKind,
-    WaitingOn, WakeItem, WakeKind, WakeNotice, delegation,
+    DelegationBaseline, DelegationMode, DeliveryState, DoneStatus, HarnessId, MissionStatus, MissionTask,
+    MissionTaskStatus, SandboxLevel, Session, SessionStatus, WaitingKind, WaitingOn, WakeItem, WakeKind,
+    WakeNotice, delegation,
 };
 
 use crate::doc_host::DocHost;
@@ -59,11 +60,26 @@ pub struct NewTask {
     pub baseline: DelegationBaseline,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedSlotCommand {
+    pub child_chat_id: String,
+    pub payload: SessionCommandPayload,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mission_owner_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mission_task_id: Option<String>,
+    #[serde(default)]
+    pub is_reviewer: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct State {
     tasks: Vec<DelegatedTask>,
     stopped: Vec<(String, String)>,
+    #[serde(default)]
+    queued_commands: HashMap<String, QueuedSlotCommand>,
 }
 
 #[derive(Clone)]
@@ -161,22 +177,40 @@ impl Delegations {
         })
     }
 
+    pub fn nudge(&self) {
+        self.inner.changed.send_modify(|n| *n += 1);
+    }
+
     pub fn register(&self, new: NewTask) -> Result<DelegatedTask, String> {
+        self.register_with_slot(new, false)
+    }
+
+    pub fn register_with_slot(
+        &self,
+        new: NewTask,
+        awaiting_slot: bool,
+    ) -> Result<DelegatedTask, String> {
         self.update(|state| {
             let turn = (new.parent_chat_id.clone(), new.parent_turn_id.clone());
             if state.stopped.contains(&turn) {
                 return Err("This turn was stopped: it starts no more work".to_owned());
             }
             let now = Utc::now();
+            let mut superseded_ids = Vec::new();
             for old in state.tasks.iter_mut().filter(|t| {
                 t.parent_chat_id == new.parent_chat_id && t.child_chat_id == new.child_chat_id && t.holds_parent()
             }) {
                 old.delivery_state = DeliveryState::Disposed;
+                old.awaiting_slot = false;
                 old.updated_at = now;
                 if !old.status.is_settled() {
                     old.status = DelegatedStatus::Cancelled;
                     old.settled_at = Some(now);
                 }
+                superseded_ids.push(old.task_id.clone());
+            }
+            for id in superseded_ids {
+                state.queued_commands.remove(&id);
             }
             let task = DelegatedTask {
                 task_id: uuid::Uuid::new_v4().to_string(),
@@ -195,6 +229,7 @@ impl Delegations {
                 delivery_message_id: None,
                 baseline: new.baseline,
                 saw_active: false,
+                awaiting_slot,
                 created_at: now,
                 updated_at: now,
                 settled_at: None,
@@ -204,6 +239,72 @@ impl Delegations {
             state.tasks.push(task.clone());
             Ok(task)
         })
+    }
+
+    pub fn attach_slot_command(
+        &self,
+        parent: &str,
+        task_id: &str,
+        cmd: QueuedSlotCommand,
+    ) -> Result<bool, String> {
+        self.update(|state| {
+            let Some(task) = state
+                .tasks
+                .iter_mut()
+                .find(|t| t.task_id == task_id && t.parent_chat_id == parent)
+            else {
+                return Ok(false);
+            };
+            if !task.is_open() {
+                return Err("Delegated task is no longer open".to_owned());
+            }
+            if !task.awaiting_slot {
+                return Err("Delegated task is not awaiting a worker slot".to_owned());
+            }
+            if cmd.child_chat_id != task.child_chat_id {
+                return Err("Queued slot command childChatId does not match delegated task".to_owned());
+            }
+            task.updated_at = Utc::now();
+            state.queued_commands.insert(task_id.to_owned(), cmd);
+            Ok(true)
+        })
+    }
+
+    pub fn take_slot_command(&self, task_id: &str) -> Option<QueuedSlotCommand> {
+        self.update(|state| state.queued_commands.remove(task_id))
+    }
+
+    pub fn promote_slot_task(&self, task_id: &str) -> Option<QueuedSlotCommand> {
+        self.promote_slot_task_with_baseline(task_id, None)
+    }
+
+    pub fn promote_slot_task_with_baseline(
+        &self,
+        task_id: &str,
+        baseline: Option<DelegationBaseline>,
+    ) -> Option<QueuedSlotCommand> {
+        self.update(|state| {
+            let idx = state
+                .tasks
+                .iter()
+                .position(|t| t.task_id == task_id && t.is_open() && t.awaiting_slot)?;
+            let cmd = state.queued_commands.remove(task_id)?;
+            let task = &mut state.tasks[idx];
+            task.awaiting_slot = false;
+            if let Some(baseline) = baseline {
+                task.baseline = baseline;
+            }
+            task.updated_at = Utc::now();
+            Some(cmd)
+        })
+    }
+
+    pub(crate) fn awaiting_slot_commands_snapshot(&self) -> HashMap<String, Option<String>> {
+        lock(&self.inner.state)
+            .queued_commands
+            .iter()
+            .map(|(id, cmd)| (id.clone(), cmd.mission_owner_id.clone()))
+            .collect()
     }
 
     pub fn of_parent(&self, parent: &str) -> Vec<DelegatedTask> {
@@ -241,20 +342,25 @@ impl Delegations {
 
     pub fn cancel(&self, parent: &str, task_id: &str) -> Option<DelegatedTask> {
         self.owned(parent, task_id)?;
-        self.update_task(task_id, |task| {
+        self.update(|state| {
+            let task = state.tasks.iter_mut().find(|t| t.task_id == task_id)?;
             let before = task.clone();
             if !task.status.is_settled() {
                 task.status = DelegatedStatus::Cancelled;
                 task.settled_at = Some(Utc::now());
             }
+            task.awaiting_slot = false;
             task.delivery_state = DeliveryState::Acknowledged;
-            before
+            task.updated_at = Utc::now();
+            state.queued_commands.remove(task_id);
+            Some(before)
         })
     }
 
     pub fn discard(&self, parent: &str, task_id: &str) -> bool {
         self.owned(parent, task_id).is_some()
             && self.update(|state| {
+                state.queued_commands.remove(task_id);
                 let before = state.tasks.len();
                 state.tasks.retain(|t| t.task_id != task_id);
                 state.tasks.len() != before
@@ -296,6 +402,7 @@ impl Delegations {
             let now = Utc::now();
             let mut turns: HashSet<String> = current_turn.map(str::to_owned).into_iter().collect();
             let mut open = Vec::new();
+            let mut removed_ids = Vec::new();
             for task in state
                 .tasks
                 .iter_mut()
@@ -307,8 +414,13 @@ impl Delegations {
                     task.status = DelegatedStatus::Cancelled;
                     task.settled_at = Some(now);
                 }
+                task.awaiting_slot = false;
                 task.delivery_state = DeliveryState::Disposed;
                 task.updated_at = now;
+                removed_ids.push(task.task_id.clone());
+            }
+            for id in removed_ids {
+                state.queued_commands.remove(&id);
             }
             for turn in turns {
                 let key = (parent.to_owned(), turn);
@@ -409,6 +521,15 @@ fn prune(state: &mut State) {
     if len > 500 {
         state.stopped.drain(..len - 500);
     }
+    let active_awaiting: HashSet<&str> = state
+        .tasks
+        .iter()
+        .filter(|t| t.is_open() && t.awaiting_slot)
+        .map(|t| t.task_id.as_str())
+        .collect();
+    state
+        .queued_commands
+        .retain(|task_id, _| active_awaiting.contains(task_id.as_str()));
 }
 
 fn row_of<'a>(sessions: &'a [Session], task: &DelegatedTask) -> Option<&'a Session> {
@@ -565,6 +686,9 @@ impl Supervisor {
                 self.tasks.update_task(&task.task_id, |task| task.target_device_id = device);
                 continue;
             }
+            if task.awaiting_slot {
+                continue;
+            }
             let Some(status) = evidence(&task, row_of(sessions, &task), now) else {
                 continue;
             };
@@ -645,6 +769,7 @@ impl Supervisor {
                 }
             }
         }
+        self.promote_queued_slots(sessions, chats);
         for parent in self.tasks.parents() {
             if let Some(due) = self.wake(&parent) {
                 next = Some(next.map_or(due, |n| n.min(due)));
@@ -653,22 +778,273 @@ impl Supervisor {
         next
     }
 
+    fn promote_queued_slots(&self, sessions: &[Session], chats: &[Chat]) {
+        let Some(nav_store) = self.navigator.as_ref() else {
+            return;
+        };
+        let attached = self.tasks.awaiting_slot_commands_snapshot();
+        if attached.is_empty() {
+            return;
+        }
+        let mut root_ids: Vec<String> = Vec::new();
+        for task in self.tasks.held() {
+            if !task.is_open() || !task.awaiting_slot || !attached.contains_key(&task.task_id) {
+                continue;
+            }
+            if let Some(root) = crate::navigator::root_navigator_chat(chats, &task.parent_chat_id)
+                && !root_ids.contains(&root.id)
+            {
+                root_ids.push(root.id.clone());
+            }
+        }
+        if root_ids.is_empty() {
+            return;
+        }
+
+        for root_nav_id in root_ids {
+            let reg_lock = nav_store.registration_lock(&root_nav_id);
+            let to_launch: Vec<(String, QueuedSlotCommand)> = {
+                let _reg_guard = lock(&reg_lock);
+                let Some(root_nav) = chats.iter().find(|c| c.id == root_nav_id && !c.archived) else {
+                    continue;
+                };
+                let eff = nav_store.effective(root_nav.navigator.as_deref());
+                let root_board = self.doc_host.mission_board(&root_nav_id).ok().flatten();
+                if root_board.as_ref().is_some_and(|b| {
+                    matches!(b.status, MissionStatus::PausedGuardrail | MissionStatus::Stopped)
+                }) {
+                    continue;
+                }
+
+                let mut paused_or_stopped_owners: HashSet<String> = HashSet::new();
+                let mut tree_tasks: Vec<MissionTask> = root_board
+                    .as_ref()
+                    .map(|b| b.tasks.clone())
+                    .unwrap_or_default();
+                for nav_id in crate::navigator::navigator_tree_chat_ids(chats, &root_nav_id) {
+                    if nav_id == root_nav_id {
+                        continue;
+                    }
+                    if let Ok(Some(board)) = self.doc_host.mission_board(nav_id) {
+                        if matches!(
+                            board.status,
+                            MissionStatus::PausedGuardrail | MissionStatus::Stopped
+                        ) {
+                            paused_or_stopped_owners.insert(nav_id.to_owned());
+                        }
+                        tree_tasks.extend(board.tasks);
+                    }
+                }
+
+                let attached_now = self.tasks.awaiting_slot_commands_snapshot();
+                let held = self.tasks.held();
+                let mut dispatched: Vec<DelegatedTask> = Vec::new();
+                let mut candidates: Vec<DelegatedTask> = Vec::new();
+                for task in held {
+                    if !task.is_open() {
+                        continue;
+                    }
+                    if !crate::navigator::root_navigator_chat(chats, &task.parent_chat_id)
+                        .is_some_and(|r| r.id == root_nav_id)
+                    {
+                        continue;
+                    }
+                    if task.awaiting_slot {
+                        if attached_now.contains_key(&task.task_id) {
+                            candidates.push(task);
+                        }
+                    } else {
+                        dispatched.push(task);
+                    }
+                }
+                if candidates.is_empty() {
+                    continue;
+                }
+                candidates.sort_by(|a, b| {
+                    a.created_at
+                        .cmp(&b.created_at)
+                        .then_with(|| a.task_id.cmp(&b.task_id))
+                });
+
+                let resolve_role = |child_id: &str| -> Option<String> {
+                    for task in &tree_tasks {
+                        if task.reviewer_chat_id.as_deref() == Some(child_id) {
+                            return Some("reviewer".to_owned());
+                        }
+                        if task.worker_chat_id.as_deref() == Some(child_id) {
+                            return Some(task.effective_role_name().to_owned());
+                        }
+                    }
+                    let cfg = chats
+                        .iter()
+                        .find(|c| c.id == child_id)
+                        .and_then(|c| c.config.as_ref());
+                    if cfg.map(|c| c.sandbox) == Some(SandboxLevel::ReadOnly) {
+                        None
+                    } else {
+                        Some("implementer".to_owned())
+                    }
+                };
+
+                let mut dispatched_count = dispatched.len() as u32;
+                let mut role_counts: HashMap<String, usize> = HashMap::new();
+                for task in &dispatched {
+                    if let Some(role) = resolve_role(&task.child_chat_id) {
+                        *role_counts.entry(role.to_ascii_lowercase()).or_default() += 1;
+                    }
+                }
+
+                let mut promoted = Vec::new();
+                for task in candidates {
+                    if dispatched_count >= eff.max_concurrent_workers {
+                        break;
+                    }
+                    let owner_paused = paused_or_stopped_owners.contains(&task.parent_chat_id)
+                        || attached_now
+                            .get(&task.task_id)
+                            .and_then(|o| o.as_deref())
+                            .is_some_and(|o| paused_or_stopped_owners.contains(o));
+                    if owner_paused {
+                        continue;
+                    }
+                    let cand_role = resolve_role(&task.child_chat_id);
+                    if let Some(ref role_name) = cand_role
+                        && let Some(spec) = eff.crew_preset.role_spec(role_name)
+                        && let Some(cap) = spec.max_threads
+                    {
+                        let active = role_counts
+                            .get(&role_name.to_ascii_lowercase())
+                            .copied()
+                            .unwrap_or(0);
+                        if active >= cap as usize {
+                            continue;
+                        }
+                    }
+                    let fresh_baseline = chats
+                        .iter()
+                        .find(|c| c.id == task.child_chat_id)
+                        .map(|c| baseline_of(sessions, c));
+                    if let Some(cmd) = self
+                        .tasks
+                        .promote_slot_task_with_baseline(&task.task_id, fresh_baseline)
+                    {
+                        dispatched_count = dispatched_count.saturating_add(1);
+                        if let Some(role_name) = cand_role {
+                            *role_counts
+                                .entry(role_name.to_ascii_lowercase())
+                                .or_default() += 1;
+                        }
+                        promoted.push((task.task_id, cmd));
+                    }
+                }
+                promoted
+            };
+
+            for (task_id, cmd) in to_launch {
+                match self.doc_host.queue_command(&cmd.child_chat_id, cmd.payload) {
+                    Ok(_) => {
+                        if let (Some(owner_id), Some(mission_task_id)) = (
+                            cmd.mission_owner_id.as_deref(),
+                            cmd.mission_task_id.as_deref(),
+                        ) {
+                            let board_updated = {
+                                let _reg_guard = lock(&reg_lock);
+                                let board_lock = nav_store.board_lock(owner_id);
+                                let _board_guard = lock(&board_lock);
+                                let mut updated = false;
+                                if let Ok(Some(mut board)) = self.doc_host.mission_board(owner_id)
+                                    && let Some(mission_task) = board.task_mut(mission_task_id)
+                                {
+                                    let now = Utc::now();
+                                    let matched = if cmd.is_reviewer {
+                                        if mission_task.reviewer_chat_id.as_deref()
+                                            == Some(cmd.child_chat_id.as_str())
+                                        {
+                                            mission_task.status = MissionTaskStatus::Reviewing;
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    } else if mission_task.worker_chat_id.as_deref()
+                                        == Some(cmd.child_chat_id.as_str())
+                                    {
+                                        mission_task.attempts =
+                                            mission_task.attempts.saturating_add(1);
+                                        mission_task.status = MissionTaskStatus::Running;
+                                        mission_task.worktree_hibernated = false;
+                                        true
+                                    } else {
+                                        false
+                                    };
+                                    if matched {
+                                        mission_task.updated_at = now;
+                                        board.updated_at = crate::navigator::next_board_timestamp(
+                                            Some(board.updated_at),
+                                        );
+                                        if let Err(error) =
+                                            self.doc_host.set_mission_board(owner_id, &board)
+                                        {
+                                            tracing::warn!(
+                                                owner = %owner_id,
+                                                task = %mission_task_id,
+                                                %error,
+                                                "failed to update Mission Board on queued slot promotion"
+                                            );
+                                        } else {
+                                            updated = true;
+                                        }
+                                    }
+                                }
+                                nav_store.release_pending_retry_by_delegation(&task_id);
+                                updated
+                            };
+                            if board_updated {
+                                nav_store.notify_mission_changed(owner_id);
+                            }
+                        } else {
+                            nav_store.release_pending_retry_by_delegation(&task_id);
+                        }
+                    }
+                    Err(error) => {
+                        nav_store.release_pending_retry_by_delegation(&task_id);
+                        self.settle(
+                            &task_id,
+                            DelegatedStatus::Failed,
+                            Some(format!("Failed to launch queued worker: {error}")),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn stop(&self, parent: &str, current_turn: Option<&str>) {
         for task in self.tasks.stop_parent(parent, current_turn) {
-            interrupt(&self.doc_host, &task.child_chat_id);
+            if let Some(nav_store) = self.navigator.as_ref() {
+                nav_store.release_pending_retry_by_delegation(&task.task_id);
+            }
+            if !task.awaiting_slot {
+                interrupt(&self.doc_host, &task.child_chat_id);
+            }
         }
     }
 
     fn settle(&self, task_id: &str, status: DelegatedStatus, result: Option<String>) {
         lock(&self.tasks.inner.asked).remove(task_id);
-        self.tasks.update_task(task_id, |task| {
+        self.tasks.update(|state| {
+            state.queued_commands.remove(task_id);
+            let Some(task) = state.tasks.iter_mut().find(|t| t.task_id == task_id) else {
+                return;
+            };
             if task.status.is_settled() {
                 return;
             }
             task.status = status;
+            task.awaiting_slot = false;
             task.settled_at = Some(Utc::now());
             task.result = result;
             task.input = None;
+            task.updated_at = Utc::now();
         });
     }
 
@@ -1358,5 +1734,91 @@ mod tests {
         );
         churn.abort();
         core.shutdown().await;
+    }
+
+    #[test]
+    fn queued_slot_commands_persist_promote_and_cleanup_on_cancel_discard_stop_and_supersede() {
+        let (dir, store) = store();
+        let make_cmd = |child: &str| QueuedSlotCommand {
+            child_chat_id: child.into(),
+            payload: SessionCommandPayload::Run {
+                request: zeron_proto::RunRequest {
+                    mcp: None,
+                    prompt: format!("run {child}"),
+                    harness: Some(HarnessId::Mock),
+                    model: None,
+                    reasoning: None,
+                    model_options: Default::default(),
+                    cwd: "/tmp".into(),
+                    sandbox: SandboxLevel::WorkspaceWrite,
+                    auto_approve: false,
+                    access: zeron_proto::AccessMode::AutoAcceptEdits,
+                    plan: false,
+                    code_mode: false,
+                    zeron_mcp_only: false,
+                    resume: None,
+                    attachments: Vec::new(),
+                    worktree: None,
+                    env: Default::default(),
+                    extra_mcp: Vec::new(),
+                    system_instructions: None,
+                    disable_native_subagents: false,
+                },
+                message_id: format!("m-{child}"),
+            },
+            mission_owner_id: Some("parent".into()),
+            mission_task_id: Some(format!("mt-{child}")),
+            is_reviewer: false,
+        };
+
+        let t1 = store.register_with_slot(new_task("a", "t1"), true).unwrap();
+        let t2 = store.register_with_slot(new_task("b", "t1"), true).unwrap();
+        let t3 = store.register_with_slot(new_task("c", "t1"), true).unwrap();
+        let t4 = store.register_with_slot(new_task("d", "t1"), true).unwrap();
+        let t5 = store.register_with_slot(new_task("e", "t1"), true).unwrap();
+
+        assert!(store.attach_slot_command("parent", &t1.task_id, make_cmd("a")).unwrap());
+        assert!(store.attach_slot_command("parent", &t2.task_id, make_cmd("b")).unwrap());
+        assert!(store.attach_slot_command("parent", &t3.task_id, make_cmd("c")).unwrap());
+        assert!(store.attach_slot_command("parent", &t4.task_id, make_cmd("d")).unwrap());
+        assert!(store.attach_slot_command("parent", &t5.task_id, make_cmd("e")).unwrap());
+
+        // Non-owner returns Ok(false); non-awaiting task returns Err.
+        assert!(!store.attach_slot_command("other", &t1.task_id, make_cmd("a")).unwrap());
+        let running = store.register(new_task("r", "t1")).unwrap();
+        assert!(store.attach_slot_command("parent", &running.task_id, make_cmd("r")).is_err());
+
+        // Reopen from disk: awaiting_slot and queued_commands survive restart.
+        let reopened = Delegations::open(dir.path());
+        assert_eq!(reopened.waiting_on("parent").unwrap().len(), 6);
+        let promoted = reopened.promote_slot_task(&t1.task_id).expect("t1 promoted");
+        assert_eq!(promoted.child_chat_id, "a");
+        assert!(
+            !reopened
+                .of_parent("parent")
+                .into_iter()
+                .find(|t| t.task_id == t1.task_id)
+                .unwrap()
+                .awaiting_slot
+        );
+        // Second promote on same task returns None.
+        assert!(reopened.promote_slot_task(&t1.task_id).is_none());
+
+        // Cancel drops queued command.
+        assert!(reopened.cancel("parent", &t2.task_id).is_some());
+        assert!(reopened.take_slot_command(&t2.task_id).is_none());
+
+        // Discard drops queued command.
+        assert!(reopened.discard("parent", &t3.task_id));
+        assert!(reopened.take_slot_command(&t3.task_id).is_none());
+
+        // Supersede in register drops queued command for old task on same child.
+        let _t4_new = reopened.register_with_slot(new_task("d", "t1"), false).unwrap();
+        assert!(reopened.take_slot_command(&t4.task_id).is_none());
+
+        // stop_parent drops queued commands for remaining tasks.
+        let stopped = reopened.stop_parent("parent", Some("t1"));
+        assert!(stopped.iter().any(|t| t.task_id == t5.task_id && t.awaiting_slot));
+        assert!(reopened.take_slot_command(&t5.task_id).is_none());
     }
 }

@@ -44,18 +44,29 @@ pub(super) struct CancelTaskArgs {
 }
 
 pub(super) struct Started {
-    task_id: String,
+    pub(super) task_id: String,
     pub(super) steered_active_turn: bool,
+    pub(super) queued_for_slot: bool,
 }
 
 impl Started {
     pub(super) fn describe(&self, result: &mut Value, wait: bool) {
         result["taskId"] = json!(self.task_id);
+        if self.queued_for_slot {
+            result["queuedForSlot"] = json!(true);
+        }
         if !wait {
-            result["status"] = json!("running");
-            result["note"] = json!(
-                "Running in the background. Carry on, or end your turn: this chat then reads as waiting, and you're woken with the result. Don't poll or wait for it."
-            );
+            if self.queued_for_slot {
+                result["status"] = json!("queued");
+                result["note"] = json!(
+                    "Queued for the next available worker slot; launches automatically when a running worker finishes and wakes you with the result."
+                );
+            } else {
+                result["status"] = json!("running");
+                result["note"] = json!(
+                    "Running in the background. Carry on, or end your turn: this chat then reads as waiting, and you're woken with the result. Don't poll or wait for it."
+                );
+            }
         }
     }
 }
@@ -73,8 +84,8 @@ pub(super) fn inherited_access(ceiling: AccessMode, modes: &[AccessMode]) -> Acc
         .unwrap_or(ceiling)
 }
 
-const CREATE_CHAT: &str = "Delegate work to a child of your chat (kind subagent, the default): any connected provider (see list_harnesses), whichever you run on, on this device or another of the person's. Put the whole task in `prompt`. It runs in the background: this returns a taskId at once, you carry on or end your turn, your chat then reads as waiting, and Cielon wakes you with the result. Don't wait or poll. `mode: \"wait\"` blocks instead: only for something short you can't go on without. For several at once use create_chats. Delegation is one level deep: a chat that has a parent cannot create chats. kind side is a side conversation for the person; kind chat is a standalone session with no parent, on any device: only when the person asks for one, or the work has to live outside this chat. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Without a project, device or cwd it works in your own folder; name a project and/or device to put it elsewhere (catalogs are validated on that host).";
-const CREATE_CHATS: &str = "Delegate to several children at once (create_chat's arguments per request, each with its prompt). All run together in the background and wake you as they settle (`wake: \"all\"` on each: once, when every one has). End your turn when you have nothing else to do. Results preserve request order and include per-request errors; successful requests are not rolled back.";
+const CREATE_CHAT: &str = "Delegate work to a child of your chat (kind subagent, the default): any connected provider (see list_harnesses), whichever you run on, on this device or another of the person's. Put the whole task in `prompt`. It runs in the background: this returns a taskId at once, you carry on or end your turn, your chat then reads as waiting, and Cielon wakes you with the result. Don't wait or poll. `mode: \"wait\"` blocks instead: only for something short you can't go on without. For several at once use create_chats (defaults to pipelined `wake: \"each\"`; in Navigator chats, excess workers past MaxConcurrent automatically queue in the engine and launch FIFO as slots free up). Delegation is one level deep: a chat that has a parent cannot create chats. kind side is a side conversation for the person; kind chat is a standalone session with no parent, on any device: only when the person asks for one, or the work has to live outside this chat. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Without a project, device or cwd it works in your own folder; name a project and/or device to put it elsewhere (catalogs are validated on that host).";
+const CREATE_CHATS: &str = "Delegate to several children at once (create_chat's arguments per request, each with its prompt). Defaults to pipelined `wake: \"each\"` so you are woken as each child finishes (`wake: \"all\"` on each waits until every one has settled). In Navigator chats, excess workers past MaxConcurrent automatically queue in the engine and launch FIFO as running slots free up—dispatch the full wave in one batch instead of manually throttling. End your turn when you have nothing else to do. Results preserve request order and include per-request errors; successful requests are not rolled back.";
 const SEND_MESSAGE: &str = "Send one of your child chats more work or a correction. Messages are attributed to your chat. A child that's idle starts a turn, one that's working reads it at its next step, and either way its result wakes you (mode async, the default: returns at once). mode 'wait' blocks for the reply instead; 'queue' holds it until the child's turn ends. Any other chat needs peer: true.";
 const SEND_MESSAGES: &str = "Send messages to several of your child chats at once (send_message's arguments per request). Results preserve request order and include per-request errors; successful sends are not rolled back. Do not include dependent messages to the same chat.";
 const WAIT_FOR_TURN: &str = "Block until a chat's turn settles: completed, awaitingInput, interrupted, errored, or timedOut. Your children's results come to you without it: end your turn and you're woken. Use it only when the person asked you to wait, or for a chat that isn't your child. Native pendingInput can be answered with respond_to_input; terminalActivity input must be handled in its terminal. Stale/offline activity is not completion.";
@@ -209,11 +220,42 @@ impl Tools {
             .get("steeredActiveTurn")
             .and_then(Value::as_bool)
             .unwrap_or(steer);
+        let queued_for_slot = raw
+            .get("queuedForSlot")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let task: DelegatedTask = serde_json::from_value(raw)?;
         Ok(Some(Started {
             task_id: task.task_id,
             steered_active_turn,
+            queued_for_slot: queued_for_slot || task.awaiting_slot,
         }))
+    }
+
+    pub(super) async fn enqueue_slot_command(
+        &self,
+        task_id: &str,
+        command: &zeron_doc::SessionCommandPayload,
+        mission_task_id: Option<&str>,
+        is_reviewer: Option<bool>,
+    ) -> anyhow::Result<bool> {
+        let mut params = json!({
+            "chatId": self.origin_chat(),
+            "taskId": task_id,
+            "action": "enqueueSlot",
+            "command": command,
+        });
+        if let Some(tid) = mission_task_id {
+            params["missionTaskId"] = json!(tid);
+        }
+        if let Some(rev) = is_reviewer {
+            params["isReviewer"] = json!(rev);
+        }
+        let reply = self
+            .zeron
+            .call(methods::UPDATE_DELEGATED_TASK, params)
+            .await?;
+        Ok(reply["ok"] == true)
     }
 
     pub(super) async fn note_handed(&self, index: usize, chat: &str, title: Option<&str>, message: bool) {
@@ -310,6 +352,7 @@ impl Tools {
                 "harness": t.task.harness,
                 "model": t.task.model,
                 "status": t.task.status,
+                "awaitingSlot": t.task.awaiting_slot,
                 "mode": t.task.mode,
                 "delivery": t.task.delivery_state,
                 "stopped": t.cohort == zeron_proto::CohortDisposition::Stopped,

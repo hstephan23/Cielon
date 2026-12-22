@@ -94,6 +94,8 @@ pub struct DelegatedTask {
     pub baseline: DelegationBaseline,
     #[serde(default)]
     pub saw_active: bool,
+    #[serde(default)]
+    pub awaiting_slot: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1617,7 +1619,13 @@ mod tests {
             "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z",
         }))
         .unwrap();
+        assert!(!task.awaiting_slot, "old JSON without awaitingSlot defaults to false");
         assert!(task.is_open() && task.holds_parent());
+        task.awaiting_slot = true;
+        let round_trip: DelegatedTask =
+            serde_json::from_value(serde_json::to_value(&task).unwrap()).unwrap();
+        assert!(round_trip.awaiting_slot);
+        assert!(round_trip.is_open() && round_trip.holds_parent());
         task.status = DelegatedStatus::Completed;
         assert!(!task.is_open() && task.holds_parent());
         task.delivery_state = DeliveryState::Acknowledged;

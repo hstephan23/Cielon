@@ -39,6 +39,7 @@ struct RegisteredBinding {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RegisterGuardrailOutcome {
     pub(super) steered_active_turn: bool,
+    pub(super) queued_for_slot: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -485,14 +486,20 @@ fn should_check_retry_limit<'a>(
         .map(|b| b.task_id.as_str())
 }
 
-fn check_worker_registration(
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkerRegistrationCheck {
+    matching: Option<RegisteredBinding>,
+    role_cap: Option<(String, u32)>,
+}
+
+fn check_worker_registration_with_slot_status(
     preset: &CrewPreset,
     tasks: &[MissionTask],
     open_children: &[(&str, Option<&ChatConfig>)],
     child_id: &str,
     config: Option<&ChatConfig>,
-) -> Result<Option<RegisteredBinding>, String> {
-    // The board supplies role bindings. Only open delegations consume thread slots.
+) -> Result<WorkerRegistrationCheck, String> {
+    // The board supplies role bindings. Only open dispatched delegations consume thread slots.
     let binding = |id: &str| {
         tasks.iter().find_map(|task| {
             if task.reviewer_chat_id.as_deref() == Some(id) {
@@ -521,19 +528,50 @@ fn check_worker_registration(
         .map(|c| c.harness)
         .or_else(|| matching.and_then(|(task, _, _)| task.harness))
         .ok_or("Cannot verify worker harness for fleet registration")?;
+    let mut role_cap: Option<(String, u32)> = None;
     if let Some(role_name) = effective_role {
-        let active = open_children
-            .iter()
-            .filter(|(id, child_cfg)| {
-                let child_role = match binding(id) {
-                    Some((_, _, name)) => Some(name),
-                    None if child_cfg.map(|c| c.sandbox) == Some(SandboxLevel::ReadOnly) => None,
-                    None => Some("implementer"),
-                };
-                child_role.is_some_and(|r| r.eq_ignore_ascii_case(role_name))
-            })
-            .count();
-        crate::navigator::check_crew_harness_and_role_limits(preset, harness, role_name, active)?;
+        // Validate harness policy, known role, and enabled flag immediately (never queue invalid dispatches).
+        if !preset.allows_harness(harness) {
+            return Err(format!(
+                "Fleet {} disallows {}. Choose an allowed harness.",
+                preset.name,
+                harness.as_str()
+            ));
+        }
+        if !preset.is_known_role(role_name) {
+            return Err(format!(
+                "Unknown role '{role_name}' in fleet {}. Use a built-in role or declare the custom role in the active fleet preset.",
+                preset.name
+            ));
+        }
+        if let Some(spec) = preset.role_spec(role_name) {
+            if !spec.enabled {
+                return Err(format!(
+                    "Role {role_name} is disabled in fleet {}.",
+                    preset.name
+                ));
+            }
+            if let Some(cap) = spec.max_threads {
+                let active = open_children
+                    .iter()
+                    .filter(|(id, child_cfg)| {
+                        let child_role = match binding(id) {
+                            Some((_, _, name)) => Some(name),
+                            None if child_cfg.map(|c| c.sandbox)
+                                == Some(SandboxLevel::ReadOnly) =>
+                            {
+                                None
+                            }
+                            None => Some("implementer"),
+                        };
+                        child_role.is_some_and(|r| r.eq_ignore_ascii_case(role_name))
+                    })
+                    .count();
+                if active >= cap as usize {
+                    role_cap = Some((role_name.to_owned(), cap));
+                }
+            }
+        }
     } else if !preset.allows_harness(harness) {
         return Err(format!(
             "Fleet {} disallows {}. Choose an allowed harness.",
@@ -541,10 +579,36 @@ fn check_worker_registration(
             harness.as_str()
         ));
     }
-    Ok(matching.map(|(task, role, _)| RegisteredBinding {
-        task_id: task.id.clone(),
-        role,
-    }))
+    Ok(WorkerRegistrationCheck {
+        matching: matching.map(|(task, role, _)| RegisteredBinding {
+            task_id: task.id.clone(),
+            role,
+        }),
+        role_cap,
+    })
+}
+
+#[cfg(test)]
+fn check_worker_registration(
+    preset: &CrewPreset,
+    tasks: &[MissionTask],
+    open_children: &[(&str, Option<&ChatConfig>)],
+    child_id: &str,
+    config: Option<&ChatConfig>,
+) -> Result<Option<RegisteredBinding>, String> {
+    let checked = check_worker_registration_with_slot_status(
+        preset,
+        tasks,
+        open_children,
+        child_id,
+        config,
+    )?;
+    if let Some((role, cap)) = checked.role_cap {
+        return Err(format!(
+            "Role {role} has reached maxThreads={cap}. Wait for a worker to finish."
+        ));
+    }
+    Ok(checked.matching)
 }
 
 fn resolve_crew_context<'a>(
@@ -786,6 +850,81 @@ impl EngineRpc {
         } else {
             false
         }
+    }
+
+    const AUTO_WRITER_RESERVATION_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+    fn prune_pending_auto_writers(
+        map: &mut std::collections::HashMap<String, Vec<(String, std::time::Instant)>>,
+        now: std::time::Instant,
+    ) {
+        map.retain(|_, entries| {
+            entries.retain(|(_, ts)| {
+                now.saturating_duration_since(*ts) < Self::AUTO_WRITER_RESERVATION_TTL
+            });
+            !entries.is_empty()
+        });
+    }
+
+    pub(super) fn record_pending_auto_writer(&self, parent_chat_id: &str, child_chat_id: &str) {
+        let now = std::time::Instant::now();
+        let mut map = self
+            .pending_auto_writers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::prune_pending_auto_writers(&mut map, now);
+        let entry = map.entry(parent_chat_id.to_owned()).or_default();
+        entry.retain(|(cid, _)| cid != child_chat_id);
+        entry.push((child_chat_id.to_owned(), now));
+    }
+
+    pub(super) fn clear_pending_auto_writer(&self, child_chat_id: &str) {
+        let mut map = self
+            .pending_auto_writers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.retain(|_, entries| {
+            entries.retain(|(cid, _)| cid != child_chat_id);
+            !entries.is_empty()
+        });
+    }
+
+    pub(super) fn decide_auto_worktree_and_reserve(
+        &self,
+        parent_chat_id: &str,
+        child_chat_id: &str,
+    ) -> bool {
+        let now = std::time::Instant::now();
+        let chats = self.workspace.read_chats().unwrap_or_default();
+        let mut map = self
+            .pending_auto_writers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::prune_pending_auto_writers(&mut map, now);
+        let open_writer_ids: HashSet<String> = self
+            .sessions
+            .delegations()
+            .held_for(parent_chat_id)
+            .into_iter()
+            .filter(|t| t.is_open() && t.child_chat_id != child_chat_id)
+            .filter(|t| {
+                chats
+                    .iter()
+                    .find(|c| c.id == t.child_chat_id)
+                    .and_then(|c| c.config.as_ref())
+                    .is_none_or(|cfg| cfg.sandbox != SandboxLevel::ReadOnly)
+            })
+            .map(|t| t.child_chat_id)
+            .collect();
+        let entry = map.entry(parent_chat_id.to_owned()).or_default();
+        let pending_other = entry
+            .iter()
+            .filter(|(cid, _)| cid != child_chat_id && !open_writer_ids.contains(cid))
+            .count();
+        let wants_worktree = (open_writer_ids.len() + pending_other) >= 1;
+        entry.retain(|(cid, _)| cid != child_chat_id);
+        entry.push((child_chat_id.to_owned(), now));
+        wants_worktree
     }
 
     async fn probe_crew_harnesses(&self) -> Vec<ProbedCrewHarness> {
@@ -1096,7 +1235,7 @@ impl EngineRpc {
         register: F,
     ) -> Result<(RegisterGuardrailOutcome, zeron_proto::DelegatedTask), RpcError>
     where
-        F: FnOnce() -> Result<zeron_proto::DelegatedTask, RpcError>,
+        F: FnOnce(bool) -> Result<zeron_proto::DelegatedTask, RpcError>,
     {
         let reg_lock = self.navigator_registration_lock(parent_chat_id)?;
         let _reg_guard = reg_lock
@@ -1108,10 +1247,11 @@ impl EngineRpc {
             .map_err(|e| RpcError::Failed(e.to_string()))?;
         let Some(root_nav) = root_navigator_chat(&chats, parent_chat_id) else {
             let steered_active_turn = is_steer && self.sessions.can_steer_active_turn(child_chat_id);
-            let task = register()?;
+            let task = register(false)?;
             return Ok((
                 RegisterGuardrailOutcome {
                     steered_active_turn,
+                    queued_for_slot: false,
                 },
                 task,
             ));
@@ -1127,13 +1267,15 @@ impl EngineRpc {
             .collect();
         let already_in_flight = held.iter().any(|t| {
             t.is_open()
+                && !t.awaiting_slot
                 && t.parent_chat_id == parent_chat_id
                 && t.child_chat_id == child_chat_id
         });
         let active_steerable_turn =
             already_in_flight && self.sessions.can_steer_active_turn(child_chat_id);
+        let genuine_steer = is_steer && active_steerable_turn;
         // Re-registering the same child replaces its existing delegation in register().
-        let open_children: Vec<(&str, Option<&ChatConfig>)> = held
+        let total_open_children: Vec<&zeron_proto::DelegatedTask> = held
             .iter()
             .filter(|t| {
                 t.is_open()
@@ -1141,6 +1283,10 @@ impl EngineRpc {
                     && root_navigator_chat(&chats, &t.parent_chat_id)
                         .is_some_and(|r| r.id == root_nav.id)
             })
+            .collect();
+        let dispatched_children: Vec<(&str, Option<&ChatConfig>)> = total_open_children
+            .iter()
+            .filter(|t| !t.awaiting_slot)
             .map(|t| {
                 let cfg = chats
                     .iter()
@@ -1149,7 +1295,7 @@ impl EngineRpc {
                 (t.child_chat_id.as_str(), cfg)
             })
             .collect();
-        let active_workers = open_children.len() as u32;
+        let dispatched_workers = dispatched_children.len() as u32;
         let spent_usd = tree_spent_usd(&chats, &root_nav.id);
         let board_owner_id = if parent_chat_id != root_nav.id
             && self
@@ -1194,23 +1340,26 @@ impl EngineRpc {
             .iter()
             .find(|chat| chat.id == child_chat_id)
             .and_then(|chat| chat.config.as_ref());
-        let matching = check_worker_registration(
+        let reg_check = check_worker_registration_with_slot_status(
             &eff.crew_preset,
             &tree_tasks,
-            &open_children,
+            &dispatched_children,
             child_chat_id,
             config,
         )
         .map_err(RpcError::Failed)?;
+        let matching = reg_check.matching;
         let retry_task_id =
             should_check_retry_limit(matching.as_ref(), is_steer, active_steerable_turn);
         let pending_task_attempts = retry_task_id
             .map(|tid| store.pending_retry_count(&board_owner_id, tid, Some(&open_delegation_ids)))
             .unwrap_or(0);
+        // Enforce hard guardrails FIRST (DepthLimit, RetryLimit, SoftBudget) by passing
+        // active_workers = 0 so ConcurrencyCap never masks them.
         if let Err(reason) = check_dispatch_guardrails_with_pending(
             &eff,
             board.as_ref(),
-            active_workers,
+            0,
             caller_depth,
             spent_usd,
             retry_task_id,
@@ -1233,13 +1382,40 @@ impl EngineRpc {
                 "Navigator paused by guardrail ({reason:?}). Ask the user to Continue or adjust guardrails before dispatching more work."
             )));
         }
+        let at_global_cap = dispatched_workers >= eff.max_concurrent_workers;
+        let at_role_cap = reg_check.role_cap.is_some();
+        let queued_for_slot = !genuine_steer && (at_global_cap || at_role_cap);
+        if queued_for_slot {
+            let queue_limit = eff.max_concurrent_workers.saturating_mul(4).max(24);
+            if (total_open_children.len() as u32) >= queue_limit {
+                let reason = MissionPauseReason::ConcurrencyCap {
+                    limit: eff.max_concurrent_workers,
+                };
+                if let Some(mut latest) = board {
+                    apply_guardrail_pause(&mut latest, reason.clone());
+                    self.doc_host
+                        .set_mission_board(&board_owner_id, &latest)
+                        .map_err(|e| {
+                            RpcError::Failed(format!(
+                                "Navigator paused by guardrail ({reason:?}), and failed to persist Mission Board pause state: {e}"
+                            ))
+                        })?;
+                    drop(owner_guard);
+                    drop(_reg_guard);
+                    store.notify_mission_changed(&board_owner_id);
+                }
+                return Err(RpcError::Failed(format!(
+                    "Navigator paused by guardrail ({reason:?}). Ask the user to Continue or adjust guardrails before dispatching more work."
+                )));
+            }
+        }
         let pending_retry_target = retry_task_id
             .filter(|tid| board.as_ref().is_some_and(|b| b.task(tid).is_some()))
             .map(|tid| (board_owner_id, tid.to_owned()));
         // Register the delegation and reserve the pending retry slot while STILL holding
         // both `registration_lock` and `board_lock` so concurrent registers and steer
         // fallbacks cannot race for the last retry slot.
-        let task = register()?;
+        let task = register(queued_for_slot)?;
         if let Some((ref owner_id, ref mission_task_id)) = pending_retry_target {
             store.reserve_pending_retry(&task.task_id, owner_id, mission_task_id, child_chat_id);
         }
@@ -1247,7 +1423,8 @@ impl EngineRpc {
         drop(_reg_guard);
         Ok((
             RegisterGuardrailOutcome {
-                steered_active_turn: is_steer && active_steerable_turn,
+                steered_active_turn: genuine_steer,
+                queued_for_slot,
             },
             task,
         ))
@@ -1901,6 +2078,7 @@ impl EngineRpc {
         if root_updated {
             store.notify_mission_changed(&root_id);
         }
+        self.sessions.delegations().nudge();
 
         let note = p
             .note
@@ -3550,5 +3728,588 @@ mod registration_tests {
             },
         ];
         assert!(!preset.should_enforce_cross_harness_review(Some(HarnessId::Codex), &eligibility));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auto_worktree_open_writers_excludes_read_only_and_tracks_pending_reservations() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            Arc::new(crate::HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+        let parent_id = "nav-parent";
+        core.workspace
+            .create_chat(parent_id, None, Some(&core.device_id), None, None)
+            .unwrap();
+        core.workspace
+            .set_chat_navigator(parent_id, ChatKind::Navigator, Some(&NavigatorConfig::default()))
+            .unwrap();
+
+        let mk_cfg = |sandbox: SandboxLevel| ChatConfig {
+            harness: HarnessId::Mock,
+            model: None,
+            reasoning: None,
+            unrecognized_reasoning: None,
+            unrecognized_sandbox: None,
+            model_options: Default::default(),
+            sandbox,
+            access: AccessMode::AutoAcceptEdits,
+            plan: false,
+        };
+
+        // Create an open read-only scout delegation under parent_id.
+        core.workspace
+            .create_chat_with_parent(
+                "scout-1",
+                None,
+                Some(&core.device_id),
+                Some(mk_cfg(SandboxLevel::ReadOnly)),
+                None,
+                Some(parent_id.into()),
+            )
+            .unwrap();
+        core.sessions
+            .delegations()
+            .register(crate::delegation::NewTask {
+                parent_chat_id: parent_id.into(),
+                parent_turn_id: "t1".into(),
+                child_chat_id: "scout-1".into(),
+                target_device_id: core.device_id.clone(),
+                message_id: "m-scout".into(),
+                harness: HarnessId::Mock,
+                model: None,
+                title: "Scout".into(),
+                mode: zeron_proto::DelegationMode::Async,
+                completion_wake: zeron_proto::CompletionWake::Always,
+                baseline: zeron_proto::DelegationBaseline::default(),
+            })
+            .unwrap();
+
+        // First auto writer sees 0 open writers (read-only scout is ignored!) and reserves itself.
+        assert!(
+            !rpc.decide_auto_worktree_and_reserve(parent_id, "writer-1"),
+            "read-only scout must not force first writer into a worktree"
+        );
+        // Second concurrent auto writer arriving BEFORE writer-1 is delegated sees writer-1's
+        // pending reservation and gets a worktree!
+        assert!(
+            rpc.decide_auto_worktree_and_reserve(parent_id, "writer-2"),
+            "second concurrent auto writer must see pending reservation and use a worktree"
+        );
+        // Clearing writer-1 and writer-2 (e.g. archived/aborted) resets pending count back to 0.
+        rpc.clear_pending_auto_writer("writer-1");
+        rpc.clear_pending_auto_writer("writer-2");
+        assert!(
+            !rpc.decide_auto_worktree_and_reserve(parent_id, "writer-3"),
+            "clearing reservations allows a fresh single writer to stay shared"
+        );
+        rpc.clear_pending_auto_writer("writer-3");
+
+        // An open writable delegation counts as an open writer.
+        core.workspace
+            .create_chat_with_parent(
+                "writer-open",
+                None,
+                Some(&core.device_id),
+                Some(mk_cfg(SandboxLevel::WorkspaceWrite)),
+                None,
+                Some(parent_id.into()),
+            )
+            .unwrap();
+        core.sessions
+            .delegations()
+            .register(crate::delegation::NewTask {
+                parent_chat_id: parent_id.into(),
+                parent_turn_id: "t1".into(),
+                child_chat_id: "writer-open".into(),
+                target_device_id: core.device_id.clone(),
+                message_id: "m-writer".into(),
+                harness: HarnessId::Mock,
+                model: None,
+                title: "Writer".into(),
+                mode: zeron_proto::DelegationMode::Async,
+                completion_wake: zeron_proto::CompletionWake::Always,
+                baseline: zeron_proto::DelegationBaseline::default(),
+            })
+            .unwrap();
+        assert!(
+            rpc.decide_auto_worktree_and_reserve(parent_id, "writer-next"),
+            "open writable child must trigger worktree for subsequent auto writer"
+        );
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn navigator_slot_queue_fifos_excess_workers_updates_board_and_preserves_hard_guardrails() {
+        use zeron_rpc::RpcService;
+
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            Arc::new(crate::HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+        let nav_id = "nav-slot-root";
+        core.workspace
+            .create_chat(nav_id, None, Some(&core.device_id), None, None)
+            .unwrap();
+        let mut settings = core.sessions.navigator().unwrap().settings();
+        let mut preset = settings.resolve_preset(None);
+        preset.allow_harnesses = vec![HarnessId::Mock];
+        if let Some(spec) = preset
+            .roles
+            .iter_mut()
+            .find(|r| r.role.eq_ignore_ascii_case("implementer"))
+        {
+            spec.max_threads = Some(6);
+        }
+        settings.presets.push(CrewPreset {
+            id: "test-slot-fleet".into(),
+            ..preset
+        });
+        settings.default_crew_preset_id = "test-slot-fleet".into();
+        core.sessions
+            .navigator()
+            .unwrap()
+            .set_settings(settings)
+            .unwrap();
+
+        let nav_cfg = NavigatorConfig {
+            crew_preset_id: Some("test-slot-fleet".into()),
+            max_concurrent_workers: Some(2),
+            max_retries_per_task: Some(2),
+            max_depth: Some(1),
+            soft_budget_usd: Some(50.0),
+            ..Default::default()
+        };
+        core.workspace
+            .set_chat_navigator(nav_id, ChatKind::Navigator, Some(&nav_cfg))
+            .unwrap();
+
+        let mk_cfg = ChatConfig {
+            harness: HarnessId::Mock,
+            model: None,
+            reasoning: None,
+            unrecognized_reasoning: None,
+            unrecognized_sandbox: None,
+            model_options: Default::default(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+            access: AccessMode::AutoAcceptEdits,
+            plan: false,
+        };
+
+        // Create 6 child worker chats and bind them to 6 Planned tasks on the Mission Board.
+        let mut mission_tasks = Vec::new();
+        for i in 1..=6 {
+            let cid = format!("worker-{i}");
+            core.workspace
+                .create_chat_with_parent(
+                    &cid,
+                    None,
+                    Some(&core.device_id),
+                    Some(mk_cfg.clone()),
+                    None,
+                    Some(nav_id.into()),
+                )
+                .unwrap();
+            mission_tasks.push(MissionTask {
+                id: format!("task-{i}"),
+                title: format!("Task {i}"),
+                role: MissionRole::Implementer,
+                status: MissionTaskStatus::Planned,
+                worker_chat_id: Some(cid),
+                harness: Some(HarnessId::Mock),
+                ..Default::default()
+            });
+        }
+        let board = MissionBoard {
+            mission_id: "m-slots".into(),
+            wave: 1,
+            goal: "Parallel slot queue".into(),
+            status: MissionStatus::Active,
+            tasks: mission_tasks,
+            updated_at: Utc::now(),
+            ..Default::default()
+        };
+        core.doc_host.set_mission_board(nav_id, &board).unwrap();
+
+        let make_run_cmd = |i: usize| {
+            zeron_doc::SessionCommandPayload::Run {
+                request: zeron_proto::RunRequest {
+                    mcp: None,
+                    prompt: format!("do task {i}"),
+                    harness: Some(HarnessId::Mock),
+                    model: None,
+                    reasoning: None,
+                    model_options: Default::default(),
+                    cwd: dir.path().to_string_lossy().into_owned(),
+                    sandbox: SandboxLevel::WorkspaceWrite,
+                    auto_approve: false,
+                    access: AccessMode::AutoAcceptEdits,
+                    plan: false,
+                    code_mode: false,
+                    zeron_mcp_only: false,
+                    resume: None,
+                    attachments: Vec::new(),
+                    worktree: None,
+                    env: Default::default(),
+                    extra_mcp: Vec::new(),
+                    system_instructions: None,
+                    disable_native_subagents: false,
+                },
+                message_id: format!("msg-{i}"),
+            }
+        };
+
+        // Register 6 tasks with max_concurrent_workers = 2: first 2 start immediately,
+        // next 4 queue for slots WITHOUT pausing the Mission Board!
+        let mut task_ids = Vec::new();
+        for i in 1..=6 {
+            let RpcReply::Value(reply) = rpc
+                .handle(
+                    methods::REGISTER_DELEGATED_TASK,
+                    json!({
+                        "chatId": nav_id,
+                        "childChatId": format!("worker-{i}"),
+                        "messageId": format!("msg-{i}"),
+                        "mode": "async",
+                        "completionWake": "always",
+                        "title": format!("Worker {i}"),
+                    }),
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("expected value reply");
+            };
+            let tid = reply["taskId"].as_str().unwrap().to_owned();
+            let queued = reply["queuedForSlot"].as_bool().unwrap();
+            let awaiting = reply["awaitingSlot"].as_bool().unwrap();
+            if i <= 2 {
+                assert!(!queued && !awaiting, "worker-{i} should dispatch immediately");
+                // Commit dispatched board state as MCP does for immediate launches.
+                let mut b = core.doc_host.mission_board(nav_id).unwrap().unwrap();
+                let mt = b.task_mut(&format!("task-{i}")).unwrap();
+                mt.status = MissionTaskStatus::Running;
+                mt.attempts = 1;
+                core.doc_host.set_mission_board(nav_id, &b).unwrap();
+            } else {
+                assert!(queued && awaiting, "worker-{i} should queue for slot");
+                let RpcReply::Value(enq) = rpc
+                    .handle(
+                        methods::UPDATE_DELEGATED_TASK,
+                        json!({
+                            "chatId": nav_id,
+                            "taskId": tid,
+                            "action": "enqueueSlot",
+                            "command": make_run_cmd(i),
+                            "missionTaskId": format!("task-{i}"),
+                            "isReviewer": false,
+                        }),
+                    )
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected value reply");
+                };
+                assert_eq!(enq["ok"], true);
+            }
+            task_ids.push(tid);
+            // Tiny sleep ensures strictly ascending created_at for deterministic FIFO order.
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+
+        // Mission Board MUST still be Active (NOT PausedGuardrail!), and queued tasks remain Planned.
+        let b = core.doc_host.mission_board(nav_id).unwrap().unwrap();
+        assert_eq!(b.status, MissionStatus::Active);
+        assert!(b.pause_reason.is_none());
+        assert_eq!(b.task("task-3").unwrap().status, MissionTaskStatus::Planned);
+        assert_eq!(b.task("task-3").unwrap().attempts, 0);
+
+        // Cancel queued task-6 before it ever launches -> payload removed and retry released.
+        let RpcReply::Value(cancel_reply) = rpc
+            .handle(
+                methods::UPDATE_DELEGATED_TASK,
+                json!({ "chatId": nav_id, "taskId": task_ids[5], "action": "cancel" }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected value reply");
+        };
+        assert_eq!(cancel_reply["ok"], true);
+        assert!(core.sessions.delegations().take_slot_command(&task_ids[5]).is_none());
+
+        // Settle worker-1 (acknowledge as completed) -> Supervisor must promote FIFO-oldest task-3!
+        let RpcReply::Value(_) = rpc
+            .handle(
+                methods::UPDATE_DELEGATED_TASK,
+                json!({
+                    "chatId": nav_id,
+                    "taskId": task_ids[0],
+                    "action": "acknowledge",
+                    "status": "completed",
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected value reply");
+        };
+
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let tasks = core.sessions.delegations().of_parent(nav_id);
+                let t3 = tasks.iter().find(|t| t.task_id == task_ids[2]).unwrap();
+                let board = core.doc_host.mission_board(nav_id).unwrap().unwrap();
+                if !t3.awaiting_slot && board.task("task-3").unwrap().status == MissionTaskStatus::Running {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("Supervisor must promote FIFO-oldest queued task-3 when worker-1 finishes");
+
+        let tasks_now = core.sessions.delegations().of_parent(nav_id);
+        assert!(
+            !tasks_now.iter().find(|t| t.task_id == task_ids[2]).unwrap().awaiting_slot,
+            "task-3 must be promoted"
+        );
+        assert!(
+            tasks_now.iter().find(|t| t.task_id == task_ids[3]).unwrap().awaiting_slot,
+            "task-4 must remain queued while 2 workers are dispatched"
+        );
+        let board_after = core.doc_host.mission_board(nav_id).unwrap().unwrap();
+        assert_eq!(board_after.task("task-3").unwrap().attempts, 1);
+        assert_eq!(board_after.task("task-3").unwrap().status, MissionTaskStatus::Running);
+        assert_eq!(board_after.task("task-4").unwrap().status, MissionTaskStatus::Planned);
+        // Verify command was queued onto worker-3's SessionDoc.
+        let cmds_w3 = core.doc_host.open("worker-3").unwrap().doc().read_commands().unwrap();
+        assert!(
+            !cmds_w3.is_empty(),
+            "promoted worker-3 must have its queued SessionCommandPayload dispatched"
+        );
+
+        // Hard guardrail check: RetryLimit MUST still pause even while at concurrency cap!
+        let mut b_retry = core.doc_host.mission_board(nav_id).unwrap().unwrap();
+        b_retry.tasks.push(MissionTask {
+            id: "task-exhausted".into(),
+            title: "Exhausted".into(),
+            role: MissionRole::Implementer,
+            worker_chat_id: Some("worker-exhausted".into()),
+            attempts: 2,
+            max_attempts: 2,
+            ..Default::default()
+        });
+        core.doc_host.set_mission_board(nav_id, &b_retry).unwrap();
+        core.workspace
+            .create_chat_with_parent(
+                "worker-exhausted",
+                None,
+                Some(&core.device_id),
+                Some(mk_cfg.clone()),
+                None,
+                Some(nav_id.into()),
+            )
+            .unwrap();
+        let retry_err = rpc
+            .handle(
+                methods::REGISTER_DELEGATED_TASK,
+                json!({
+                    "chatId": nav_id,
+                    "childChatId": "worker-exhausted",
+                    "messageId": "msg-exhausted",
+                    "mode": "async",
+                }),
+            )
+            .await
+            .err()
+            .expect("RetryLimit must fail")
+            .to_string();
+        assert!(retry_err.contains("RetryLimit"), "{retry_err}");
+        let b_paused = core.doc_host.mission_board(nav_id).unwrap().unwrap();
+        assert_eq!(b_paused.status, MissionStatus::PausedGuardrail);
+        assert!(matches!(
+            b_paused.pause_reason,
+            Some(MissionPauseReason::RetryLimit { .. })
+        ));
+
+        // Unpause board and test runaway queue ceiling (max(2*4, 24) = 24 open children).
+        let mut b_reset = core.doc_host.mission_board(nav_id).unwrap().unwrap();
+        b_reset.status = MissionStatus::Active;
+        b_reset.pause_reason = None;
+        core.doc_host.set_mission_board(nav_id, &b_reset).unwrap();
+        // Currently 4 open children (worker-2, worker-3, worker-4, worker-5). Add 20 more -> 24 open.
+        for i in 10..30 {
+            let cid = format!("worker-extra-{i}");
+            core.workspace
+                .create_chat_with_parent(
+                    &cid,
+                    None,
+                    Some(&core.device_id),
+                    Some(mk_cfg.clone()),
+                    None,
+                    Some(nav_id.into()),
+                )
+                .unwrap();
+            let RpcReply::Value(r) = rpc
+                .handle(
+                    methods::REGISTER_DELEGATED_TASK,
+                    json!({
+                        "chatId": nav_id,
+                        "childChatId": cid,
+                        "messageId": format!("msg-extra-{i}"),
+                        "mode": "async",
+                    }),
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("expected value");
+            };
+            assert_eq!(r["queuedForSlot"], true);
+        }
+        // The 25th open child hits runaway queue_limit (24) and pauses with ConcurrencyCap!
+        core.workspace
+            .create_chat_with_parent(
+                "worker-overflow",
+                None,
+                Some(&core.device_id),
+                Some(mk_cfg.clone()),
+                None,
+                Some(nav_id.into()),
+            )
+            .unwrap();
+        let cap_err = rpc
+            .handle(
+                methods::REGISTER_DELEGATED_TASK,
+                json!({
+                    "chatId": nav_id,
+                    "childChatId": "worker-overflow",
+                    "messageId": "msg-overflow",
+                    "mode": "async",
+                }),
+            )
+            .await
+            .err()
+            .expect("ConcurrencyCap ceiling must fail")
+            .to_string();
+        assert!(cap_err.contains("ConcurrencyCap"), "{cap_err}");
+        let b_cap = core.doc_host.mission_board(nav_id).unwrap().unwrap();
+        assert_eq!(b_cap.status, MissionStatus::PausedGuardrail);
+        assert!(matches!(
+            b_cap.pause_reason,
+            Some(MissionPauseReason::ConcurrencyCap { limit: 2 })
+        ));
+
+        // Hard guardrail check: SoftBudget MUST pause even when at concurrency cap!
+        let mut b_budget = core.doc_host.mission_board(nav_id).unwrap().unwrap();
+        b_budget.status = MissionStatus::Active;
+        b_budget.pause_reason = None;
+        core.doc_host.set_mission_board(nav_id, &b_budget).unwrap();
+        let budget_cfg = NavigatorConfig {
+            soft_budget_usd: Some(0.01),
+            ..nav_cfg.clone()
+        };
+        core.workspace
+            .set_chat_navigator(nav_id, ChatKind::Navigator, Some(&budget_cfg))
+            .unwrap();
+        core.workspace
+            .record_api_usage(
+                "worker-2",
+                "mock",
+                zeron_proto::ApiUsage {
+                    input: 1000,
+                    output: 1000,
+                    cost_nanos: 1_000_000_000,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let budget_err = rpc
+            .handle(
+                methods::REGISTER_DELEGATED_TASK,
+                json!({
+                    "chatId": nav_id,
+                    "childChatId": "worker-overflow",
+                    "messageId": "msg-budget",
+                    "mode": "async",
+                }),
+            )
+            .await
+            .err()
+            .expect("SoftBudget must fail")
+            .to_string();
+        assert!(budget_err.contains("SoftBudget"), "{budget_err}");
+        let b_soft = core.doc_host.mission_board(nav_id).unwrap().unwrap();
+        assert_eq!(b_soft.status, MissionStatus::PausedGuardrail);
+        assert!(matches!(
+            b_soft.pause_reason,
+            Some(MissionPauseReason::SoftBudget { .. })
+        ));
+
+        // Hard guardrail check: DepthLimit MUST pause when a depth-1 sub-Navigator exceeds max_depth=1!
+        let mut b_depth = core.doc_host.mission_board(nav_id).unwrap().unwrap();
+        b_depth.status = MissionStatus::Active;
+        b_depth.pause_reason = None;
+        core.doc_host.set_mission_board(nav_id, &b_depth).unwrap();
+        core.workspace
+            .set_chat_navigator(nav_id, ChatKind::Navigator, Some(&nav_cfg))
+            .unwrap();
+        core.workspace
+            .create_chat_with_parent(
+                "sub-nav-depth",
+                None,
+                Some(&core.device_id),
+                Some(mk_cfg.clone()),
+                None,
+                Some(nav_id.into()),
+            )
+            .unwrap();
+        core.workspace
+            .set_chat_navigator("sub-nav-depth", ChatKind::Navigator, None)
+            .unwrap();
+        core.workspace
+            .create_chat_with_parent(
+                "grandchild-worker",
+                None,
+                Some(&core.device_id),
+                Some(mk_cfg.clone()),
+                None,
+                Some("sub-nav-depth".into()),
+            )
+            .unwrap();
+        let depth_err = rpc
+            .handle(
+                methods::REGISTER_DELEGATED_TASK,
+                json!({
+                    "chatId": "sub-nav-depth",
+                    "childChatId": "grandchild-worker",
+                    "messageId": "msg-depth",
+                    "mode": "async",
+                }),
+            )
+            .await
+            .err()
+            .expect("DepthLimit must fail")
+            .to_string();
+        assert!(depth_err.contains("DepthLimit"), "{depth_err}");
+        let b_depth_paused = core.doc_host.mission_board(nav_id).unwrap().unwrap();
+        assert_eq!(b_depth_paused.status, MissionStatus::PausedGuardrail);
+        assert!(matches!(
+            b_depth_paused.pause_reason,
+            Some(MissionPauseReason::DepthLimit { max_depth: 1 })
+        ));
+
+        core.shutdown().await;
     }
 }

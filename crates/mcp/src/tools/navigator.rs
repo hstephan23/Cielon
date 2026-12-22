@@ -954,7 +954,7 @@ fn default_true() -> bool {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct DispatchCrew {
-    preset: zeron_proto::CrewPreset,
+    pub(super) preset: zeron_proto::CrewPreset,
     harnesses: Vec<DispatchHarness>,
     pub(super) max_depth: u8,
     // ListCrew already resolves chat > preset > global, leaving Inherit live.

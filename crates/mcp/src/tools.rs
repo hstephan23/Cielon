@@ -1611,18 +1611,91 @@ impl Tools {
             (1..=MAX_BATCH).contains(&args.requests.len()),
             "requests must contain between 1 and {MAX_BATCH} items"
         );
-        let results = futures::future::join_all(args.requests.into_iter().enumerate().map(
-            |(index, args)| async move {
-                let result = if create {
-                    match serde_json::from_value(args) {
+        if create {
+            let mut parsed: Vec<Result<CreateChatArgs, serde_json::Error>> = args
+                .requests
+                .into_iter()
+                .map(serde_json::from_value)
+                .collect();
+            let origin_chat = if let Some(origin_id) = self.zeron.origin().chat_id.as_deref()
+                && !zeron_proto::voice::is_orchestrator_chat(origin_id)
+            {
+                self.zeron.resolve_chat(origin_id).await.ok()
+            } else {
+                None
+            };
+            let origin_is_navigator = origin_chat.as_ref().is_some_and(Chat::is_navigator);
+            let any_explicit_auto = parsed.iter().any(|r| {
+                r.as_ref()
+                    .ok()
+                    .is_some_and(|a| a.isolation == Some(zeron_proto::TaskIsolation::Auto))
+            });
+            if origin_is_navigator || any_explicit_auto {
+                let mut boards: std::collections::HashMap<
+                    Option<String>,
+                    Option<zeron_proto::MissionBoard>,
+                > = std::collections::HashMap::new();
+                for req in parsed.iter().filter_map(|r| r.as_ref().ok()) {
+                    if req.task_id.is_none() {
+                        continue;
+                    }
+                    let explicit_parent = req
+                        .parent
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                        .map(str::to_owned);
+                    if boards.contains_key(&explicit_parent) {
+                        continue;
+                    }
+                    let board_id = match explicit_parent.as_deref() {
+                        Some(key) => self.zeron.resolve_chat(key).await.ok().map(|c| c.id),
+                        None => origin_chat.as_ref().map(|c| c.id.clone()),
+                    };
+                    let board = match board_id.as_deref() {
+                        Some(id) => self.fetch_mission_board(id).await.ok().flatten(),
+                        None => None,
+                    };
+                    boards.insert(explicit_parent, board);
+                }
+                let preset = if origin_is_navigator {
+                    self.list_crew()
+                        .await
+                        .ok()
+                        .and_then(|v| serde_json::from_value::<navigator::DispatchCrew>(v).ok())
+                        .map(|c| c.preset)
+                } else {
+                    None
+                };
+                promote_batch_auto_writers(
+                    &mut parsed,
+                    origin_is_navigator,
+                    &boards,
+                    preset.as_ref(),
+                );
+            }
+            let results = futures::future::join_all(parsed.into_iter().enumerate().map(
+                |(index, parsed_args)| async move {
+                    let result = match parsed_args {
                         Ok(args) => Box::pin(self.create_chat(args, index)).await,
                         Err(error) => Err(error.into()),
+                    };
+                    match result {
+                        Ok(result) => json!({"index": index, "isError": false, "result": result}),
+                        Err(error) => {
+                            json!({"index": index, "isError": true, "error": error.to_string()})
+                        }
                     }
-                } else {
-                    match serde_json::from_value(args) {
-                        Ok(args) => Box::pin(self.send_message(args, index)).await,
-                        Err(error) => Err(error.into()),
-                    }
+                },
+            ))
+            .await;
+            return Ok(json!({"results": results}));
+        }
+        let results = futures::future::join_all(args.requests.into_iter().enumerate().map(
+            |(index, args)| async move {
+                let result = match serde_json::from_value(args) {
+                    Ok(args) => Box::pin(self.send_message(args, index)).await,
+                    Err(error) => Err(error.into()),
                 };
                 match result {
                     Ok(result) => json!({"index": index, "isError": false, "result": result}),
@@ -2654,8 +2727,27 @@ impl Tools {
                     return Err(final_err);
                 }
             };
-            let delivered =
-                Box::pin(self.deliver(&chat, space.as_ref(), &harnesses, None, prompt, "run", message_id)).await;
+            let queued_for_slot = task.as_ref().is_some_and(|t| t.queued_for_slot);
+            let is_reviewer = parsed_role
+                .as_ref()
+                .is_some_and(|(r, _)| *r == zeron_proto::MissionRole::Reviewer);
+            let delivered = if queued_for_slot {
+                let started = task.as_ref().unwrap();
+                Box::pin(self.enqueue_slot_delivery(
+                    &chat,
+                    space.as_ref(),
+                    &harnesses,
+                    None,
+                    prompt,
+                    message_id,
+                    started,
+                    args.task_id.as_deref(),
+                    Some(is_reviewer),
+                ))
+                .await
+            } else {
+                Box::pin(self.deliver(&chat, space.as_ref(), &harnesses, None, prompt, "run", message_id)).await
+            };
             let delivered = match self.sent_or_discard(task.as_ref(), delivered).await {
                 Ok(delivered) => delivered,
                 Err(err) => {
@@ -2673,12 +2765,10 @@ impl Tools {
                     return Err(final_err);
                 }
             };
-            if let (Some(parent_id), Some(task_id)) =
-                (parent_chat_id.as_deref(), args.task_id.as_deref())
+            if !queued_for_slot
+                && let (Some(parent_id), Some(task_id)) =
+                    (parent_chat_id.as_deref(), args.task_id.as_deref())
             {
-                let is_reviewer = parsed_role
-                    .as_ref()
-                    .is_some_and(|(r, _)| *r == zeron_proto::MissionRole::Reviewer);
                 self.commit_worker_dispatch(parent_id, task_id, &chat_id, is_reviewer)
                     .await
                     .context("worker started, but failed to persist Mission Board dispatch state")?;
@@ -2812,8 +2902,23 @@ impl Tools {
         } else {
             chosen
         };
-        let delivered = self
-            .deliver(
+        let queued_for_slot = task.as_ref().is_some_and(|t| t.queued_for_slot);
+        let delivered = if queued_for_slot {
+            let started = task.as_ref().unwrap();
+            self.enqueue_slot_delivery(
+                &chat,
+                space,
+                &harnesses,
+                baseline.as_ref(),
+                body,
+                message_id,
+                started,
+                None,
+                None,
+            )
+            .await
+        } else {
+            self.deliver(
                 &chat,
                 space,
                 &harnesses,
@@ -2822,10 +2927,13 @@ impl Tools {
                 effective_mode,
                 message_id,
             )
-            .await;
+            .await
+        };
         let delivered = self.sent_or_discard(task.as_ref(), delivered).await?;
-        // Count every new turn or queued attempt (run/queue), but NOT genuine mid-turn steering.
+        // Count every new turn or queued attempt (run/queue), but NOT genuine mid-turn steering
+        // or slot-queued tasks (whose board state commits when Supervisor promotes them).
         if child
+            && !queued_for_slot
             && effective_mode != "steer"
             && let Some(origin) = self.zeron.origin().chat_id.as_deref()
         {
@@ -3068,6 +3176,81 @@ impl Tools {
             _ => short(origin_id).to_owned(),
         };
         zeron_proto::agent_messages::agent_message(&label, origin_id, text)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn enqueue_slot_delivery(
+        &self,
+        chat: &Chat,
+        space: Option<&Space>,
+        harnesses: &[HarnessInfo],
+        session: Option<&Session>,
+        text: String,
+        new_message_id: String,
+        started: &delegation::Started,
+        mission_task_id: Option<&str>,
+        is_reviewer: Option<bool>,
+    ) -> anyhow::Result<Delivered> {
+        let harness = chat
+            .config
+            .as_ref()
+            .map(|c| c.harness)
+            .map_or_else(|| default_harness(harnesses), Ok)?;
+        let (status, _) = status_of(session);
+        let config = chat.config.clone();
+        let cwd = chat
+            .cwd
+            .clone()
+            .or_else(|| space.map(|s| s.path.clone()))
+            .unwrap_or_else(|| "~".into());
+        let request = RunRequest {
+            mcp: None,
+            prompt: text,
+            harness: Some(harness),
+            model: config.as_ref().and_then(|c| c.model.clone()),
+            reasoning: config.as_ref().and_then(|c| c.reasoning),
+            model_options: config
+                .as_ref()
+                .map(|c| c.model_options.clone())
+                .unwrap_or_default(),
+            cwd,
+            sandbox: config
+                .as_ref()
+                .map(|c| c.sandbox)
+                .unwrap_or(SandboxLevel::WorkspaceWrite),
+            auto_approve: false,
+            access: config.as_ref().map(|c| c.access).unwrap_or_default(),
+            plan: config.as_ref().is_some_and(|c| c.plan),
+            code_mode: false,
+            zeron_mcp_only: false,
+            resume: None,
+            attachments: Vec::new(),
+            worktree: None,
+            env: Default::default(),
+            extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
+        };
+        let payload = SessionCommandPayload::Run {
+            request,
+            message_id: new_message_id.clone(),
+        };
+        let ok = self
+            .enqueue_slot_command(&started.task_id, &payload, mission_task_id, is_reviewer)
+            .await?;
+        anyhow::ensure!(
+            ok,
+            "failed to attach queued slot command to delegated task {}",
+            started.task_id
+        );
+        Ok(Delivered {
+            receipt: json!({
+                "delivery": "queuedForSlot",
+                "id": started.task_id,
+                "chatStatusAtSend": status,
+            }),
+            message_id: new_message_id,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3320,6 +3503,124 @@ fn default_harness(harnesses: &[HarnessInfo]) -> anyhow::Result<HarnessId> {
         })
 }
 
+fn promote_batch_auto_writers(
+    requests: &mut [Result<CreateChatArgs, serde_json::Error>],
+    origin_is_navigator: bool,
+    boards: &std::collections::HashMap<Option<String>, Option<zeron_proto::MissionBoard>>,
+    preset: Option<&zeron_proto::CrewPreset>,
+) {
+    let mut local_writer_indices: Vec<usize> = Vec::new();
+    for (idx, item) in requests.iter().enumerate() {
+        let Ok(args) = item else {
+            continue;
+        };
+        if !matches!(args.kind, None | Some(ChatKind::Subagent)) {
+            continue;
+        }
+        if args.cloud == Some(true) || args.sub_navigator {
+            continue;
+        }
+        if args
+            .reuse_worktree_of
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+        {
+            continue;
+        }
+        if args
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+        {
+            continue;
+        }
+        if args
+            .sandbox
+            .as_deref()
+            .and_then(|raw| parse_enum::<SandboxLevel>("sandbox", raw).ok())
+            == Some(SandboxLevel::ReadOnly)
+        {
+            continue;
+        }
+        let parent_key = args
+            .parent
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned);
+        let board_task = args.task_id.as_deref().and_then(|tid| {
+            boards
+                .get(&parent_key)
+                .and_then(|b| b.as_ref())
+                .and_then(|b| b.task(tid))
+        });
+        let effective_role = args
+            .role
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| board_task.map(|t| t.effective_role_name()));
+        if effective_role
+            .map(zeron_proto::MissionRole::parse_with_name)
+            .is_some_and(|(role, _)| role.is_read_only())
+        {
+            continue;
+        }
+        let role_for_preset = effective_role.unwrap_or("implementer");
+        let effective_isolation = args
+            .isolation
+            .or_else(|| {
+                board_task.and_then(|t| {
+                    (t.isolation != zeron_proto::TaskIsolation::Auto
+                        && !(t.isolation == zeron_proto::TaskIsolation::Cloud
+                            && args.cloud == Some(false)))
+                    .then_some(t.isolation)
+                })
+            })
+            .or_else(|| {
+                preset
+                    .and_then(|p| p.role_spec(role_for_preset))
+                    .and_then(|spec| {
+                        (spec.default_isolation != zeron_proto::TaskIsolation::Auto
+                            && !(spec.default_isolation == zeron_proto::TaskIsolation::Cloud
+                                && args.cloud == Some(false)))
+                        .then_some(spec.default_isolation)
+                    })
+            });
+        if matches!(
+            effective_isolation,
+            Some(
+                zeron_proto::TaskIsolation::Shared
+                    | zeron_proto::TaskIsolation::Remote
+                    | zeron_proto::TaskIsolation::Cloud
+            )
+        ) {
+            continue;
+        }
+        if !origin_is_navigator
+            && !matches!(
+                effective_isolation,
+                Some(zeron_proto::TaskIsolation::Auto | zeron_proto::TaskIsolation::Worktree)
+            )
+        {
+            continue;
+        }
+        local_writer_indices.push(idx);
+    }
+
+    if local_writer_indices.len() >= 2 {
+        for idx in local_writer_indices {
+            if let Ok(args) = &mut requests[idx]
+                && matches!(args.isolation, None | Some(zeron_proto::TaskIsolation::Auto))
+            {
+                args.isolation = Some(zeron_proto::TaskIsolation::Worktree);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3354,6 +3655,7 @@ mod tests {
         cloud_device: bool,
         cloud_harnesses: Option<Value>,
         cloud_accounts: Option<Value>,
+        queued_for_slot: bool,
     }
 
     fn stream(item: Value) -> RpcReply {
@@ -3496,7 +3798,9 @@ mod tests {
                         "childChatId": params["childChatId"], "targetDeviceId": "dev-local",
                         "messageId": params["messageId"], "harness": "claude-code", "title": "T",
                         "mode": params["mode"], "status": "queued",
+                        "awaitingSlot": self.queued_for_slot,
                         "steeredActiveTurn": steered_active,
+                        "queuedForSlot": self.queued_for_slot,
                         "createdAt": "2026-09-01T00:00:00Z", "updatedAt": "2026-09-01T00:00:00Z",
                     }))
                 }
@@ -6660,5 +6964,213 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("channel_not_found"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn batch_auto_writer_promotion_isolates_concurrent_writers_without_overriding_explicit_or_read_only() {
+        let board = zeron_proto::MissionBoard {
+            tasks: vec![
+                zeron_proto::MissionTask {
+                    id: "t-impl".into(),
+                    role: zeron_proto::MissionRole::Implementer,
+                    isolation: zeron_proto::TaskIsolation::Auto,
+                    ..Default::default()
+                },
+                zeron_proto::MissionTask {
+                    id: "t-scout".into(),
+                    role: zeron_proto::MissionRole::Scout,
+                    isolation: zeron_proto::TaskIsolation::Auto,
+                    ..Default::default()
+                },
+                zeron_proto::MissionTask {
+                    id: "t-shared".into(),
+                    role: zeron_proto::MissionRole::Implementer,
+                    isolation: zeron_proto::TaskIsolation::Shared,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut boards = std::collections::HashMap::new();
+        boards.insert(None, Some(board));
+
+        // 1. Two local Navigator writers + explicit shared + reuse_worktree_of + explicit cwd +
+        //    scout + reviewer + sub_navigator + cloud + invalid item: only the 2 auto/omitted
+        //    local writers are promoted to Worktree, and parse error is preserved at its index.
+        let mut mixed: Vec<Result<CreateChatArgs, serde_json::Error>> = vec![
+            serde_json::from_value(json!({ "title": "W1", "prompt": "a" })),
+            serde_json::from_value(json!({ "title": "W2", "task_id": "t-impl", "isolation": "auto", "prompt": "b" })),
+            serde_json::from_value(json!({ "title": "Shared", "isolation": "shared", "prompt": "c" })),
+            serde_json::from_value(json!({ "title": "Reuse", "reuse_worktree_of": "t-impl", "prompt": "d" })),
+            serde_json::from_value(json!({ "title": "ExplicitCwd", "cwd": "/tmp/custom", "prompt": "e" })),
+            serde_json::from_value(json!({ "title": "Scout", "role": "scout", "prompt": "f" })),
+            serde_json::from_value(json!({ "title": "BoardScout", "task_id": "t-scout", "prompt": "g" })),
+            serde_json::from_value(json!({ "title": "Reviewer", "role": "reviewer", "prompt": "h" })),
+            serde_json::from_value(json!({ "title": "SubNav", "sub_navigator": true, "prompt": "i" })),
+            serde_json::from_value(json!({ "title": "Cloud", "cloud": true, "prompt": "j" })),
+            serde_json::from_value(json!({ "title": "BoardShared", "task_id": "t-shared", "prompt": "k" })),
+            serde_json::from_value(json!({ "isolation": "not-a-valid-isolation" })),
+        ];
+        promote_batch_auto_writers(&mut mixed, true, &boards, None);
+        assert_eq!(
+            mixed[0].as_ref().unwrap().isolation,
+            Some(zeron_proto::TaskIsolation::Worktree)
+        );
+        assert_eq!(
+            mixed[1].as_ref().unwrap().isolation,
+            Some(zeron_proto::TaskIsolation::Worktree)
+        );
+        assert_eq!(
+            mixed[2].as_ref().unwrap().isolation,
+            Some(zeron_proto::TaskIsolation::Shared)
+        );
+        assert_eq!(mixed[3].as_ref().unwrap().isolation, None);
+        assert_eq!(mixed[4].as_ref().unwrap().isolation, None);
+        assert_eq!(mixed[5].as_ref().unwrap().isolation, None);
+        assert_eq!(mixed[6].as_ref().unwrap().isolation, None);
+        assert_eq!(mixed[7].as_ref().unwrap().isolation, None);
+        assert_eq!(mixed[8].as_ref().unwrap().isolation, None);
+        assert_eq!(mixed[9].as_ref().unwrap().isolation, None);
+        assert_eq!(mixed[10].as_ref().unwrap().isolation, None);
+        assert!(mixed[11].is_err(), "parse error must stay intact at index 11");
+
+        // 2. Single local writer + read-only scout + board-shared writer -> writer count is 1,
+        //    so NO promotion occurs.
+        let mut single: Vec<Result<CreateChatArgs, serde_json::Error>> = vec![
+            serde_json::from_value(json!({ "title": "OnlyWriter", "prompt": "a" })),
+            serde_json::from_value(json!({ "title": "Scout", "task_id": "t-scout", "prompt": "b" })),
+            serde_json::from_value(json!({ "title": "Shared", "task_id": "t-shared", "prompt": "c" })),
+        ];
+        promote_batch_auto_writers(&mut single, true, &boards, None);
+        assert_eq!(single[0].as_ref().unwrap().isolation, None);
+        assert_eq!(single[1].as_ref().unwrap().isolation, None);
+        assert_eq!(single[2].as_ref().unwrap().isolation, None);
+
+        // 3. Non-Navigator origin with 2 explicit `isolation: auto` writers promotes both.
+        let mut non_nav: Vec<Result<CreateChatArgs, serde_json::Error>> = vec![
+            serde_json::from_value(json!({ "title": "A", "isolation": "auto" })),
+            serde_json::from_value(json!({ "title": "B", "isolation": "auto" })),
+        ];
+        promote_batch_auto_writers(&mut non_nav, false, &boards, None);
+        assert_eq!(
+            non_nav[0].as_ref().unwrap().isolation,
+            Some(zeron_proto::TaskIsolation::Worktree)
+        );
+        assert_eq!(
+            non_nav[1].as_ref().unwrap().isolation,
+            Some(zeron_proto::TaskIsolation::Worktree)
+        );
+    }
+
+    #[tokio::test]
+    async fn create_chats_promotes_concurrent_navigator_writers_to_worktree_and_queues_slots_cleanly() {
+        let world = Arc::new(World {
+            extra_chats: vec![json!({
+                "id": "nav-batch-1",
+                "deviceId": "dev-local",
+                "title": "Captain",
+                "archived": false,
+                "spaceId": "space-1",
+                "cwd": "/repo/main",
+                "kind": "navigator",
+                "createdAt": "2026-09-01T00:00:00Z",
+                "config": { "harness": "claude-code", "model": null, "reasoning": null, "sandbox": "workspace-write" },
+            })],
+            mission_board: Mutex::new(Some(zeron_proto::MissionBoard {
+                mission_id: "m1".into(),
+                wave: 1,
+                goal: "Batch test".into(),
+                tasks: vec![
+                    zeron_proto::MissionTask {
+                        id: "t1".into(),
+                        title: "Task 1".into(),
+                        role: zeron_proto::MissionRole::Implementer,
+                        isolation: zeron_proto::TaskIsolation::Auto,
+                        ..Default::default()
+                    },
+                    zeron_proto::MissionTask {
+                        id: "t2".into(),
+                        title: "Task 2".into(),
+                        role: zeron_proto::MissionRole::Implementer,
+                        isolation: zeron_proto::TaskIsolation::Auto,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            })),
+            queued_for_slot: true,
+            ..Default::default()
+        });
+        let tools = parent_tools(&world, "nav-batch-1");
+
+        // Verify updated tool descriptions mention pipelined wake and engine slot queuing.
+        let listed = tools.list();
+        let create_chats_desc = listed
+            .iter()
+            .find(|t| t.name == "create_chats")
+            .unwrap()
+            .description;
+        assert!(create_chats_desc.contains("wake: \"each\""), "{create_chats_desc}");
+        assert!(create_chats_desc.contains("MaxConcurrent"), "{create_chats_desc}");
+
+        let reply = tools
+            .call(
+                "create_chats",
+                json!({
+                    "requests": [
+                        { "title": "W1", "task_id": "t1", "prompt": "implement part 1" },
+                        { "title": "W2", "task_id": "t2", "prompt": "implement part 2" },
+                        { "title": "Scout", "role": "scout", "prompt": "read code" },
+                    ]
+                }),
+            )
+            .await
+            .unwrap();
+        let results = reply["results"].as_array().unwrap();
+        assert_eq!(results.len(), 3);
+        for item in results {
+            assert_eq!(item["isError"], false, "{item}");
+            assert_eq!(item["result"]["status"], "queued", "{item}");
+            assert_eq!(item["result"]["queuedForSlot"], true, "{item}");
+            assert!(
+                item["result"]["note"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Queued for the next available worker slot"),
+                "{item}"
+            );
+        }
+
+        // Inspect MUTATE CreateChat calls: the 2 writers got isolation="worktree", scout stayed "shared".
+        let writes = world.writes.lock().unwrap().clone();
+        let creates: Vec<&Value> = writes
+            .iter()
+            .filter(|(m, p)| m == methods::MUTATE && p["op"] == "createChat")
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(creates.len(), 3);
+        let worktree_count = creates.iter().filter(|p| p["isolation"] == "worktree").count();
+        let shared_count = creates.iter().filter(|p| p["isolation"] == "shared").count();
+        assert_eq!(worktree_count, 2, "both writers promoted to worktree: {creates:?}");
+        assert_eq!(shared_count, 1, "scout stays shared: {creates:?}");
+
+        // Queued-for-slot tasks MUST use UPDATE_DELEGATED_TASK action="enqueueSlot", NOT QUEUE_COMMAND!
+        assert!(
+            !writes.iter().any(|(m, _)| m == methods::QUEUE_COMMAND),
+            "queued-for-slot tasks must not call queue_command directly"
+        );
+        let enqueued: Vec<&Value> = writes
+            .iter()
+            .filter(|(m, p)| m == methods::UPDATE_DELEGATED_TASK && p["action"] == "enqueueSlot")
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(enqueued.len(), 3, "all 3 queued tasks attached slot commands");
+
+        // Mission Board tasks MUST remain Planned with attempts == 0 (commit_worker_dispatch skipped).
+        let board = world.mission_board.lock().unwrap().clone().unwrap();
+        assert_eq!(board.task("t1").unwrap().status, zeron_proto::MissionTaskStatus::Planned);
+        assert_eq!(board.task("t1").unwrap().attempts, 0);
+        assert_eq!(board.task("t2").unwrap().status, zeron_proto::MissionTaskStatus::Planned);
+        assert_eq!(board.task("t2").unwrap().attempts, 0);
     }
 }
