@@ -33,6 +33,7 @@ export type Agent = {
 	icon: string?,
 	installed: boolean,
 	can_install: boolean,
+	terms_url: string?,
 	enabled: boolean,
 	version: string?,
 	installing: boolean,

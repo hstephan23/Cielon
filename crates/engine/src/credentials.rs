@@ -2051,13 +2051,12 @@ fn clear_devin(devin_dir: &Path, record: &Path) {
 }
 
 fn antigravity_settings_file(home: &Path) -> PathBuf {
-    home.join("antigravity-acp").join("settings.json")
+    home.join("antigravity-cli").join("settings.json")
 }
 
 fn antigravity_native_settings(home: &Path) -> bool {
-    read_json(&antigravity_settings_file(home))
-        .and_then(|value| value["auth"]["type"].as_str().map(str::to_owned))
-        .is_some_and(|method| matches!(method.as_str(), "vertex-ai" | "agent-platform"))
+    zeron_harness::acp::antigravity_saved_auth_method(home)
+        .is_some_and(|method| method == "agent-platform")
 }
 
 fn write_antigravity_key_method(home: &Path) -> Result<(), String> {
@@ -3210,7 +3209,7 @@ mod tests {
     #[test]
     fn an_antigravity_settings_file_that_isnt_json_is_left_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("antigravity-acp/settings.json");
+        let file = dir.path().join("antigravity-cli/settings.json");
         write_antigravity_key_method(dir.path()).unwrap();
         assert_eq!(read_json(&file).unwrap()["auth"]["type"], "gemini-api-key");
         std::fs::write(&file, "{ // hjson\n auth: {type: oauth-personal} }").unwrap();

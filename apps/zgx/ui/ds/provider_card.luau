@@ -13,6 +13,7 @@ local Callout = require("@self/banner").Callout
 local progress = require("@self/progress")
 local skeleton = require("@self/skeleton")
 local TextField = require("@self/text_field")
+local Link = require("@self/layout").Link
 local Links = require("@self/links")
 local Dialog = require("@self/dialog").Dialog
 local Select = require("@self/select")
@@ -1357,7 +1358,7 @@ function M.Card(c: CardProps): Node
 	}
 end
 
-function M.InstallRow(p: { id: string?, name: string, mark: string?, icon: string?, manual: boolean? }, installing: (() -> boolean)?, on_install: (() -> ())?): Node
+function M.InstallRow(p: { id: string?, name: string, mark: string?, icon: string?, manual: boolean?, terms_url: string? }, installing: (() -> boolean)?, on_install: (() -> ())?): Node
 	local function busy(): boolean
 		return installing ~= nil and installing()
 	end
@@ -1377,9 +1378,23 @@ function M.InstallRow(p: { id: string?, name: string, mark: string?, icon: strin
 			end, Button { locale.t("ds.provider_card.install"), tone = "secondary", size = "sm", on_click = on_install }),
 		}
 	end
+	local terms_url = p.terms_url
 	return Settings.Row {
 		label = p.name,
 		description = if p.manual then locale.t("ds.provider_card.manual", { name = p.name }) else nil,
+		detail = if terms_url then locale.t("ds.provider_card.terms_notice", { name = p.name }) else nil,
+		detail_action = if terms_url
+			then Link {
+				locale.t("ds.provider_card.terms_link"),
+				external = true,
+				href = terms_url,
+				size = "sm",
+				tone = "quiet",
+				on_click = function()
+					Links.open(terms_url)
+				end,
+			}
+			else nil,
 		lead = AgentMark { label = p.name, seed = p.id, mark = p.mark, icon = p.icon, size = 32 },
 		control = control,
 	}
