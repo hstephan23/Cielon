@@ -669,7 +669,9 @@ fn is_google_release_url(url: &str, windows: bool) -> bool {
     reqwest::Url::parse(url).is_ok_and(|url| {
         if url.scheme() == "http"
             && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
-            && std::env::var("ZERON_ACP_REGISTRY_LOOPBACK").is_ok_and(|v| v == "1")
+            && std::env::var("CIELON_ACP_REGISTRY_LOOPBACK")
+                .or_else(|_| std::env::var("ZERON_ACP_REGISTRY_LOOPBACK"))
+                .is_ok_and(|v| v == "1")
         {
             return true;
         }
@@ -2383,7 +2385,7 @@ impl AcpHarness {
         let (exe, args) = self.resolve_program(false).await?;
         let openers = env
             .iter()
-            .find(|(k, _)| k == "ZERON_LOGIN_URL_FILE")
+            .find(|(k, _)| k == "CIELON_LOGIN_URL_FILE" || k == "ZERON_LOGIN_URL_FILE")
             .and_then(|(_, file)| login_openers(Path::new(file)));
         let command = |extra: &[String], extra_env: &[(String, String)]| {
             let mut cmd = Command::new(&exe);
@@ -4110,7 +4112,7 @@ fn initialize_params(harness: HarnessId) -> Value {
     json!({
         "protocolVersion": 1,
         "clientInfo": {
-            "name": "zeron",
+            "name": "cielon",
             "title": "Cielon",
             "version": env!("CARGO_PKG_VERSION"),
         },
@@ -6559,9 +6561,10 @@ async fn run_session(session: Session) {
     };
 
     let mut prompt_seq: u64 = 1;
-    let mut current_prompt_id = prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+    let mut current_prompt_id = prompt_complete_extension.then(|| format!("cielon-p{prompt_seq}"));
     let mut completed_prompts: VecDeque<String> = VecDeque::new();
-    let prompt_stall: Option<Duration> = match std::env::var("ZERON_ACP_PROMPT_STALL_MS")
+    let prompt_stall: Option<Duration> = match std::env::var("CIELON_ACP_PROMPT_STALL_MS")
+        .or_else(|_| std::env::var("ZERON_ACP_PROMPT_STALL_MS"))
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
     {
@@ -6764,7 +6767,7 @@ async fn run_session(session: Session) {
             done_current = false;
             last_update_at = tokio::time::Instant::now();
             prompt_seq += 1;
-            current_prompt_id = prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+            current_prompt_id = prompt_complete_extension.then(|| format!("cielon-p{prompt_seq}"));
             prompt_stall_deadline = if open_tools.is_empty() && questions.is_empty() {
                 prompt_stall.map(|d| tokio::time::Instant::now() + d)
             } else {
@@ -7229,7 +7232,7 @@ async fn run_session(session: Session) {
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
                     current_prompt_id =
-                        prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+                        prompt_complete_extension.then(|| format!("cielon-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
                     current_prompt = PromptInput::join_prepared(
@@ -7810,7 +7813,7 @@ async fn run_session(session: Session) {
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
                     current_prompt_id =
-                        prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+                        prompt_complete_extension.then(|| format!("cielon-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
                     let mut text = text;
@@ -7898,7 +7901,7 @@ async fn run_session(session: Session) {
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
                     current_prompt_id =
-                        prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+                        prompt_complete_extension.then(|| format!("cielon-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
                     text.prepare(&mut prompt_instructions, prompt_transform, request.reasoning);
@@ -8024,7 +8027,7 @@ async fn run_session(session: Session) {
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
                     current_prompt_id =
-                        prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+                        prompt_complete_extension.then(|| format!("cielon-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
                     text.prepare(&mut prompt_instructions, prompt_transform, request.reasoning);
@@ -8258,7 +8261,7 @@ async fn run_session(session: Session) {
                         last_update_at = tokio::time::Instant::now();
                         prompt_seq += 1;
                         current_prompt_id =
-                            prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+                            prompt_complete_extension.then(|| format!("cielon-p{prompt_seq}"));
                         prompt_stall_deadline =
                             prompt_stall.map(|d| tokio::time::Instant::now() + d);
                         prompt.prepare(

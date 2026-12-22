@@ -38,9 +38,9 @@ use wire::{
 
 const WAIT_ON_BACKGROUND_NOTE: &str = "\
 When you start background work you will come back to once it finishes (a test run, a build, a \
-long check) and you end your turn before it finishes, call the Zeron tool wait_on_background \
+long check) and you end your turn before it finishes, call the Cielon tool wait_on_background \
 with its task id first, so the person sees this chat waiting rather than finished. Never for work \
-you leave running on purpose (a dev server, a watcher). Zeron tools may be deferred: load it \
+you leave running on purpose (a dev server, a watcher). Cielon tools may be deferred: load it \
 with tool search first.";
 
 fn resolve_claude_executable() -> Option<PathBuf> {
@@ -198,7 +198,9 @@ fn mcp_server_entry(server: &cielon_proto::McpServer) -> Value {
 }
 
 fn carries_secret(server: &cielon_proto::McpServer) -> bool {
-    server.http.is_some() || server.env.contains_key(McpServer::TOKEN_ENV)
+    server.http.is_some()
+        || server.env.contains_key(McpServer::TOKEN_ENV)
+        || server.env.contains_key(McpServer::LEGACY_TOKEN_ENV)
 }
 
 fn mcp_servers_config(

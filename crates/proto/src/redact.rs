@@ -450,6 +450,7 @@ fn secret_file(arg: &str) -> bool {
             base.as_str(),
             ".netrc" | ".pgpass" | ".npmrc" | ".pypirc" | "grant.json"
         )
+        || arg.contains("CIELON_RUN_FILE")
         || arg.contains("ZERON_RUN_FILE")
 }
 

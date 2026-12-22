@@ -447,7 +447,7 @@ impl Services {
         timeout: Duration,
     ) -> Result<Json, Refusal> {
         if self.inner.closed.load(Ordering::SeqCst) {
-            return Err(Refusal::new(reason::OFF, "Zeron is stopping"));
+            return Err(Refusal::new(reason::OFF, "Cielon is stopping"));
         }
         let slot = self.slot(&plan.plugin);
         {
@@ -576,7 +576,7 @@ impl Services {
         self.inner.closed.store(true, Ordering::SeqCst);
         let slots: Vec<Arc<Slot>> = lock(&self.inner.slots).drain().map(|(_, s)| s).collect();
         for slot in slots {
-            retire(&slot, "Zeron is stopping");
+            retire(&slot, "Cielon is stopping");
         }
     }
 }

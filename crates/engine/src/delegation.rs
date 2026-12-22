@@ -1330,7 +1330,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 fn results_body(tasks: &[DelegatedTask], open: &[&DelegatedTask]) -> String {
     let mut body = format!(
-        "{} you delegated settled. This is Zeron, not the person: nobody wrote this message. \
+        "{} you delegated settled. This is Cielon, not the person: nobody wrote this message. \
          Each result below is the child chat's own final reply, quoted.\n",
         plural(tasks.len(), "task", "tasks")
     );
@@ -1374,7 +1374,7 @@ fn results_body(tasks: &[DelegatedTask], open: &[&DelegatedTask]) -> String {
 }
 
 fn questions_body(doc_host: &DocHost, tasks: &[DelegatedTask]) -> String {
-    let mut body = "A chat you delegated to asks something before it can go on. This is Zeron, not the person. \
+    let mut body = "A chat you delegated to asks something before it can go on. This is Cielon, not the person. \
                     Answer with respond_to_input if you can from what you know; if only the person can, ask them \
                     in your reply and end your turn (they may answer it in that chat themselves).\n"
         .to_owned();
@@ -1404,7 +1404,7 @@ fn questions_body(doc_host: &DocHost, tasks: &[DelegatedTask]) -> String {
 }
 
 fn anomaly_body(tasks: &[DelegatedTask]) -> String {
-    let mut body = "Navigator watchdog detected stalled worker progress. This is Zeron, not the person. \
+    let mut body = "Navigator watchdog detected stalled worker progress. This is Cielon, not the person. \
                     Inspect the worker transcript with read_chat, steer it with send_message, or cancel_task \
                     and fail over to another harness in your Fleet (reusing the same worktree).\n"
         .to_owned();

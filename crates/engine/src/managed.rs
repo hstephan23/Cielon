@@ -191,13 +191,23 @@ pub(crate) fn mcp_executable() -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-const UNIX_SHIM_HEADER: &str = "#!/bin/sh\n# zeron-managed-cli-shim\n";
+const UNIX_SHIM_HEADER: &str = "#!/bin/sh\n# cielon-managed-cli-shim\n";
+#[cfg(unix)]
+const LEGACY_UNIX_SHIM_HEADER: &str = "#!/bin/sh\n# zeron-managed-cli-shim\n";
 #[cfg(any(windows, test))]
-const WINDOWS_CMD_HEADER: &str = "@echo off\r\n@rem zeron-managed-cli-shim\r\n";
+const WINDOWS_CMD_HEADER: &str = "@echo off\r\n@rem cielon-managed-cli-shim\r\n";
 #[cfg(any(windows, test))]
-const WINDOWS_EXE_MARKER_HEADER: &str = "zeron-managed-exe-v2\n";
+const LEGACY_WINDOWS_CMD_HEADER: &str = "@echo off\r\n@rem zeron-managed-cli-shim\r\n";
+#[cfg(any(windows, test))]
+const WINDOWS_EXE_MARKER_HEADER: &str = "cielon-managed-exe-v2\n";
+#[cfg(any(windows, test))]
+const LEGACY_WINDOWS_EXE_MARKER_HEADER: &str = "zeron-managed-exe-v2\n";
 #[cfg(any(windows, test))]
 const WINDOWS_EXE_MARKER_V1_HEADER: &str = "zeron-managed-exe-v1\n";
+#[cfg(any(windows, test))]
+const WINDOWS_EXE_MARKER_FILE: &str = ".cielon-managed-exe";
+#[cfg(any(windows, test))]
+const LEGACY_WINDOWS_EXE_MARKER_FILE: &str = ".zeron-managed-exe";
 
 pub(crate) fn ensure_cli_shim(data_dir: &Path) -> Option<PathBuf> {
     let exe = mcp_executable()?;
@@ -273,7 +283,9 @@ fn install_cli_shim_for(data_dir: &Path, exe: &Path) -> Option<PathBuf> {
                         return None;
                     }
                 };
-                if !existing.starts_with(UNIX_SHIM_HEADER) {
+                if !existing.starts_with(UNIX_SHIM_HEADER)
+                    && !existing.starts_with(LEGACY_UNIX_SHIM_HEADER)
+                {
                     tracing::warn!(
                         path = %shim.display(),
                         "refusing to overwrite unrecognized file at Cielon CLI shim path"
@@ -293,7 +305,7 @@ fn install_cli_shim_for(data_dir: &Path, exe: &Path) -> Option<PathBuf> {
         }
 
         let nonce = uuid::Uuid::new_v4().simple();
-        let tmp = bin_dir.join(format!(".zeron-shim-{}-{nonce}.tmp", std::process::id()));
+        let tmp = bin_dir.join(format!(".cielon-shim-{}-{nonce}.tmp", std::process::id()));
         let mut file = match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -342,7 +354,7 @@ fn install_cli_shim_for(data_dir: &Path, exe: &Path) -> Option<PathBuf> {
 }
 
 fn acquire_shim_install_lock(bin_dir: &Path) -> Option<std::fs::File> {
-    let lock_path = bin_dir.join(".zeron-shim.lock");
+    let lock_path = bin_dir.join(".cielon-shim.lock");
     match std::fs::symlink_metadata(&lock_path) {
         Ok(meta) if !meta.file_type().is_file() => {
             tracing::warn!(
@@ -499,7 +511,10 @@ fn inspect_windows_cmd_shim(cmd_shim: &Path) -> ExistingWindowsCmd {
     };
     let mut content = String::new();
     match file.read_to_string(&mut content) {
-        Ok(_) if content.starts_with(WINDOWS_CMD_HEADER) => {
+        Ok(_)
+            if content.starts_with(WINDOWS_CMD_HEADER)
+                || content.starts_with(LEGACY_WINDOWS_CMD_HEADER) =>
+        {
             ExistingWindowsCmd::Managed { file, content }
         }
         _ => ExistingWindowsCmd::Unrecognized,
@@ -782,7 +797,7 @@ fn replace_verified_windows_exe(
     #[cfg(windows)]
     {
         let nonce = uuid::Uuid::new_v4().simple();
-        let aside = bin_dir.join(format!(".zeron-old-{}-{nonce}.tmp", std::process::id()));
+        let aside = bin_dir.join(format!(".cielon-old-{}-{nonce}.tmp", std::process::id()));
         if !win_handle_ops::rename_open_handle_no_replace(&verified_old, &aside) {
             return false;
         }
@@ -796,7 +811,7 @@ fn replace_verified_windows_exe(
     #[cfg(not(windows))]
     {
         let nonce = uuid::Uuid::new_v4().simple();
-        let tmp = bin_dir.join(format!(".zeron-exe-{}-{nonce}.tmp", std::process::id()));
+        let tmp = bin_dir.join(format!(".cielon-exe-{}-{nonce}.tmp", std::process::id()));
         if std::fs::hard_link(new_exe, &tmp).is_err() {
             return false;
         }
@@ -846,7 +861,10 @@ fn inspect_windows_exe_marker(marker: &Path) -> Option<WindowsExeMarker> {
         return None;
     }
     let body = std::fs::read_to_string(marker).ok()?;
-    if let Some(rest) = body.strip_prefix(WINDOWS_EXE_MARKER_HEADER) {
+    if let Some(rest) = body
+        .strip_prefix(WINDOWS_EXE_MARKER_HEADER)
+        .or_else(|| body.strip_prefix(LEGACY_WINDOWS_EXE_MARKER_HEADER))
+    {
         let mut sha256: Option<String> = None;
         let mut previous_sha256: Option<String> = None;
         let mut target: Option<String> = None;
@@ -891,6 +909,7 @@ fn inspect_windows_exe_marker(marker: &Path) -> Option<WindowsExeMarker> {
 fn inspect_windows_exe_shim(
     exe_shim: &Path,
     marker: &Path,
+    legacy_marker: &Path,
     current_exe: &Path,
 ) -> ExistingWindowsExe {
     let mut file = match open_regular_for_verify(exe_shim, true) {
@@ -912,7 +931,14 @@ fn inspect_windows_exe_shim(
             already_current: true,
         };
     }
-    match inspect_windows_exe_marker(marker) {
+    let parsed_marker = match std::fs::symlink_metadata(marker) {
+        Ok(_) => inspect_windows_exe_marker(marker),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            inspect_windows_exe_marker(legacy_marker)
+        }
+        Err(_) => None,
+    };
+    match parsed_marker {
         Some(WindowsExeMarker::V2 {
             sha256,
             previous_sha256,
@@ -979,9 +1005,10 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_cielon_exe: bool
     };
     let exe_shim = bin_dir.join("cielon.exe");
     let cmd_shim = bin_dir.join("cielon.cmd");
-    let marker = bin_dir.join(".zeron-managed-exe");
+    let marker = bin_dir.join(WINDOWS_EXE_MARKER_FILE);
+    let legacy_marker = bin_dir.join(LEGACY_WINDOWS_EXE_MARKER_FILE);
 
-    let exe_state = inspect_windows_exe_shim(&exe_shim, &marker, exe);
+    let exe_state = inspect_windows_exe_shim(&exe_shim, &marker, &legacy_marker, exe);
     if matches!(exe_state, ExistingWindowsExe::Unrecognized) {
         tracing::warn!(
             path = %exe_shim.display(),
@@ -1012,12 +1039,13 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_cielon_exe: bool
                     drop(file);
                     if !write_atomic_regular_file(
                         bin_dir,
-                        ".zeron-marker",
+                        ".cielon-marker",
                         &marker,
                         final_marker_body.as_bytes(),
                     ) {
                         return false;
                     }
+                    let _ = std::fs::remove_file(&legacy_marker);
                     if let ExistingWindowsCmd::Managed { file: cmd_file, .. } =
                         inspect_windows_cmd_shim(&cmd_shim)
                     {
@@ -1028,7 +1056,7 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_cielon_exe: bool
                 ExistingWindowsExe::Missing => {
                     if !write_atomic_regular_file(
                         bin_dir,
-                        ".zeron-marker",
+                        ".cielon-marker",
                         &marker,
                         final_marker_body.as_bytes(),
                     ) {
@@ -1039,6 +1067,7 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_cielon_exe: bool
                         return false;
                     }
                     if std::fs::hard_link(exe, &exe_shim).is_ok() {
+                        let _ = std::fs::remove_file(&legacy_marker);
                         if let ExistingWindowsCmd::Managed { file: cmd_file, .. } =
                             inspect_windows_cmd_shim(&cmd_shim)
                         {
@@ -1066,7 +1095,7 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_cielon_exe: bool
                     };
                     if !write_atomic_regular_file(
                         bin_dir,
-                        ".zeron-marker",
+                        ".cielon-marker",
                         &marker,
                         staging_marker_body.as_bytes(),
                     ) {
@@ -1080,11 +1109,12 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_cielon_exe: bool
                         if staging_marker_body != final_marker_body {
                             let _ = write_atomic_regular_file(
                                 bin_dir,
-                                ".zeron-marker",
+                                ".cielon-marker",
                                 &marker,
                                 final_marker_body.as_bytes(),
                             );
                         }
+                        let _ = std::fs::remove_file(&legacy_marker);
                         if let ExistingWindowsCmd::Managed { file: cmd_file, .. } =
                             inspect_windows_cmd_shim(&cmd_shim)
                         {
@@ -1092,8 +1122,17 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_cielon_exe: bool
                         }
                         return true;
                     }
-                    let retry_state = inspect_windows_exe_shim(&exe_shim, &marker, exe);
-                    return install_windows_cmd_fallback(bin_dir, exe, &exe_shim, &cmd_shim, &marker, retry_state);
+                    let retry_state =
+                        inspect_windows_exe_shim(&exe_shim, &marker, &legacy_marker, exe);
+                    return install_windows_cmd_fallback(
+                        bin_dir,
+                        exe,
+                        &exe_shim,
+                        &cmd_shim,
+                        &marker,
+                        &legacy_marker,
+                        retry_state,
+                    );
                 }
                 ExistingWindowsExe::Unrecognized => return false,
             }
@@ -1103,12 +1142,21 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_cielon_exe: bool
                 &exe_shim,
                 &cmd_shim,
                 &marker,
+                &legacy_marker,
                 ExistingWindowsExe::Missing,
             );
         }
     }
 
-    install_windows_cmd_fallback(bin_dir, exe, &exe_shim, &cmd_shim, &marker, exe_state)
+    install_windows_cmd_fallback(
+        bin_dir,
+        exe,
+        &exe_shim,
+        &cmd_shim,
+        &marker,
+        &legacy_marker,
+        exe_state,
+    )
 }
 
 #[cfg(any(windows, test))]
@@ -1118,6 +1166,7 @@ fn install_windows_cmd_fallback(
     exe_shim: &Path,
     cmd_shim: &Path,
     marker: &Path,
+    legacy_marker: &Path,
     exe_state: ExistingWindowsExe,
 ) -> bool {
     match exe_state {
@@ -1131,6 +1180,7 @@ fn install_windows_cmd_fallback(
                 return false;
             }
             let _ = std::fs::remove_file(marker);
+            let _ = std::fs::remove_file(legacy_marker);
         }
         ExistingWindowsExe::Missing => {}
     }
@@ -1153,13 +1203,13 @@ fn install_windows_cmd_fallback(
         }
         ExistingWindowsCmd::Managed { content: existing, .. } if existing == content => true,
         ExistingWindowsCmd::Missing => {
-            write_atomic_no_replace(bin_dir, ".zeron-shim", cmd_shim, content.as_bytes())
+            write_atomic_no_replace(bin_dir, ".cielon-shim", cmd_shim, content.as_bytes())
         }
         ExistingWindowsCmd::Managed { file: old_cmd, .. } => {
             if !remove_verified_handle(old_cmd, cmd_shim) {
                 return false;
             }
-            write_atomic_no_replace(bin_dir, ".zeron-shim", cmd_shim, content.as_bytes())
+            write_atomic_no_replace(bin_dir, ".cielon-shim", cmd_shim, content.as_bytes())
         }
     }
 }
@@ -1665,7 +1715,7 @@ fn after_a_failed_update(data_dir: &Path) -> AfterFailedUpdate {
             transaction::fail_request(
                 data_dir,
                 &update.id,
-                "Zeron couldn't start the new version, so it stayed on this one.".into(),
+                "Cielon couldn't start the new version, so it stayed on this one.".into(),
             );
             let failed = transaction::read(data_dir)
                 .is_some_and(|now| now.id == update.id && now.phase == Phase::Failed);
@@ -1997,6 +2047,12 @@ mod tests {
 
         assert_eq!(install_cli_shim_for(dir.path(), &fake_exe), Some(bin_dir.clone()));
 
+        // Legacy `# zeron-managed-cli-shim` headers are still recognized and upgraded.
+        std::fs::write(&shim, format!("{LEGACY_UNIX_SHIM_HEADER}exec '/old/zeron' \"$@\"\n"))
+            .unwrap();
+        assert_eq!(install_cli_shim_for(dir.path(), &fake_exe), Some(bin_dir.clone()));
+        assert!(std::fs::read_to_string(&shim).unwrap().starts_with(UNIX_SHIM_HEADER));
+
         assert_eq!(std::fs::read_to_string(&legacy_shim).unwrap(), "another app");
         std::fs::write(&shim, "#!/bin/sh\necho user-owned\n").unwrap();
         assert!(install_cli_shim_for(dir.path(), &fake_exe).is_none());
@@ -2021,7 +2077,8 @@ mod tests {
 
         let exe_shim = bin_dir.join("cielon.exe");
         let cmd_shim = bin_dir.join("cielon.cmd");
-        let marker = bin_dir.join(".zeron-managed-exe");
+        let marker = bin_dir.join(WINDOWS_EXE_MARKER_FILE);
+        let legacy_marker = bin_dir.join(LEGACY_WINDOWS_EXE_MARKER_FILE);
 
         std::fs::write(&cmd_shim, "@echo off\r\necho user-owned\r\n").unwrap();
         assert!(install_windows_cli_shim(&bin_dir, &fake_exe, true));
@@ -2103,13 +2160,13 @@ mod tests {
 
         std::fs::hard_link(&old_exe, &exe_shim).unwrap();
         std::fs::write(
-            &marker,
+            &legacy_marker,
             format!("{WINDOWS_EXE_MARKER_V1_HEADER}{}\n", old_exe.to_string_lossy()),
         )
         .unwrap();
         assert!(
             install_windows_cli_shim(&bin_dir, &new_exe, true),
-            "legitimate v1 hardlink must upgrade cleanly to v2"
+            "legitimate legacy v1 hardlink must upgrade cleanly to v2"
         );
         assert!(same_file_identity(&exe_shim, &new_exe));
         assert!(
@@ -2118,6 +2175,26 @@ mod tests {
                 .starts_with(WINDOWS_EXE_MARKER_HEADER),
             "marker must be upgraded to v2"
         );
+        assert!(!legacy_marker.exists(), "legacy marker should be cleaned up on upgrade");
+
+        std::fs::remove_file(&exe_shim).unwrap();
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::hard_link(&old_exe, &exe_shim).unwrap();
+        let old_sha_v2 = file_sha256_hex(&old_exe).unwrap();
+        std::fs::write(
+            &legacy_marker,
+            format!(
+                "{LEGACY_WINDOWS_EXE_MARKER_HEADER}sha256={old_sha_v2}\ntarget={}\n",
+                old_exe.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        assert!(
+            install_windows_cli_shim(&bin_dir, &new_exe, true),
+            "legitimate legacy v2 marker must upgrade cleanly to cielon v2"
+        );
+        assert!(same_file_identity(&exe_shim, &new_exe));
+        assert!(!legacy_marker.exists());
 
         std::fs::remove_file(&exe_shim).unwrap();
         std::fs::write(&exe_shim, b"MZ-foreign-beside-v1").unwrap();

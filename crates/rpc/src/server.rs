@@ -630,6 +630,7 @@ async fn serve_ws_socket(
             let chat = req
                 .headers()
                 .get(crate::ipc_auth::CHAT_HEADER)
+                .or_else(|| req.headers().get(crate::ipc_auth::LEGACY_CHAT_HEADER))
                 .and_then(|value| value.to_str().ok())
                 .map(|chat| chat.chars().take(128).collect::<String>());
             *scope.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(chat);

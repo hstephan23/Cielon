@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use sha2::Digest as _;
 
 use super::files::{MAX_BYTES as MAX_SNAPSHOT_BYTES, MAX_FILES as MAX_SNAPSHOT_FILES};
-use super::manifest::{MANIFEST_FILE, Manifest};
+use super::manifest::{LEGACY_MANIFEST_FILE, MANIFEST_FILE, Manifest, is_manifest_file};
 use super::signing::{FileHashes, content_hash, hex, sha256_hex};
 
 pub const LOADED_DIR: &str = ".loaded";
@@ -631,9 +631,11 @@ fn published_evidence_matches_in_dir_fd(
     {
         return Ok(true);
     }
-    let Some(manifest_bytes) =
-        read_child_file_bytes_in_dir_fd(child_fd, MANIFEST_FILE, MAX_MANIFEST_BYTES)?
-    else {
+    let manifest_bytes = match read_child_file_bytes_in_dir_fd(child_fd, MANIFEST_FILE, MAX_MANIFEST_BYTES)? {
+        Some(bytes) => Some(bytes),
+        None => read_child_file_bytes_in_dir_fd(child_fd, LEGACY_MANIFEST_FILE, MAX_MANIFEST_BYTES)?,
+    };
+    let Some(manifest_bytes) = manifest_bytes else {
         return Ok(false);
     };
     if super::signing::sha256_hex(&manifest_bytes) == probe.manifest_sha256 {
@@ -675,9 +677,11 @@ fn published_evidence_matches_in_dir_handle(
     {
         return Ok(true);
     }
-    let Some(manifest_bytes) =
-        read_child_file_bytes_in_dir_handle(child_h, MANIFEST_FILE, MAX_MANIFEST_BYTES)?
-    else {
+    let manifest_bytes = match read_child_file_bytes_in_dir_handle(child_h, MANIFEST_FILE, MAX_MANIFEST_BYTES)? {
+        Some(bytes) => Some(bytes),
+        None => read_child_file_bytes_in_dir_handle(child_h, LEGACY_MANIFEST_FILE, MAX_MANIFEST_BYTES)?,
+    };
+    let Some(manifest_bytes) = manifest_bytes else {
         return Ok(false);
     };
     if super::signing::sha256_hex(&manifest_bytes) == probe.manifest_sha256 {
@@ -1546,32 +1550,56 @@ impl PinnedRoot {
         #[cfg(unix)]
         {
             use std::os::fd::AsFd as _;
-            let name_cstr = unix_nofollow::cstr_name(std::ffi::OsStr::new(MANIFEST_FILE))
-                .map_err(|_| ManifestReadError::Invalid)?;
-            let st = match unix_nofollow::lstat_at(self.root.as_fd(), &name_cstr) {
-                Ok(st) => st,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    return Err(ManifestReadError::Missing);
-                }
-                Err(err) if cielon_update::is_transient_io_error(&err) => {
-                    return Err(ManifestReadError::Transient);
-                }
-                Err(_) => return Err(ManifestReadError::Missing),
-            };
-            let kind = st.st_mode as u32 & libc::S_IFMT as u32;
-            if kind == libc::S_IFLNK as u32 {
-                return Err(ManifestReadError::Link);
-            }
-            if kind != libc::S_IFREG as u32 {
-                return Err(ManifestReadError::Missing);
-            }
-            let (mut file, _) =
-                match unix_nofollow::openat_file_with_mode_nofollow(self.root.as_fd(), &name_cstr) {
-                    Ok(opened) => opened,
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        return Err(ManifestReadError::Missing);
+            for candidate in [MANIFEST_FILE, LEGACY_MANIFEST_FILE] {
+                let name_cstr = unix_nofollow::cstr_name(std::ffi::OsStr::new(candidate))
+                    .map_err(|_| ManifestReadError::Invalid)?;
+                let st = match unix_nofollow::lstat_at(self.root.as_fd(), &name_cstr) {
+                    Ok(st) => st,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(err) if cielon_update::is_transient_io_error(&err) => {
+                        return Err(ManifestReadError::Transient);
                     }
-                    Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+                    Err(_) => continue,
+                };
+                let kind = st.st_mode as u32 & libc::S_IFMT as u32;
+                if kind == libc::S_IFLNK as u32 {
+                    return Err(ManifestReadError::Link);
+                }
+                if kind != libc::S_IFREG as u32 {
+                    continue;
+                }
+                let (mut file, _) =
+                    match unix_nofollow::openat_file_with_mode_nofollow(self.root.as_fd(), &name_cstr) {
+                        Ok(opened) => opened,
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+                            return Err(ManifestReadError::Link);
+                        }
+                        Err(err) if cielon_update::is_transient_io_error(&err) => {
+                            return Err(ManifestReadError::Transient);
+                        }
+                        Err(_) => return Err(ManifestReadError::Invalid),
+                    };
+                let mut bytes = Vec::new();
+                return match file.read_to_end(&mut bytes) {
+                    Ok(_) => Ok(bytes),
+                    Err(err) if cielon_update::is_transient_io_error(&err) => {
+                        Err(ManifestReadError::Transient)
+                    }
+                    Err(_) => Err(ManifestReadError::Invalid),
+                };
+            }
+            Err(ManifestReadError::Missing)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsHandle as _;
+            for candidate in [MANIFEST_FILE, LEGACY_MANIFEST_FILE] {
+                let name_u16 = win_nofollow::encode_name(std::ffi::OsStr::new(candidate));
+                let mut file = match win_nofollow::open_child_file_nofollow(self.root.as_handle(), &name_u16) {
+                    Ok(file) => file,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(err) if err.raw_os_error() == Some(4395) => {
                         return Err(ManifestReadError::Link);
                     }
                     Err(err) if cielon_update::is_transient_io_error(&err) => {
@@ -1579,40 +1607,16 @@ impl PinnedRoot {
                     }
                     Err(_) => return Err(ManifestReadError::Invalid),
                 };
-            let mut bytes = Vec::new();
-            match file.read_to_end(&mut bytes) {
-                Ok(_) => Ok(bytes),
-                Err(err) if cielon_update::is_transient_io_error(&err) => {
-                    Err(ManifestReadError::Transient)
-                }
-                Err(_) => Err(ManifestReadError::Invalid),
+                let mut bytes = Vec::new();
+                return match file.read_to_end(&mut bytes) {
+                    Ok(_) => Ok(bytes),
+                    Err(err) if cielon_update::is_transient_io_error(&err) => {
+                        Err(ManifestReadError::Transient)
+                    }
+                    Err(_) => Err(ManifestReadError::Invalid),
+                };
             }
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsHandle as _;
-            let name_u16 = win_nofollow::encode_name(std::ffi::OsStr::new(MANIFEST_FILE));
-            let mut file = match win_nofollow::open_child_file_nofollow(self.root.as_handle(), &name_u16) {
-                Ok(file) => file,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    return Err(ManifestReadError::Missing);
-                }
-                Err(err) if err.raw_os_error() == Some(4395) => {
-                    return Err(ManifestReadError::Link);
-                }
-                Err(err) if cielon_update::is_transient_io_error(&err) => {
-                    return Err(ManifestReadError::Transient);
-                }
-                Err(_) => return Err(ManifestReadError::Invalid),
-            };
-            let mut bytes = Vec::new();
-            match file.read_to_end(&mut bytes) {
-                Ok(_) => Ok(bytes),
-                Err(err) if cielon_update::is_transient_io_error(&err) => {
-                    Err(ManifestReadError::Transient)
-                }
-                Err(_) => Err(ManifestReadError::Invalid),
-            }
+            Err(ManifestReadError::Missing)
         }
     }
 
@@ -1678,7 +1682,7 @@ impl PinnedRoot {
                         walk_inspect_fd(sub.as_fd(), &rel, depth + 1, files, total_bytes)?;
                         continue;
                     }
-                    if kind != libc::S_IFREG as u32 || rel == MANIFEST_FILE {
+                    if kind != libc::S_IFREG as u32 || is_manifest_file(&rel) {
                         continue;
                     }
                     if files.len() >= super::files::MAX_FILES {
@@ -1781,7 +1785,7 @@ impl PinnedRoot {
                         walk_inspect_handle(sub.as_handle(), &rel, depth + 1, files, total_bytes)?;
                         continue;
                     }
-                    if rel == MANIFEST_FILE {
+                    if is_manifest_file(&rel) {
                         continue;
                     }
                     if files.len() >= super::files::MAX_FILES {
@@ -1947,11 +1951,13 @@ impl PinnedRoot {
         }
     }
 
-    /// Read `zeron-plugin.json` and hash every non-dot regular file strictly
-    /// relative to this pinned plugin directory handle without reopening any
-    /// pathname or following any symlink/junction, preserving transient vs
-    /// permanent error classification.
-    pub(super) fn read_plugin_for_signing(&self) -> Result<(Vec<u8>, FileHashes), CacheVerifyError> {
+    /// Read `cielon-plugin.json` (or legacy `zeron-plugin.json`) and hash every
+    /// non-dot regular file strictly relative to this pinned plugin directory
+    /// handle without reopening any pathname or following any symlink/junction,
+    /// preserving transient vs permanent error classification.
+    pub(super) fn read_plugin_for_signing_with_name(
+        &self,
+    ) -> Result<(&'static str, Vec<u8>, FileHashes), CacheVerifyError> {
         #[cfg(unix)]
         {
             use std::os::fd::AsFd as _;
@@ -1959,7 +1965,8 @@ impl PinnedRoot {
                 dir_fd: std::os::fd::BorrowedFd<'_>,
                 prefix: &str,
                 depth: usize,
-                manifest: &mut Option<Vec<u8>>,
+                primary_manifest: &mut Option<Vec<u8>>,
+                legacy_manifest: &mut Option<Vec<u8>>,
                 files: &mut FileHashes,
                 total_bytes: &mut u64,
             ) -> Result<(), CacheVerifyError> {
@@ -1993,7 +2000,15 @@ impl PinnedRoot {
                     if kind == libc::S_IFDIR as u32 {
                         let sub = unix_nofollow::openat_dir_nofollow(dir_fd, cname)
                             .map_err(CacheVerifyError::from_io)?;
-                        walk_sign_fd(sub.as_fd(), &rel, depth + 1, manifest, files, total_bytes)?;
+                        walk_sign_fd(
+                            sub.as_fd(),
+                            &rel,
+                            depth + 1,
+                            primary_manifest,
+                            legacy_manifest,
+                            files,
+                            total_bytes,
+                        )?;
                     } else if kind == libc::S_IFREG as u32 {
                         let (mut file, _) =
                             unix_nofollow::openat_file_with_mode_nofollow(dir_fd, cname)
@@ -2002,9 +2017,16 @@ impl PinnedRoot {
                             let bytes = read_bounded_checked(
                                 &mut file,
                                 MAX_MANIFEST_BYTES,
+                                "Its cielon-plugin.json can't be read",
+                            )?;
+                            *primary_manifest = Some(bytes);
+                        } else if rel == LEGACY_MANIFEST_FILE {
+                            let bytes = read_bounded_checked(
+                                &mut file,
+                                MAX_MANIFEST_BYTES,
                                 "Its zeron-plugin.json can't be read",
                             )?;
-                            *manifest = Some(bytes);
+                            *legacy_manifest = Some(bytes);
                         } else {
                             if files.len() >= super::files::MAX_FILES {
                                 return Err(CacheVerifyError::Invalid(format!(
@@ -2023,20 +2045,29 @@ impl PinnedRoot {
                     Ok(())
                 })
             }
-            let mut manifest = None;
+            let mut primary_manifest = None;
+            let mut legacy_manifest = None;
             let mut files = FileHashes::new();
             let mut total_bytes = 0u64;
             walk_sign_fd(
                 self.root.as_fd(),
                 "",
                 0,
-                &mut manifest,
+                &mut primary_manifest,
+                &mut legacy_manifest,
                 &mut files,
                 &mut total_bytes,
             )?;
-            let manifest_bytes = manifest
-                .ok_or_else(|| CacheVerifyError::Invalid("It has no zeron-plugin.json".into()))?;
-            Ok((manifest_bytes, files))
+            let (manifest_name, manifest_bytes) = match (primary_manifest, legacy_manifest) {
+                (Some(bytes), _) => (MANIFEST_FILE, bytes),
+                (None, Some(bytes)) => (LEGACY_MANIFEST_FILE, bytes),
+                (None, None) => {
+                    return Err(CacheVerifyError::Invalid(format!(
+                        "It has no {MANIFEST_FILE}"
+                    )));
+                }
+            };
+            Ok((manifest_name, manifest_bytes, files))
         }
         #[cfg(windows)]
         {
@@ -2045,7 +2076,8 @@ impl PinnedRoot {
                 dir: std::os::windows::io::BorrowedHandle<'_>,
                 prefix: &str,
                 depth: usize,
-                manifest: &mut Option<Vec<u8>>,
+                primary_manifest: &mut Option<Vec<u8>>,
+                legacy_manifest: &mut Option<Vec<u8>>,
                 files: &mut FileHashes,
                 total_bytes: &mut u64,
             ) -> Result<(), CacheVerifyError> {
@@ -2092,7 +2124,8 @@ impl PinnedRoot {
                             sub.as_handle(),
                             &rel,
                             depth + 1,
-                            manifest,
+                            primary_manifest,
+                            legacy_manifest,
                             files,
                             total_bytes,
                         )?;
@@ -2103,9 +2136,16 @@ impl PinnedRoot {
                             let bytes = read_bounded_checked(
                                 &mut file,
                                 MAX_MANIFEST_BYTES,
+                                "Its cielon-plugin.json can't be read",
+                            )?;
+                            *primary_manifest = Some(bytes);
+                        } else if rel == LEGACY_MANIFEST_FILE {
+                            let bytes = read_bounded_checked(
+                                &mut file,
+                                MAX_MANIFEST_BYTES,
                                 "Its zeron-plugin.json can't be read",
                             )?;
-                            *manifest = Some(bytes);
+                            *legacy_manifest = Some(bytes);
                         } else {
                             if files.len() >= super::files::MAX_FILES {
                                 return Err(CacheVerifyError::Invalid(format!(
@@ -2124,20 +2164,29 @@ impl PinnedRoot {
                     Ok(())
                 })
             }
-            let mut manifest = None;
+            let mut primary_manifest = None;
+            let mut legacy_manifest = None;
             let mut files = FileHashes::new();
             let mut total_bytes = 0u64;
             walk_sign_handle(
                 self.root.as_handle(),
                 "",
                 0,
-                &mut manifest,
+                &mut primary_manifest,
+                &mut legacy_manifest,
                 &mut files,
                 &mut total_bytes,
             )?;
-            let manifest_bytes = manifest
-                .ok_or_else(|| CacheVerifyError::Invalid("It has no zeron-plugin.json".into()))?;
-            Ok((manifest_bytes, files))
+            let (manifest_name, manifest_bytes) = match (primary_manifest, legacy_manifest) {
+                (Some(bytes), _) => (MANIFEST_FILE, bytes),
+                (None, Some(bytes)) => (LEGACY_MANIFEST_FILE, bytes),
+                (None, None) => {
+                    return Err(CacheVerifyError::Invalid(format!(
+                        "It has no {MANIFEST_FILE}"
+                    )));
+                }
+            };
+            Ok((manifest_name, manifest_bytes, files))
         }
     }
 
@@ -3771,7 +3820,7 @@ mod unix_nofollow {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use super::{
-        CacheVerifyError, DirIdentity, EnsureError, FileHashes, LOADED_DIR, MANIFEST_FILE,
+        CacheVerifyError, DirIdentity, EnsureError, FileHashes, LOADED_DIR,
         MAX_MANIFEST_BYTES, MAX_REMOVE_DEPTH, MAX_REMOVE_ENTRIES, MAX_SNAPSHOT_BYTES,
         MAX_SNAPSHOT_DEPTH, MAX_SNAPSHOT_ENTRIES, MAX_SNAPSHOT_FILES, REMOVE_BATCH_SIZE,
         WalkedSnapshot, check_verified_walk, hash_file_bounded_checked, read_bounded_checked,
@@ -4188,7 +4237,7 @@ mod unix_nofollow {
             } else if kind == libc::S_IFREG as u32 {
                 let (mut file, mode) =
                     openat_file_with_mode_nofollow(dir_fd, cname).map_err(CacheVerifyError::from_io)?;
-                if rel == MANIFEST_FILE {
+                if super::is_manifest_file(&rel) {
                     let bytes = read_bounded_checked(
                         &mut file,
                         MAX_MANIFEST_BYTES,
@@ -4749,7 +4798,7 @@ mod win_nofollow {
     };
 
     use super::{
-        CacheVerifyError, DirIdentity, EnsureError, FileHashes, LOADED_DIR, MANIFEST_FILE,
+        CacheVerifyError, DirIdentity, EnsureError, FileHashes, LOADED_DIR,
         MAX_MANIFEST_BYTES, MAX_REMOVE_DEPTH, MAX_REMOVE_ENTRIES, MAX_SNAPSHOT_BYTES,
         MAX_SNAPSHOT_DEPTH, MAX_SNAPSHOT_ENTRIES, MAX_SNAPSHOT_FILES, REMOVE_BATCH_SIZE,
         WalkedSnapshot, check_verified_walk, hash_file_bounded_checked, read_bounded_checked,
@@ -5546,7 +5595,7 @@ mod win_nofollow {
             } else if attrs_is_real_file(attrs) {
                 let mut file = open_child_file_nofollow(dir, name_u16)
                     .map_err(CacheVerifyError::from_io)?;
-                if rel == MANIFEST_FILE {
+                if super::is_manifest_file(&rel) {
                     let bytes = read_bounded_checked(
                         &mut file,
                         MAX_MANIFEST_BYTES,

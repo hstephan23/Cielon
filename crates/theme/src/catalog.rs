@@ -245,8 +245,8 @@ impl Palette {
                 ansi,
             },
             source: ThemeSource {
-                format: "zeron-palette".into(),
-                url: "zeron:palette".into(),
+                format: "cielon-palette".into(),
+                url: "cielon:palette".into(),
                 revision: "1".into(),
                 license: "Yours".into(),
                 asset_hash: format!("sha256:{:x}", Sha256::digest(encoded.as_bytes())),
@@ -412,12 +412,12 @@ pub fn legibility(palette: &Palette, scheme: &str) -> Vec<Fix> {
     const FIRST: [&str; 11] = ["comment", "keyword", "string", "number", "type", "function", "property", "variable", "punctuation", "tag", "attribute"];
     for (i, name) in FIRST.iter().enumerate() {
         let min = if i == 0 || i == 8 { 3.0 } else { 4.5 };
-        fix(&format!("zeron.syntax.{name}"), &hex(palette.syntax[i]), &code, min);
+        fix(&format!("cielon.syntax.{name}"), &hex(palette.syntax[i]), &code, min);
     }
     if let Some(ansi) = ansi {
         for (name, i) in [("teal", 7), ("amber", 4), ("rose", 2), ("violet", 6), ("lime", 3), ("sky", 5)] {
             let c = ansi[if dark { i + 8 } else { i } - 1];
-            fix(&format!("zeron.visual.series.{name}"), &hex(c), &window, 3.0);
+            fix(&format!("cielon.visual.series.{name}"), &hex(c), &window, 3.0);
         }
         for (n, c) in ansi.iter().enumerate() {
             let dim = if dark { n == 0 || n == 8 } else { n == 7 || n == 15 };
@@ -457,7 +457,8 @@ pub fn builtin() -> Vec<Builtin> {
 }
 
 pub fn find_builtin(id: &str) -> Option<Builtin> {
-    builtin().into_iter().find(|b| b.id == id)
+    let canonical = crate::canonical_builtin_id(id);
+    builtin().into_iter().find(|b| b.id == id || b.id == canonical)
 }
 
 pub fn choice_of(theme: &Builtin) -> Choice {
@@ -488,7 +489,10 @@ pub fn template_themes(templates: &Path) -> Vec<TemplateTheme> {
             continue;
         }
         let dir = entry.path();
-        let manifest: Json = read_small(&dir.join("zeron-template.json")).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let manifest: Json = read_small(&dir.join("cielon-template.json"))
+            .or_else(|| read_small(&dir.join("zeron-template.json")))
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
         if !manifest.is_object() {
             continue;
         }
@@ -503,9 +507,10 @@ pub fn template_themes(templates: &Path) -> Vec<TemplateTheme> {
 pub fn running_template(templates: &Path) -> Option<String> {
     let id = read_small(&templates.join(".active"))?;
     let id = id.trim();
+    let dir = templates.join(id);
     let ok = !id.is_empty()
         && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        && templates.join(id).join("zeron-template.json").is_file();
+        && (dir.join("cielon-template.json").is_file() || dir.join("zeron-template.json").is_file());
     ok.then(|| id.to_string())
 }
 
@@ -578,7 +583,7 @@ impl Choice {
 fn an_id(value: &str) -> Option<String> {
     let value = value.trim();
     let ok = !value.is_empty() && value.len() <= 128 && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    ok.then(|| value.to_string())
+    ok.then(|| crate::canonical_builtin_id(value).to_string())
 }
 
 pub fn chosen(data_dir: &Path) -> Choice {
@@ -685,12 +690,16 @@ fn worn(described: &Json, data_dir: &Path) -> BTreeMap<&'static str, (String, St
     let running = running_template(&data_dir.join(TEMPLATES_DIR)).map(|t| template_entry(&t));
     let mut out = BTreeMap::new();
     for scheme in SCHEMES {
-        let chosen = described["chosen"][scheme].as_str().filter(|id| kind_of(id).as_deref() == Some(scheme)).map(str::to_string);
+        let chosen = described["chosen"][scheme]
+            .as_str()
+            .map(crate::canonical_builtin_id)
+            .filter(|id| kind_of(id).as_deref() == Some(scheme))
+            .map(str::to_string);
         let suggested = running.as_ref().and_then(|e| entries.iter().find(|x| x["id"] == e.as_str())).and_then(|e| {
             e["variants"].as_array()?.iter().filter_map(Json::as_str).find(|v| kind_of(v).as_deref() == Some(scheme)).map(str::to_string)
         });
-        let variant = chosen.or(suggested).unwrap_or_else(|| format!("zeron-{scheme}"));
-        let theme = entry_of(&variant).and_then(|e| e["id"].as_str()).unwrap_or("zeron").to_string();
+        let variant = chosen.or(suggested).unwrap_or_else(|| format!("cielon-{scheme}"));
+        let theme = entry_of(&variant).and_then(|e| e["id"].as_str()).unwrap_or("cielon").to_string();
         out.insert(scheme, (theme, variant));
     }
     out
@@ -734,11 +743,17 @@ pub fn list(data_dir: &Path) -> Json {
 }
 
 pub fn get(data_dir: &Path, id: &str) -> Result<Json> {
+    let canonical = crate::canonical_builtin_id(id);
     let described = describe_dir(data_dir);
     let entries = described["entries"].as_array().cloned().unwrap_or_default();
     let entry = entries
         .iter()
-        .find(|e| e["id"] == id || e["variants"].as_array().is_some_and(|v| v.iter().any(|x| x == id)))
+        .find(|e| {
+            e["id"] == canonical
+                || e["variants"]
+                    .as_array()
+                    .is_some_and(|v| v.iter().any(|x| x == canonical))
+        })
         .ok_or_else(|| anyhow!("There's no theme {id}. list_themes names them."))?;
     let source = entry["source"].as_str().unwrap_or("");
     let list = described["list"].as_array().cloned().unwrap_or_default();
@@ -944,8 +959,9 @@ pub fn import(data_dir: &Path, path: &Path) -> Result<Imported> {
 }
 
 fn not_yours(data_dir: &Path, id: &str) -> anyhow::Error {
+    let canonical = crate::canonical_builtin_id(id);
     let described = describe_dir(data_dir);
-    let known = described["entries"].as_array().into_iter().flatten().find(|e| e["id"] == id);
+    let known = described["entries"].as_array().into_iter().flatten().find(|e| e["id"] == canonical);
     match known.and_then(|e| e["source"].as_str()) {
         Some("builtin") => anyhow!("{id} is built in, so it can't be changed. Make a copy: get_theme {id}, then create_theme with its colours and a new name."),
         Some("template") => anyhow!("{id} is a template's own theme, so it can't be changed here. Make a copy: get_theme {id}, then create_theme with its colours and a new name."),
@@ -998,7 +1014,7 @@ pub fn update(data_dir: &Path, id: &str, name: Option<&str>, light: Option<&Json
         bail!("A theme keeps a palette for light, dark or both: this would leave it with none.");
     }
     let alone = entry.family.variants.len() == 1;
-    let made_here = |v: &ThemeVariant| v.source.format == "zeron-palette";
+    let made_here = |v: &ThemeVariant| matches!(v.source.format.as_str(), "cielon-palette" | "zeron-palette");
     for v in &mut entry.family.variants {
         let scheme = if v.appearance.is_dark() { "dark" } else { "light" };
         if alone || made_here(v) || v.name.is_empty() {
@@ -1063,6 +1079,7 @@ pub fn rename(data_dir: &Path, id: &str, name: &str) -> Result<()> {
 }
 
 pub fn use_theme(data_dir: &Path, id: &str, slot: &str) -> Result<Json> {
+    let canonical = crate::canonical_builtin_id(id);
     let described = describe_dir(data_dir);
     let list = described["list"].as_array().cloned().unwrap_or_default();
     let kind_of = |v: &str| list.iter().find(|p| p["id"] == v).and_then(|p| p["kind"].as_str().map(str::to_string));
@@ -1070,13 +1087,18 @@ pub fn use_theme(data_dir: &Path, id: &str, slot: &str) -> Result<Json> {
         .as_array()
         .into_iter()
         .flatten()
-        .find(|e| e["id"] == id || e["variants"].as_array().is_some_and(|v| v.iter().any(|x| x == id)))
+        .find(|e| {
+            e["id"] == canonical
+                || e["variants"]
+                    .as_array()
+                    .is_some_and(|v| v.iter().any(|x| x == canonical))
+        })
         .ok_or_else(|| anyhow!("There's no theme {id}. list_themes names them."))?;
-    let name = entry["name"].as_str().unwrap_or(id);
-    let variants: Vec<String> = if entry["id"] == id {
+    let name = entry["name"].as_str().unwrap_or(canonical);
+    let variants: Vec<String> = if entry["id"] == canonical {
         entry["variants"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect()
     } else {
-        vec![id.to_string()]
+        vec![canonical.to_string()]
     };
     let of = |scheme: &str| variants.iter().find(|v| kind_of(v).as_deref() == Some(scheme)).cloned();
     let schemes: Vec<&str> = match slot {
@@ -1181,7 +1203,7 @@ mod tests {
         let listed = list(dir);
         let ink = listed["themes"].as_array().unwrap().iter().find(|t| t["id"] == "custom-ink").unwrap();
         assert_eq!(ink["variants"], json!({ "light": "custom-ink-light", "dark": "custom-ink-dark" }));
-        assert_eq!(listed["wearing"]["dark"], json!({ "theme": "zeron", "variant": "zeron-dark" }));
+        assert_eq!(listed["wearing"]["dark"], json!({ "theme": "cielon", "variant": "cielon-dark" }));
         let used = use_theme(dir, "custom-ink", "dark").unwrap();
         assert_eq!(used["chosen"], json!({ "dark": "custom-ink-dark" }));
         let mut changed = got["dark"].clone();
@@ -1235,8 +1257,8 @@ mod tests {
         std::fs::write(dir.join("templates/.active"), "shape").unwrap();
         let listed = list(dir);
         assert!(listed["themes"].as_array().unwrap().iter().all(|e| e["id"] != "template-shape"), "{listed}");
-        assert_eq!(listed["wearing"]["dark"]["theme"], "zeron");
-        assert_eq!(listed["wearing"]["light"]["theme"], "zeron");
+        assert_eq!(listed["wearing"]["dark"]["theme"], "cielon");
+        assert_eq!(listed["wearing"]["light"]["theme"], "cielon");
     }
 
     #[test]
@@ -1304,7 +1326,25 @@ mod tests {
     #[test]
     fn every_built_in_family_is_listed_light_and_dark_together_and_one_variant_alone() {
         let all = builtin();
-        assert_eq!(all[0].id, "zeron");
+        assert_eq!(all[0].id, "cielon");
+        assert_eq!(find_builtin("cielon").unwrap().id, "cielon");
+        assert_eq!(find_builtin("zeron").unwrap().id, "cielon");
+        let dir = data();
+        assert_eq!(get(dir.path(), "zeron").unwrap()["id"], "cielon");
+        assert_eq!(get(dir.path(), "zeron-dark").unwrap()["id"], "cielon");
+        let used = use_theme(dir.path(), "zeron-dark", "dark").unwrap();
+        assert_eq!(used["chosen"]["dark"], "cielon-dark");
+        std::fs::write(dir.path().join(CHOICE_FILE), r#"{"light":"zeron-light","dark":"zeron-dark"}"#).unwrap();
+        assert_eq!(
+            chosen(dir.path()),
+            Choice { light: Some("cielon-light".into()), dark: Some("cielon-dark".into()) }
+        );
+        let t = dir.path().join("templates/cielon-tmpl");
+        std::fs::create_dir_all(&t).unwrap();
+        std::fs::write(t.join("cielon-template.json"), r#"{"name":"Cielon Tmpl"}"#).unwrap();
+        std::fs::write(dir.path().join("templates/.active"), "cielon-tmpl").unwrap();
+        assert_eq!(running_template(&dir.path().join("templates")).as_deref(), Some("cielon-tmpl"));
+        assert_eq!(template_themes(&dir.path().join("templates"))[0].name, "Cielon Tmpl");
         let ayu = find_builtin("ayu").unwrap();
         assert_eq!(ayu.variants.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["ayu-light", "ayu-dark"]);
         assert_eq!(find_builtin("ayu-mirage").unwrap().variants.len(), 1);

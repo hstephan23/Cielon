@@ -23,7 +23,7 @@ use cielon_proto::{AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, Ste
 const LABEL: &str = "Oh My Pi";
 const MIN_VERSION: semver::Version = semver::Version::new(18, 11, 0);
 const INPUT_LIMIT: usize = 64 * 1024 * 1024;
-const FORM_NOTICE: &str = "\nOh My Pi asked a question that Zeron cannot show yet. The form's default answers were used.\n";
+const FORM_NOTICE: &str = "\nOh My Pi asked a question that Cielon cannot show yet. The form's default answers were used.\n";
 
 pub struct OmpHarness {
     models_cache: crate::catalog::Catalog,
@@ -844,7 +844,7 @@ impl Runner {
             "response" => {
                 if frame["id"].is_null() && frame["command"] == "parse" {
                     return Err(HarnessError::Protocol(format!(
-                        "Oh My Pi could not read a message from Zeron: {}",
+                        "Oh My Pi could not read a message from Cielon: {}",
                         frame["error"].as_str().unwrap_or("parse failure")
                     )));
                 }

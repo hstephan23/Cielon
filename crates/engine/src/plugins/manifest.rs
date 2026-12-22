@@ -2,7 +2,25 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-pub const MANIFEST_FILE: &str = "zeron-plugin.json";
+pub const MANIFEST_FILE: &str = "cielon-plugin.json";
+pub const LEGACY_MANIFEST_FILE: &str = "zeron-plugin.json";
+pub const MANIFEST_FILES: [&str; 2] = [MANIFEST_FILE, LEGACY_MANIFEST_FILE];
+
+pub fn is_manifest_file(rel: &str) -> bool {
+    rel == MANIFEST_FILE || rel == LEGACY_MANIFEST_FILE
+}
+
+pub fn manifest_file_in(dir: &std::path::Path) -> (&'static str, std::path::PathBuf) {
+    let primary = dir.join(MANIFEST_FILE);
+    if std::fs::symlink_metadata(&primary).is_ok() {
+        return (MANIFEST_FILE, primary);
+    }
+    let legacy = dir.join(LEGACY_MANIFEST_FILE);
+    if std::fs::symlink_metadata(&legacy).is_ok() {
+        return (LEGACY_MANIFEST_FILE, legacy);
+    }
+    (MANIFEST_FILE, primary)
+}
 
 pub const KNOWN_PERMISSIONS: &[&str] = &[
     "ui.add",
@@ -42,9 +60,9 @@ pub const KNOWN_PERMISSIONS: &[&str] = &[
     "messages.send",
 ];
 
-pub const RESERVED_IDS: &[&str] = &["templates", "zeron", "app"];
+pub const RESERVED_IDS: &[&str] = &["templates", "cielon", "zeron", "app"];
 
-pub const RESERVED_ID_ERROR: &str = "Zeron already uses that name";
+pub const RESERVED_ID_ERROR: &str = "Cielon already uses that name";
 
 pub fn check_id(id: &str) -> Result<(), String> {
     let bytes = id.as_bytes();
@@ -113,7 +131,7 @@ pub fn change_target_problem(target: &str) -> Option<String> {
                 return refuse("it isn't a selector (#id, .class, hook:name, role:name or \"name\")");
             }
             if class && name.starts_with("plugin-") {
-                return refuse("plugins' tabs, pages and badges are their own and Zeron's");
+                return refuse("plugins' tabs, pages and badges are their own and Cielon's");
             }
         }
     }
@@ -217,13 +235,13 @@ fn parse_signature(value: &serde_json::Value) -> Result<SignatureSpec, ()> {
 impl Manifest {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         let raw: serde_json::Value = serde_json::from_slice(bytes)
-            .map_err(|_| "Its zeron-plugin.json isn't valid JSON".to_string())?;
+            .map_err(|_| "Its cielon-plugin.json isn't valid JSON".to_string())?;
         Self::from_value(raw)
     }
 
     pub fn from_value(raw: serde_json::Value) -> Result<Self, String> {
         let Some(object) = raw.as_object() else {
-            return Err("Its zeron-plugin.json isn't a JSON object".into());
+            return Err("Its cielon-plugin.json isn't a JSON object".into());
         };
         let mut problems: Vec<String> = Vec::new();
         let text = |key: &str, problems: &mut Vec<String>, required: bool| -> String {
@@ -615,6 +633,7 @@ mod tests {
         assert!(check_id("-a").is_err());
         assert!(check_id("Focus").is_err());
         assert!(check_id(&"a".repeat(41)).is_err());
+        assert_eq!(check_id("cielon").unwrap_err(), RESERVED_ID_ERROR);
         assert_eq!(check_id("zeron").unwrap_err(), RESERVED_ID_ERROR);
         assert_eq!(check_id("app").unwrap_err(), RESERVED_ID_ERROR);
         assert_eq!(check_id("templates").unwrap_err(), RESERVED_ID_ERROR);
@@ -623,5 +642,15 @@ mod tests {
         assert!(!valid_tool_name(&format!("a{}", "b".repeat(41))));
         assert!(!valid_tool_name("b__c"));
         assert_ne!(crate::plugins::mcp_name("a--b", "c"), crate::plugins::mcp_name("a", "b_c"));
+    }
+
+    #[test]
+    fn manifest_file_in_dual_reads_cielon_and_legacy_zeron() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(manifest_file_in(dir.path()).0, MANIFEST_FILE);
+        std::fs::write(dir.path().join(LEGACY_MANIFEST_FILE), "{}").unwrap();
+        assert_eq!(manifest_file_in(dir.path()).0, LEGACY_MANIFEST_FILE);
+        std::fs::write(dir.path().join(MANIFEST_FILE), "{}").unwrap();
+        assert_eq!(manifest_file_in(dir.path()).0, MANIFEST_FILE);
     }
 }

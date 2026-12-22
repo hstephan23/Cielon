@@ -4,9 +4,30 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub const CIELON: &str = "cielon";
 pub const ZERON: &str = "zeron";
+pub const CIELON_DIR: &str = ".cielon";
 pub const ZERON_DIR: &str = ".zeron";
-pub const MANIFEST: &str = "zeron-template.json";
+pub const MANIFEST: &str = "cielon-template.json";
+pub const LEGACY_MANIFEST: &str = "zeron-template.json";
+
+pub fn is_default_id(id: &str) -> bool {
+    id == CIELON || id == ZERON
+}
+
+pub fn canonical_id(id: &str) -> &str {
+    if id == ZERON { CIELON } else { id }
+}
+
+pub(super) fn read_manifest_bytes(folder: &Path) -> Option<Vec<u8>> {
+    read_regular(&folder.join(MANIFEST)).or_else(|| read_regular(&folder.join(LEGACY_MANIFEST)))
+}
+
+fn read_manifest(folder: &Path) -> Manifest {
+    read_manifest_bytes(folder)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
 pub const HASHES: &str = ".hashes.json";
 pub const CATALOG: &str = ".catalog.json";
 pub const ACTIVE: &str = ".active";
@@ -42,9 +63,21 @@ struct Manifest {
     #[serde(default)]
     version: Option<String>,
     #[serde(default)]
+    cielon_version: Option<String>,
+    #[serde(default)]
     zeron_version: Option<String>,
     #[serde(default)]
     builtin_template: Option<String>,
+}
+
+impl Manifest {
+    fn app_version(&self) -> String {
+        self.cielon_version
+            .clone()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| self.zeron_version.clone())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -111,20 +144,45 @@ fn is_real_dir(path: &Path) -> bool {
 }
 
 fn zeron_dir(dir: &Path) -> Result<PathBuf, String> {
-    let zeron = dir.join(ZERON_DIR);
-    if zeron.is_dir() {
-        Ok(zeron)
+    let primary = dir.join(CIELON_DIR);
+    if primary.is_dir() {
+        return Ok(primary);
+    }
+    let legacy = dir.join(ZERON_DIR);
+    if legacy.is_dir() {
+        Ok(legacy)
     } else {
         Err(NOT_SET_UP.into())
     }
 }
 
-pub(super) fn template_dir(dir: &Path, id: &str) -> Option<PathBuf> {
-    if !valid_id(id) || id == ZERON {
+fn builtin_v2_alias(id: &str) -> Option<&'static str> {
+    match id {
+        "cielon-v2" => Some("zeron-v2"),
+        "zeron-v2" => Some("cielon-v2"),
+        _ => None,
+    }
+}
+
+pub(super) fn resolve_template_id(dir: &Path, id: &str) -> Option<(String, PathBuf)> {
+    if !valid_id(id) || is_default_id(id) {
         return None;
     }
     let path = dir.join(id);
-    is_real_dir(&path).then_some(path)
+    if is_real_dir(&path) {
+        return Some((id.to_owned(), path));
+    }
+    if let Some(alias) = builtin_v2_alias(id) {
+        let alias_path = dir.join(alias);
+        if is_real_dir(&alias_path) {
+            return Some((alias.to_owned(), alias_path));
+        }
+    }
+    None
+}
+
+pub(super) fn template_dir(dir: &Path, id: &str) -> Option<PathBuf> {
+    resolve_template_id(dir, id).map(|(_, path)| path)
 }
 
 fn installed(dir: &Path) -> Vec<String> {
@@ -134,7 +192,7 @@ fn installed(dir: &Path) -> Vec<String> {
     entries
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|id| template_dir(dir, id).is_some())
+        .filter(|id| valid_id(id) && !is_default_id(id) && is_real_dir(&dir.join(id)))
         .collect()
 }
 
@@ -175,21 +233,21 @@ pub fn app_files(root: &Path, skip: &[&str]) -> Vec<String> {
 }
 
 fn zeron_files(zeron: &Path) -> Vec<String> {
-    app_files(zeron, &[MANIFEST, HASHES, CATALOG])
+    app_files(zeron, &[MANIFEST, LEGACY_MANIFEST, HASHES, CATALOG])
 }
 
 pub(super) fn own_files(template: &Path) -> Vec<String> {
-    app_files(template, &[MANIFEST, BASE, PREVIEW, super::guides::README])
+    app_files(template, &[MANIFEST, LEGACY_MANIFEST, BASE, PREVIEW, super::guides::README])
 }
 
 pub fn active(dir: &Path) -> String {
     let id = read_regular(&dir.join(ACTIVE))
         .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
         .unwrap_or_default();
-    if template_dir(dir, &id).is_some() {
-        id
+    if let Some((resolved, _)) = resolve_template_id(dir, &id) {
+        resolved
     } else {
-        ZERON.into()
+        CIELON.into()
     }
 }
 
@@ -239,11 +297,14 @@ fn official(id: &str, folder: &Path, manifest: &Manifest) -> bool {
     let Some(mark) = manifest.builtin_template.as_deref().filter(|m| !m.is_empty()) else {
         return false;
     };
-    let at_its_id = id == mark
-        || id
-            .strip_prefix(mark)
-            .and_then(|rest| rest.strip_prefix('-'))
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let matches_mark = |candidate: &str| {
+        id == candidate
+            || id
+                .strip_prefix(candidate)
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let at_its_id = matches_mark(mark) || builtin_v2_alias(mark).is_some_and(matches_mark);
     at_its_id && super::template_packages::imported(folder).is_none()
 }
 
@@ -254,9 +315,9 @@ fn entry(
     active: &str,
     zeron_version: &str,
 ) -> Value {
-    let manifest: Manifest = read_json(&folder.join(MANIFEST));
-    let builtin = id == ZERON || official(id, folder, &manifest);
-    let made_for = manifest.zeron_version.clone().unwrap_or_default();
+    let manifest = read_manifest(folder);
+    let builtin = is_default_id(id) || official(id, folder, &manifest);
+    let made_for = manifest.app_version();
     let health = health(dir, id);
     let (status, error) = if let Some(root) = health.root {
         ("broken", Some(root))
@@ -278,6 +339,7 @@ fn entry(
         "description": manifest.description.unwrap_or_default(),
         "author": manifest.author.unwrap_or_default(),
         "version": manifest.version.unwrap_or_default(),
+        "cielon_version": made_for,
         "zeron_version": made_for,
         "builtin": builtin,
         "active": id == active,
@@ -300,8 +362,8 @@ fn entry(
 pub fn list(dir: &Path) -> Result<Value, String> {
     let zeron = zeron_dir(dir)?;
     let active = active(dir);
-    let zeron_manifest: Manifest = read_json(&zeron.join(MANIFEST));
-    let now = zeron_manifest.zeron_version.unwrap_or_default();
+    let zeron_manifest = read_manifest(&zeron);
+    let now = zeron_manifest.app_version();
     let mut rest: Vec<Value> = installed(dir)
         .into_iter()
         .map(|id| {
@@ -318,7 +380,7 @@ pub fn list(dir: &Path) -> Result<Value, String> {
         };
         key(a).cmp(&key(b))
     });
-    let mut templates = vec![entry(dir, ZERON, &zeron, &active, &now)];
+    let mut templates = vec![entry(dir, CIELON, &zeron, &active, &now)];
     templates.extend(rest);
     Ok(json!({ "dir": dir.display().to_string(), "active": active, "templates": templates }))
 }
@@ -335,7 +397,7 @@ fn copy_file(from_root: &Path, to_root: &Path, rel: &str) -> Result<(), String> 
 }
 
 fn fill(tmp: &Path, zeron: &Path, from: Option<&Path>, id: &str, name: &str, guide: &Path) -> Result<(), String> {
-    let zeron_manifest: Manifest = read_json(&zeron.join(MANIFEST));
+    let zeron_manifest = read_manifest(zeron);
     let hashes: BTreeMap<String, String> = read_json(&zeron.join(HASHES));
     let mut base = BTreeMap::new();
     for rel in zeron_files(zeron) {
@@ -354,13 +416,15 @@ fn fill(tmp: &Path, zeron: &Path, from: Option<&Path>, id: &str, name: &str, gui
             };
         }
     }
+    let app_version = zeron_manifest.app_version();
     let manifest = json!({
         "id": id,
         "name": name,
         "description": "",
         "author": "you",
         "version": "1.0.0",
-        "zeron_version": zeron_manifest.zeron_version.unwrap_or_default(),
+        "cielon_version": app_version,
+        "zeron_version": app_version,
     });
     let pretty = |v: &Value| serde_json::to_vec_pretty(v).unwrap_or_default();
     std::fs::write(tmp.join(MANIFEST), pretty(&manifest))
@@ -377,8 +441,8 @@ pub fn create(dir: &Path, id: &str, name: &str, from: Option<&str>, guide: &Path
             "{id:?} can't be a template's id: use 2 to 40 lowercase letters, digits and dashes, starting with a letter or digit."
         ));
     }
-    if id == ZERON {
-        return Err("zeron is the default template's id. Pick another one.".into());
+    if is_default_id(id) {
+        return Err(format!("{id} is the default template's id. Pick another one."));
     }
     let target = dir.join(id);
     if std::fs::symlink_metadata(&target).is_ok() {
@@ -390,8 +454,8 @@ pub fn create(dir: &Path, id: &str, name: &str, from: Option<&str>, guide: &Path
     let from = from
         .map(str::trim)
         .filter(|f| !f.is_empty())
-        .unwrap_or(ZERON);
-    let from_dir = if from == ZERON {
+        .unwrap_or(CIELON);
+    let from_dir = if is_default_id(from) {
         None
     } else {
         Some(
@@ -425,25 +489,28 @@ pub fn create(dir: &Path, id: &str, name: &str, from: Option<&str>, guide: &Path
 }
 
 pub fn use_template(dir: &Path, id: &str, by: Option<&Value>) -> Result<Value, String> {
-    let id = id.trim();
-    if id != ZERON && template_dir(dir, id).is_none() {
-        return Err(format!(
-            "There's no template {id}. list_templates names them."
-        ));
-    }
+    let raw_id = id.trim();
+    let resolved_id = if is_default_id(raw_id) {
+        CIELON.to_owned()
+    } else {
+        resolve_template_id(dir, raw_id)
+            .ok_or_else(|| format!("There's no template {raw_id}. list_templates names them."))?
+            .0
+    };
+    let is_default = is_default_id(&resolved_id);
     match by {
         Some(by) => write_atomic(
             dir,
             ACTIVE_BY,
-            &serde_json::to_vec(&json!({ "id": id, "by": by, "at": chrono::Utc::now().timestamp() }))
+            &serde_json::to_vec(&json!({ "id": resolved_id, "by": by, "at": chrono::Utc::now().timestamp() }))
                 .unwrap_or_default(),
         )?,
         None => {
             let _ = std::fs::remove_file(dir.join(ACTIVE_BY));
         }
     }
-    set_active(dir, id)?;
-    let mut reply = json!({ "active": id, "preview": id != ZERON });
+    set_active(dir, &resolved_id)?;
+    let mut reply = json!({ "active": resolved_id, "preview": !is_default });
     if let Some(by) = by {
         reply["by"] = by.clone();
     }
@@ -452,15 +519,16 @@ pub fn use_template(dir: &Path, id: &str, by: Option<&Value>) -> Result<Value, S
 
 pub fn status(dir: &Path, id: &str) -> Result<Value, String> {
     let zeron = zeron_dir(dir)?;
-    let folder = if id == ZERON {
-        zeron.clone()
+    let (resolved_id, folder) = if is_default_id(id) {
+        (CIELON.to_owned(), zeron.clone())
     } else {
-        template_dir(dir, id)
+        resolve_template_id(dir, id)
             .ok_or_else(|| format!("There's no template {id}. list_templates names them."))?
     };
-    let health = health(dir, id);
+    let is_default = is_default_id(&resolved_id);
+    let health = health(dir, &resolved_id);
     let theirs = zeron_files(&zeron);
-    let (files, inherits, stale) = if id == ZERON {
+    let (files, inherits, stale) = if is_default {
         (theirs.len(), 0, Vec::new())
     } else {
         let mine = own_files(&folder);
@@ -472,8 +540,8 @@ pub fn status(dir: &Path, id: &str) -> Result<Value, String> {
         (mine.len(), inherits, out_of_date(&folder, &hashes))
     };
     let mut out = json!({
-        "id": id,
-        "active": active(dir) == id,
+        "id": resolved_id,
+        "active": active(dir) == resolved_id,
         "file_errors": health.files,
         "out_of_date": stale,
         "files": files,
@@ -486,31 +554,31 @@ pub fn status(dir: &Path, id: &str) -> Result<Value, String> {
 }
 
 pub fn delete(dir: &Path, id: &str) -> Result<Value, String> {
-    if id == ZERON {
+    if is_default_id(id) {
         return Err("The default template can't be deleted.".into());
     }
-    let folder = template_dir(dir, id)
+    let (resolved_id, folder) = resolve_template_id(dir, id)
         .ok_or_else(|| format!("There's no template {id}. list_templates names them."))?;
-    let manifest: Manifest = read_json(&folder.join(MANIFEST));
-    if official(id, &folder, &manifest) {
-        let name = manifest.name.unwrap_or_else(|| id.to_owned());
+    let manifest = read_manifest(&folder);
+    if official(&resolved_id, &folder, &manifest) {
+        let name = manifest.name.unwrap_or_else(|| resolved_id.clone());
         return Err(format!("{name} comes with Cielon and can't be deleted."));
     }
-    let was_active = active(dir) == id;
+    let was_active = active(dir) == resolved_id;
     let removed = dir.join(REMOVED);
     std::fs::create_dir_all(&removed).map_err(|e| format!("Couldn't set it aside: {e}"))?;
     let stamp = super::now_secs();
-    let mut to = removed.join(format!("{id}-{stamp}"));
+    let mut to = removed.join(format!("{resolved_id}-{stamp}"));
     let mut n = 1;
     while std::fs::symlink_metadata(&to).is_ok() {
-        to = removed.join(format!("{id}-{stamp}-{n}"));
+        to = removed.join(format!("{resolved_id}-{stamp}-{n}"));
         n += 1;
     }
-    std::fs::rename(&folder, &to).map_err(|e| format!("Couldn't set {id} aside: {e}"))?;
+    std::fs::rename(&folder, &to).map_err(|e| format!("Couldn't set {resolved_id} aside: {e}"))?;
     if was_active {
-        set_active(dir, ZERON)?;
+        set_active(dir, CIELON)?;
     }
-    Ok(json!({ "deleted": id, "active": active(dir) }))
+    Ok(json!({ "deleted": resolved_id, "active": active(dir) }))
 }
 
 pub fn describe(dir: &Path) -> Result<Value, String> {
@@ -585,8 +653,8 @@ mod tests {
         create(&d, "aaa", "Zulu", None, Path::new("docs/templates.md")).unwrap();
         write(&d.join("aaa").join(PREVIEW), "png");
         let list = list(&d).unwrap();
-        assert_eq!(ids(&list), ["zeron", "zz-top", "aaa"]);
-        assert_eq!(list["active"], "zeron");
+        assert_eq!(ids(&list), ["cielon", "zz-top", "aaa"]);
+        assert_eq!(list["active"], "cielon");
         assert_eq!(list["dir"], d.display().to_string());
         let zeron = &list["templates"][0];
         assert_eq!(zeron["builtin"], true);
@@ -597,6 +665,7 @@ mod tests {
         let aaa = &list["templates"][2];
         assert_eq!(aaa["builtin"], false);
         assert_eq!(aaa["author"], "you");
+        assert_eq!(aaa["cielon_version"], "0.9.0");
         assert_eq!(aaa["zeron_version"], "0.9.0");
         assert_eq!(
             aaa["preview"],
@@ -644,7 +713,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(t.join(MANIFEST)).unwrap()).unwrap();
         assert_eq!(
             manifest,
-            json!({ "id": "mine", "name": "Mine", "description": "", "author": "you", "version": "1.0.0", "zeron_version": "0.9.0" })
+            json!({ "id": "mine", "name": "Mine", "description": "", "author": "you", "version": "1.0.0", "cielon_version": "0.9.0", "zeron_version": "0.9.0" })
         );
         let base: Value = serde_json::from_slice(&std::fs::read(t.join(BASE)).unwrap()).unwrap();
         assert_eq!(base["app.luau"], "a1");
@@ -723,6 +792,7 @@ mod tests {
         ] {
             assert!(create(&d, bad, "Bad", None, Path::new("docs/templates.md")).is_err(), "{bad:?}");
         }
+        assert!(create(&d, "cielon", "Cielon", None, Path::new("docs/templates.md")).is_err());
         assert!(create(&d, "zeron", "Zeron", None, Path::new("docs/templates.md")).is_err());
         assert!(valid_id("ab") && valid_id(&"x".repeat(40)) && valid_id("0-day"));
         create(&d, "mine", "Mine", None, Path::new("docs/templates.md")).unwrap();
@@ -755,11 +825,13 @@ mod tests {
         let bare = dir("use-bare");
         assert_eq!(
             use_template(&bare, "zeron", None).unwrap(),
-            json!({ "active": "zeron", "preview": false })
+            json!({ "active": "cielon", "preview": false })
         );
-        assert_eq!(std::fs::read_to_string(bare.join(ACTIVE)).unwrap(), "zeron");
+        assert_eq!(std::fs::read_to_string(bare.join(ACTIVE)).unwrap(), "cielon");
+        std::fs::write(bare.join(ACTIVE), "zeron").unwrap();
+        assert_eq!(active(&bare), "cielon");
         std::fs::write(bare.join(ACTIVE), "  \n").unwrap();
-        assert_eq!(active(&bare), "zeron");
+        assert_eq!(active(&bare), "cielon");
     }
 
     #[test]
@@ -844,7 +916,7 @@ mod tests {
             status(&d, "fresh").unwrap()["out_of_date"],
             json!(["ds/tokens.luau", "screens/shell/sidebar.luau"])
         );
-        assert_eq!(of("zeron")["status"], "ok");
+        assert_eq!(of("cielon")["status"], "ok");
         assert!(version_out_of_date("0.8.0", "0.9.0"));
         assert!(!version_out_of_date("", "0.9.0") && !version_out_of_date("0.0.0", "0.9.0"));
     }
@@ -855,6 +927,11 @@ mod tests {
         create(&d, "mine", "Mine", None, Path::new("docs/templates.md")).unwrap();
         create(&d, "other", "Other", None, Path::new("docs/templates.md")).unwrap();
         use_template(&d, "mine", None).unwrap();
+        assert!(
+            delete(&d, "cielon")
+                .unwrap_err()
+                .contains("can't be deleted")
+        );
         assert!(
             delete(&d, "zeron")
                 .unwrap_err()
@@ -869,9 +946,9 @@ mod tests {
         );
         assert_eq!(
             delete(&d, "mine").unwrap(),
-            json!({ "deleted": "mine", "active": "zeron" })
+            json!({ "deleted": "mine", "active": "cielon" })
         );
-        assert_eq!(std::fs::read_to_string(d.join(ACTIVE)).unwrap(), "zeron");
+        assert_eq!(std::fs::read_to_string(d.join(ACTIVE)).unwrap(), "cielon");
         assert!(!d.join("mine").exists());
         let removed: Vec<String> = std::fs::read_dir(d.join(REMOVED))
             .unwrap()
@@ -886,7 +963,7 @@ mod tests {
                 .join("app.luau")
                 .is_file()
         );
-        assert_eq!(ids(&list(&d).unwrap()), ["zeron"]);
+        assert_eq!(ids(&list(&d).unwrap()), ["cielon"]);
         assert!(d.join(ZERON_DIR).join("app.luau").is_file());
     }
 

@@ -609,13 +609,13 @@ mod tests {
 
         std::fs::write(
             dir.path().join("runner.json"),
-            r#"{"edge_url":"https://edge-staging.zeron.sh"}"#,
+            r#"{"edge_url":"https://edge-staging.cielon.dev"}"#,
         )
         .unwrap();
         assert_eq!(detect_engine_source(dir.path()), "cloud");
         assert_eq!(
-            resolve_upload_edge_url(dir.path(), "https://edge.zeron.sh"),
-            "https://edge-staging.zeron.sh"
+            resolve_upload_edge_url(dir.path(), "https://edge.cielon.dev"),
+            "https://edge-staging.cielon.dev"
         );
     }
 

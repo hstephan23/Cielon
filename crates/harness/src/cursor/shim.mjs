@@ -63,8 +63,14 @@ try {
 }
 const { Agent, Cursor, FileCredentialStore, JsonlLocalAgentStore } = sdk;
 
+const DEFAULT_PRIMARY_STATE = path.join(os.homedir(), ".cielon", "cursor-state");
+const DEFAULT_LEGACY_STATE = path.join(os.homedir(), ".zeron", "cursor-state");
 const STATE_BASE =
-  process.env.ZERON_CURSOR_STATE_DIR || path.join(os.homedir(), ".zeron", "cursor-state");
+  process.env.CIELON_CURSOR_STATE_DIR ||
+  process.env.ZERON_CURSOR_STATE_DIR ||
+  (!fs.existsSync(DEFAULT_PRIMARY_STATE) && fs.existsSync(DEFAULT_LEGACY_STATE)
+    ? DEFAULT_LEGACY_STATE
+    : DEFAULT_PRIMARY_STATE);
 
 function agentDirMarker(agentId) {
   return path.join(STATE_BASE, "by-agent", String(agentId));
@@ -412,7 +418,9 @@ let steerPump = null;
 let turnActive = false;
 let preempting = false;
 let preemptedRun = null;
-const NATIVE_STEER_ONLY = process.env.ZERON_CURSOR_NATIVE_STEER_ONLY === "1";
+const NATIVE_STEER_ONLY =
+  process.env.CIELON_CURSOR_NATIVE_STEER_ONLY === "1" ||
+  process.env.ZERON_CURSOR_NATIVE_STEER_ONLY === "1";
 function preemptForSteer() {
   if (NATIVE_STEER_ONLY) return false;
   if (!turnActive || !run || activeTools.size || preempting || interrupted || stopping || closing) return false;

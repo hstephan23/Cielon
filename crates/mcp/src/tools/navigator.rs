@@ -1005,7 +1005,7 @@ impl DispatchCrew {
         &self,
         args: &mut super::CreateChatArgs,
         implementer_harness: Option<HarnessId>,
-        harnesses: &[crate::zeron::HarnessInfo],
+        harnesses: &[crate::cielon::HarnessInfo],
         is_remote_non_cloud: bool,
         cloud: bool,
         target_label: &str,
@@ -1023,7 +1023,7 @@ impl DispatchCrew {
             .role_spec(effective_role)
             .map(|r| r.preferred.as_slice())
             .unwrap_or_default();
-        let is_eligible = |h: &&crate::zeron::HarnessInfo| -> bool {
+        let is_eligible = |h: &&crate::cielon::HarnessInfo| -> bool {
             if !self.allows_harness(h.id) {
                 return false;
             }
@@ -1034,7 +1034,7 @@ impl DispatchCrew {
                 is_remote_non_cloud && h.id.uses_agent_accounts() && h.signed_in != Some(true);
             h.connected() && !remote_unverified_account
         };
-        let eligible: Vec<&crate::zeron::HarnessInfo> =
+        let eligible: Vec<&crate::cielon::HarnessInfo> =
             harnesses.iter().filter(is_eligible).collect();
         let eligibilities: Vec<CrewHarnessEligibility> = eligible
             .iter()

@@ -19,8 +19,8 @@ fn background_engine_serves_its_port_and_stops_on_request() {
         .env("CIELON_WORKOS_CLIENT_ID", "")
         .env_remove("CIELON_EDGE_TOKEN")
         .env("CIELON_EDGE_URL", "http://127.0.0.1:1")
-        .env("ZERON_DISABLE_NOTIFICATIONS", "1")
-        .env("ZERON_AUTO_UPDATE", "0")
+        .env("CIELON_DISABLE_NOTIFICATIONS", "1")
+        .env("CIELON_AUTO_UPDATE", "0")
         .spawn()
         .expect("start the background engine");
 

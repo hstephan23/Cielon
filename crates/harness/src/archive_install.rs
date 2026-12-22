@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256, Sha512};
 use tokio::io::AsyncWriteExt;
 
 use crate::HarnessError;
-use crate::adapter_install::{OK_MARKER, adapters_root, install_lock};
+use crate::adapter_install::{OK_MARKER, adapters_root, install_lock, read_ok_marker};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArchivePin {
@@ -82,7 +82,7 @@ pub fn installed_entry_with_marker(
     marker: &str,
 ) -> Option<PathBuf> {
     let dir = install_dir(name, version)?;
-    if std::fs::read_to_string(dir.join(OK_MARKER)).ok()?.trim() != marker {
+    if read_ok_marker(&dir)?.trim() != marker {
         return None;
     }
     let entry = dir.join(entry);
@@ -105,7 +105,7 @@ pub(crate) fn installed_versions(name: &str) -> Vec<(String, String)> {
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|entry| {
             let version = entry.file_name().into_string().ok()?;
-            let marker = std::fs::read_to_string(entry.path().join(OK_MARKER)).ok()?;
+            let marker = read_ok_marker(&entry.path())?;
             Some((version, marker.trim().to_owned()))
         })
         .collect()

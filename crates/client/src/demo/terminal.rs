@@ -9,7 +9,7 @@ use crate::error::{ClientError, Result};
 use crate::live::b64;
 use crate::lock;
 
-const PROMPT_DIR: &str = "\x1b[1;38;5;141m~/zeron\x1b[0m";
+const PROMPT_DIR: &str = "\x1b[1;38;5;141m~/cielon\x1b[0m";
 const PROMPT_BRANCH: &str = " \x1b[2mon\x1b[0m \x1b[38;5;212m veil-fade\x1b[0m";
 
 fn prompt() -> String {
@@ -82,7 +82,7 @@ impl DemoTerminals {
             replay: Vec::new(),
             viewers: Vec::new(),
             line: String::new(),
-            history: vec!["git status".into(), "cargo test -p zeron-veil".into()],
+            history: vec!["git status".into(), "cargo test -p cielon-veil".into()],
             history_at: None,
             pending_escape: Vec::new(),
             exited: false,
@@ -242,7 +242,7 @@ async fn run_command(shell: Arc<Mutex<Shell>>, line: String) {
     match program {
         "" => {}
         "clear" => say("\x1b[H\x1b[2J"),
-        "pwd" => say("/Users/dev/zeron\r\n"),
+        "pwd" => say("/Users/dev/cielon\r\n"),
         "whoami" => say("dev\r\n"),
         "echo" => say(&format!("{rest}\r\n")),
         "exit" | "logout" => {
@@ -262,15 +262,15 @@ async fn run_command(shell: Arc<Mutex<Shell>>, line: String) {
             let testing = rest.starts_with("test");
             let steps: &[(&str, u64)] = &[
                 (
-                    "\x1b[1;32m   Compiling\x1b[0m zeron-text v0.2.121 (/Users/dev/zeron/crates/text)",
+                    "\x1b[1;32m   Compiling\x1b[0m cielon-text v0.2.121 (/Users/dev/cielon/crates/text)",
                     260,
                 ),
                 (
-                    "\x1b[1;32m   Compiling\x1b[0m zeron-markdown v0.2.121 (/Users/dev/zeron/crates/markdown)",
+                    "\x1b[1;32m   Compiling\x1b[0m cielon-markdown v0.2.121 (/Users/dev/cielon/crates/markdown)",
                     320,
                 ),
                 (
-                    "\x1b[1;32m   Compiling\x1b[0m zeron-veil v0.2.121 (/Users/dev/zeron/crates/veil)",
+                    "\x1b[1;32m   Compiling\x1b[0m cielon-veil v0.2.121 (/Users/dev/cielon/crates/veil)",
                     480,
                 ),
                 (
@@ -284,7 +284,7 @@ async fn run_command(shell: Arc<Mutex<Shell>>, line: String) {
             }
             if testing {
                 say(
-                    "\x1b[1;32m     Running\x1b[0m unittests src/lib.rs (target/debug/deps/zeron_veil-8f3a)\r\n\r\nrunning 14 tests\r\n",
+                    "\x1b[1;32m     Running\x1b[0m unittests src/lib.rs (target/debug/deps/cielon_veil-8f3a)\r\n\r\nrunning 14 tests\r\n",
                 );
                 for name in [
                     "alpha_bounds",

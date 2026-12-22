@@ -420,7 +420,7 @@ impl CustomThemeLibrary {
         let editable_dir = data_dir.join("custom-themes");
         fs::create_dir_all(&editable_dir)
             .with_context(|| format!("could not create {}", editable_dir.display()))?;
-        let path = editable_dir.join(format!("{new_id}.zeron-theme.json"));
+        let path = editable_dir.join(format!("{new_id}.cielon-theme.json"));
         replace_file_recoverably(&path, &serde_json::to_vec_pretty(&family)?)?;
 
         let selected_variant_ids = family
@@ -535,11 +535,29 @@ fn replace_file_recoverably(path: &Path, contents: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn resolve_editable_path(path: &Path) -> PathBuf {
+    if path.exists() {
+        return path.to_path_buf();
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return path.to_path_buf();
+    };
+    let alt = if let Some(stem) = name.strip_suffix(".cielon-theme.json") {
+        Some(path.with_file_name(format!("{stem}.zeron-theme.json")))
+    } else {
+        name.strip_suffix(".zeron-theme.json")
+            .map(|stem| path.with_file_name(format!("{stem}.cielon-theme.json")))
+    };
+    alt.filter(|candidate| candidate.exists())
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
 fn load_editable_family(path: &Path, expected_id: &str) -> Result<ThemeFamily> {
-    let source = read_library_file(path)
-        .with_context(|| format!("could not read editable theme {}", path.display()))?;
+    let resolved = resolve_editable_path(path);
+    let source = read_library_file(&resolved)
+        .with_context(|| format!("could not read editable theme {}", resolved.display()))?;
     let family: ThemeFamily = serde_json::from_str(&source)
-        .with_context(|| format!("could not parse editable theme {}", path.display()))?;
+        .with_context(|| format!("could not parse editable theme {}", resolved.display()))?;
     if family.id != expected_id {
         bail!(
             "editable theme family id must remain `{expected_id}` (found `{}`)",

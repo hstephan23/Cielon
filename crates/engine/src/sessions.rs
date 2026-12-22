@@ -302,9 +302,15 @@ pub(super) fn extra_mcp_digest(servers: &[cielon_proto::McpServer]) -> [u8; 32] 
             .env
             .iter()
             .filter(|(k, _)| {
-                k.as_str() != cielon_proto::McpServer::TOKEN_ENV
-                    && k.as_str() != cielon_proto::McpServer::TOKEN_FILE_ENV
-                    && k.as_str() != cielon_proto::McpServer::RUN_FILE_ENV
+                !matches!(
+                    k.as_str(),
+                    cielon_proto::McpServer::TOKEN_ENV
+                        | cielon_proto::McpServer::LEGACY_TOKEN_ENV
+                        | cielon_proto::McpServer::TOKEN_FILE_ENV
+                        | cielon_proto::McpServer::LEGACY_TOKEN_FILE_ENV
+                        | cielon_proto::McpServer::RUN_FILE_ENV
+                        | cielon_proto::McpServer::LEGACY_RUN_FILE_ENV
+                )
             })
             .collect();
         h.update((env_filtered.len() as u64).to_le_bytes());
@@ -317,13 +323,15 @@ pub(super) fn extra_mcp_digest(servers: &[cielon_proto::McpServer]) -> [u8; 32] 
 }
 
 fn legacy_mcp_enabled() -> bool {
-    std::env::var("ZERON_LEGACY_MCP")
+    std::env::var("CIELON_LEGACY_MCP")
+        .or_else(|_| std::env::var("ZERON_LEGACY_MCP"))
         .ok()
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
 fn direct_mcp_enabled() -> bool {
-    std::env::var("ZERON_DIRECT_MCP")
+    std::env::var("CIELON_DIRECT_MCP")
+        .or_else(|_| std::env::var("ZERON_DIRECT_MCP"))
         .ok()
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
@@ -3844,7 +3852,7 @@ impl Inner {
                             Err(err) => {
                                 tracing::warn!(
                                     error = %err,
-                                    "could not create per-run ZERON_RUN_FILE; falling back to MCP transport"
+                                    "could not create per-run CIELON_RUN_FILE; falling back to MCP transport"
                                 );
                                 fallback_mcp(harness_id == HarnessId::Codex)
                             }
@@ -3853,7 +3861,7 @@ impl Inner {
                     Err(err) => {
                         tracing::warn!(
                             error = %err,
-                            "no token for CLI-only Zeron tools; falling back to MCP transport"
+                            "no token for CLI-only Cielon tools; falling back to MCP transport"
                         );
                         fallback_mcp(harness_id == HarnessId::Codex)
                     }
@@ -3877,8 +3885,22 @@ impl Inner {
     ) -> Option<(cielon_proto::McpServer, Option<cielon_mcp::http::Grant>)> {
         let command = crate::managed::mcp_executable()?.to_str()?.to_owned();
         let mut env: std::collections::BTreeMap<String, String> = [
-            (cielon_proto::McpServer::CHAT_ID_ENV.to_owned(), chat_id.to_owned()),
-            ("ZERON_DEVICE_ID".to_owned(), self.device_id.clone()),
+            (
+                cielon_proto::McpServer::CHAT_ID_ENV.to_owned(),
+                chat_id.to_owned(),
+            ),
+            (
+                cielon_proto::McpServer::LEGACY_CHAT_ID_ENV.to_owned(),
+                chat_id.to_owned(),
+            ),
+            (
+                cielon_proto::McpServer::DEVICE_ID_ENV.to_owned(),
+                self.device_id.clone(),
+            ),
+            (
+                cielon_proto::McpServer::LEGACY_DEVICE_ID_ENV.to_owned(),
+                self.device_id.clone(),
+            ),
         ]
         .into_iter()
         .collect();
@@ -3887,20 +3909,39 @@ impl Inner {
                 cielon_proto::McpServer::SIDE_CHATS_ONLY_ENV.to_owned(),
                 "1".to_owned(),
             );
+            env.insert(
+                cielon_proto::McpServer::LEGACY_SIDE_CHATS_ONLY_ENV.to_owned(),
+                "1".to_owned(),
+            );
         }
         if waits {
             env.insert(
                 cielon_proto::McpServer::WAITS_ON_BACKGROUND_ENV.to_owned(),
                 "1".to_owned(),
             );
+            env.insert(
+                cielon_proto::McpServer::LEGACY_WAITS_ON_BACKGROUND_ENV.to_owned(),
+                "1".to_owned(),
+            );
         }
         if !allow_external_pool_calls {
-            env.insert("ZERON_RESTRICT_EXTERNAL_POOL".to_owned(), "1".to_owned());
+            env.insert(
+                cielon_proto::McpServer::RESTRICT_EXTERNAL_POOL_ENV.to_owned(),
+                "1".to_owned(),
+            );
+            env.insert(
+                cielon_proto::McpServer::LEGACY_RESTRICT_EXTERNAL_POOL_ENV.to_owned(),
+                "1".to_owned(),
+            );
         }
         let delegation = self.delegation(chat_id);
         if let Some(value) = delegation.env_value() {
             env.insert(
                 cielon_proto::McpServer::ASYNC_DELEGATION_ENV.to_owned(),
+                value.to_owned(),
+            );
+            env.insert(
+                cielon_proto::McpServer::LEGACY_ASYNC_DELEGATION_ENV.to_owned(),
                 value.to_owned(),
             );
         }
@@ -3922,7 +3963,15 @@ impl Inner {
                     let url = endpoint.url();
                     env.insert(cielon_proto::McpServer::URL_ENV.to_owned(), url.clone());
                     env.insert(
+                        cielon_proto::McpServer::LEGACY_URL_ENV.to_owned(),
+                        url.clone(),
+                    );
+                    env.insert(
                         cielon_proto::McpServer::TOKEN_ENV.to_owned(),
+                        grant.token().to_owned(),
+                    );
+                    env.insert(
+                        cielon_proto::McpServer::LEGACY_TOKEN_ENV.to_owned(),
                         grant.token().to_owned(),
                     );
                     let headers = [(
@@ -3993,13 +4042,18 @@ impl Inner {
         }
         match grant.run_file() {
             Ok(path) => {
+                let run_file_val = path.to_string_lossy().into_owned();
                 env.insert(
                     cielon_proto::McpServer::RUN_FILE_ENV.into(),
-                    path.to_string_lossy().into_owned(),
+                    run_file_val.clone(),
+                );
+                env.insert(
+                    cielon_proto::McpServer::LEGACY_RUN_FILE_ENV.into(),
+                    run_file_val,
                 );
             }
             Err(err) => {
-                tracing::warn!(error = %err, "could not create per-run Zeron CLI run file");
+                tracing::warn!(error = %err, "could not create per-run Cielon CLI run file");
             }
         }
     }
@@ -4019,6 +4073,7 @@ impl Inner {
             .iter()
             .map(|s| s.name.clone())
             .collect();
+        seen.insert("cielon".to_owned());
         seen.insert("zeron".to_owned());
 
         if include_managed_external
@@ -4052,6 +4107,7 @@ impl Inner {
             .unwrap_or_default();
         let mut seen: std::collections::HashSet<String> =
             out.iter().map(|s| s.name.clone()).collect();
+        seen.insert("cielon".to_owned());
         seen.insert("zeron".to_owned());
         if include
             && let Some(mcp_servers) = self.mcp_servers.get()
@@ -4640,9 +4696,13 @@ fn history_used_legacy_zeron_mcp(
                     return false;
                 }
                 cielon_proto::ToolCall::Mcp { server, tool, .. }
-                    if server.eq_ignore_ascii_case("zeron") =>
+                    if server.eq_ignore_ascii_case("cielon")
+                        || server.eq_ignore_ascii_case("zeron") =>
                 {
-                    if matches!(tool.as_str(), "zeron_discover" | "zeron_call") {
+                    if matches!(
+                        tool.as_str(),
+                        "cielon_discover" | "cielon_call" | "zeron_discover" | "zeron_call"
+                    ) {
                         continue;
                     }
                     if let (Some((journal, chat_id)), Some(exec_key)) =
@@ -4668,9 +4728,18 @@ fn history_used_legacy_zeron_mcp(
                     saw_legacy_mcp = true;
                 }
                 cielon_proto::ToolCall::Unknown { name, .. }
-                    if ["mcp__zeron__", "zeron__", "zeron.", "zeron/"]
-                        .iter()
-                        .any(|prefix| name.starts_with(prefix)) =>
+                    if [
+                        "mcp__cielon__",
+                        "cielon__",
+                        "cielon.",
+                        "cielon/",
+                        "mcp__zeron__",
+                        "zeron__",
+                        "zeron.",
+                        "zeron/",
+                    ]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix)) =>
                 {
                     saw_legacy_mcp = true;
                 }
@@ -4870,7 +4939,7 @@ fn answered_in(entries: &[SessionMessageEntry], user_id: &str) -> bool {
 
 fn revival_prompt(original: &str) -> String {
     format!(
-        "Your previous turn was cut off before it finished (Zeron restarted). Continue \
+        "Your previous turn was cut off before it finished (Cielon restarted). Continue \
          where you left off. Anything you already completed, such as edits, commands or \
          commits, is done: check before repeating it. The request is below for \
          reference; if it is not in your history yet, handle it now.\n\n\
@@ -5314,7 +5383,7 @@ struct OpenExec {
 }
 
 fn is_delegation_dispatch(d: &cielon_mcp::AuthenticatedToolDispatch) -> bool {
-    d.server.eq_ignore_ascii_case("zeron")
+    (d.server.eq_ignore_ascii_case("cielon") || d.server.eq_ignore_ascii_case("zeron"))
         && cielon_proto::delegation::is_delegation_tool_name(&d.tool)
 }
 
@@ -5903,7 +5972,8 @@ fn render_parts_with_policy(
                     && matches!(
                         &sanitized,
                         cielon_proto::ToolCall::Mcp { server, tool, .. }
-                            if server == "zeron" && matches!(tool.as_str(), "show_visual" | "show_image")
+                            if matches!(server.as_str(), "cielon" | "zeron")
+                                && matches!(tool.as_str(), "show_visual" | "show_image")
                     );
                 let suppress_exec_tail = suppress
                     || cielon_proto::delegation::is_delegating_command(call)
@@ -6121,7 +6191,8 @@ struct ParkedWait {
 }
 
 fn wake_grace() -> std::time::Duration {
-    std::env::var("ZERON_WAKE_GRACE_MS")
+    std::env::var("CIELON_WAKE_GRACE_MS")
+        .or_else(|_| std::env::var("ZERON_WAKE_GRACE_MS"))
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .map(std::time::Duration::from_millis)
@@ -6400,7 +6471,10 @@ async fn drive_run(
             )
         {
             pending_legacy_notice_key = Some(notice_key);
-            request.prompt = format!("<zeron_notice>\n{notice}\n</zeron_notice>\n\n{}", request.prompt);
+            request.prompt = format!(
+                "<cielon_notice>\n{notice}\n</cielon_notice>\n\n{}",
+                request.prompt
+            );
         }
     }
     let doc_ref: &SessionDoc = &doc;
@@ -6568,14 +6642,22 @@ async fn drive_run(
                     wire_request.prompt =
                         cielon_proto::invocation::harness_prompt(&wire_request.prompt, harness_id);
                 }
-                wire_request.env.insert(
-                    cielon_proto::ORIGIN_ENV.into(),
-                    cielon_proto::chat_origin(&chat_id),
-                );
+                let origin = cielon_proto::chat_origin(&chat_id);
+                wire_request
+                    .env
+                    .insert(cielon_proto::ORIGIN_ENV.into(), origin.clone());
+                wire_request
+                    .env
+                    .insert(cielon_proto::LEGACY_ORIGIN_ENV.into(), origin);
                 if let Some(path) = verified_run_file.as_ref() {
+                    let run_file_val = path.to_string_lossy().into_owned();
                     wire_request.env.insert(
                         cielon_proto::McpServer::RUN_FILE_ENV.into(),
-                        path.to_string_lossy().into_owned(),
+                        run_file_val.clone(),
+                    );
+                    wire_request.env.insert(
+                        cielon_proto::McpServer::LEGACY_RUN_FILE_ENV.into(),
+                        run_file_val,
                     );
                 }
                 let prepared = inner
@@ -6835,7 +6917,8 @@ async fn drive_run(
             .await
             .unwrap_or(false)
     };
-    let idle_override = std::env::var("ZERON_SESSION_IDLE_MS")
+    let idle_override = std::env::var("CIELON_SESSION_IDLE_MS")
+        .or_else(|_| std::env::var("ZERON_SESSION_IDLE_MS"))
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .map(std::time::Duration::from_millis);
@@ -6864,7 +6947,8 @@ async fn drive_run(
     let stops_turn_in_place = steerable && harness.stops_turn_in_place();
     let deterministic_turn_end = harness.deterministic_turn_end();
     let authoritative_prompt_end = harness.authoritative_prompt_end();
-    let quiesce_after: Option<std::time::Duration> = match std::env::var("ZERON_TURN_QUIESCE_MS")
+    let quiesce_after: Option<std::time::Duration> = match std::env::var("CIELON_TURN_QUIESCE_MS")
+        .or_else(|_| std::env::var("ZERON_TURN_QUIESCE_MS"))
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
     {
@@ -6875,7 +6959,8 @@ async fn drive_run(
     };
     let mut last_stream_activity = tokio::time::Instant::now();
     let self_quiesce_after: Option<std::time::Duration> =
-        match std::env::var("ZERON_SELF_TURN_QUIESCE_MS")
+        match std::env::var("CIELON_SELF_TURN_QUIESCE_MS")
+            .or_else(|_| std::env::var("ZERON_SELF_TURN_QUIESCE_MS"))
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
         {
@@ -11629,6 +11714,7 @@ mod tests {
             .unwrap();
 
         let rendered_json = serde_json::to_string(&rendered).unwrap();
+        assert!(!rendered_json.contains("cielon [redacted]"), "{rendered_json}");
         assert!(!rendered_json.contains("zeron [redacted]"), "{rendered_json}");
         assert!(rendered_json.contains("git status --short"), "{rendered_json}");
         assert!(rendered_json.contains("zeron mcp call linear list_issues"), "{rendered_json}");

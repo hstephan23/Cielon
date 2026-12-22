@@ -4,7 +4,9 @@ use serde::Serialize;
 
 use super::capability;
 use super::files::hash_files_checked;
-use super::manifest::{MANIFEST_FILE, Manifest, McpSpec, ToolSpec, UiSpec, check_id};
+use super::manifest::{
+    LEGACY_MANIFEST_FILE, MANIFEST_FILE, Manifest, McpSpec, ToolSpec, UiSpec, check_id,
+};
 use super::signing::{FileHashes, SigCheck, check, content_hash};
 use super::status::{Author, Decision, Facts, State, Status, Verdict, decide};
 
@@ -86,23 +88,33 @@ pub fn inspect(dir: &Path, under_plugins: bool) -> Inspected {
     if under_plugins && let Err(error) = check_id(&folder) {
         return fail(inspected, error);
     }
-    let manifest_path = dir.join(MANIFEST_FILE);
-    match std::fs::symlink_metadata(&manifest_path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return fail(inspected, super::files::LINK_ERROR.into());
+    let mut manifest_path = None;
+    for candidate in [MANIFEST_FILE, LEGACY_MANIFEST_FILE] {
+        let path = dir.join(candidate);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return fail(inspected, super::files::LINK_ERROR.into());
+            }
+            Ok(meta) if meta.is_file() => {
+                manifest_path = Some((candidate, path));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if cielon_update::is_transient_io_error(&e) => {
+                return fail_transient(inspected, format!("Its {candidate} can't be read"));
+            }
+            _ => continue,
         }
-        Ok(meta) if meta.is_file() => {}
-        Err(e) if cielon_update::is_transient_io_error(&e) => {
-            return fail_transient(inspected, "Its zeron-plugin.json can't be read".into());
-        }
-        _ => return fail(inspected, "It has no zeron-plugin.json".into()),
     }
+    let Some((manifest_name, manifest_path)) = manifest_path else {
+        return fail(inspected, format!("It has no {MANIFEST_FILE}"));
+    };
     let bytes = match std::fs::read(&manifest_path) {
         Ok(bytes) => bytes,
         Err(e) if cielon_update::is_transient_io_error(&e) => {
-            return fail_transient(inspected, "Its zeron-plugin.json can't be read".into());
+            return fail_transient(inspected, format!("Its {manifest_name} can't be read"));
         }
-        Err(_) => return fail(inspected, "Its zeron-plugin.json can't be read".into()),
+        Err(_) => return fail(inspected, format!("Its {manifest_name} can't be read")),
     };
     inspected.manifest_bytes = bytes;
     let manifest = match Manifest::parse(&inspected.manifest_bytes) {
@@ -469,7 +481,7 @@ mod tests {
         assert!(mismatch.error.unwrap().contains("doesn't match"));
 
         let reserved = inspect(&write_plugin(root.path(), "zeron", manifest("zeron")), true);
-        assert_eq!(reserved.error.as_deref(), Some("Zeron already uses that name"));
+        assert_eq!(reserved.error.as_deref(), Some("Cielon already uses that name"));
 
         let mut no_entry = manifest("noentry");
         no_entry["entry"] = serde_json::json!("main.luau");

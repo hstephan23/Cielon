@@ -5,7 +5,7 @@ pub mod pool;
 pub mod proxy;
 mod tools;
 mod transcript;
-mod zeron;
+mod cielon;
 
 pub use http::{ExternalMcpProxy, ExternalProxyRequest, ExternalProxyResponse};
 pub use jsonrpc::{cli_instructions, serve_stdio};
@@ -18,7 +18,7 @@ pub use tools::{
     Tools,
 };
 pub use transcript::{RenderOptions, RenderedMessage, render_entries};
-pub use zeron::{Delegation, Origin, Zeron};
+pub use cielon::{Delegation, Origin, Zeron};
 
 pub const DEFAULT_IPC_PORT: u16 = 27684;
 const SELFHOST_IPC_PORT: u16 = 27664;

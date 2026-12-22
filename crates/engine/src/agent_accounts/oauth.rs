@@ -551,7 +551,7 @@ impl AgentAccounts {
             .get(format!("{api}/user"))
             .header("Authorization", format!("token {github_token}"))
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "zeron")
+            .header("User-Agent", "cielon")
             .timeout(Duration::from_secs(15))
             .send()
             .await
@@ -696,7 +696,7 @@ fn copilot_client_id(harness: HarnessId) -> &'static str {
 fn copilot_user_agent(harness: HarnessId) -> &'static str {
     match harness {
         HarnessId::Pi => PI_COPILOT_HEADERS[0].1,
-        _ => "zeron",
+        _ => "cielon",
     }
 }
 

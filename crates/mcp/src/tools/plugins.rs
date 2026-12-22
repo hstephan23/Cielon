@@ -143,7 +143,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: CREATE_PLUGIN,
-            description: "Create a Cielon plugin on this device: a folder with a manifest (zeron-plugin.json), init.luau to edit, and zeron.luau, the SDK. Cielon signs it as yours and loads it, and re-signs and reloads it as you save; the person allows once, in Cielon, any permissions it asks for. `id` is lowercase letters, digits and dashes (2-40). `permissions` are what the plugin may do (ui.add, ui.change, ui.replace, profile.read, sessions.read, messages.read, account.email, files.read, panel.tabs, pages.add, github, github.write, navigate, compose, draft, network, clipboard, files, web, windows, tools, devices, native, commands: with a manifest `commands` list of programs it runs, as you). The reply links the authoring guide (`guide`): read it before writing.",
+            description: "Create a Cielon plugin on this device: a folder with a manifest (cielon-plugin.json), init.luau to edit, and cielon.luau, the SDK. Cielon signs it as yours and loads it, and re-signs and reloads it as you save; the person allows once, in Cielon, any permissions it asks for. `id` is lowercase letters, digits and dashes (2-40). `permissions` are what the plugin may do (ui.add, ui.change, ui.replace, profile.read, sessions.read, messages.read, account.email, files.read, panel.tabs, pages.add, github, github.write, navigate, compose, draft, network, clipboard, files, web, windows, tools, devices, native, commands: with a manifest `commands` list of programs it runs, as you). The reply links the authoring guide (`guide`): read it before writing.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -174,11 +174,11 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: INSTALL_PLUGIN,
-            description: "Install someone's Cielon plugin from a .zeron-plugin file (`path`) or a link (`url`): a link to a .zeron-plugin file, a GitHub release (…/releases/latest or …/releases/tag/<tag>, its .zeron-plugin asset), or a git repository (owner/repo, its GitHub page, …/tree/<branch>/<folder>, or any https git URL; `ref` a branch or tag, `folder` where the plugin is in it). Cielon checks the signature over every file first: an unsigned or changed plugin is refused. Whatever you install waits for the person to allow it in Cielon's window, which shows who signed it and what it asks: you can't allow it for them (`waiting` says so). Installing over a plugin already installed is an update, and only when the same key signed both.",
+            description: "Install someone's Cielon plugin from a .cielon-plugin (or .zeron-plugin) file (`path`) or a link (`url`): a link to a .cielon-plugin/.zeron-plugin file, a GitHub release (…/releases/latest or …/releases/tag/<tag>, its .cielon-plugin/.zeron-plugin asset), or a git repository (owner/repo, its GitHub page, …/tree/<branch>/<folder>, or any https git URL; `ref` a branch or tag, `folder` where the plugin is in it). Cielon checks the signature over every file first: an unsigned or changed plugin is refused. Whatever you install waits for the person to allow it in Cielon's window, which shows who signed it and what it asks: you can't allow it for them (`waiting` says so). Installing over a plugin already installed is an update, and only when the same key signed both.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "A .zeron-plugin file's full path." },
+                    "path": { "type": "string", "description": "A .cielon-plugin (or .zeron-plugin) file's full path." },
                     "url": { "type": "string", "description": "A package link, a GitHub release, or a git repository (https)." },
                     "ref": { "type": "string", "description": "With a git repository: the branch or tag (default its default branch)." },
                     "folder": { "type": "string", "description": "With a git repository: the plugin's folder in it (default the top)." }
@@ -198,7 +198,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: EXPORT_PLUGIN,
-            description: "Share a Cielon plugin: save it as one signed .zeron-plugin file that anyone can install (install_plugin, or Settings → Plugins), e.g. to attach to a GitHub release. Your own plugin is signed again first, so the file matches its folder as it is now; someone else's keeps their signature. It's saved in Cielon's plugin-exports folder as <id>-<version>.zeron-plugin (an earlier export of that version there is replaced). Returns the file's `path` and its size in `bytes`. To save it somewhere else, the person runs `cielon plugin export <id> --to <path>`.",
+            description: "Share a Cielon plugin: save it as one signed .cielon-plugin file that anyone can install (install_plugin, or Settings → Plugins), e.g. to attach to a GitHub release. Your own plugin is signed again first, so the file matches its folder as it is now; someone else's keeps their signature. It's saved in Cielon's plugin-exports folder as <id>-<version>.cielon-plugin (an earlier export of that version there is replaced). Returns the file's `path` and its size in `bytes`. To save it somewhere else, the person runs `cielon plugin export <id> --to <path>`.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -270,7 +270,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: EXPORT_TEMPLATE,
-            description: "Share a template: save it as one signed .zeron-template file, signed with this device's key (the person's Cielon account vouches for it, as for their plugins). It holds the template's own files and its preview; the files no template may replace (screens/plugins, screens/templates, account/, .luaurc) are left out. Cielon's own can't be exported. It's saved in Cielon's exports folder (an earlier export of it there is replaced). Returns the file's path, how many files it holds and the key that signed it.",
+            description: "Share a template: save it as one signed .cielon-template file, signed with this device's key (the person's Cielon account vouches for it, as for their plugins). It holds the template's own files and its preview; the files no template may replace (screens/plugins, screens/templates, account/, .luaurc) are left out. Cielon's own can't be exported. It's saved in Cielon's exports folder (an earlier export of it there is replaced). Returns the file's path, how many files it holds and the key that signed it.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -281,12 +281,12 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: IMPORT_TEMPLATE,
-            description: "Install a template from a .zeron-template file (`path`) or a link (`url`: to a .zeron-template file, or a GitHub repository or release with one; a template from a link is checked there for updates). Cielon checks its signature over every file first: an unsigned or changed package is refused. One signed on this device installs at once (using it still runs as a preview until the person keeps it). Anyone else's waits for the person: a template runs as Cielon's own code with all its powers, so they must allow it in Cielon's window (Templates shows it waiting, with who signed it); you can't allow it for them. The reply says which: `installed` (its id), or `pending` with `needs_consent`. Files no template may replace are never installed (`ignored` names them). list_templates shows it once installed.",
+            description: "Install a template from a .cielon-template (or .zeron-template) file (`path`) or a link (`url`: to a .cielon-template/.zeron-template file, or a GitHub repository or release with one; a template from a link is checked there for updates). Cielon checks its signature over every file first: an unsigned or changed package is refused. One signed on this device installs at once (using it still runs as a preview until the person keeps it). Anyone else's waits for the person: a template runs as Cielon's own code with all its powers, so they must allow it in Cielon's window (Templates shows it waiting, with who signed it); you can't allow it for them. The reply says which: `installed` (its id), or `pending` with `needs_consent`. Files no template may replace are never installed (`ignored` names them). list_templates shows it once installed.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "The .zeron-template file's full path." },
-                    "url": { "type": "string", "description": "Or a link: a .zeron-template file's, or a GitHub repository or release (e.g. owner/repo) with one." }
+                    "path": { "type": "string", "description": "The .cielon-template (or .zeron-template) file's full path." },
+                    "url": { "type": "string", "description": "Or a link: a .cielon-template/.zeron-template file's, or a GitHub repository or release (e.g. owner/repo) with one." }
                 }
             }),
         },
@@ -434,7 +434,7 @@ impl Tools {
             "files": scaffold_files(dir).await,
             "status": item.get("status"),
             "hint": format!(
-                "Edit {dir}/init.luau; Cielon re-signs and reloads it as you save. Use {dir}/zeron.luau's helpers."
+                "Edit {dir}/init.luau; Cielon re-signs and reloads it as you save. Use {dir}/cielon.luau's helpers."
             ),
         });
         if let Some(guide) = item.get("guide").and_then(Value::as_str) {
@@ -494,7 +494,7 @@ impl Tools {
             match (path, args.url.filter(|u| !u.trim().is_empty())) {
                 (Some(path), None) => (methods::IMPORT_TEMPLATE, json!({ "path": path })),
                 (None, Some(url)) => (methods::IMPORT_TEMPLATE, json!({ "url": url })),
-                _ => return Err("Say what to import: `path`, a .zeron-template file, or `url`, a link to one.".into()),
+                _ => return Err("Say what to import: `path`, a .cielon-template/.zeron-template file, or `url`, a link to one.".into()),
             }
         };
         let mut reply = self.zeron.call_rpc(method, params).await.map_err(plain)?;
@@ -565,7 +565,7 @@ impl Tools {
         let params = match (given(args.path), given(args.url)) {
             (Some(path), None) => json!({ "path": path }),
             (None, Some(url)) => json!({ "url": url, "ref": given(args.git_ref), "folder": given(args.folder) }),
-            _ => return Err("Give one of `path` (a .zeron-plugin file) or `url` (a link or repository).".into()),
+            _ => return Err("Give one of `path` (a .cielon-plugin/.zeron-plugin file) or `url` (a link or repository).".into()),
         };
         let reply = self.zeron.call_rpc(methods::INSTALL_PLUGIN, params).await.map_err(plain)?;
         Ok(installed(reply))
@@ -673,7 +673,7 @@ async fn scaffold_files(dir: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zeron::{Origin, Zeron};
+    use crate::cielon::{Origin, Zeron};
     use async_trait::async_trait;
     use futures::StreamExt;
     use std::sync::{Arc, Mutex};
@@ -1229,7 +1229,7 @@ mod tests {
         let def = catalog.iter().find(|d| d.name == EXPORT_PLUGIN).unwrap();
         assert_eq!(def.input_schema["required"], json!(["id"]));
         assert!(def.input_schema["properties"].get("to").is_none());
-        assert!(def.description.contains(".zeron-plugin"));
+        assert!(def.description.contains(".cielon-plugin"));
     }
 
     #[tokio::test]

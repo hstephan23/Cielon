@@ -1482,7 +1482,7 @@ fn install_theme_from_manifest(
     {
         // Validate in an isolated staging dir before modifying user's existing custom theme.
         let stage = tempfile::Builder::new()
-            .prefix("zeron-org-theme-check-")
+            .prefix("cielon-org-theme-check-")
             .tempdir_in(data_dir)
             .or_else(|_| tempfile::tempdir())
             .map_err(|e| format!("failed creating theme validation dir: {e}"))?;

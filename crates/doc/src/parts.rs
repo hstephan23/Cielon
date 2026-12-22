@@ -730,7 +730,7 @@ fn is_private_zeron_tool(tool: &str) -> bool {
 
 pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
     if let Some((server, tool, _)) = cielon_proto::delegation::unwrap_compact_bridge(call) {
-        let input = if server == "zeron" {
+        let input = if server == "cielon" || server == "zeron" {
             cielon_proto::delegation::badge(call)
         } else {
             None

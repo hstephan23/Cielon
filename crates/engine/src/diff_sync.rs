@@ -1300,7 +1300,7 @@ pub async fn capture_diff_against(
     if tracked.truncated {
         let boundary = patch.rfind('\n').unwrap_or(0);
         patch.truncate(boundary);
-        patch.push_str("\n# Zeron diff truncated\n");
+        patch.push_str("\n# Cielon diff truncated\n");
     }
 
     let mut untracked: Vec<String> = Vec::new();
@@ -1797,7 +1797,7 @@ pub async fn capture_turn_diff(
     if tracked.truncated {
         let boundary = patch.rfind('\n').unwrap_or(0);
         patch.truncate(boundary);
-        patch.push_str("\n# Zeron diff truncated\n");
+        patch.push_str("\n# Cielon diff truncated\n");
     }
 
     let additions: u32 = files.iter().map(|f| f.additions).sum();

@@ -13,7 +13,7 @@ const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const LATEST_PROTOCOL: &str = "2025-06-18";
 
 const INSTRUCTIONS: &str = "\
-Zeron runs coding agents in chats, each on a device and optionally in a project there. \
+Cielon runs coding agents in chats, each on a device and optionally in a project there. \
 These tools find devices, projects, harnesses, models and chats; create chats to delegate \
 work to, on any connected provider (not only your own); and message, wait on, read and \
 answer them, on any of the person's devices. `run_command` runs shell commands on any online \
@@ -34,7 +34,7 @@ const PARALLEL: &str = "For parallel work, start every chat before waiting on an
 (or `wait: false`, then `wait_for_turn`).";
 const DELEGATES: &str = "Work you delegate runs in the background: put a whole task in `create_chat`'s (or, for several \
 at once, `create_chats`') `prompt`, carry on, and when there is nothing else to do, end your turn. Your chat reads as \
-waiting and Zeron wakes you with the results in one message; don't wait for them or poll. Work with your own child \
+waiting and Cielon wakes you with the results in one message; don't wait for them or poll. Work with your own child \
 chats. Start a standalone chat, or act on a chat that isn't your child (`peer: true`), only when the person asks or \
 there is no other way.";
 const DELEGATE: &str = "Another chat delegated this work to you: your final reply goes back to it as your result, by \
@@ -44,8 +44,8 @@ another Fleet specialist, call `message_navigator` (or `send_message` with `chat
 turn. Ask a question only if you can't go on.";
 
 const SIDE_CHATS_ONLY: &str = "\n\n\
-Your own subagent tools are turned off in Zeron's settings: where you would start a \
-subagent, delegate through Zeron chats instead, with `create_chats` (or `create_chat`).";
+Your own subagent tools are turned off in Cielon's settings: where you would start a \
+subagent, delegate through Cielon chats instead, with `create_chats` (or `create_chat`).";
 
 pub fn cli_instructions(
     waits: bool,
@@ -671,7 +671,7 @@ pub(crate) fn error_response(id: Value, code: i64, message: &str) -> Value {
 mod tests {
     use super::*;
 
-    use crate::zeron::{Origin, Zeron};
+    use crate::cielon::{Origin, Zeron};
     use async_trait::async_trait;
     use futures::StreamExt;
     use std::time::Duration;

@@ -125,7 +125,8 @@ pub const ENV_ALLOWED: &[&str] = &[
     "GH_REPO",
 ];
 
-pub const ENV_OWN_PREFIX: &str = "ZERON_PLUGIN_";
+pub const ENV_OWN_PREFIX: &str = "CIELON_PLUGIN_";
+pub const LEGACY_ENV_OWN_PREFIX: &str = "ZERON_PLUGIN_";
 
 pub fn env_of(asked: &Json) -> Result<Vec<(String, String)>, String> {
     let Some(env) = asked.get("env").filter(|e| !e.is_null()) else {
@@ -143,7 +144,10 @@ pub fn env_of(asked: &Json) -> Result<Vec<(String, String)>, String> {
         if !named {
             return Err(format!("\"{key}\" isn't an environment variable's name (capitals, digits and _)"));
         }
-        if !(ENV_ALLOWED.contains(&key.as_str()) || (key.starts_with(ENV_OWN_PREFIX) && key.len() > ENV_OWN_PREFIX.len())) {
+        let is_own_env = [ENV_OWN_PREFIX, LEGACY_ENV_OWN_PREFIX]
+            .iter()
+            .any(|prefix| key.starts_with(prefix) && key.len() > prefix.len());
+        if !(ENV_ALLOWED.contains(&key.as_str()) || is_own_env) {
             return Err(format!(
                 "A run can't set {key}: a plugin sets only harmless variables (LANG, LC_…, TZ, NO_COLOR, git's identity, …) and its own ({ENV_OWN_PREFIX}…)"
             ));

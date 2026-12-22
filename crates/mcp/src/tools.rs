@@ -12,7 +12,7 @@ use cielon_proto::{
 };
 
 use crate::transcript::{RenderOptions, RenderedMessage, render_entries};
-use crate::zeron::{Delegation, HarnessInfo, TranscriptFollow, TurnOutcome, Zeron, session_for, short};
+use crate::cielon::{Delegation, HarnessInfo, TranscriptFollow, TurnOutcome, Zeron, session_for, short};
 
 mod commands;
 mod delegation;
@@ -1362,7 +1362,9 @@ impl Tools {
                 }
                 self.mcp_call_raw(parsed).await.map(ToolOutcome::Raw)
             }
-            ZERON_CALL => Box::pin(self.zeron_call_outcome(args, from_cli, peer_pid)).await,
+            ZERON_CALL | "cielon_call" => {
+                Box::pin(self.zeron_call_outcome(args, from_cli, peer_pid)).await
+            }
             _ => {
                 let badge = cielon_proto::delegation::badge(&cielon_proto::ToolCall::Mcp {
                     server: "zeron".into(),
@@ -1379,8 +1381,8 @@ impl Tools {
 
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
         let result = match name {
-            ZERON_DISCOVER => return Box::pin(self.zeron_discover(args)).await,
-            ZERON_CALL => return Box::pin(self.zeron_call(args)).await,
+            ZERON_DISCOVER | "cielon_discover" => return Box::pin(self.zeron_discover(args)).await,
+            ZERON_CALL | "cielon_call" => return Box::pin(self.zeron_call(args)).await,
             "whoami" => self.whoami().await,
             "list_devices" => self.list_devices().await,
             DEVICE_STATS => self.device_stats(parse(args)?).await,
@@ -1457,7 +1459,7 @@ impl Tools {
             .is_some_and(|s| !s.trim().is_empty());
         let kind = match args.kind.as_deref().map(str::trim) {
             Some("mcp") => "mcp",
-            Some("zeron") => "zeron",
+            Some("cielon" | "zeron") => "zeron",
             Some("") | None => {
                 if has_server {
                     "mcp"
@@ -1465,7 +1467,7 @@ impl Tools {
                     "zeron"
                 }
             }
-            Some(other) => return Err(format!("unknown kind: {other:?} (expected \"zeron\" or \"mcp\")")),
+            Some(other) => return Err(format!("unknown kind: {other:?} (expected \"cielon\", \"zeron\", or \"mcp\")")),
         };
         if kind == "mcp" {
             return self
@@ -1543,7 +1545,7 @@ impl Tools {
             .map(str::to_owned);
         let kind = match args.kind.as_deref().map(str::trim) {
             Some("mcp") => "mcp",
-            Some("zeron") => "zeron",
+            Some("cielon" | "zeron") => "zeron",
             Some("") | None => {
                 if server.is_some() {
                     "mcp"
@@ -1551,7 +1553,7 @@ impl Tools {
                     "zeron"
                 }
             }
-            Some(other) => return Err(format!("unknown kind: {other:?} (expected \"zeron\" or \"mcp\")")),
+            Some(other) => return Err(format!("unknown kind: {other:?} (expected \"cielon\", \"zeron\", or \"mcp\")")),
         };
         let arguments = if args.arguments.is_null() {
             json!({})
@@ -3699,7 +3701,7 @@ fn promote_batch_auto_writers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zeron::Origin;
+    use crate::cielon::Origin;
     use async_trait::async_trait;
     use futures::StreamExt;
     use std::sync::Mutex;
@@ -4447,7 +4449,7 @@ mod tests {
         assert_eq!(params["command"]["kind"], "run");
         let prompt = params["command"]["request"]["prompt"].as_str().unwrap();
         assert!(
-            prompt.starts_with("[Message from Zeron chat Beta (chat-bet)"),
+            prompt.starts_with("[Message from Cielon chat Beta (chat-bet)"),
             "{prompt}"
         );
         assert!(prompt.ends_with("please review"));

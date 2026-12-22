@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::manifest::MANIFEST_FILE;
+use super::manifest::is_manifest_file;
 use super::signing::{FileHashes, sha256_hex};
 
 pub const MAX_FILES: usize = 2_000;
@@ -62,7 +62,7 @@ fn walk(
         if !file_type.is_file() {
             continue;
         }
-        if rel == MANIFEST_FILE {
+        if is_manifest_file(&rel) {
             continue;
         }
         if files.len() >= MAX_FILES {
@@ -90,7 +90,8 @@ mod tests {
     #[test]
     fn plugins_hash_files_skips_manifest_and_dotfiles() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(MANIFEST_FILE), "{}").unwrap();
+        std::fs::write(dir.path().join(crate::plugins::manifest::MANIFEST_FILE), "{}").unwrap();
+        std::fs::write(dir.path().join(crate::plugins::manifest::LEGACY_MANIFEST_FILE), "{}").unwrap();
         std::fs::write(dir.path().join("init.luau"), "a").unwrap();
         std::fs::write(dir.path().join(".DS_Store"), "x").unwrap();
         std::fs::create_dir_all(dir.path().join(".git/objects")).unwrap();

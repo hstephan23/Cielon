@@ -9,16 +9,23 @@ fn main() {
         );
     }
     println!("cargo:rerun-if-changed=../../Cargo.toml");
+    println!("cargo:rerun-if-env-changed=CIELON_ENGINE_VERSION");
     println!("cargo:rerun-if-env-changed=ZERON_ENGINE_VERSION");
     println!("cargo:rerun-if-changed=../../dist/windows/cielon.rc");
     println!("cargo:rerun-if-changed=../../dist/windows/cielon.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
         let text = std::fs::read_to_string(&manifest).unwrap_or_default();
-        let version = std::env::var("ZERON_ENGINE_VERSION")
+        let version = std::env::var("CIELON_ENGINE_VERSION")
             .ok()
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
+            .or_else(|| {
+                std::env::var("ZERON_ENGINE_VERSION")
+                    .ok()
+                    .map(|v| v.trim().to_owned())
+                    .filter(|v| !v.is_empty())
+            })
             .or_else(|| workspace_version(&text))
             .unwrap_or_default();
         let (major, minor, patch) = parse_version_triple(&version);

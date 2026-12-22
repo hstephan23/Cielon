@@ -9,15 +9,27 @@ use super::files::{MAX_BYTES, MAX_FILES};
 use super::install::{self, Found, Origin, Source};
 use super::signing::{self, FileHashes, SigCheck, SigningKey, TEMPLATE_PAYLOAD_PREFIX};
 use super::status::Author;
-use super::templates::{self, MANIFEST, PREVIEW, ZERON, inside, valid_id};
+use super::templates::{self, LEGACY_MANIFEST, MANIFEST, PREVIEW, inside, valid_id};
 
 pub const FORMAT: &str = "zeron-template:v1";
-pub const EXTENSION: &str = "zeron-template";
+pub const EXTENSION: &str = "cielon-template";
+pub const LEGACY_EXTENSION: &str = "zeron-template";
 pub const PENDING: &str = ".pending";
 pub const IMPORTED: &str = ".imported.json";
 pub const UPDATES: &str = ".updates";
 const BUILTIN_THEME: &str = "builtin_theme";
 const MAX_PACKAGE_BYTES: u64 = MAX_BYTES * 4 / 3 + 1024 * 1024;
+
+pub fn has_template_extension(path: &str) -> bool {
+    path.ends_with(&format!(".{EXTENSION}")) || path.ends_with(&format!(".{LEGACY_EXTENSION}"))
+}
+
+fn has_template_path_extension(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some(EXTENSION) | Some(LEGACY_EXTENSION)
+    )
+}
 
 pub const PROTECTED: [&str; 4] = ["screens/plugins/", "screens/templates/", "account/", ".luaurc"];
 
@@ -29,10 +41,10 @@ pub fn protected(rel: &str) -> bool {
     })
 }
 
-const UNSIGNED: &str = "This template isn't signed, so Zeron can't tell who made it or whether it was changed. Ask its author to export it again from Zeron.";
-const TAMPERED: &str = "This template was changed after it was signed, so Zeron won't install it. Ask its author for a fresh copy.";
-const BAD_SIGNATURE: &str = "This template's signature doesn't check out, so Zeron won't install it. Ask its author for a fresh copy.";
-const NOT_A_PACKAGE: &str = "This isn't a Zeron template. Templates are shared as .zeron-template files, exported from Zeron.";
+const UNSIGNED: &str = "This template isn't signed, so Cielon can't tell who made it or whether it was changed. Ask its author to export it again from Cielon.";
+const TAMPERED: &str = "This template was changed after it was signed, so Cielon won't install it. Ask its author for a fresh copy.";
+const BAD_SIGNATURE: &str = "This template's signature doesn't check out, so Cielon won't install it. Ask its author for a fresh copy.";
+const NOT_A_PACKAGE: &str = "This isn't a Cielon template. Templates are shared as .cielon-template files, exported from Cielon.";
 
 #[derive(Debug, Clone)]
 pub struct Package {
@@ -62,13 +74,24 @@ impl Package {
         if name.is_empty() { self.id() } else { name }
     }
 
+    fn app_version(&self) -> String {
+        let primary = self.text("cielon_version");
+        if !primary.is_empty() {
+            primary
+        } else {
+            self.text("zeron_version")
+        }
+    }
+
     fn about(&self) -> Value {
+        let app_version = self.app_version();
         json!({
             "id": self.id(),
             "name": self.name(),
             "description": self.text("description"),
             "version": self.text("version"),
-            "zeron_version": self.text("zeron_version"),
+            "cielon_version": app_version,
+            "zeron_version": app_version,
             "key": self.key,
             "files": self.files.len(),
             "ignored": self.ignored,
@@ -85,7 +108,7 @@ pub fn pack_bytes(
     desc_override: Option<&str>,
     key: &SigningKey,
 ) -> Result<(Vec<u8>, Value, usize), String> {
-    if id == ZERON {
+    if templates::is_default_id(id) {
         return Err("Everyone already has the default interface. Export one of your own templates.".into());
     }
     let folder = templates::template_dir(dir, id)
@@ -117,10 +140,18 @@ pub fn pack_bytes(
         .map(|(rel, bytes)| (rel.clone(), signing::sha256_hex(bytes)))
         .collect();
 
-    let own: Value = templates::read_regular(&folder.join(MANIFEST))
+    let own: Value = templates::read_manifest_bytes(&folder)
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     let field = |k: &str| own[k].as_str().unwrap_or("").trim().to_owned();
+    let app_version = {
+        let primary = field("cielon_version");
+        if !primary.is_empty() {
+            primary
+        } else {
+            field("zeron_version")
+        }
+    };
     let name = name_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -143,7 +174,8 @@ pub fn pack_bytes(
         "name": name,
         "description": description,
         "version": version,
-        "zeron_version": field("zeron_version"),
+        "cielon_version": app_version,
+        "zeron_version": app_version,
     });
     let signed = key.sign_manifest_for(TEMPLATE_PAYLOAD_PREFIX, &manifest, &hashes);
     let package = json!({
@@ -156,19 +188,19 @@ pub fn pack_bytes(
 }
 
 pub fn export(dir: &Path, id: &str, out: &Path, key: &SigningKey) -> Result<Value, String> {
-    if id == ZERON {
+    if templates::is_default_id(id) {
         return Err("Everyone already has the default interface. Export one of your own templates.".into());
     }
     let _ = templates::template_dir(dir, id)
         .ok_or_else(|| format!("There's no template {id}. list_templates names them."))?;
-    if !out.is_absolute() || out.extension().and_then(|e| e.to_str()) != Some(EXTENSION) {
+    if !out.is_absolute() || !has_template_path_extension(out) {
         return Err(format!("Say where to save it: a full path ending in .{EXTENSION}."));
     }
     let parent = out.parent().filter(|p| p.is_dir()).ok_or("That folder can't be found.")?;
     if let (Ok(parent), Ok(root)) = (std::fs::canonicalize(parent), std::fs::canonicalize(dir))
         && parent.starts_with(&root)
     {
-        return Err("Save it outside Zeron's templates folder.".into());
+        return Err("Save it outside Cielon's templates folder.".into());
     }
     if std::fs::symlink_metadata(out).is_ok_and(|m| !m.is_file()) {
         return Err("There's something at that path that isn't a file.".into());
@@ -189,7 +221,7 @@ pub fn default_export_path(data_dir: &Path, id: &str) -> PathBuf {
 }
 
 pub fn check_export_path(out: &Path, data_dir: &Path, home: Option<&Path>) -> Result<(), String> {
-    let refuse = || Err("A template can only be saved in a folder of yours: not a hidden folder, not one of Zeron's, and not over a different kind of file.".to_string());
+    let refuse = || Err("A template can only be saved in a folder of yours: not a hidden folder, not one of Cielon's, and not over a different kind of file.".to_string());
     let parent = out.parent().ok_or("Say where to save it.")?;
     let canonical = std::fs::canonicalize(parent).map_err(|_| "That folder can't be found.".to_string())?;
     let data = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
@@ -244,7 +276,7 @@ pub fn parse(raw: Vec<u8>) -> Result<Package, String> {
     let mut total = 0u64;
     for (rel, data) in files {
         if inside(Path::new("t"), rel).is_none() {
-            return Err(format!("This template has a file Zeron won't write: {rel:?}."));
+            return Err(format!("This template has a file Cielon won't write: {rel:?}."));
         }
         let bytes = data
             .as_str()
@@ -267,12 +299,12 @@ pub fn parse(raw: Vec<u8>) -> Result<Package, String> {
         SigCheck::BadSignature => return Err(BAD_SIGNATURE.into()),
     };
     let id = manifest["id"].as_str().unwrap_or("").trim();
-    if !valid_id(id) || id == ZERON {
+    if !valid_id(id) || templates::is_default_id(id) {
         return Err(format!("This template's id ({id:?}) can't be used."));
     }
     let mut ignored = Vec::new();
     decoded.retain(|rel, _| {
-        let keep = !protected(rel) && rel != MANIFEST;
+        let keep = !protected(rel) && rel != MANIFEST && rel != LEGACY_MANIFEST;
         if !keep {
             ignored.push(rel.clone());
         }
@@ -422,6 +454,19 @@ fn stage_as(dir: &Path, package: &Package, from: &str, source: &Source, update_o
     Ok(name)
 }
 
+fn pending_package_path(pending_dir: &Path, name: &str) -> Option<PathBuf> {
+    let primary = pending_dir.join(format!("{name}.{EXTENSION}"));
+    if templates::is_regular_file(&primary) {
+        return Some(primary);
+    }
+    let legacy = pending_dir.join(format!("{name}.{LEGACY_EXTENSION}"));
+    if templates::is_regular_file(&legacy) {
+        Some(legacy)
+    } else {
+        None
+    }
+}
+
 pub fn pending(dir: &Path) -> Vec<Value> {
     let pending_dir = dir.join(PENDING);
     let Ok(entries) = std::fs::read_dir(&pending_dir) else {
@@ -432,7 +477,7 @@ pub fn pending(dir: &Path) -> Vec<Value> {
         .filter_map(|e| {
             let file = e.file_name().into_string().ok()?;
             let name = file.strip_suffix(".json")?;
-            if !valid_pending(name) || !templates::is_regular_file(&pending_dir.join(format!("{name}.{EXTENSION}"))) {
+            if !valid_pending(name) || pending_package_path(&pending_dir, name).is_none() {
                 return None;
             }
             let mut about: Value = serde_json::from_slice(&templates::read_regular(&e.path())?).ok()?;
@@ -453,8 +498,11 @@ fn pending_paths(dir: &Path, pending: &str) -> Result<(PathBuf, PathBuf), String
         return Err("There's no template waiting by that name.".into());
     }
     let at = dir.join(PENDING);
-    let (about, package) = (at.join(format!("{pending}.json")), at.join(format!("{pending}.{EXTENSION}")));
-    if !templates::is_regular_file(&about) || !templates::is_regular_file(&package) {
+    let about = at.join(format!("{pending}.json"));
+    let Some(package) = pending_package_path(&at, pending) else {
+        return Err("There's no template waiting by that name. It may have been answered already.".into());
+    };
+    if !templates::is_regular_file(&about) {
         return Err("There's no template waiting by that name. It may have been answered already.".into());
     }
     Ok((about, package))
@@ -516,7 +564,7 @@ pub fn imported(folder: &Path) -> Option<Value> {
 
 pub fn origin(link: &str) -> Result<Origin, String> {
     let not_one = || {
-        "That link isn't a template: give a link to a .zeron-template file, or a GitHub repository or release with one".to_string()
+        "That link isn't a template: give a link to a .cielon-template file, or a GitHub repository or release with one".to_string()
     };
     let link = link.trim();
     if link.is_empty() || link.chars().any(|c| c.is_whitespace() || c.is_control()) {
@@ -526,7 +574,7 @@ pub fn origin(link: &str) -> Result<Origin, String> {
         return Err("Templates come from https links".into());
     };
     let bare = link.split(['?', '#']).next().unwrap_or(&link).trim_end_matches('/');
-    if bare.ends_with(&format!(".{EXTENSION}")) {
+    if has_template_extension(bare) {
         return Ok(Origin::Link(link));
     }
     let Some(rest) = bare.strip_prefix("https://github.com/") else {
@@ -551,7 +599,7 @@ pub async fn fetch(origin: &Origin) -> Result<(Package, Source), String> {
             Source { kind: "link".into(), url: Some(url.clone()), path: None, git_ref: None, commit: None, version: String::new(), installed_at: 0 },
         ),
         Origin::Release { repo, tag } => {
-            let asset = install::release_asset_of(repo, tag.as_deref(), EXTENSION).await.map_err(|error| {
+            let asset = install::release_asset_of_any(repo, tag.as_deref(), &[EXTENSION, LEGACY_EXTENSION]).await.map_err(|error| {
                 let missing = matches!(install::reason_of(&error), Some(install::reason::RELEASE_NOT_FOUND | install::reason::NO_PACKAGE));
                 if tag.is_none() && missing {
                     install::failure(install::reason::NO_PACKAGE, "That repository has no release with a template in it")
@@ -572,7 +620,7 @@ pub async fn fetch(origin: &Origin) -> Result<(Package, Source), String> {
                 },
             )
         }
-        Origin::Git { .. } => return Err("A template comes from a .zeron-template file or a release, not a repository's files".into()),
+        Origin::Git { .. } => return Err("A template comes from a .cielon-template file or a release, not a repository's files".into()),
     };
     let package = tokio::task::spawn_blocking(move || parse(raw))
         .await
@@ -613,6 +661,23 @@ fn found_package_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(UPDATES).join(format!("{id}.{EXTENSION}"))
 }
 
+fn legacy_found_package_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(UPDATES).join(format!("{id}.{LEGACY_EXTENSION}"))
+}
+
+fn existing_found_package_path(dir: &Path, id: &str) -> PathBuf {
+    let primary = found_package_path(dir, id);
+    if templates::is_regular_file(&primary) {
+        return primary;
+    }
+    let legacy = legacy_found_package_path(dir, id);
+    if templates::is_regular_file(&legacy) {
+        legacy
+    } else {
+        primary
+    }
+}
+
 pub fn found(dir: &Path, id: &str, hash: &str) -> Option<Found> {
     let found: Found = serde_json::from_slice(&templates::read_regular(&found_path(dir, id))?).ok()?;
     (found.from == hash).then_some(found)
@@ -621,11 +686,13 @@ pub fn found(dir: &Path, id: &str, hash: &str) -> Option<Found> {
 pub fn forget_found(dir: &Path, id: &str) {
     let _ = std::fs::remove_file(found_path(dir, id));
     let _ = std::fs::remove_file(found_package_path(dir, id));
+    let _ = std::fs::remove_file(legacy_found_package_path(dir, id));
 }
 
 pub fn keep_found(dir: &Path, id: &str, found: &Found, package: Option<&Package>) -> Result<(), String> {
     let updates = dir.join(UPDATES);
     std::fs::create_dir_all(&updates).map_err(|_| "Couldn't keep the update".to_string())?;
+    let _ = std::fs::remove_file(legacy_found_package_path(dir, id));
     match package {
         Some(package) => templates::write_atomic(&updates, &format!("{id}.{EXTENSION}"), &package.raw)?,
         None => {
@@ -642,7 +709,7 @@ pub fn compare(dir: &Path, id: &str, key: &str, hash: &str, fetched: &Package, s
     let folder = templates::template_dir(dir, id);
     let manifest: Value = folder
         .as_ref()
-        .and_then(|f| templates::read_regular(&f.join(MANIFEST)))
+        .and_then(|f| templates::read_manifest_bytes(f))
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     let package_id = manifest["id"].as_str().map(str::trim).filter(|p| !p.is_empty()).unwrap_or(id).to_owned();
@@ -699,7 +766,7 @@ pub fn update(dir: &Path, id: &str, author_of: impl Fn(&str) -> Author) -> Resul
     if let Some(refused) = found.refused {
         return Err(refused);
     }
-    let package = read(&found_package_path(dir, id))?;
+    let package = read(&existing_found_package_path(dir, id))?;
     if package.hash != found.hash {
         return Err("The update changed since it was found; check again".into());
     }
@@ -953,7 +1020,7 @@ mod tests {
         bare.as_object_mut().unwrap().remove("signature");
         as_plugin["manifest"] = alice.sign_manifest(&bare, &hashes);
         refused(&as_plugin, "doesn't check out");
-        refused(&json!({ "hello": "world" }), "isn't a Zeron template");
+        refused(&json!({ "hello": "world" }), "isn't a Cielon template");
         let mut escaping = original.clone();
         escaping["files"]["../../evil.luau"] = json!(B64.encode("-- evil"));
         refused(&escaping, "won't write");
@@ -1001,16 +1068,20 @@ mod tests {
         let d = with_template("export");
         let k = key();
         let parent = d.parent().unwrap();
+        assert!(export(&d, "cielon", &parent.join("c.cielon-template"), &k).is_err());
         assert!(export(&d, "zeron", &parent.join("z.zeron-template"), &k).is_err());
-        assert!(export(&d, "nope", &parent.join("n.zeron-template"), &k).unwrap_err().contains("no template nope"));
-        assert!(export(&d, "midnight", Path::new("rel.zeron-template"), &k).is_err());
+        assert!(export(&d, "nope", &parent.join("n.cielon-template"), &k).unwrap_err().contains("no template nope"));
+        assert!(export(&d, "midnight", Path::new("rel.cielon-template"), &k).is_err());
         assert!(export(&d, "midnight", &parent.join("m.zip"), &k).is_err());
-        assert!(export(&d, "midnight", &parent.join("missing/m.zeron-template"), &k).is_err());
-        assert!(export(&d, "midnight", &d.join("midnight/m.zeron-template"), &k).unwrap_err().contains("outside"));
-        let out = parent.join("m.zeron-template");
+        assert!(export(&d, "midnight", &parent.join("missing/m.cielon-template"), &k).is_err());
+        assert!(export(&d, "midnight", &d.join("midnight/m.cielon-template"), &k).unwrap_err().contains("outside"));
+        let out = parent.join("m.cielon-template");
         export(&d, "midnight", &out, &k).unwrap();
         export(&d, "midnight", &out, &k).unwrap();
         assert!(read(&out).is_ok());
+        let legacy_out = parent.join("m.zeron-template");
+        export(&d, "midnight", &legacy_out, &k).unwrap();
+        assert!(read(&legacy_out).is_ok());
     }
 
     #[test]
@@ -1021,13 +1092,18 @@ mod tests {
         assert_eq!(origin("https://github.com/ada/midnight/releases/latest").unwrap(), release("ada/midnight", None));
         assert_eq!(origin("https://github.com/ada/midnight/releases/tag/v2").unwrap(), release("ada/midnight", Some("v2")));
         assert_eq!(
+            origin("example.com/t/midnight.cielon-template").unwrap(),
+            Origin::Link("https://example.com/t/midnight.cielon-template".into())
+        );
+        assert_eq!(
             origin("example.com/t/midnight.zeron-template").unwrap(),
             Origin::Link("https://example.com/t/midnight.zeron-template".into())
         );
         assert!(origin("https://github.com/ada/midnight/tree/main/t").unwrap_err().contains("isn't a template"));
         assert!(origin("https://example.com/midnight").unwrap_err().contains("isn't a template"));
+        assert!(origin("example.com/x/focus.cielon-plugin").unwrap_err().contains("isn't a template"));
         assert!(origin("example.com/x/focus.zeron-plugin").unwrap_err().contains("isn't a template"));
-        assert!(origin("http://example.com/m.zeron-template").unwrap_err().contains("https"));
+        assert!(origin("http://example.com/m.cielon-template").unwrap_err().contains("https"));
         assert!(origin("  ").is_err());
     }
 

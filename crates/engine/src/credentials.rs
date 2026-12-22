@@ -44,6 +44,8 @@ const GITHUB_PROBE_EVERY: Duration = Duration::from_secs(5 * 60);
 const OFFLINE_MIN_VALIDITY: Duration = Duration::from_secs(30);
 const GITHUB_MAX_PAGES: usize = 10;
 const HOSTS_MARKER: &str =
+    "# Managed by Cielon Cloud (GitHub grant) — delete this line to manage gh yourself.";
+const LEGACY_HOSTS_MARKER: &str =
     "# Managed by Zeron Cloud (GitHub grant) — delete this line to manage gh yourself.";
 
 pub fn managed_codex_home(data_dir: &Path) -> PathBuf {
@@ -242,7 +244,8 @@ impl BrokerConfig {
             codex_env_login: ["OPENAI_API_KEY", "CODEX_API_KEY"]
                 .iter()
                 .any(|name| env(name).is_some()),
-            github_api: env("ZERON_GITHUB_API_URL")
+            github_api: env("CIELON_GITHUB_API_URL")
+                .or_else(|| env("ZERON_GITHUB_API_URL"))
                 .unwrap_or_else(|| "https://api.github.com".into()),
             github_repo: crate::runner::session()
                 .and_then(crate::runner::CloudSession::github_repo),
@@ -2602,9 +2605,12 @@ fn gh_hosts_path(home: &Path) -> PathBuf {
 }
 
 fn is_managed_hosts(path: &Path) -> bool {
-    std::fs::read_to_string(path)
-        .ok()
-        .is_some_and(|raw| raw.lines().next() == Some(HOSTS_MARKER))
+    std::fs::read_to_string(path).ok().is_some_and(|raw| {
+        matches!(
+            raw.lines().next(),
+            Some(HOSTS_MARKER) | Some(LEGACY_HOSTS_MARKER)
+        )
+    })
 }
 
 fn write_gh_hosts(home: &Path, grant: &Grant) {
@@ -3890,5 +3896,19 @@ mod tests {
         broker6.shutdown();
 
         server.abort();
+    }
+
+    #[test]
+    fn is_managed_hosts_recognizes_cielon_and_legacy_zeron_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let cielon = dir.path().join("cielon-hosts.yml");
+        let legacy = dir.path().join("legacy-hosts.yml");
+        let custom = dir.path().join("custom-hosts.yml");
+        std::fs::write(&cielon, format!("{HOSTS_MARKER}\ngithub.com:\n")).unwrap();
+        std::fs::write(&legacy, format!("{LEGACY_HOSTS_MARKER}\ngithub.com:\n")).unwrap();
+        std::fs::write(&custom, "github.com:\n    user: me\n").unwrap();
+        assert!(is_managed_hosts(&cielon));
+        assert!(is_managed_hosts(&legacy));
+        assert!(!is_managed_hosts(&custom));
     }
 }

@@ -300,9 +300,7 @@ impl Harness for MockHarness {
     }
     fn steer_stops_tool(&self) -> bool {
         long_tool_mode()
-            && !std::env::var("ZERON_MOCK_STEER_WAITS")
-                .ok()
-                .is_some_and(|v| !v.is_empty() && v != "0")
+            && !mock_env_flag("STEER_WAITS")
     }
     fn reasoning_levels(&self) -> &[ReasoningLevel] {
         &[ReasoningLevel::Medium]
@@ -353,15 +351,12 @@ impl Harness for MockHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        let delay_ms = std::env::var("ZERON_MOCK_DELAY_MS")
-            .ok()
+        let delay_ms = mock_env("DELAY_MS")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(0);
         let delay = std::time::Duration::from_millis(delay_ms);
 
-        let question_mode = std::env::var("ZERON_MOCK_QUESTION")
-            .ok()
-            .is_some_and(|v| !v.is_empty() && v != "0");
+        let question_mode = mock_env_flag("QUESTION");
         if question_mode {
             let request_input = controls.request_input;
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
@@ -459,10 +454,7 @@ impl Harness for MockHarness {
             return Ok(stream.boxed());
         }
 
-        if std::env::var("ZERON_MOCK_BACKGROUND")
-            .ok()
-            .is_some_and(|v| !v.is_empty() && v != "0")
-        {
+        if mock_env_flag("BACKGROUND") {
             return Ok(background_run(controls, delay));
         }
 
@@ -533,17 +525,12 @@ impl Harness for MockHarness {
             return Ok(stream.boxed());
         }
 
-        let repeat = std::env::var("ZERON_MOCK_REPEAT")
-            .ok()
+        let repeat = mock_env("REPEAT")
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(1)
             .max(1);
-        let mock_error = std::env::var("ZERON_MOCK_ERROR")
-            .ok()
-            .is_some_and(|v| !v.is_empty() && v != "0");
-        let mock_table = std::env::var("ZERON_MOCK_TABLE")
-            .ok()
-            .is_some_and(|v| !v.is_empty() && v != "0");
+        let mock_error = mock_env_flag("ERROR");
+        let mock_table = mock_env_flag("TABLE");
         let done_ix = self
             .script
             .iter()
@@ -553,9 +540,7 @@ impl Harness for MockHarness {
         let error_event = mock_error.then(|| AgentEvent::Error {
             message: "Claude usage limit reached — try again after the limit resets.".into(),
         });
-        let mock_code = std::env::var("ZERON_MOCK_CODE")
-            .ok()
-            .is_some_and(|v| !v.is_empty() && v != "0");
+        let mock_code = mock_env_flag("CODE");
         let code_event = mock_code.then(|| AgentEvent::TextDelta {
             text: concat!(
                 "\n### Code check\n\n",
@@ -593,9 +578,7 @@ impl Harness for MockHarness {
                 | Sync | Session-room fan-out | 18ms |\n\n"
                 .into(),
         });
-        let mock_mend = std::env::var("ZERON_MOCK_MEND")
-            .ok()
-            .is_some_and(|v| !v.is_empty() && v != "0");
+        let mock_mend = mock_env_flag("MEND");
         let mend_event = mock_mend.then(|| AgentEvent::TextDelta {
             text: concat!(
                 "\n### Streaming mend check\n\n",
@@ -608,9 +591,7 @@ impl Harness for MockHarness {
             )
             .into(),
         });
-        let mock_thinking = std::env::var("ZERON_MOCK_THINKING")
-            .ok()
-            .is_some_and(|v| !v.is_empty() && v != "0");
+        let mock_thinking = mock_env_flag("THINKING");
         let thinking_events = mock_thinking
             .then(|| {
                 [
@@ -650,9 +631,7 @@ impl Harness for MockHarness {
             })
             .into_iter()
             .flatten();
-        let mock_subagent = std::env::var("ZERON_MOCK_SUBAGENT")
-            .ok()
-            .is_some_and(|v| !v.is_empty() && v != "0");
+        let mock_subagent = mock_env_flag("SUBAGENT");
         let subagent_events = mock_subagent
             .then(|| {
                 let tag = |parent: &str, event: AgentEvent| AgentEvent::Subagent {
@@ -839,9 +818,7 @@ impl Harness for MockHarness {
             })
             .into_iter()
             .flatten();
-        let mock_todo = std::env::var("ZERON_MOCK_TODO")
-            .ok()
-            .is_some_and(|v| !v.is_empty() && v != "0");
+        let mock_todo = mock_env_flag("TODO");
         let todo_events = mock_todo
             .then(|| {
                 const STEPS: [&str; 8] = [
@@ -913,8 +890,7 @@ impl Harness for MockHarness {
             .chain(tail.iter().cloned())
             .map(Ok)
             .collect();
-        let chunk_chars = std::env::var("ZERON_MOCK_CHARS")
-            .ok()
+        let chunk_chars = mock_env("CHARS")
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|&n| n > 0);
         let events: Vec<Result<AgentEvent, HarnessError>> = match chunk_chars {
@@ -948,8 +924,7 @@ impl Harness for MockHarness {
                 })
                 .collect(),
         };
-        let sub_delay_ms = std::env::var("ZERON_MOCK_SUBAGENT_DELAY_MS")
-            .ok()
+        let sub_delay_ms = mock_env("SUBAGENT_DELAY_MS")
             .and_then(|v| v.parse::<u64>().ok());
         if delay_ms == 0 && sub_delay_ms.is_none() {
             return Ok(futures::stream::iter(events).boxed());
@@ -1156,11 +1131,18 @@ fn heard(words: &str, attached: &[String]) -> String {
     )
 }
 
+fn mock_env(suffix: &str) -> Option<String> {
+    std::env::var(format!("CIELON_MOCK_{suffix}"))
+        .ok()
+        .or_else(|| std::env::var(format!("ZERON_MOCK_{suffix}")).ok())
+}
+
+fn mock_env_flag(suffix: &str) -> bool {
+    mock_env(suffix).is_some_and(|v| !v.is_empty() && v != "0")
+}
+
 fn long_tool_mode() -> bool {
-    cfg!(unix)
-        && std::env::var("ZERON_MOCK_LONG_TOOL")
-            .ok()
-            .is_some_and(|v| !v.is_empty() && v != "0")
+    cfg!(unix) && mock_env_flag("LONG_TOOL")
 }
 
 fn long_tool_run(
@@ -1174,11 +1156,12 @@ fn long_tool_run(
         turn,
         ..
     } = controls;
-    let secs: u64 = std::env::var("ZERON_MOCK_TOOL_SECS")
-        .ok()
+    let secs: u64 = mock_env("TOOL_SECS")
         .and_then(|v| v.parse().ok())
         .unwrap_or(120);
-    let pid_dir = std::env::var_os("ZERON_MOCK_PID_DIR").map(std::path::PathBuf::from);
+    let pid_dir = std::env::var_os("CIELON_MOCK_PID_DIR")
+        .or_else(|| std::env::var_os("ZERON_MOCK_PID_DIR"))
+        .map(std::path::PathBuf::from);
     let slug: String = first
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })

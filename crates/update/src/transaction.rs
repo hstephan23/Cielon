@@ -14,7 +14,8 @@ const SNAPSHOT_MANIFEST: &str = "files.json";
 const BASE_DEADLINE: Duration = Duration::from_secs(10 * 60);
 const DEADLINE_PER_GIB: Duration = Duration::from_secs(60);
 const MAX_DEADLINE: Duration = Duration::from_secs(60 * 60);
-const DEADLINE_ENV: &str = "ZERON_UPDATE_TRIAL_SECS";
+const DEADLINE_ENV: &str = "CIELON_UPDATE_TRIAL_SECS";
+const LEGACY_DEADLINE_ENV: &str = "ZERON_UPDATE_TRIAL_SECS";
 
 const SPARE_BYTES: u64 = 256 * 1024 * 1024;
 const UNPACK_FACTOR: u64 = 4;
@@ -22,13 +23,21 @@ pub(crate) const UNKNOWN_ARTIFACT_BYTES: u64 = 300 * 1024 * 1024;
 const GIB: u64 = 1024 * 1024 * 1024;
 
 #[cfg(unix)]
-const WATCH_ID_ENV: &str = "ZERON_UPDATE_WATCH_ID";
+const WATCH_ID_ENV: &str = "CIELON_UPDATE_WATCH_ID";
 #[cfg(unix)]
-const WATCH_PID_ENV: &str = "ZERON_UPDATE_WATCH_PID";
+const LEGACY_WATCH_ID_ENV: &str = "ZERON_UPDATE_WATCH_ID";
 #[cfg(unix)]
-const WATCH_DATA_ENV: &str = "ZERON_UPDATE_WATCH_DATA";
+const WATCH_PID_ENV: &str = "CIELON_UPDATE_WATCH_PID";
 #[cfg(unix)]
-const WATCH_ARGS_ENV: &str = "ZERON_UPDATE_WATCH_ARGS";
+const LEGACY_WATCH_PID_ENV: &str = "ZERON_UPDATE_WATCH_PID";
+#[cfg(unix)]
+const WATCH_DATA_ENV: &str = "CIELON_UPDATE_WATCH_DATA";
+#[cfg(unix)]
+const LEGACY_WATCH_DATA_ENV: &str = "ZERON_UPDATE_WATCH_DATA";
+#[cfg(unix)]
+const WATCH_ARGS_ENV: &str = "CIELON_UPDATE_WATCH_ARGS";
+#[cfg(unix)]
+const LEGACY_WATCH_ARGS_ENV: &str = "ZERON_UPDATE_WATCH_ARGS";
 
 pub const WATCHDOG_SUBCOMMAND: &str = "update-watchdog";
 
@@ -260,9 +269,11 @@ impl Transaction {
 
 fn crash_point(step: &str) {
     if cfg!(debug_assertions)
-        && std::env::var("ZERON_UPDATE_CRASH_AT").is_ok_and(|at| at == step)
+        && std::env::var("CIELON_UPDATE_CRASH_AT")
+            .or_else(|_| std::env::var("ZERON_UPDATE_CRASH_AT"))
+            .is_ok_and(|at| at == step)
     {
-        eprintln!("zeron-update: crashing at {step}, as asked");
+        eprintln!("cielon-update: crashing at {step}, as asked");
         std::process::abort();
     }
 }
@@ -782,6 +793,7 @@ fn trial_deadline(store_bytes: u64) -> Duration {
 
 fn trial_deadline_from(base: Duration, store_bytes: u64) -> Duration {
     if let Some(secs) = std::env::var(DEADLINE_ENV)
+        .or_else(|_| std::env::var(LEGACY_DEADLINE_ENV))
         .ok()
         .and_then(|value| value.trim().parse().ok())
     {
@@ -1412,16 +1424,22 @@ fn prepare_watchdog(
             Ok(())
         });
     }
+    let args_json = serde_json::to_string(&args)?;
+    let pid_str = std::process::id().to_string();
     let status = command
         .arg("-c")
         .arg(r#""$@" </dev/null & exit 0"#)
-        .arg("zeron-update-watch")
+        .arg("cielon-update-watch")
         .arg(&exe)
         .args(&options.watchdog_args)
         .env(WATCH_ID_ENV, &transaction.id)
-        .env(WATCH_PID_ENV, std::process::id().to_string())
+        .env(LEGACY_WATCH_ID_ENV, &transaction.id)
+        .env(WATCH_PID_ENV, &pid_str)
+        .env(LEGACY_WATCH_PID_ENV, &pid_str)
         .env(WATCH_DATA_ENV, data_dir)
-        .env(WATCH_ARGS_ENV, serde_json::to_string(&args)?)
+        .env(LEGACY_WATCH_DATA_ENV, data_dir)
+        .env(WATCH_ARGS_ENV, &args_json)
+        .env(LEGACY_WATCH_ARGS_ENV, &args_json)
         .stdin(std::process::Stdio::null())
         .status()
         .context("starting the update watchdog")?;
@@ -1450,15 +1468,25 @@ pub fn run_watchdog() -> anyhow::Result<()> {
         libc::sigaddset(&mut term, libc::SIGTERM);
         libc::sigprocmask(libc::SIG_UNBLOCK, &term, std::ptr::null_mut());
     }
-    let id = std::env::var(WATCH_ID_ENV).context("no update to watch")?;
+    let id = std::env::var(WATCH_ID_ENV)
+        .or_else(|_| std::env::var(LEGACY_WATCH_ID_ENV))
+        .context("no update to watch")?;
     let pid: u32 = std::env::var(WATCH_PID_ENV)
+        .or_else(|_| std::env::var(LEGACY_WATCH_PID_ENV))
         .context("no process to watch")?
         .parse()
         .context("no process to watch")?;
-    let data_dir = PathBuf::from(std::env::var_os(WATCH_DATA_ENV).context("no data directory")?);
-    let engine_args: Vec<String> =
-        serde_json::from_str(&std::env::var(WATCH_ARGS_ENV).unwrap_or_else(|_| "[]".into()))
-            .unwrap_or_default();
+    let data_dir = PathBuf::from(
+        std::env::var_os(WATCH_DATA_ENV)
+            .or_else(|| std::env::var_os(LEGACY_WATCH_DATA_ENV))
+            .context("no data directory")?,
+    );
+    let engine_args: Vec<String> = serde_json::from_str(
+        &std::env::var(WATCH_ARGS_ENV)
+            .or_else(|_| std::env::var(LEGACY_WATCH_ARGS_ENV))
+            .unwrap_or_else(|_| "[]".into()),
+    )
+    .unwrap_or_default();
     let exe_name = std::env::current_exe()?
         .file_name()
         .context("this executable has no name")?
@@ -1509,7 +1537,7 @@ fn watch_with_liveness(
                     &format!("The new version didn't finish starting within {minutes} min."),
                 );
                 tracing::error!(pid, "update trial missed its deadline; stopping it");
-                eprintln!("zeron-update: the update trial missed its deadline; stopping it");
+                eprintln!("cielon-update: the update trial missed its deadline; stopping it");
                 kill_process(pid);
             }
         } else {
@@ -1633,7 +1661,7 @@ fn start_unit(unit: &str) {
         .args(["--no-block", "start", unit])
         .status();
     if !started.is_ok_and(|status| status.success()) {
-        eprintln!("zeron-update: couldn't ask the service manager to start {unit}");
+        eprintln!("cielon-update: couldn't ask the service manager to start {unit}");
     }
 }
 
@@ -1641,7 +1669,7 @@ fn relaunch_installed(layout: &Layout, exe_name: &std::ffi::OsStr, engine_args: 
     let mut command = std::process::Command::new(layout.installed_binary(exe_name));
     command.args(engine_args).stdin(std::process::Stdio::null());
     if let Err(err) = spawn_detached(&mut command) {
-        eprintln!("zeron-update: couldn't start the previous version: {err}");
+        eprintln!("cielon-update: couldn't start the previous version: {err}");
     }
 }
 

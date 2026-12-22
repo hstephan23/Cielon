@@ -1,7 +1,9 @@
 use std::ops::Range;
 
 pub const IMAGE_MENTION_SCHEME: &str = "zeron-image:";
+pub const CIELON_IMAGE_MENTION_SCHEME: &str = "cielon-image:";
 pub const ATTACHMENT_MENTION_SCHEME: &str = "zeron-attachment:";
+pub const CIELON_ATTACHMENT_MENTION_SCHEME: &str = "cielon-attachment:";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentMention {
@@ -36,14 +38,26 @@ pub fn image_label(index: u32) -> String {
     format!("Image {index}")
 }
 
-pub fn attachment_mention_link(index: u32, file_name: Option<&str>) -> String {
+fn attachment_mention_link_with_scheme(
+    index: u32,
+    file_name: Option<&str>,
+    scheme: &str,
+) -> String {
     match file_name {
-        None => format!("[{}]({IMAGE_MENTION_SCHEME}{index})", image_label(index)),
+        None => format!("[{}]({scheme}{index})", image_label(index)),
         Some(name) => format!(
-            "[{}]({ATTACHMENT_MENTION_SCHEME}{index})",
+            "[{}]({scheme}{index})",
             crate::file_mentions::escape_mention_label(name)
         ),
     }
+}
+
+pub fn attachment_mention_link(index: u32, file_name: Option<&str>) -> String {
+    let scheme = match file_name {
+        None => IMAGE_MENTION_SCHEME,
+        Some(_) => ATTACHMENT_MENTION_SCHEME,
+    };
+    attachment_mention_link_with_scheme(index, file_name, scheme)
 }
 
 pub fn image_index_from_name(name: &str) -> Option<u32> {
@@ -92,7 +106,11 @@ fn unescape_label(raw: &str) -> Option<String> {
 }
 
 pub fn attachment_mentions(text: &str) -> Vec<AttachmentMention> {
-    if !text.contains(IMAGE_MENTION_SCHEME) && !text.contains(ATTACHMENT_MENTION_SCHEME) {
+    if !text.contains(IMAGE_MENTION_SCHEME)
+        && !text.contains(CIELON_IMAGE_MENTION_SCHEME)
+        && !text.contains(ATTACHMENT_MENTION_SCHEME)
+        && !text.contains(CIELON_ATTACHMENT_MENTION_SCHEME)
+    {
         return Vec::new();
     }
     let mut image_depth = 0;
@@ -115,19 +133,26 @@ pub fn attachment_mentions(text: &str) -> Vec<AttachmentMention> {
             else {
                 return None;
             };
-            let (scheme, is_image) = if dest_url.starts_with(IMAGE_MENTION_SCHEME) {
-                (IMAGE_MENTION_SCHEME, true)
-            } else {
-                (ATTACHMENT_MENTION_SCHEME, false)
-            };
-            let digits = dest_url.strip_prefix(scheme)?;
+            let (scheme, is_image, digits) = [
+                (IMAGE_MENTION_SCHEME, true),
+                (CIELON_IMAGE_MENTION_SCHEME, true),
+                (ATTACHMENT_MENTION_SCHEME, false),
+                (CIELON_ATTACHMENT_MENTION_SCHEME, false),
+            ]
+            .into_iter()
+            .find_map(|(scheme, is_image)| {
+                dest_url
+                    .strip_prefix(scheme)
+                    .map(|digits| (scheme, is_image, digits))
+            })?;
             if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             let index: u32 = digits.parse().ok().filter(|index| *index > 0)?;
             let source = &text[range.clone()];
             let label = if is_image {
-                (source == attachment_mention_link(index, None)).then(|| image_label(index))?
+                (source == attachment_mention_link_with_scheme(index, None, scheme))
+                    .then(|| image_label(index))?
             } else {
                 let tail = format!("]({scheme}{index})");
                 unescape_label(source.strip_prefix('[')?.strip_suffix(&tail)?)?
@@ -209,6 +234,19 @@ mod tests {
         assert_eq!(
             attachment_mention_indices(&format!("{}{}", image(2), image(2))),
             vec![2]
+        );
+        let cielon = "compare [Image 4](cielon-image:4) with [spec.pdf](cielon-attachment:5)";
+        let cielon_mentions = attachment_mentions(cielon);
+        assert_eq!(
+            cielon_mentions
+                .iter()
+                .map(|m| (m.index, m.label.as_str(), m.is_image))
+                .collect::<Vec<_>>(),
+            vec![(4, "Image 4", true), (5, "spec.pdf", false)]
+        );
+        assert_eq!(
+            attachment_mention_prompt(cielon),
+            "compare Image 4 with spec.pdf"
         );
     }
 

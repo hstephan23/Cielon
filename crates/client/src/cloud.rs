@@ -913,7 +913,7 @@ mod demo {
             ],
             devices: Vec::new(),
             available: true,
-            github_install_url: Some("https://github.com/apps/zeron/installations/new".into()),
+            github_install_url: Some("https://github.com/apps/cielon/installations/new".into()),
             ..Default::default()
         }
     }

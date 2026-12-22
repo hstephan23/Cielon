@@ -666,7 +666,7 @@ pub struct McpServer {
     pub http: Option<McpHttp>,
 }
 
-const SECRET_ENV: [&str; 1] = [McpServer::TOKEN_ENV];
+const SECRET_ENV: [&str; 2] = [McpServer::TOKEN_ENV, McpServer::LEGACY_TOKEN_ENV];
 
 impl std::fmt::Debug for McpServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -719,30 +719,53 @@ impl std::fmt::Debug for McpHttp {
 }
 
 impl McpServer {
-    pub const URL_ENV: &'static str = "ZERON_MCP_URL";
-    pub const TOKEN_ENV: &'static str = "ZERON_MCP_TOKEN";
-    pub const TOKEN_FILE_ENV: &'static str = "ZERON_MCP_TOKEN_FILE";
-    pub const RUN_FILE_ENV: &'static str = "ZERON_RUN_FILE";
+    pub const URL_ENV: &'static str = "CIELON_MCP_URL";
+    pub const LEGACY_URL_ENV: &'static str = "ZERON_MCP_URL";
+    pub const TOKEN_ENV: &'static str = "CIELON_MCP_TOKEN";
+    pub const LEGACY_TOKEN_ENV: &'static str = "ZERON_MCP_TOKEN";
+    pub const TOKEN_FILE_ENV: &'static str = "CIELON_MCP_TOKEN_FILE";
+    pub const LEGACY_TOKEN_FILE_ENV: &'static str = "ZERON_MCP_TOKEN_FILE";
+    pub const RUN_FILE_ENV: &'static str = "CIELON_RUN_FILE";
+    pub const LEGACY_RUN_FILE_ENV: &'static str = "ZERON_RUN_FILE";
 
-    pub const SIDE_CHATS_ONLY_ENV: &'static str = "ZERON_SIDE_CHATS_ONLY";
+    pub const SIDE_CHATS_ONLY_ENV: &'static str = "CIELON_SIDE_CHATS_ONLY";
+    pub const LEGACY_SIDE_CHATS_ONLY_ENV: &'static str = "ZERON_SIDE_CHATS_ONLY";
+
+    pub const ASYNC_DELEGATION_ENV: &'static str = "CIELON_ASYNC_DELEGATION";
+    pub const LEGACY_ASYNC_DELEGATION_ENV: &'static str = "ZERON_ASYNC_DELEGATION";
+
+    pub const CHAT_ID_ENV: &'static str = "CIELON_CHAT_ID";
+    pub const LEGACY_CHAT_ID_ENV: &'static str = "ZERON_CHAT_ID";
+
+    pub const DEVICE_ID_ENV: &'static str = "CIELON_DEVICE_ID";
+    pub const LEGACY_DEVICE_ID_ENV: &'static str = "ZERON_DEVICE_ID";
+
+    pub const WAITS_ON_BACKGROUND_ENV: &'static str = "CIELON_WAITS_ON_BACKGROUND";
+    pub const LEGACY_WAITS_ON_BACKGROUND_ENV: &'static str = "ZERON_WAITS_ON_BACKGROUND";
+
+    pub const RESTRICT_EXTERNAL_POOL_ENV: &'static str = "CIELON_RESTRICT_EXTERNAL_POOL";
+    pub const LEGACY_RESTRICT_EXTERNAL_POOL_ENV: &'static str = "ZERON_RESTRICT_EXTERNAL_POOL";
+
+    pub fn env_value(&self, primary: &str, legacy: &str) -> Option<&str> {
+        self.env
+            .get(primary)
+            .or_else(|| self.env.get(legacy))
+            .map(String::as_str)
+    }
 
     pub fn side_chats_only(&self) -> bool {
-        self.env
-            .get(Self::SIDE_CHATS_ONLY_ENV)
+        self.env_value(Self::SIDE_CHATS_ONLY_ENV, Self::LEGACY_SIDE_CHATS_ONLY_ENV)
             .is_some_and(|value| value == "1")
     }
 
-    pub const ASYNC_DELEGATION_ENV: &'static str = "ZERON_ASYNC_DELEGATION";
-
-    pub const CHAT_ID_ENV: &'static str = "ZERON_CHAT_ID";
-
-    pub const WAITS_ON_BACKGROUND_ENV: &'static str = "ZERON_WAITS_ON_BACKGROUND";
-
     pub fn waits_on_background(&self) -> bool {
-        self.env.get(Self::CHAT_ID_ENV).is_some_and(|id| !id.is_empty())
+        self.env_value(Self::CHAT_ID_ENV, Self::LEGACY_CHAT_ID_ENV)
+            .is_some_and(|id| !id.is_empty())
             && self
-                .env
-                .get(Self::WAITS_ON_BACKGROUND_ENV)
+                .env_value(
+                    Self::WAITS_ON_BACKGROUND_ENV,
+                    Self::LEGACY_WAITS_ON_BACKGROUND_ENV,
+                )
                 .is_some_and(|value| value == "1")
     }
 }
@@ -1686,5 +1709,35 @@ mod todo_item_tests {
         assert!(serialized.get("mcp").is_none());
         assert!(serialized.get("extraMcp").is_none());
         assert!(serialized.get("env").is_none());
+    }
+
+    #[test]
+    fn mcp_server_env_dual_reads_cielon_and_legacy_zeron() {
+        let mut legacy = McpServer::default();
+        legacy.env.insert(McpServer::LEGACY_URL_ENV.into(), "http://127.0.0.1:1".into());
+        legacy.env.insert(McpServer::LEGACY_TOKEN_ENV.into(), "legacy-secret".into());
+        legacy.env.insert(McpServer::LEGACY_CHAT_ID_ENV.into(), "chat-1".into());
+        legacy.env.insert(McpServer::LEGACY_SIDE_CHATS_ONLY_ENV.into(), "1".into());
+        legacy.env.insert(McpServer::LEGACY_WAITS_ON_BACKGROUND_ENV.into(), "1".into());
+        assert_eq!(
+            legacy.env_value(McpServer::URL_ENV, McpServer::LEGACY_URL_ENV),
+            Some("http://127.0.0.1:1")
+        );
+        assert!(legacy.side_chats_only());
+        assert!(legacy.waits_on_background());
+        assert!(SECRET_ENV.contains(&McpServer::TOKEN_ENV));
+        assert!(SECRET_ENV.contains(&McpServer::LEGACY_TOKEN_ENV));
+        assert!(!format!("{legacy:?}").contains("legacy-secret"));
+
+        let mut both = legacy.clone();
+        both.env.insert(McpServer::URL_ENV.into(), "http://127.0.0.1:2".into());
+        both.env.insert(McpServer::SIDE_CHATS_ONLY_ENV.into(), "0".into());
+        both.env.insert(McpServer::WAITS_ON_BACKGROUND_ENV.into(), "0".into());
+        assert_eq!(
+            both.env_value(McpServer::URL_ENV, McpServer::LEGACY_URL_ENV),
+            Some("http://127.0.0.1:2")
+        );
+        assert!(!both.side_chats_only());
+        assert!(!both.waits_on_background());
     }
 }

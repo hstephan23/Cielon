@@ -39,9 +39,9 @@ pub async fn run_template(
     use cielon_engine::plugins::{TEMPLATES_DIR, templates};
     let client = match connect(ipc_port, data_dir).await {
         Ok(client) => client,
-        Err(_) if matches!(&command, TemplateCommand::Use { id } if id.trim() == templates::ZERON) =>
+        Err(_) if matches!(&command, TemplateCommand::Use { id } if templates::is_default_id(id.trim())) =>
         {
-            templates::use_template(&data_dir.join(TEMPLATES_DIR), templates::ZERON, None)
+            templates::use_template(&data_dir.join(TEMPLATES_DIR), templates::CIELON, None)
                 .map_err(anyhow::Error::msg)?;
             println!("Using Cielon's own interface.");
             return Ok(());
@@ -58,9 +58,11 @@ pub async fn run_template(
         }
         TemplateCommand::Use { id } => {
             let reply = call(&client, methods::USE_TEMPLATE, json!({ "id": id })).await?;
-            match str_of(&reply, "active") {
-                templates::ZERON => println!("Using Cielon's own interface."),
-                active => println!("Using {active}."),
+            let active = str_of(&reply, "active");
+            if templates::is_default_id(active) {
+                println!("Using Cielon's own interface.");
+            } else {
+                println!("Using {active}.");
             }
         }
         TemplateCommand::Create { id, name, from } => {
@@ -113,7 +115,7 @@ pub async fn run_template(
         TemplateCommand::Delete { id } => {
             let reply = call(&client, methods::DELETE_TEMPLATE, json!({ "id": id })).await?;
             println!("Deleted {}.", str_of(&reply, "deleted"));
-            if str_of(&reply, "active") == templates::ZERON {
+            if templates::is_default_id(str_of(&reply, "active")) {
                 println!("Using Cielon's own interface.");
             }
         }

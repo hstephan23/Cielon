@@ -12,8 +12,13 @@ use super::scan;
 use super::signing::{self, SigCheck};
 
 pub const FORMAT: &str = "zeron-plugin:v1";
-pub const EXTENSION: &str = "zeron-plugin";
+pub const EXTENSION: &str = "cielon-plugin";
+pub const LEGACY_EXTENSION: &str = "zeron-plugin";
 pub const SOURCE_FILE: &str = ".source.json";
+
+pub fn has_package_extension(path: &str) -> bool {
+    path.ends_with(&format!(".{EXTENSION}")) || path.ends_with(&format!(".{LEGACY_EXTENSION}"))
+}
 pub const INCOMING_DIR: &str = ".incoming";
 pub const UPDATES_DIR: &str = ".updates";
 
@@ -58,12 +63,12 @@ pub fn reason_of(error: &str) -> Option<&str> {
 }
 
 pub const WORDS: Words = Words {
-    not_a_package: "not_a_package: That isn't a Zeron plugin",
+    not_a_package: "not_a_package: That isn't a Cielon plugin",
     unsigned: "unsigned: It isn't signed, so there's no telling who made it",
     tampered: "tampered: Its files don't match its signature: it was changed after it was signed",
     bad_signature: "bad_signature: Its signature doesn't check out",
     too_big: "too_big: It's too big for a plugin",
-    bad_file: "bad_file: It has a file Zeron won't write ({rel})",
+    bad_file: "bad_file: It has a file Cielon won't write ({rel})",
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -150,7 +155,7 @@ impl Package {
 }
 
 fn keep_path(rel: &str) -> bool {
-    package::plain_path(rel) && rel != MANIFEST_FILE
+    package::plain_path(rel) && !manifest::is_manifest_file(rel)
 }
 
 pub fn parse(raw: Vec<u8>) -> Result<Package, String> {
@@ -536,7 +541,7 @@ pub fn origin(link: &str, git_ref: Option<&str>, path: Option<&str>) -> Result<O
         return Err(failure(reason::HTTPS_ONLY, "Plugins come from https links"));
     };
     let bare = link.split(['?', '#']).next().unwrap_or(&link).trim_end_matches('/');
-    if bare.ends_with(&format!(".{EXTENSION}")) {
+    if has_package_extension(bare) {
         return Ok(Origin::Link(link));
     }
     if let Some(rest) = bare.strip_prefix("https://github.com/") {
@@ -573,7 +578,7 @@ fn http() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
         .https_only(!cfg!(test))
-        .user_agent("Zeron")
+        .user_agent("Cielon")
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -605,10 +610,14 @@ pub async fn download(url: &str) -> Result<Vec<u8>, String> {
 }
 
 pub async fn release_asset(repo: &str, tag: Option<&str>) -> Result<String, String> {
-    release_asset_of(repo, tag, EXTENSION).await
+    release_asset_of_any(repo, tag, &[EXTENSION, LEGACY_EXTENSION]).await
 }
 
 pub async fn release_asset_of(repo: &str, tag: Option<&str>, extension: &str) -> Result<String, String> {
+    release_asset_of_any(repo, tag, &[extension]).await
+}
+
+pub async fn release_asset_of_any(repo: &str, tag: Option<&str>, extensions: &[&str]) -> Result<String, String> {
     let api = match tag {
         Some(tag) => format!("https://api.github.com/repos/{repo}/releases/tags/{tag}"),
         None => format!("https://api.github.com/repos/{repo}/releases/latest"),
@@ -637,20 +646,27 @@ pub async fn release_asset_of(repo: &str, tag: Option<&str>, extension: &str) ->
         .json()
         .await
         .map_err(|_| failure(reason::RELEASE_NOT_FOUND, "Couldn't read that release"))?;
-    release["assets"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(&format!(".{extension}"))))
-        .and_then(|a| a["browser_download_url"].as_str())
-        .map(str::to_owned)
-        .ok_or_else(|| failure(reason::NO_PACKAGE, format!("That release has no .{extension} file")))
+    let assets = release["assets"].as_array();
+    for ext in extensions {
+        let suffix = format!(".{ext}");
+        if let Some(url) = assets
+            .into_iter()
+            .flatten()
+            .find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(&suffix)))
+            .and_then(|a| a["browser_download_url"].as_str())
+            .map(str::to_owned)
+        {
+            return Ok(url);
+        }
+    }
+    let primary = extensions.first().copied().unwrap_or(EXTENSION);
+    Err(failure(reason::NO_PACKAGE, format!("That release has no .{primary} file")))
 }
 
 fn rate_limited() -> String {
     failure(
         reason::RATE_LIMITED,
-        "GitHub is turning away requests from this device for now (too many in a short while). Try again later, or sign in with GitHub's own tool (`gh auth login`) so Zeron asks as you",
+        "GitHub is turning away requests from this device for now (too many in a short while). Try again later, or sign in with GitHub's own tool (`gh auth login`) so Cielon asks as you",
     )
 }
 
@@ -726,7 +742,7 @@ async fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, String> {
         .map_err(|_| {
             failure(
                 reason::GIT_MISSING,
-                "git isn't available on this device: install git, or install the plugin from a .zeron-plugin file or a GitHub release instead",
+                "git isn't available on this device: install git, or install the plugin from a .cielon-plugin file or a GitHub release instead",
             )
         })?;
     if !output.status.success() {
@@ -771,8 +787,8 @@ pub async fn from_git(url: &str, git_ref: Option<&str>, path: Option<&str>, scra
 
 fn plugin_folder(clone: &Path, path: Option<&str>) -> Result<PathBuf, String> {
     let missing = || match path {
-        Some(path) => failure(reason::NO_MANIFEST, format!("There's no zeron-plugin.json in {path}")),
-        None => failure(reason::NO_MANIFEST, "There's no zeron-plugin.json at the top of that repository"),
+        Some(path) => failure(reason::NO_MANIFEST, format!("There's no {MANIFEST_FILE} in {path}")),
+        None => failure(reason::NO_MANIFEST, format!("There's no {MANIFEST_FILE} at the top of that repository")),
     };
     let root = std::fs::canonicalize(clone).map_err(|_| "Couldn't read that repository".to_string())?;
     let folder = match path {
@@ -782,7 +798,8 @@ fn plugin_folder(clone: &Path, path: Option<&str>) -> Result<PathBuf, String> {
     if !folder.starts_with(&root) {
         return Err(format!("{} isn't inside that repository", path.unwrap_or_default()));
     }
-    if !std::fs::symlink_metadata(folder.join(MANIFEST_FILE)).is_ok_and(|m| m.is_file()) {
+    let (_, manifest_path) = manifest::manifest_file_in(&folder);
+    if !std::fs::symlink_metadata(&manifest_path).is_ok_and(|m| m.is_file()) {
         return Err(missing());
     }
     Ok(folder)
@@ -931,6 +948,23 @@ pub fn found_package_path(plugins_dir: &Path, id: &str) -> PathBuf {
     updates_dir(plugins_dir).join(format!("{id}.{EXTENSION}"))
 }
 
+pub fn legacy_found_package_path(plugins_dir: &Path, id: &str) -> PathBuf {
+    updates_dir(plugins_dir).join(format!("{id}.{LEGACY_EXTENSION}"))
+}
+
+pub fn existing_found_package_path(plugins_dir: &Path, id: &str) -> PathBuf {
+    let primary = found_package_path(plugins_dir, id);
+    if primary.is_file() {
+        return primary;
+    }
+    let legacy = legacy_found_package_path(plugins_dir, id);
+    if legacy.is_file() {
+        legacy
+    } else {
+        primary
+    }
+}
+
 pub fn found(plugins_dir: &Path, id: &str, hash: &str) -> Option<Found> {
     let found: Found = std::fs::read(found_path(plugins_dir, id))
         .ok()
@@ -963,10 +997,15 @@ pub fn found_checked(plugins_dir: &Path, id: &str, hash: &str) -> Option<Option<
 pub fn forget_found(plugins_dir: &Path, id: &str) {
     let _ = std::fs::remove_file(found_path(plugins_dir, id));
     let _ = std::fs::remove_file(found_package_path(plugins_dir, id));
+    let _ = std::fs::remove_file(legacy_found_package_path(plugins_dir, id));
 }
 
 pub fn forget_found_in_pinned(pinned_root: &super::snapshot::PinnedRoot, id: &str) {
-    let names = [format!("{id}.json"), format!("{id}.{EXTENSION}")];
+    let names = [
+        format!("{id}.json"),
+        format!("{id}.{EXTENSION}"),
+        format!("{id}.{LEGACY_EXTENSION}"),
+    ];
     pinned_root.remove_files_in_child_dir(UPDATES_DIR, &names);
 }
 
@@ -982,6 +1021,7 @@ pub fn keep_found(plugins_dir: &Path, id: &str, found: &Found, package: Option<&
                 && cielon_update::is_real_dir(&dir) => {}
         Err(_) => return Err("Couldn't keep the update".to_string()),
     }
+    let _ = std::fs::remove_file(legacy_found_package_path(plugins_dir, id));
     match package {
         Some(package) => {
             let raw = package::pack(FORMAT, &package.manifest.raw, &package.files)?;
@@ -1079,7 +1119,13 @@ pub(crate) mod tests {
         files.insert("init.luau".to_string(), b"return 1".to_vec());
         files.insert(MANIFEST_FILE.to_string(), b"{}".to_vec());
         let manifest = key.sign_manifest(&json!({ "id": "sneaky", "name": "S", "version": "1", "entry": "init.luau" }), &package::hashes(&files));
-        assert!(parse(package::pack(FORMAT, &manifest, &files).unwrap()).unwrap_err().starts_with("bad_file: It has a file Zeron won't write"));
+        assert!(parse(package::pack(FORMAT, &manifest, &files).unwrap()).unwrap_err().starts_with("bad_file: It has a file Cielon won't write"));
+        let mut legacy_files = BTreeMap::new();
+        legacy_files.insert("init.luau".to_string(), b"return 1".to_vec());
+        legacy_files.insert(manifest::LEGACY_MANIFEST_FILE.to_string(), b"{}".to_vec());
+        let legacy_manifest = key.sign_manifest(&json!({ "id": "sneaky-legacy", "name": "S", "version": "1", "entry": "init.luau" }), &package::hashes(&legacy_files));
+        assert!(parse(package::pack(FORMAT, &legacy_manifest, &legacy_files).unwrap()).unwrap_err().starts_with("bad_file: It has a file Cielon won't write"));
+        assert!(parse(signed_package(&key, "cielon", "1", &[], "return 1")).is_err());
         assert!(parse(signed_package(&key, "zeron", "1", &[], "return 1")).is_err());
     }
 
@@ -1089,6 +1135,10 @@ pub(crate) mod tests {
         assert_eq!(origin("ada/focus", None, None).unwrap(), git("https://github.com/ada/focus.git", None, None));
         assert_eq!(origin("https://github.com/ada/focus", Some("v2"), None).unwrap(), git("https://github.com/ada/focus.git", Some("v2"), None));
         assert_eq!(origin("github.com/ada/focus", None, None).unwrap(), git("https://github.com/ada/focus.git", None, None));
+        assert_eq!(
+            origin("example.com/x/focus.cielon-plugin", None, None).unwrap(),
+            Origin::Link("https://example.com/x/focus.cielon-plugin".into())
+        );
         assert_eq!(
             origin("example.com/x/focus.zeron-plugin", None, None).unwrap(),
             Origin::Link("https://example.com/x/focus.zeron-plugin".into())
@@ -1101,6 +1151,10 @@ pub(crate) mod tests {
         assert_eq!(
             origin("https://github.com/ada/focus/releases/tag/v1.2", None, None).unwrap(),
             Origin::Release { repo: "ada/focus".into(), tag: Some("v1.2".into()) }
+        );
+        assert_eq!(
+            origin("https://example.com/focus.cielon-plugin", None, None).unwrap(),
+            Origin::Link("https://example.com/focus.cielon-plugin".into())
         );
         assert_eq!(
             origin("https://example.com/focus.zeron-plugin", None, None).unwrap(),
@@ -1147,9 +1201,12 @@ pub(crate) mod tests {
 
         let inside = plugin_folder(clone.path(), Some("plugins/focus")).unwrap();
         assert!(inside.ends_with("plugins/focus"));
+        std::fs::create_dir_all(clone.path().join("plugins/legacy")).unwrap();
+        std::fs::write(clone.path().join("plugins/legacy").join(manifest::LEGACY_MANIFEST_FILE), b"{}").unwrap();
+        assert!(plugin_folder(clone.path(), Some("plugins/legacy")).unwrap().ends_with("plugins/legacy"));
         assert!(plugin_folder(clone.path(), Some("plugins/out")).unwrap_err().contains("isn't inside"));
-        assert!(plugin_folder(clone.path(), Some("plugins/linked")).unwrap_err().contains("There's no zeron-plugin.json"));
-        assert!(plugin_folder(clone.path(), Some("plugins/none")).unwrap_err().contains("There's no zeron-plugin.json"));
+        assert!(plugin_folder(clone.path(), Some("plugins/linked")).unwrap_err().contains("There's no cielon-plugin.json"));
+        assert!(plugin_folder(clone.path(), Some("plugins/none")).unwrap_err().contains("There's no cielon-plugin.json"));
         assert!(plugin_folder(clone.path(), None).unwrap_err().contains("at the top"));
     }
 

@@ -22,7 +22,7 @@ const MAX_EXTRACTED_BYTES: u64 = 3 * 1024 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 20_000;
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 const UV_TIMEOUT: Duration = Duration::from_secs(600);
-const MARKER: &str = ".zeron-install-ok";
+const MARKER: &str = ".cielon-install-ok";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
@@ -134,7 +134,9 @@ pub fn safe_url(url: &str) -> bool {
     reqwest::Url::parse(url).is_ok_and(|u| {
         let loopback = u.scheme() == "http"
             && matches!(u.host_str(), Some("127.0.0.1" | "localhost"))
-            && std::env::var("ZERON_ACP_REGISTRY_LOOPBACK").is_ok_and(|v| v == "1");
+            && std::env::var("CIELON_ACP_REGISTRY_LOOPBACK")
+                .or_else(|_| std::env::var("ZERON_ACP_REGISTRY_LOOPBACK"))
+                .is_ok_and(|v| v == "1");
         (u.scheme() == "https" || loopback)
             && u.host_str().is_some()
             && u.username().is_empty()
@@ -143,7 +145,8 @@ pub fn safe_url(url: &str) -> bool {
 }
 
 pub fn index_url() -> String {
-    std::env::var("ZERON_ACP_REGISTRY_URL")
+    std::env::var("CIELON_ACP_REGISTRY_URL")
+        .or_else(|_| std::env::var("ZERON_ACP_REGISTRY_URL"))
         .ok()
         .filter(|u| safe_url(u))
         .unwrap_or_else(|| INDEX_URL.to_owned())
@@ -345,7 +348,7 @@ pub fn set_agents_root(dir: PathBuf) {
 
 pub fn agents_root() -> Option<PathBuf> {
     let value = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if let Some(dir) = value("ZERON_AGENTS_DIR") {
+    if let Some(dir) = value("CIELON_AGENTS_DIR").or_else(|| value("ZERON_AGENTS_DIR")) {
         return Some(dir);
     }
     if let Some(dir) = ROOT.get() {
@@ -1022,7 +1025,9 @@ pub async fn fetch_index(url: &str, etag: Option<&str>) -> Result<(Option<Vec<u8
 }
 
 pub async fn fetch_icon(url: &str) -> Option<String> {
-    let test_registry = std::env::var("ZERON_ACP_REGISTRY_LOOPBACK").is_ok_and(|v| v == "1");
+    let test_registry = std::env::var("CIELON_ACP_REGISTRY_LOOPBACK")
+        .or_else(|_| std::env::var("ZERON_ACP_REGISTRY_LOOPBACK"))
+        .is_ok_and(|v| v == "1");
     if !(url.starts_with(ICON_ORIGIN) || test_registry) || !safe_url(url) {
         return None;
     }

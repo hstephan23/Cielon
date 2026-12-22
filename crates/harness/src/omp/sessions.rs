@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone)]
 pub(super) struct Store {
     root: PathBuf,
+    legacy_root: PathBuf,
     agent: PathBuf,
 }
 pub(super) const PROFILE_VARS: &[&str] = &["OMP_PROFILE", "PI_PROFILE"];
@@ -58,14 +59,33 @@ pub(crate) fn agent_dir_in(
 impl Store {
     pub fn new(root: Option<PathBuf>, agent: Option<PathBuf>) -> Self {
         let agent = agent_dir(agent);
+        let legacy_root = root
+            .clone()
+            .unwrap_or_else(|| agent.join("zeron-sessions"));
         Self {
-            root: root.unwrap_or_else(|| agent.join("zeron-sessions")),
+            root: root.unwrap_or_else(|| agent.join("cielon-sessions")),
+            legacy_root,
             agent,
         }
     }
+    fn key_in(dir: &Path, id: &str) -> PathBuf {
+        dir.join(format!("{:x}.json", Sha256::digest(id.as_bytes())))
+    }
     fn key(&self, id: &str) -> PathBuf {
-        self.root
-            .join(format!("{:x}.json", Sha256::digest(id.as_bytes())))
+        Self::key_in(&self.root, id)
+    }
+    fn read_record(&self, id: &str) -> serde_json::Value {
+        let primary = json_file(&self.key(id));
+        if primary.is_object() {
+            return primary;
+        }
+        if self.legacy_root != self.root {
+            let legacy = json_file(&Self::key_in(&self.legacy_root, id));
+            if legacy.is_object() {
+                return legacy;
+            }
+        }
+        primary
     }
     pub fn remember(&self, id: &str, file: &Path) -> Result<(), HarnessError> {
         if !file.is_absolute() {
@@ -74,14 +94,14 @@ impl Store {
             ));
         }
         let mut record = json!({"sessionId":id,"sessionFile":file});
-        let previous = json_file(&self.key(id));
+        let previous = self.read_record(id);
         if previous["sessionFile"] == record["sessionFile"] && previous["submitted"] == true {
             record["submitted"] = json!(true);
         }
         write_record(&self.root, &self.key(id), &record)
     }
     pub fn mark_submitted(&self, id: &str) -> Result<(), HarnessError> {
-        let mut record = json_file(&self.key(id));
+        let mut record = self.read_record(id);
         if record.is_object() && record["submitted"] != true {
             record["submitted"] = json!(true);
             write_record(&self.root, &self.key(id), &record)?;
@@ -89,7 +109,7 @@ impl Store {
         Ok(())
     }
     pub fn never_submitted(&self, id: &str) -> bool {
-        let record = json_file(&self.key(id));
+        let record = self.read_record(id);
         record.is_object() && record["submitted"] != true
     }
     pub fn resume_args(&self, id: &str, _cwd: &Path) -> Result<Vec<String>, HarnessError> {
@@ -97,7 +117,7 @@ impl Store {
         Ok(vec!["--resume".into(), file.display().to_string()])
     }
     pub fn resolve(&self, id: &str) -> Result<PathBuf, HarnessError> {
-        let candidates = json_file(&self.key(id))["sessionFile"]
+        let candidates = self.read_record(id)["sessionFile"]
             .as_str()
             .map(PathBuf::from)
             .into_iter()

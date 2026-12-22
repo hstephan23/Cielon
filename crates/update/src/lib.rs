@@ -28,9 +28,12 @@ pub use channel::Channel;
 pub use transaction::{UpdateReport, UpdateState};
 
 pub const fn current_version() -> &'static str {
-    match option_env!("ZERON_ENGINE_VERSION") {
+    match option_env!("CIELON_ENGINE_VERSION") {
         Some(version) => version,
-        None => env!("CARGO_PKG_VERSION"),
+        None => match option_env!("ZERON_ENGINE_VERSION") {
+            Some(version) => version,
+            None => env!("CARGO_PKG_VERSION"),
+        },
     }
 }
 
@@ -438,7 +441,7 @@ fn http_client_with_timeouts(connect: Duration, read: Duration) -> anyhow::Resul
     reqwest::Client::builder()
         .connect_timeout(connect)
         .read_timeout(read)
-        .user_agent(concat!("zeron/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("cielon/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 10 {
                 return attempt.error("too many update redirects");
@@ -1483,7 +1486,11 @@ fn bundled_plugins_complete_exact(
                 "unlisted built-in plugin folder: {name}"
             )));
         };
-        let manifest_path = path.join("zeron-plugin.json");
+        let manifest_path = if path.join("cielon-plugin.json").exists() {
+            path.join("cielon-plugin.json")
+        } else {
+            path.join("zeron-plugin.json")
+        };
         check_real_file_typed(&manifest_path)?;
         let manifest_bytes =
             std::fs::read(&manifest_path).map_err(|e| classify_io_err(&manifest_path, e))?;
@@ -2043,23 +2050,26 @@ pub fn bundle_engine_version_checked(bundle: &Path) -> Result<Option<String>, Pa
     let plist = String::from_utf8(bytes).map_err(|e| {
         PackageVerifyError::Integrity(format!("invalid UTF-8 in {}: {e}", plist_path.display()))
     })?;
-    Ok(plist_string(&plist, "ZeronEngineVersion")
+    Ok(plist_string(&plist, "CielonEngineVersion")
+        .or_else(|| plist_string(&plist, "ZeronEngineVersion"))
         .or_else(|| plist_string(&plist, "CFBundleShortVersionString")))
 }
 
-/// The engine a macOS app bundle carries: its Info.plist's `ZeronEngineVersion`
-/// (packaging writes it; a beta app's engine is stable's, older than the app),
-/// else `CFBundleShortVersionString` (bundles from before the key, whose
-/// engine was always the app's own version). An engine compares this with
-/// its own to restart into a newer one; comparing the app's version would
-/// restart a beta's engine forever.
+/// The engine a macOS app bundle carries: its Info.plist's `CielonEngineVersion`
+/// (or legacy `ZeronEngineVersion`; packaging writes it; a beta app's engine is
+/// stable's, older than the app), else `CFBundleShortVersionString` (bundles
+/// from before the key, whose engine was always the app's own version). An
+/// engine compares this with its own to restart into a newer one; comparing the
+/// app's version would restart a beta's engine forever.
 pub fn bundle_engine_version(bundle: &Path) -> Option<String> {
     bundle_engine_version_checked(bundle).ok().flatten()
 }
 
 pub fn bundle_app_version(bundle: &Path) -> Option<String> {
     let plist = std::fs::read_to_string(bundle.join("Contents/Info.plist")).ok()?;
-    plist_string(&plist, "ZeronVersion").or_else(|| plist_string(&plist, "CFBundleShortVersionString"))
+    plist_string(&plist, "CielonVersion")
+        .or_else(|| plist_string(&plist, "ZeronVersion"))
+        .or_else(|| plist_string(&plist, "CFBundleShortVersionString"))
 }
 
 fn plist_string(plist: &str, key: &str) -> Option<String> {
@@ -3024,7 +3034,7 @@ if [ -n "$3" ]; then exec "$2" "$3"; else exec "$2"; fi"#;
         command
             .arg("-c")
             .arg(script)
-            .arg("zeron-relaunch")
+            .arg("cielon-relaunch")
             .arg(&pid)
             .arg(program)
             .arg(argument)
@@ -3108,13 +3118,15 @@ pub fn can_update_at_boot() -> bool {
 }
 
 fn auto_update_enabled() -> bool {
-    std::env::var("ZERON_AUTO_UPDATE")
+    std::env::var("CIELON_AUTO_UPDATE")
+        .or_else(|_| std::env::var("ZERON_AUTO_UPDATE"))
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false)
 }
 
 pub fn desktop_auto_update_enabled() -> bool {
-    std::env::var("ZERON_AUTO_UPDATE")
+    std::env::var("CIELON_AUTO_UPDATE")
+        .or_else(|_| std::env::var("ZERON_AUTO_UPDATE"))
         .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
         .unwrap_or(true)
 }
@@ -5180,6 +5192,24 @@ mod tests {
         assert_eq!(installed_version(&mac).as_deref(), Some("0.2.135"));
         write("<plist><dict><key>CFBundleShortVersionString</key><string>0.2.134</string></dict></plist>");
         assert_eq!(bundle_engine_version(&bundle).as_deref(), Some("0.2.134"));
+
+        // CielonEngineVersion takes precedence over legacy ZeronEngineVersion,
+        // and CielonVersion takes precedence over legacy ZeronVersion.
+        write(
+            "<plist><dict><key>CFBundleShortVersionString</key><string>0.4.0</string>\
+             <key>ZeronEngineVersion</key><string>0.4.1</string>\
+             <key>CielonEngineVersion</key><string>0.4.2</string>\
+             <key>ZeronVersion</key><string>0.4.1-beta.1</string>\
+             <key>CielonVersion</key><string>0.4.2-beta.1</string></dict></plist>",
+        );
+        assert_eq!(bundle_engine_version(&bundle).as_deref(), Some("0.4.2"));
+        assert_eq!(bundle_app_version(&bundle).as_deref(), Some("0.4.2-beta.1"));
+
+        write(
+            "<plist><dict><key>CFBundleShortVersionString</key><string>0.4.0</string>\
+             <key>ZeronVersion</key><string>0.4.1-beta.1</string></dict></plist>",
+        );
+        assert_eq!(bundle_app_version(&bundle).as_deref(), Some("0.4.1-beta.1"));
     }
 
     #[cfg(unix)]

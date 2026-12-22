@@ -351,7 +351,7 @@ async fn an_agent_exports_a_plugin_only_to_the_exports_folder() {
         .await
         .unwrap();
     let saved = Path::new(exported["path"].as_str().unwrap());
-    assert_eq!(saved, f._dir.path().join("plugin-exports").join("hello-0.1.0.zeron-plugin"));
+    assert_eq!(saved, f._dir.path().join("plugin-exports").join("hello-0.1.0.cielon-plugin"));
     assert_eq!(exported["bytes"].as_u64().unwrap(), std::fs::metadata(saved).unwrap().len());
 }
 

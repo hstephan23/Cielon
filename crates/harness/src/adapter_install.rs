@@ -35,7 +35,18 @@ impl NpmPin {
     }
 }
 
-pub(crate) const OK_MARKER: &str = ".zeron-install-ok";
+pub(crate) const OK_MARKER: &str = ".cielon-install-ok";
+pub(crate) const LEGACY_OK_MARKER: &str = ".zeron-install-ok";
+
+pub(crate) fn has_ok_marker(dir: &Path) -> bool {
+    dir.join(OK_MARKER).is_file() || dir.join(LEGACY_OK_MARKER).is_file()
+}
+
+pub(crate) fn read_ok_marker(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(OK_MARKER))
+        .or_else(|_| std::fs::read_to_string(dir.join(LEGACY_OK_MARKER)))
+        .ok()
+}
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub(crate) fn adapters_root() -> Option<PathBuf> {
@@ -108,7 +119,7 @@ pub(crate) fn installed_entry(pin: &NpmPin, bin_name: &str) -> Option<PathBuf> {
 
 fn installed_entry_in(root: &Path, pin: &NpmPin, bin_name: &str) -> Option<PathBuf> {
     let dir = install_dir_in(root, pin);
-    if !dir.join(OK_MARKER).is_file() {
+    if !has_ok_marker(&dir) {
         return None;
     }
     bin_entry(&dir, pin, bin_name)
@@ -496,7 +507,7 @@ pub(crate) async fn ensure_installed(
 
 pub(crate) fn installed_shim(pin: &NpmPin, shim_name: &str, contents: &str) -> Option<PathBuf> {
     let dir = install_dir(pin)?;
-    if !dir.join(OK_MARKER).exists() {
+    if !has_ok_marker(&dir) {
         return None;
     }
     materialize_shim(&dir, shim_name, contents).ok()
@@ -566,7 +577,7 @@ pub(crate) async fn ensure_installed_shim(
         std::fs::create_dir_all(parent)?;
     }
     if rename_into_place(&tmp_dir, &final_dir).await.is_err() {
-        if !final_dir.join(OK_MARKER).exists() {
+        if !has_ok_marker(&final_dir) {
             let _ = std::fs::remove_dir_all(&final_dir);
             rename_into_place(&tmp_dir, &final_dir).await?;
         } else {

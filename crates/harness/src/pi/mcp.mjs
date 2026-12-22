@@ -75,7 +75,7 @@ export function buildChildEnv(configEnv, sourceEnv = process.env, platform = pro
 
 export function loadPrivateConfig(configPath, unlinkFn = unlinkSync) {
   if (!configPath) {
-    throw new Error("Zeron MCP bridge has no private configuration file");
+    throw new Error("Cielon MCP bridge has no private configuration file");
   }
   let raw;
   let readErr = null;
@@ -97,7 +97,7 @@ export function loadPrivateConfig(configPath, unlinkFn = unlinkSync) {
   }
   if (unlinkErr) {
     throw new Error(
-      `Zeron MCP bridge failed to unlink private configuration file: ${unlinkErr.message || unlinkErr}`
+      `Cielon MCP bridge failed to unlink private configuration file: ${unlinkErr.message || unlinkErr}`
     );
   }
   return JSON.parse(raw);
@@ -108,7 +108,7 @@ const privateConfig = CONFIG_FILE ? loadPrivateConfig(CONFIG_FILE) : null;
 export function createExtension(config) {
   return function (pi) {
     if (!config) {
-      throw new Error("Zeron MCP bridge has no configuration");
+      throw new Error("Cielon MCP bridge has no configuration");
     }
     let child, lines, nextId = 0;
   const pending = new Map();
@@ -196,7 +196,7 @@ export function createExtension(config) {
       nextNames.add(fullName);
       nextCatalog.set(fullName, tool.name);
       pi.registerTool({
-        name: fullName, label: `${config.name === "zeron" ? "Cielon" : config.name}: ${tool.name}`,
+        name: fullName, label: `${config.name === "cielon" || config.name === "zeron" ? "Cielon" : config.name}: ${tool.name}`,
         description: tool.description, parameters: tool.inputSchema,
         loadMode: "essential",
         async execute(_id, args, signal) {
@@ -296,7 +296,7 @@ export function createExtension(config) {
     const owned = child;
     const failed = error => { if (child === owned) fail(error); };
     child.on("error", failed);
-    child.on("exit", () => failed(new Error("Zeron MCP server exited")));
+    child.on("exit", () => failed(new Error("Cielon MCP server exited")));
     child.stdin.on("error", failed);
     lines = createInterface({input: child.stdout});
     lines.on("line", line => {
@@ -305,7 +305,7 @@ export function createExtension(config) {
       if (message.method === "notifications/tools/list_changed" && message.id === undefined) {
         syncRevision++;
         syncTools().catch(err => {
-          console.error(`[zeron-pi-mcp] tools refresh failed: ${err?.message || err}`);
+          console.error(`[cielon-pi-mcp] tools refresh failed: ${err?.message || err}`);
         });
         return;
       }
@@ -315,7 +315,7 @@ export function createExtension(config) {
       else request.resolve(message.result);
     });
     try {
-      await rpc("initialize", {protocolVersion: "2024-11-05", capabilities: {}, clientInfo: {name: "zeron-pi", version: "1"}});
+      await rpc("initialize", {protocolVersion: "2024-11-05", capabilities: {}, clientInfo: {name: "cielon-pi", version: "1"}});
       child.stdin.write(JSON.stringify({jsonrpc: "2.0", method: "notifications/initialized"}) + "\n");
       await syncTools();
     } catch (error) {

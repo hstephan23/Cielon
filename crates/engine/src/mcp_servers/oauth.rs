@@ -390,7 +390,7 @@ pub async fn discover_oauth(
         "params": {
             "protocolVersion": "2025-03-26",
             "capabilities": {},
-            "clientInfo": { "name": "zeron", "version": env!("CARGO_PKG_VERSION") }
+            "clientInfo": { "name": "cielon", "version": env!("CARGO_PKG_VERSION") }
         }
     });
 
@@ -1202,7 +1202,7 @@ mod tests {
     #[test]
     fn dynamic_registration_names_the_scopes_it_will_ask_for() {
         let with = DynamicClientRegistrationRequest {
-            client_name: "Zeron".into(),
+            client_name: "Cielon".into(),
             redirect_uris: vec!["http://127.0.0.1:1/callback".into()],
             grant_types: vec![],
             response_types: vec![],

@@ -106,7 +106,7 @@ pub(super) fn unsupported_login(harness: HarnessId, provider: &str) -> EngineErr
                 .to_string()
         }
         _ => format!(
-            "zeron can't add a {provider} login for {} — sign in with `{}` itself.",
+            "Cielon can't add a {provider} login for {} — sign in with `{}` itself.",
             cli_name(harness),
             cli_name(harness)
         ),
@@ -532,7 +532,7 @@ pub(super) fn merge_json_entry_with(
         return Ok(());
     }
     Err(EngineError::Other(format!(
-        "{} kept changing while zeron was switching — try again in a moment.",
+        "{} kept changing while Cielon was switching — try again in a moment.",
         file.display()
     )))
 }
@@ -912,7 +912,7 @@ impl AgentAccounts {
             .get(format!("{base}/user"))
             .header("Authorization", format!("token {github_token}"))
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "zeron")
+            .header("User-Agent", "cielon")
             .send()
             .await
             .ok()
@@ -1172,6 +1172,7 @@ impl AgentAccounts {
                 ("XDG_CONFIG_HOME".into(), config.into()),
                 ("XDG_CACHE_HOME".into(), cache.into()),
                 ("APPDATA".into(), data.clone().into()),
+                ("CIELON_LOGIN_URL_FILE".into(), url_file.clone().into()),
                 ("ZERON_LOGIN_URL_FILE".into(), url_file.clone().into()),
             ],
             url_filter: Some(devin_login_url),

@@ -1,7 +1,9 @@
 use crate::ToolCall;
 
-const PREFIX: &str = "[Message from Zeron chat ";
-const REPLY: &str = ". Reply to it with the Zeron `send_message` tool, chat ";
+const PREFIX: &str = "[Message from Cielon chat ";
+const LEGACY_PREFIX: &str = "[Message from Zeron chat ";
+const REPLY: &str = ". Reply to it with the Cielon `send_message` tool, chat ";
+const LEGACY_REPLY: &str = ". Reply to it with the Zeron `send_message` tool, chat ";
 const DELEGATED: &str = ". Your final reply goes back to it by itself: don't message it to report. Chat ";
 
 pub fn agent_message(label: &str, chat_id: &str, text: &str) -> String {
@@ -21,6 +23,7 @@ fn headed(label: &str, how: &str, chat_id: &str, text: &str) -> String {
 fn clean_label(label: &str) -> String {
     let flat: String = label
         .replace(REPLY.trim(), " ")
+        .replace(LEGACY_REPLY.trim(), " ")
         .replace(DELEGATED.trim(), " ")
         .chars()
         .map(|c| if c == '[' || c == ']' || c.is_control() { ' ' } else { c })
@@ -29,10 +32,13 @@ fn clean_label(label: &str) -> String {
 }
 
 pub fn quote_headers(text: &str) -> String {
-    crate::delegation::quote_wakes(text).replace(PREFIX, QUOTED)
+    crate::delegation::quote_wakes(text)
+        .replace(PREFIX, QUOTED)
+        .replace(LEGACY_PREFIX, LEGACY_QUOTED)
 }
 
-const QUOTED: &str = "[Quoted message from Zeron chat ";
+const QUOTED: &str = "[Quoted message from Cielon chat ";
+const LEGACY_QUOTED: &str = "[Quoted message from Zeron chat ";
 
 pub fn attributed(chat: Option<(&str, &str)>, target: &str, text: &str, delegated: bool) -> String {
     let own_body = |chat_id: &str| match agent_message_sender(text) {
@@ -54,9 +60,14 @@ pub struct AgentSender {
 }
 
 pub fn agent_message_sender(text: &str) -> Option<(AgentSender, &str)> {
-    let rest = text.strip_prefix(PREFIX)?;
+    let rest = text
+        .strip_prefix(PREFIX)
+        .or_else(|| text.strip_prefix(LEGACY_PREFIX))?;
     let (header, body) = rest.split_once("]\n\n")?;
-    let (label, id) = header.rsplit_once(REPLY).or_else(|| header.rsplit_once(DELEGATED))?;
+    let (label, id) = header
+        .rsplit_once(REPLY)
+        .or_else(|| header.rsplit_once(LEGACY_REPLY))
+        .or_else(|| header.rsplit_once(DELEGATED))?;
     let id = id.strip_suffix('.')?;
     let title = label
         .strip_suffix(')')
@@ -82,7 +93,7 @@ pub fn outgoing_messages(call: &ToolCall) -> Option<Vec<OutgoingMessage>> {
     let ToolCall::Mcp { server, tool, input } = call else {
         return None;
     };
-    if server != "zeron" {
+    if server != "cielon" && server != "zeron" {
         return None;
     }
     let one = |args: &serde_json::Value| {
@@ -149,7 +160,18 @@ mod tests {
         let untitled = agent_message("cd27c5c2", id, "hi");
         let (sender, body) = agent_message_sender(&untitled).unwrap();
         assert_eq!((sender.title.as_str(), body), ("cd27c5c2", "hi"));
+        assert!(agent_message_sender("[Message from Cielon chat x]\n\nhi").is_none());
         assert!(agent_message_sender("[Message from Zeron chat x]\n\nhi").is_none());
+
+        let legacy = "[Message from Zeron chat Boss (cd27c5c2). Reply to it with the Zeron `send_message` tool, chat cd27c5c2-0000-4000-8000-000000000000.]\n\nLegacy reply.";
+        let (sender, body) = agent_message_sender(legacy).unwrap();
+        assert_eq!(body, "Legacy reply.");
+        assert_eq!(sender.chat_id, id);
+        assert_eq!(sender.title, "Boss");
+
+        let legacy_delegated = "[Message from Zeron chat Boss (p1). Your final reply goes back to it by itself: don't message it to report. Chat p1.]\n\nWork.";
+        let (sender, body) = agent_message_sender(legacy_delegated).unwrap();
+        assert_eq!((sender.chat_id.as_str(), sender.title.as_str(), body), ("p1", "Boss", "Work."));
     }
 
     #[test]

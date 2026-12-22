@@ -66,7 +66,8 @@ const MAX_FAILED_CAPTURES: usize = 3;
 
 #[cfg(unix)]
 fn disabled_by_env() -> bool {
-    std::env::var_os("ZERON_NO_LOGIN_SHELL").is_some_and(|v| !v.is_empty())
+    std::env::var_os("CIELON_NO_LOGIN_SHELL").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("ZERON_NO_LOGIN_SHELL").is_some_and(|v| !v.is_empty())
 }
 
 #[cfg(unix)]
@@ -344,7 +345,7 @@ pub fn prewarm() {
     #[cfg(unix)]
     {
         let _ = std::thread::Builder::new()
-            .name("zeron-shell-env".into())
+            .name("cielon-shell-env".into())
             .spawn(|| {
                 let _ = login_shell_path();
             });
@@ -376,7 +377,9 @@ mod unix {
     const EXIT_FLUSH_GRACE: Duration = Duration::from_millis(250);
 
     pub(super) fn capture() -> CaptureOutcome {
-        if std::env::var_os("ZERON_NO_LOGIN_SHELL").is_some_and(|v| !v.is_empty()) {
+        if std::env::var_os("CIELON_NO_LOGIN_SHELL").is_some_and(|v| !v.is_empty())
+            || std::env::var_os("ZERON_NO_LOGIN_SHELL").is_some_and(|v| !v.is_empty())
+        {
             return CaptureOutcome::Failed;
         }
         let deadline = Instant::now() + TOTAL_BUDGET;
@@ -541,6 +544,7 @@ mod unix {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
+            .env("CIELON_RESOLVING_ENVIRONMENT", "1")
             .env("ZERON_RESOLVING_ENVIRONMENT", "1")
             .env("TERM", "dumb");
         unsafe {

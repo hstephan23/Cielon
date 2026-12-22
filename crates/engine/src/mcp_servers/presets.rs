@@ -156,6 +156,7 @@ mod tests {
         let mut ids = HashSet::new();
         for p in &presets {
             assert!(ids.insert(p.id.clone()), "duplicate preset id: {}", p.id);
+            assert_ne!(p.id, "cielon");
             assert_ne!(p.id, "zeron");
             assert!(!p.name.trim().is_empty());
             assert!(!p.category.trim().is_empty());

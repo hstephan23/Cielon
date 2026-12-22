@@ -185,18 +185,25 @@ impl std::fmt::Debug for ClientEndpoint {
 
 impl ClientEndpoint {
     fn from_env() -> anyhow::Result<Self> {
-        if let Ok(path) = std::env::var(cielon_proto::McpServer::RUN_FILE_ENV)
-            && !path.trim().is_empty()
-        {
-            return Self::from_run_file(path.trim());
+        for key in [
+            cielon_proto::McpServer::RUN_FILE_ENV,
+            cielon_proto::McpServer::LEGACY_RUN_FILE_ENV,
+        ] {
+            if let Ok(path) = std::env::var(key)
+                && !path.trim().is_empty()
+            {
+                return Self::from_run_file(path.trim());
+            }
         }
-        let url = std::env::var(cielon_proto::McpServer::URL_ENV).map_err(|_| {
-            anyhow::anyhow!(
-                "neither {} nor {} is set — run this from a Cielon agent session (or use `cielon mcp list` to manage configured servers)",
-                cielon_proto::McpServer::RUN_FILE_ENV,
-                cielon_proto::McpServer::URL_ENV,
-            )
-        })?;
+        let url = std::env::var(cielon_proto::McpServer::URL_ENV)
+            .or_else(|_| std::env::var(cielon_proto::McpServer::LEGACY_URL_ENV))
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "neither {} nor {} is set — run this from a Cielon agent session (or use `cielon mcp list` to manage configured servers)",
+                    cielon_proto::McpServer::RUN_FILE_ENV,
+                    cielon_proto::McpServer::URL_ENV,
+                )
+            })?;
         let token = read_token_from_env()?;
         Self::parse(&url, token)
     }
@@ -305,7 +312,7 @@ impl ClientEndpoint {
         }
         let payload = body.unwrap_or("");
         let mut head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nX-Zeron-Cli: 1\r\nConnection: close\r\n",
+            "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nX-Cielon-Cli: 1\r\nConnection: close\r\n",
             self.host, self.port, self.token
         );
         if body.is_some() {
@@ -530,24 +537,30 @@ fn parse_sse_response(raw: &str, expected_id: Option<&Value>) -> anyhow::Result<
 }
 
 fn read_token_from_env() -> anyhow::Result<String> {
-    if let Ok(path) = std::env::var(cielon_proto::McpServer::TOKEN_FILE_ENV)
-        && !path.trim().is_empty()
-    {
-        let raw = std::fs::read_to_string(path.trim()).map_err(|err| {
-            anyhow::anyhow!(
-                "could not read {} ({path}): {err}",
-                cielon_proto::McpServer::TOKEN_FILE_ENV
-            )
-        })?;
-        let token = raw.trim().to_owned();
-        if !token.is_empty() {
-            return Ok(token);
+    for key in [
+        cielon_proto::McpServer::TOKEN_FILE_ENV,
+        cielon_proto::McpServer::LEGACY_TOKEN_FILE_ENV,
+    ] {
+        if let Ok(path) = std::env::var(key)
+            && !path.trim().is_empty()
+        {
+            let raw = std::fs::read_to_string(path.trim())
+                .map_err(|err| anyhow::anyhow!("could not read {key} ({path}): {err}"))?;
+            let token = raw.trim().to_owned();
+            if !token.is_empty() {
+                return Ok(token);
+            }
         }
     }
-    if let Ok(token) = std::env::var(cielon_proto::McpServer::TOKEN_ENV) {
-        let token = token.trim().to_owned();
-        if !token.is_empty() {
-            return Ok(token);
+    for key in [
+        cielon_proto::McpServer::TOKEN_ENV,
+        cielon_proto::McpServer::LEGACY_TOKEN_ENV,
+    ] {
+        if let Ok(token) = std::env::var(key) {
+            let token = token.trim().to_owned();
+            if !token.is_empty() {
+                return Ok(token);
+            }
         }
     }
     anyhow::bail!(
@@ -1541,7 +1554,7 @@ mod tests {
     use crate::http::{McpHttpServer, ToolsFactory};
     use crate::pool::{ExternalMcpPool, PoolFuture};
     use crate::tools::Tools;
-    use crate::zeron::{Origin, Zeron};
+    use crate::cielon::{Origin, Zeron};
 
     struct FakePool;
 

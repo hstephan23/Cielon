@@ -43,13 +43,21 @@ fn it_takes_stdin_a_folder_and_a_timeout() {
 #[test]
 fn it_sets_only_harmless_variables() {
     let ran = run_on(
-        &json!({ "program": "printenv", "args": ["ZERON_PLUGIN_WORD"], "env": { "ZERON_PLUGIN_WORD": "hello", "LC_ALL": "C" } }),
+        &json!({ "program": "printenv", "args": ["CIELON_PLUGIN_WORD"], "env": { "CIELON_PLUGIN_WORD": "hello", "LC_ALL": "C" } }),
         &allowed(&["printenv"]),
         PATH,
         &|_| false,
     )
     .unwrap();
     assert_eq!(ran["stdout"], "hello\n");
+    let ran_legacy = run_on(
+        &json!({ "program": "printenv", "args": ["ZERON_PLUGIN_WORD"], "env": { "ZERON_PLUGIN_WORD": "legacy", "LC_ALL": "C" } }),
+        &allowed(&["printenv"]),
+        PATH,
+        &|_| false,
+    )
+    .unwrap();
+    assert_eq!(ran_legacy["stdout"], "legacy\n");
     for bad in [
         json!({ "PATH": "/tmp" }),
         json!({ "DYLD_INSERT_LIBRARIES": "/tmp/x.dylib" }),
@@ -71,6 +79,7 @@ fn it_sets_only_harmless_variables() {
         json!({ "EDITOR": "touch /tmp/x" }),
         json!({ "PAGER": "touch /tmp/x" }),
         json!({ "HOME": "/tmp" }),
+        json!({ "CIELON_PLUGIN_": "x" }),
         json!({ "ZERON_PLUGIN_": "x" }),
         json!({ "CIELON_IPC_TOKEN_FILE": "/tmp/x" }),
         json!({ "lower": "x" }),

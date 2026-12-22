@@ -1,8 +1,8 @@
-//! Build-time metadata embedded in `zeron-engine`:
-//! - `ZERON_GIT_COMMIT`: short git commit hash (or `"unknown"` outside a checkout)
-//! - `ZERON_BUILTIN_PLUGINS_DIGEST`: canonical SHA-256 digest of the repository's
-//!   packaged `apps/zgx/plugins-builtin/` tree (with `apps/zgx/plugins-sdk/zeron.luau`
-//!   substituted as each plugin's `zeron.luau`, excluding dot-named entries — matching
+//! Build-time metadata embedded in `cielon-engine`:
+//! - `CIELON_GIT_COMMIT` (and legacy `ZERON_GIT_COMMIT`): short git commit hash (or `"unknown"` outside a checkout)
+//! - `CIELON_BUILTIN_PLUGINS_DIGEST` (and legacy `ZERON_BUILTIN_PLUGINS_DIGEST`): canonical SHA-256 digest of the repository's
+//!   packaged `apps/zgx/plugins-builtin/` tree (with `apps/zgx/plugins-sdk/{cielon,zeron}.luau`
+//!   substituted as each plugin's SDK file, excluding dot-named entries — matching
 //!   `scripts/package-{zgx-macos.sh,linux.sh,windows.ps1}`), used by the engine to
 //!   authenticate `package-manifest.json` before auto-trusting built-in plugins.
 
@@ -19,6 +19,7 @@ fn main() {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".into());
+    println!("cargo:rustc-env=CIELON_GIT_COMMIT={commit}");
     println!("cargo:rustc-env=ZERON_GIT_COMMIT={commit}");
 
     let manifest_dir = PathBuf::from(
@@ -32,7 +33,9 @@ fn main() {
         .as_deref()
         .and_then(compute_builtin_plugins_metadata)
         .unwrap_or_default();
+    println!("cargo:rustc-env=CIELON_BUILTIN_PLUGINS_DIGEST={builtin_digest}");
     println!("cargo:rustc-env=ZERON_BUILTIN_PLUGINS_DIGEST={builtin_digest}");
+    println!("cargo:rustc-env=CIELON_BUILTIN_PLUGIN_IDS={builtin_ids}");
     println!("cargo:rustc-env=ZERON_BUILTIN_PLUGIN_IDS={builtin_ids}");
 
     // (Run again only when this script or the packaged built-in plugin inputs
@@ -42,11 +45,18 @@ fn main() {
 
 fn compute_builtin_plugins_metadata(repo_root: &Path) -> Option<(String, String)> {
     let builtins_root = repo_root.join("apps/zgx/plugins-builtin");
-    let sdk_path = repo_root.join("apps/zgx/plugins-sdk/zeron.luau");
+    let cielon_sdk_path = repo_root.join("apps/zgx/plugins-sdk/cielon.luau");
+    let zeron_sdk_path = repo_root.join("apps/zgx/plugins-sdk/zeron.luau");
+    let (sdk_name, sdk_path) = if cielon_sdk_path.is_file() {
+        ("cielon.luau", &cielon_sdk_path)
+    } else {
+        ("zeron.luau", &zeron_sdk_path)
+    };
     println!("cargo:rerun-if-changed={}", builtins_root.display());
-    println!("cargo:rerun-if-changed={}", sdk_path.display());
+    println!("cargo:rerun-if-changed={}", cielon_sdk_path.display());
+    println!("cargo:rerun-if-changed={}", zeron_sdk_path.display());
 
-    let sdk_bytes = std::fs::read(&sdk_path).ok()?;
+    let sdk_bytes = std::fs::read(sdk_path).ok()?;
     let sdk_sha256 = sha256_hex(&sdk_bytes);
 
     let mut inventory: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
@@ -62,11 +72,21 @@ fn compute_builtin_plugins_metadata(repo_root: &Path) -> Option<(String, String)
         if !meta.file_type().is_dir() {
             continue;
         }
+        if !path.join("cielon-plugin.json").is_file() && !path.join("zeron-plugin.json").is_file() {
+            continue;
+        }
         println!("cargo:rerun-if-changed={}", path.display());
         let mut files = BTreeMap::new();
         collect_plugin_files(&path, "", &mut files)?;
-        // Every packaging script overlays the canonical SDK at `<plugin>/zeron.luau`.
-        files.insert("zeron.luau".to_owned(), sdk_sha256.clone());
+        // Every packaging script overlays the canonical SDK at `<plugin>/{cielon,zeron}.luau`.
+        let plugin_sdk_name = if path.join("cielon.luau").is_file() {
+            "cielon.luau"
+        } else if path.join("zeron.luau").is_file() {
+            "zeron.luau"
+        } else {
+            sdk_name
+        };
+        files.insert(plugin_sdk_name.to_owned(), sdk_sha256.clone());
         inventory.insert(name, files);
     }
     if inventory.is_empty() {

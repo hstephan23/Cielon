@@ -228,7 +228,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::zeron::{Origin, Zeron};
+    use crate::cielon::{Origin, Zeron};
 
     struct Engine {
         calls: std::sync::Mutex<Vec<(String, Value)>>,
