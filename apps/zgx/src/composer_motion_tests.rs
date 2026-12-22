@@ -57,7 +57,7 @@ fn composer_transition_rules_cover_width_clip_headers_and_interruption() {
         }
     })
     .unwrap();
-    assert_eq!(report.outcomes.len(), 7);
+    assert_eq!(report.outcomes.len(), 8);
     assert_eq!(report.failed(), 0, "{report:?}");
 }
 
@@ -108,6 +108,101 @@ fn composer_transition_retargets_from_the_presented_frame_and_ignores_equal_dest
     c.frames(30);
     assert_eq!(c.report().field("frame"), c.report().field("destination"));
     assert!(!c.app.clock.wants_frame());
+}
+
+#[test]
+fn composer_transition_rapid_newlines_during_opening_continue_without_resetting_progress() {
+    let mut c = Controller::new();
+    c.height(44.);
+    c.frames(3);
+    let first = c.report();
+    assert_eq!(first.field("active"), Some(&Value::Bool(true)));
+    assert_eq!(
+        first.field("frame").and_then(|f| f.field("expanded")),
+        Some(&Value::Bool(false))
+    );
+    let p1 = num(&first, "progress");
+    assert!(p1 > 0.1 && p1 < 0.85, "expected mid-opening progress, got {p1}");
+
+    c.height(66.);
+    let second = c.report();
+    assert_eq!(second.field("active"), Some(&Value::Bool(true)));
+    assert_eq!(
+        num(&second, "progress"),
+        p1,
+        "rapid second newline during opening must not reset progress back to 0"
+    );
+    assert_eq!(
+        second.field("origin"),
+        first.field("origin"),
+        "rapid second newline keeps the original opening origin"
+    );
+    assert_eq!(
+        num(
+            second
+                .field("destination")
+                .unwrap()
+                .field("text")
+                .unwrap(),
+            "height"
+        ),
+        66.
+    );
+    assert!(
+        num(second.field("frame").unwrap(), "height")
+            > num(first.field("frame").unwrap(), "height"),
+        "updating destination mid-opening grows presented height cleanly"
+    );
+
+    c.frames(2);
+    let mid = c.report();
+    let p2 = num(&mid, "progress");
+    assert!(p2 > p1, "progress must keep advancing: {p1} -> {p2}");
+
+    c.height(88.);
+    let third = c.report();
+    assert_eq!(third.field("active"), Some(&Value::Bool(true)));
+    assert_eq!(
+        num(&third, "progress"),
+        p2,
+        "third rapid newline during opening must also keep progress advancing"
+    );
+    assert_eq!(
+        num(
+            third
+                .field("destination")
+                .unwrap()
+                .field("text")
+                .unwrap(),
+            "height"
+        ),
+        88.
+    );
+
+    c.frames(20);
+    let settled = c.report();
+    assert_eq!(settled.field("active"), Some(&Value::Bool(false)));
+    assert_eq!(settled.field("frame"), settled.field("destination"));
+    assert_eq!(
+        num(settled.field("frame").unwrap().field("text").unwrap(), "height"),
+        88.
+    );
+    assert!(!c.app.clock.wants_frame());
+
+    c.height(132.);
+    c.frames(30);
+    c.height(66.);
+    c.frames(2);
+    let shrinking = c.report();
+    assert_eq!(shrinking.field("active"), Some(&Value::Bool(true)));
+    c.height(88.);
+    let reversed = c.report();
+    assert_eq!(
+        reversed.field("origin"),
+        shrinking.field("frame"),
+        "reversing a shrink with +1 line must still retarget from the presented frame"
+    );
+    assert_eq!(num(&reversed, "progress"), 0.);
 }
 
 #[test]
