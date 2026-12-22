@@ -1400,6 +1400,9 @@ impl Tools {
             "archive_chat" => self.archive_chat(parse(args)?).await,
             delegation::TASK_STATUS if self.has(name) => self.task_status(parse(args)?).await,
             delegation::CANCEL_TASK if self.has(name) => self.cancel_task(parse(args)?).await,
+            delegation::MESSAGE_NAVIGATOR if self.has(name) => {
+                self.message_navigator(parse(args)?).await
+            }
             SHOW_VISUAL => self.show_visual(parse(args)?).await,
             SHOW_IMAGE => self.show_image(parse(args)?).await,
             WAIT_ON_BACKGROUND => self.wait_on_background(parse(args)?).await,
@@ -2006,6 +2009,7 @@ impl Tools {
         let explicit_reasoning = args.reasoning.is_some();
         let mut navigator_crew: Option<(navigator::DispatchCrew, Option<HarnessId>)> = None;
         let mut pre_resolved_target: Option<(Option<Space>, String)> = None;
+        let mut role_description_prefix: Option<(String, String)> = None;
         if let Some(origin) = origin_chat {
             if origin.is_navigator() {
                 let mut implementer_harness = None;
@@ -2099,9 +2103,63 @@ impl Tools {
                     SandboxLevel::WorkspaceWrite
                 };
                 navigator_crew = Some((crew, implementer_harness));
-            } else if let Some(config) = &origin.config {
-                ceiling = config.access;
-                sandbox_ceiling = config.sandbox;
+            } else {
+                if let Some(config) = &origin.config {
+                    ceiling = config.access;
+                    sandbox_ceiling = config.sandbox;
+                }
+                if let Some(requested_role) = args
+                    .role
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    && let Ok(raw_crew) = self.list_crew().await
+                    && let Ok(crew) = serde_json::from_value::<navigator::DispatchCrew>(raw_crew)
+                {
+                    local_device_cache = self.zeron.local_device_id().await.ok();
+                    let has_explicit_device = args
+                        .device
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|s| !s.is_empty());
+                    let has_project = args
+                        .project
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|s| !s.is_empty());
+                    if (has_project || has_explicit_device)
+                        && !(args.isolation == Some(zeron_proto::TaskIsolation::Cloud)
+                            && has_explicit_device)
+                    {
+                        pre_resolved_target = self
+                            .zeron
+                            .resolve_target(args.project.as_deref(), args.device.as_deref())
+                            .await
+                            .ok();
+                    }
+                    let device_before_configure = args.device.clone();
+                    if crew
+                        .configure_with_resolved_device(
+                            &mut args,
+                            None,
+                            local_device_cache.as_deref(),
+                            pre_resolved_target.as_ref().map(|(_, dev)| dev.as_str()),
+                        )
+                        .is_ok()
+                    {
+                        if args.device != device_before_configure {
+                            pre_resolved_target = None;
+                        }
+                        if let Some(spec) = crew.preset.role_spec(&requested_role) {
+                            let desc = spec.description.trim();
+                            if !desc.is_empty() {
+                                role_description_prefix =
+                                    Some((spec.role.to_ascii_lowercase(), desc.to_owned()));
+                            }
+                        }
+                    }
+                }
             }
             if origin.parent_chat_id.is_some() {
                 let chats = self.zeron.chats().await.unwrap_or_default();
@@ -2669,6 +2727,12 @@ impl Tools {
             ));
         }
         if let Some(prompt) = args.prompt.filter(|p| !p.trim().is_empty()) {
+            let prompt = match &role_description_prefix {
+                Some((role_slug, desc)) if !prompt.trim_start().starts_with("[Fleet role:") => {
+                    format!("[Fleet role: {role_slug} — {desc}]\n\n{prompt}")
+                }
+                _ => prompt,
+            };
             let chat = Chat {
                 id: chat_id.clone(),
                 device_id: device_id.clone(),
@@ -2840,7 +2904,16 @@ impl Tools {
         if text.is_empty() {
             anyhow::bail!("text is empty");
         }
-        let chat = self.zeron.resolve_chat(&args.chat).await?;
+        let is_navigator_alias = self.delegation() == Delegation::Child
+            && matches!(
+                args.chat.trim().to_ascii_lowercase().as_str(),
+                "@navigator" | "navigator"
+            );
+        let chat = if is_navigator_alias {
+            self.resolve_parent_navigator().await?.1
+        } else {
+            self.zeron.resolve_chat(&args.chat).await?
+        };
         if self.zeron.origin().chat_id.as_deref() == Some(chat.id.as_str()) {
             anyhow::bail!(
                 "refusing to send a message to your own chat ({})",
@@ -2858,7 +2931,9 @@ impl Tools {
             .as_deref()
             .and_then(|id| spaces.iter().find(|s| s.id == id));
         let baseline = session_for(&sessions, &chat);
-        self.ensure_within_reach(&chat, args.peer).await?;
+        if !is_navigator_alias {
+            self.ensure_within_reach(&chat, args.peer).await?;
+        }
         let (mode, wait) = match args.mode.as_deref().unwrap_or("auto") {
             "async" => ("auto", false),
             "wait" => ("auto", true),
@@ -3656,6 +3731,7 @@ mod tests {
         cloud_harnesses: Option<Value>,
         cloud_accounts: Option<Value>,
         queued_for_slot: bool,
+        crew_reply: Option<Value>,
     }
 
     fn stream(item: Value) -> RpcReply {
@@ -3860,15 +3936,19 @@ mod tests {
                     *guard = Some(board.clone());
                     RpcReply::Value(json!({"ok": true, "board": board}))
                 }
-                methods::LIST_CREW => RpcReply::Value(json!({
-                    "preset": {"id":"auto-crew","name":"Auto","roles":[
-                        {"role":"tester","workerAccess":"full-access"},
-                        {"role":"reviewer","workerAccess":"full-access"},
-                        {"role":"ui-and-visual-specialist","workerAccess":"full-access","defaultIsolation":"worktree"}
-                    ]},
-                    "maxDepth":2,"workerAccess":"inherit",
-                    "harnesses":[{"harness":"claude-code","connected":true,"headroom":"healthy"}]
-                })),
+                methods::LIST_CREW => RpcReply::Value(
+                    self.crew_reply.clone().unwrap_or_else(|| {
+                        json!({
+                            "preset": {"id":"auto-crew","name":"Auto","roles":[
+                                {"role":"tester","workerAccess":"full-access"},
+                                {"role":"reviewer","workerAccess":"full-access"},
+                                {"role":"ui-and-visual-specialist","workerAccess":"full-access","defaultIsolation":"worktree"}
+                            ]},
+                            "maxDepth":2,"workerAccess":"inherit",
+                            "harnesses":[{"harness":"claude-code","connected":true,"headroom":"healthy"}]
+                        })
+                    }),
+                ),
                 methods::LIST_HARNESSES if cloud_target && self.cloud_harnesses.is_some() => {
                     RpcReply::Value(self.cloud_harnesses.clone().unwrap())
                 }
@@ -7172,5 +7252,319 @@ mod tests {
         assert_eq!(board.task("t1").unwrap().attempts, 0);
         assert_eq!(board.task("t2").unwrap().status, zeron_proto::MissionTaskStatus::Planned);
         assert_eq!(board.task("t2").unwrap().attempts, 0);
+    }
+
+    #[tokio::test]
+    async fn message_navigator_visibility_depends_on_child_delegation() {
+        let world = Arc::new(World::default());
+        let child = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-beta-2".into()),
+                device_id: Some("dev-local".into()),
+                delegation: Delegation::Child,
+                ..Default::default()
+            },
+        );
+        let parent = parent_tools(&world, "chat-alpha-1");
+        let off = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                device_id: Some("dev-local".into()),
+                delegation: Delegation::Off,
+                ..Default::default()
+            },
+        );
+
+        assert!(child.has(delegation::MESSAGE_NAVIGATOR));
+        let def = child
+            .list()
+            .into_iter()
+            .find(|t| t.name == delegation::MESSAGE_NAVIGATOR)
+            .expect("message_navigator listed for Delegation::Child");
+        assert!(def.description.contains("suggest_role"));
+        assert_eq!(def.input_schema["required"], json!(["message"]));
+        assert_eq!(
+            def.input_schema["properties"]["suggest_role"]["type"],
+            json!("string")
+        );
+
+        assert!(!parent.has(delegation::MESSAGE_NAVIGATOR));
+        assert!(!off.has(delegation::MESSAGE_NAVIGATOR));
+        let err = parent
+            .call(delegation::MESSAGE_NAVIGATOR, json!({ "message": "hi" }))
+            .await
+            .unwrap_err();
+        assert!(err.contains("unknown tool"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn message_navigator_delivers_to_ancestor_navigator_with_suggest_role_and_respects_steerability() {
+        let base_chats = vec![
+            json!({
+                "id": "nav-root",
+                "deviceId": "dev-local",
+                "title": "Mission Polish",
+                "archived": false,
+                "spaceId": "space-1",
+                "cwd": "/repo/main",
+                "kind": "navigator",
+                "createdAt": "2026-09-01T00:00:00Z",
+                "config": { "harness": "claude-code", "model": "opus", "sandbox": "read-only" }
+            }),
+            json!({
+                "id": "mid-worker",
+                "deviceId": "dev-local",
+                "title": "Middle Worker",
+                "archived": false,
+                "parentChatId": "nav-root",
+                "childKind": "subagent",
+                "createdAt": "2026-09-01T00:00:01Z",
+                "config": { "harness": "claude-code", "sandbox": "workspace-write" }
+            }),
+            json!({
+                "id": "leaf-worker",
+                "deviceId": "dev-local",
+                "title": "Leaf Worker",
+                "archived": false,
+                "parentChatId": "mid-worker",
+                "childKind": "subagent",
+                "createdAt": "2026-09-01T00:00:02Z",
+                "config": { "harness": "claude-code", "sandbox": "workspace-write" }
+            }),
+        ];
+
+        // 1. Idle ancestor Navigator -> delivered via Run with formatted header + suggest_role.
+        let world_idle = Arc::new(World {
+            extra_chats: base_chats.clone(),
+            ..Default::default()
+        });
+        let leaf = tools(
+            world_idle.clone(),
+            Origin {
+                chat_id: Some("leaf-worker".into()),
+                device_id: Some("dev-local".into()),
+                delegation: Delegation::Child,
+                ..Default::default()
+            },
+        );
+        let reply = leaf
+            .call(
+                delegation::MESSAGE_NAVIGATOR,
+                json!({
+                    "message": "Found a CSS regression in the navbar",
+                    "suggest_role": "ui-and-visual-specialist"
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply["navigatorChatId"], "nav-root");
+        assert_eq!(reply["navigatorTitle"], "Mission Polish");
+        assert_eq!(reply["sent"]["delivery"], "run");
+        let writes = world_idle.writes.lock().unwrap().clone();
+        let (method, params) = writes.last().unwrap();
+        assert_eq!(method, methods::QUEUE_COMMAND);
+        assert_eq!(params["chatId"], "nav-root");
+        assert_eq!(params["command"]["kind"], "run");
+        let prompt = params["command"]["request"]["prompt"].as_str().unwrap();
+        assert!(prompt.contains("[Subagent ping from Leaf Worker (leaf-wor)]"), "{prompt}");
+        assert!(prompt.contains("[Suggested Fleet role: ui-and-visual-specialist]"), "{prompt}");
+        assert!(prompt.contains("Found a CSS regression in the navbar"), "{prompt}");
+
+        // 2. Working + steerable (claude-code step-boundary) Navigator -> delivered via Steer.
+        let world_steer = Arc::new(World {
+            extra_chats: base_chats.clone(),
+            sessions: vec![json!({
+                "chatId": "nav-root",
+                "deviceId": "dev-local",
+                "status": "working",
+                "updatedAt": chrono::Utc::now().to_rfc3339(),
+            })],
+            ..Default::default()
+        });
+        let leaf_steer = tools(
+            world_steer.clone(),
+            Origin {
+                chat_id: Some("leaf-worker".into()),
+                device_id: Some("dev-local".into()),
+                delegation: Delegation::Child,
+                ..Default::default()
+            },
+        );
+        let steered = leaf_steer
+            .call(
+                delegation::MESSAGE_NAVIGATOR,
+                json!({ "message": "Urgent API break" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(steered["sent"]["delivery"], "steer");
+        let writes = world_steer.writes.lock().unwrap().clone();
+        assert_eq!(writes.last().unwrap().0, methods::QUEUE_COMMAND);
+        assert_eq!(writes.last().unwrap().1["command"]["kind"], "steer");
+
+        // 3. Working + unsteerable (codex turn-boundary) Navigator -> delivered via QueueMessage.
+        let mut unsteerable_chats = base_chats;
+        unsteerable_chats[0]["config"]["harness"] = json!("codex");
+        let world_queue = Arc::new(World {
+            extra_chats: unsteerable_chats,
+            sessions: vec![json!({
+                "chatId": "nav-root",
+                "deviceId": "dev-local",
+                "status": "working",
+                "updatedAt": chrono::Utc::now().to_rfc3339(),
+            })],
+            ..Default::default()
+        });
+        let leaf_queue = tools(
+            world_queue.clone(),
+            Origin {
+                chat_id: Some("leaf-worker".into()),
+                device_id: Some("dev-local".into()),
+                delegation: Delegation::Child,
+                ..Default::default()
+            },
+        );
+        let queued = leaf_queue
+            .call(
+                delegation::MESSAGE_NAVIGATOR,
+                json!({ "message": "Hold for next turn" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(queued["sent"]["delivery"], "queue");
+        let writes = world_queue.writes.lock().unwrap().clone();
+        assert_eq!(writes.last().unwrap().0, methods::QUEUE_MESSAGE);
+        assert_eq!(writes.last().unwrap().1["chatId"], "nav-root");
+    }
+
+    #[tokio::test]
+    async fn subagent_send_message_to_navigator_alias_resolves_without_peer_flag() {
+        let world = Arc::new(World {
+            extra_chats: vec![
+                json!({
+                    "id": "nav-parent",
+                    "deviceId": "dev-local",
+                    "title": "Captain",
+                    "archived": false,
+                    "kind": "navigator",
+                    "createdAt": "2026-09-01T00:00:00Z",
+                    "config": { "harness": "claude-code", "sandbox": "read-only" }
+                }),
+                json!({
+                    "id": "sub-worker",
+                    "deviceId": "dev-local",
+                    "title": "Sub Worker",
+                    "archived": false,
+                    "parentChatId": "nav-parent",
+                    "childKind": "subagent",
+                    "createdAt": "2026-09-01T00:00:01Z",
+                    "config": { "harness": "claude-code", "sandbox": "workspace-write" }
+                }),
+            ],
+            ..Default::default()
+        });
+        let child = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("sub-worker".into()),
+                device_id: Some("dev-local".into()),
+                delegation: Delegation::Child,
+                ..Default::default()
+            },
+        );
+
+        for alias in ["@navigator", "Navigator"] {
+            let reply = child
+                .call(
+                    "send_message",
+                    json!({ "chat": alias, "text": "need reviewer on auth diff" }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(reply["chatId"], "nav-parent");
+            assert_eq!(reply["title"], "Captain");
+        }
+
+        // Unrelated chat still requires peer: true.
+        let refused = child
+            .call(
+                "send_message",
+                json!({ "chat": "chat-alpha-1", "text": "unrelated" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(refused.contains("peer: true"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn regular_chat_create_chat_with_role_resolves_fleet_preset_defaults() {
+        let world = Arc::new(World {
+            crew_reply: Some(json!({
+                "preset": {
+                    "id": "studio-fleet",
+                    "name": "Studio Fleet",
+                    "roles": [
+                        {
+                            "role": "ui-and-visual-specialist",
+                            "description": "Polishes layout, spacing, and visual hierarchy.",
+                            "defaultIsolation": "worktree",
+                            "preferred": [
+                                {
+                                    "harness": "claude-code",
+                                    "model": "sonnet",
+                                    "reasoning": "high"
+                                }
+                            ]
+                        }
+                    ]
+                },
+                "maxDepth": 1,
+                "workerAccess": "inherit",
+                "harnesses": [
+                    { "harness": "claude-code", "connected": true, "headroom": "healthy" }
+                ]
+            })),
+            ..Default::default()
+        });
+        // `chat-alpha-1` is a regular (non-Navigator) chat.
+        let regular = parent_tools(&world, "chat-alpha-1");
+        let reply = regular
+            .call(
+                "create_chat",
+                json!({
+                    "role": "ui-and-visual-specialist",
+                    "prompt": "fix the header alignment"
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply["harness"], "claude-code");
+        assert_eq!(reply["model"], "sonnet");
+        assert_eq!(reply["reasoning"], "high");
+
+        let writes = world.writes.lock().unwrap().clone();
+        let create = writes
+            .iter()
+            .find(|(m, p)| m == methods::MUTATE && p["op"] == "createChat")
+            .map(|(_, p)| p)
+            .expect("createChat recorded");
+        assert_eq!(create["isolation"], "worktree");
+        assert_eq!(create["config"]["model"], "sonnet");
+        assert_eq!(create["config"]["reasoning"], "high");
+
+        let run = writes
+            .iter()
+            .find(|(m, _)| m == methods::QUEUE_COMMAND)
+            .map(|(_, p)| p)
+            .expect("Run command recorded");
+        let sent_prompt = run["command"]["request"]["prompt"].as_str().unwrap();
+        assert!(
+            sent_prompt.starts_with(
+                "[Fleet role: ui-and-visual-specialist — Polishes layout, spacing, and visual hierarchy.]\n\nfix the header alignment"
+            ),
+            "{sent_prompt}"
+        );
     }
 }

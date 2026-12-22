@@ -1377,6 +1377,27 @@ mod tests {
             .is_ok()
         );
 
+        // Fleet mention / specialist dispatch RPCs are owner-only and denied to shared peers.
+        for (method, params) in [
+            (
+                methods::ROUTE_TO_NAVIGATOR,
+                json!({ "fromChatId": "chat-shared", "text": "ping" }),
+            ),
+            (
+                methods::DISPATCH_FLEET_ROLE,
+                json!({ "parentChatId": "chat-shared", "role": "reviewer", "prompt": "audit" }),
+            ),
+        ] {
+            let err = rpc
+                .shared_peer_gate(method, params, &grant)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, RpcError::PermissionDenied(_)),
+                "{method} must be PermissionDenied for shared peer, got {err:?}"
+            );
+        }
+
         // Archive the host chat: driver, terminal, write, and preview requests must be denied.
         core.workspace.set_chat_archived("chat-shared", true).unwrap();
         for (method, params) in [

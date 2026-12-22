@@ -192,7 +192,9 @@ pub fn validate_harness_invocations(text: &str, harness: crate::HarnessId) -> Re
 pub fn harness_prompt(text: &str, harness: crate::HarnessId) -> String {
     let text = crate::annotation::annotation_prompt(&crate::file_mentions::file_mention_prompt(
         &crate::attachment_mentions::attachment_mention_prompt(
-            &crate::chat_mentions::chat_mention_prompt(text),
+            &crate::fleet_mentions::fleet_mention_prompt(
+                &crate::chat_mentions::chat_mention_prompt(text),
+            ),
         ),
     ));
     if harness == crate::HarnessId::Codex {
@@ -596,6 +598,24 @@ mod tests {
         ] {
             assert!(invocation_links(&code).is_empty());
             assert_eq!(invocation_prompt(&code), code);
+        }
+    }
+
+    #[test]
+    fn fleet_role_and_navigator_mentions_expand_for_every_harness() {
+        let nav = crate::fleet_mentions::navigator_mention_link("nav-abc", None).unwrap();
+        let role =
+            crate::fleet_mentions::role_mention_link("ui-and-visual-specialist", Some("visual"))
+                .unwrap();
+        let raw = format!("{nav} please ask {role} to fix padding");
+        let expected = "the parent Navigator chat \"@navigator\" (chat id nav-abc) please ask \
+            Fleet role `ui-and-visual-specialist` (dispatch this specialist with `role: \"ui-and-visual-specialist\"` via `create_chat`/`create_chats`) to fix padding";
+        for harness in HARNESSES {
+            assert_eq!(harness_prompt(&raw, harness), expected, "{harness:?}");
+        }
+        let fenced = format!("```\n{nav} {role}\n```");
+        for harness in HARNESSES {
+            assert_eq!(harness_prompt(&fenced, harness), fenced, "{harness:?}");
         }
     }
 }

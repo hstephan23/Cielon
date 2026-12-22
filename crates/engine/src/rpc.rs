@@ -3682,6 +3682,8 @@ fn forwardable(method: &str) -> bool {
             | methods::READ_BACKGROUND_TASK_OUTPUT
             | methods::STOP_WAITING
             | methods::LIST_DELEGATED_TASKS
+            | methods::ROUTE_TO_NAVIGATOR
+            | methods::DISPATCH_FLEET_ROLE
             | methods::WATCH_CHECKOUT_DIFFS
             | methods::WATCH_WORKSPACE_GIT_STATUS
             | methods::WATCH_CHECKOUT_CHANGE_REQUEST
@@ -7470,6 +7472,8 @@ impl RpcService for EngineRpc {
             | methods::LAND_MISSION_TASK
             | methods::DISCARD_MISSION_TASK
             | methods::CONTINUE_NAVIGATOR
+            | methods::ROUTE_TO_NAVIGATOR
+            | methods::DISPATCH_FLEET_ROLE
             | methods::RESTORE_MISSION_WORKTREE
             | methods::EXPORT_GIT_BUNDLE => self
                 .handle_navigator(method, params)

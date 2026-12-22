@@ -199,6 +199,8 @@ pub mod methods {
     pub const LAND_MISSION_TASK: &str = "LandMissionTask";
     pub const DISCARD_MISSION_TASK: &str = "DiscardMissionTask";
     pub const CONTINUE_NAVIGATOR: &str = "ContinueNavigator";
+    pub const ROUTE_TO_NAVIGATOR: &str = "RouteToNavigator";
+    pub const DISPATCH_FLEET_ROLE: &str = "DispatchFleetRole";
     pub const RESTORE_MISSION_WORKTREE: &str = "RestoreMissionWorktree";
     pub const EXPORT_GIT_BUNDLE: &str = "ExportGitBundle";
     /// Legacy compatibility RPCs for pre-upgrade clients; background delegation is always on.
@@ -1326,6 +1328,8 @@ mod tests {
             methods::SELECT_ORG,
             methods::DELETE_ORG,
             methods::LIST_ORGS,
+            methods::ROUTE_TO_NAVIGATOR,
+            methods::DISPATCH_FLEET_ROLE,
         ];
         for method in forbidden_mutations_and_org {
             assert!(!agent_allowed(method), "{method} must NEVER be allowed for agents");

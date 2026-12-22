@@ -38,7 +38,10 @@ waiting and Zeron wakes you with the results in one message; don't wait for them
 chats. Start a standalone chat, or act on a chat that isn't your child (`peer: true`), only when the person asks or \
 there is no other way.";
 const DELEGATE: &str = "Another chat delegated this work to you: your final reply goes back to it as your result, by \
-itself, so make that reply complete, and don't message the other chat to report. Ask a question only if you can't go on.";
+itself, so make that reply complete, and don't message the other chat just to report normal completion. If you hit a \
+mid-turn blocker, discover something urgent affecting parallel workers, or want your parent Navigator to dispatch \
+another Fleet specialist, call `message_navigator` (or `send_message` with `chat: \"@navigator\"`) without ending your \
+turn. Ask a question only if you can't go on.";
 
 const SIDE_CHATS_ONLY: &str = "\n\n\
 Your own subagent tools are turned off in Zeron's settings: where you would start a \
@@ -761,6 +764,9 @@ mod tests {
         assert!(parent.contains("show_image"), "the rest stands");
         let child = instructions(true, false, crate::Delegation::Child, &[]);
         assert!(child.contains(DELEGATE) && child.ends_with(WAITS_ON_BACKGROUND));
+        assert!(child.contains("message_navigator") && child.contains("@navigator"));
+        let child_cli = cli_instructions(false, false, crate::Delegation::Child, &[], false, false);
+        assert!(child_cli.contains("message_navigator") && child_cli.contains("@navigator"));
     }
 
     #[test]
