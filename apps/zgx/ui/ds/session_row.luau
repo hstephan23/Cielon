@@ -99,7 +99,8 @@ local function navigator_avatar_src(c: Session): string
 	local h = 2166136261
 	for i = 1, #c.id do
 		h = bit32.bxor(h, string.byte(c.id, i))
-		h = (h * 16777619) % 4294967296
+		-- 16777619 = 2^24 + 403; split so neither term exceeds 2^53 float64 precision.
+		h = (bit32.lshift(h, 24) + h * 403) % 4294967296
 	end
 	local slug = NAVIGATOR_AVATARS[(h % #NAVIGATOR_AVATARS) + 1]
 	return `assets/navigator_agents/{slug}.png`

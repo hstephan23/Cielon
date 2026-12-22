@@ -1572,6 +1572,80 @@ fn navigator_home_inherits_the_profile_until_a_choice_is_made() {
 }
 
 #[test]
+fn navigator_random_home_avatar_varies_matches_new_chat_and_hashes_all_identities() {
+    let mut app = mount();
+    let config = |app: &TestApp| -> serde_json::Value {
+        assert!(app.host.run_command("settings_stub.navigator_config"));
+        let calls = stub_calls_json(app);
+        let payload = calls.last().unwrap().strip_prefix("navigator.new_config:").unwrap();
+        serde_json::from_str(payload).unwrap()
+    };
+
+    // With defaultAvatar = None (Random), entering Navigator Home picks a random Captain,
+    // uses that Captain for the new chat, and rolls fresh distinct Captains across chats.
+    app.click("#home-kind-switch >> \"Navigator\"");
+    app.frames(15);
+    assert_eq!(state_json(&app, "navigator_new_avatar"), "");
+    let shown_first = state_json(&app, "navigator_random_avatar").as_str().unwrap().to_string();
+    assert!(shown_first.starts_with("navigator_agent_"), "{shown_first}");
+    let first_cfg = config(&app);
+    assert_eq!(
+        first_cfg["avatar"].as_str(),
+        Some(shown_first.as_str()),
+        "new Navigator chat should use the random Captain shown on Home"
+    );
+
+    // Consecutive new chats roll distinct random Captains and do not stick to Cyber Charcoal.
+    let mut seen = std::collections::HashSet::from([shown_first.clone()]);
+    let mut prev = shown_first;
+    for _ in 0..8 {
+        let next = config(&app)["avatar"].as_str().unwrap().to_string();
+        assert!(next.starts_with("navigator_agent_"), "{next}");
+        assert_ne!(next, prev, "consecutive random Navigator chats should not repeat the same Captain");
+        seen.insert(next.clone());
+        prev = next;
+    }
+    assert!(seen.len() >= 4, "expected varied random Captains, got {seen:?}");
+    assert!(
+        seen.iter().any(|id| id != "navigator_agent_09_cyber_charcoal"),
+        "random Navigator must not always default to Cyber Charcoal"
+    );
+
+    // Pinning Cyber Charcoal and switching back to Random immediately rolls away from Cyber Charcoal.
+    app.click("#home-navigator-logo");
+    app.frames(10);
+    app.click("#home-avatar-picker >> role:radio \"Cyber Charcoal\"");
+    app.frames(10);
+    assert_eq!(state_json(&app, "navigator_new_avatar"), "navigator_agent_09_cyber_charcoal");
+    app.click("#home-navigator-logo");
+    app.frames(10);
+    app.click("#home-avatar-picker >> role:radio \"Random (default)\"");
+    app.frames(10);
+    assert_eq!(state_json(&app, "navigator_new_avatar"), "random");
+    let after_random = state_json(&app, "navigator_random_avatar").as_str().unwrap().to_string();
+    assert_ne!(
+        after_random, "navigator_agent_09_cyber_charcoal",
+        "selecting Random must roll away from the previously pinned Cyber Charcoal"
+    );
+
+    // Re-entering Navigator mode from Chat rolls a fresh random Captain.
+    app.click("#home-kind-switch >> \"Chat\"");
+    app.frames(10);
+    app.click("#home-kind-switch >> \"Navigator\"");
+    app.frames(15);
+    let after_reenter = state_json(&app, "navigator_random_avatar").as_str().unwrap().to_string();
+    assert_ne!(after_reenter, after_random, "returning to Navigator Home should roll a fresh Captain");
+
+    // Fallback FNV-1a hashing in Luau must distribute across all 16 avatars (not collapse via float64 overflow).
+    assert!(app.host.run_command("settings_stub.navigator_avatar_distribution"));
+    let calls = stub_calls_json(&app);
+    let dist_payload = calls.last().unwrap().strip_prefix("navigator.avatar_distribution:").unwrap();
+    let dist: serde_json::Map<String, serde_json::Value> = serde_json::from_str(dist_payload).unwrap();
+    assert_eq!(dist.len(), 16, "fallback hash should reach all 16 Navigator avatars: {dist:?}");
+    assert_navigator_clean(&app);
+}
+
+#[test]
 fn navigator_revisits_refresh_presets_and_connections_without_replacing_a_dirty_draft() {
     const GENERAL: &str = "#settings-nav >> role:tab \"General\"";
     const NAVIGATOR: &str = "#settings-nav >> role:tab \"Navigator\"";
@@ -2927,13 +3001,19 @@ fn navigator_home_captain_waves_without_overlapping_or_flickering_across_sizes()
         if label == "minimum" {
             // Keep the pose frozen. Only an identity change should alter the face.
             let before = gpu.readback().expect("original identity");
+            let current = state_json(&app, "navigator_random_avatar");
+            let (pick_label, pick_id) = if current == "navigator_agent_16_matrix_green" {
+                ("Volcanic Ruby", "navigator_agent_07_volcanic_ruby")
+            } else {
+                ("Matrix Green", "navigator_agent_16_matrix_green")
+            };
             app.click("#home-navigator-logo");
             app.frames(12);
             let picker = app.bounds("#home-avatar-picker");
             assert_eq!(picker.intersection(all[0]), Some(picker), "picker must fit the smallest window");
-            app.click("#home-avatar-picker >> role:radio \"Matrix Green\"");
+            app.click(&format!("#home-avatar-picker >> role:radio \"{pick_label}\""));
             app.frames(20);
-            assert_eq!(state_json(&app, "navigator_new_avatar"), "navigator_agent_16_matrix_green");
+            assert_eq!(state_json(&app, "navigator_new_avatar"), pick_id);
             assert_eq!(assert_captain_stage(&mut app), logo);
             let _ = app.ui.scene.borrow_mut().flush();
             gpu.render(&app.ui.scene.borrow(), &all).expect("render new identity");
@@ -2943,7 +3023,7 @@ fn navigator_home_captain_waves_without_overlapping_or_flickering_across_sizes()
                 width: logo.width * 0.26, height: logo.height * 0.24,
             };
             let changed = changed_pixels(face, &before, &after);
-            assert!(changed > (face.width * face.height * 0.5) as usize, "Matrix Green did not replace the face");
+            assert!(changed > (face.width * face.height * 0.5) as usize, "{pick_label} did not replace the face");
         }
         set_json_state(&app, "motion_reduce", json!(false));
 

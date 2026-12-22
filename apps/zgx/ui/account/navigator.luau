@@ -121,17 +121,37 @@ for _, a in M.AVATARS do
 	AVATAR_BY_ID[a.id] = a
 end
 
+local function fnv1a_32(s: string): number
+	local h = 2166136261
+	for i = 1, #s do
+		h = bit32.bxor(h, string.byte(s, i))
+		-- 16777619 = 2^24 + 403; split so neither term exceeds 2^53 float64 precision.
+		h = (bit32.lshift(h, 24) + h * 403) % 4294967296
+	end
+	return h
+end
+
+local function pick_random_avatar(avoid: string?): string
+	local count = #M.AVATARS
+	if count <= 1 then
+		return M.AVATARS[1].id
+	end
+	if avoid then
+		for i, a in M.AVATARS do
+			if a.id == avoid then
+				local pick = math.random(1, count - 1)
+				return M.AVATARS[if pick >= i then pick + 1 else pick].id
+			end
+		end
+	end
+	return M.AVATARS[math.random(1, count)].id
+end
+
 function M.avatar_for(avatar_id: string?, seed: string?): AvatarSpec
 	if type(avatar_id) == "string" and AVATAR_BY_ID[avatar_id] then
 		return AVATAR_BY_ID[avatar_id]
 	end
-	local s = seed or ""
-	local h = 2166136261
-	for i = 1, #s do
-		h = bit32.bxor(h, string.byte(s, i))
-		h = (h * 16777619) % 4294967296
-	end
-	local idx = (h % #M.AVATARS) + 1
+	local idx = (fnv1a_32(seed or "") % #M.AVATARS) + 1
 	return M.AVATARS[idx]
 end
 
@@ -334,9 +354,41 @@ M.new_kind = ui.persist("navigator_new_kind", "standard" :: "standard" | "naviga
 -- Empty means no selection has been made yet. Explicit Auto Fleet and Random are real choices.
 M.new_crew = ui.persist("navigator_new_crew", "")
 M.new_avatar = ui.persist("navigator_new_avatar", "")
+M.random_avatar = ui.state("navigator_random_avatar", pick_random_avatar(nil))
 M.new_worker_access = ui.persist("navigator_new_worker_access", "")
 M.new_reviewer = ui.persist("navigator_new_reviewer", "" :: any)
 M.new_max_concurrent = ui.persist("navigator_new_max_concurrent", 0)
+
+local random_avatar_consumed = false
+
+function M.roll_random_avatar(avoid: string?): string
+	local skip = if avoid and AVATAR_BY_ID[avoid] then avoid else M.random_avatar:peek()
+	local next_id = pick_random_avatar(skip)
+	random_avatar_consumed = false
+	M.random_avatar:set(next_id)
+	return next_id
+end
+
+function M.home_avatar_id(): string
+	local av = M.new_avatar:get()
+	if type(av) == "string" and AVATAR_BY_ID[av] then
+		return av
+	end
+	return M.random_avatar:get()
+end
+
+function M.select_new_avatar(id: string?)
+	if type(id) == "string" and AVATAR_BY_ID[id] then
+		M.new_avatar:set(id)
+	else
+		local current = M.new_avatar:peek()
+		local shown = if type(current) == "string" and AVATAR_BY_ID[current] then current else M.random_avatar:peek()
+		ui.batch(function()
+			M.new_avatar:set("random")
+			M.roll_random_avatar(shown)
+		end)
+	end
+end
 
 local function normalize_reviewer_override(v: any): "" | "on" | "off"
 	if v == "on" or v == true then
@@ -671,7 +723,14 @@ local function apply_settings(settings: NavigatorSettings, all: { CrewPreset }?,
 	local avatar = M.new_avatar:peek()
 	if (avatar ~= "random" and not AVATAR_BY_ID[avatar]) or (previous and previous.defaultAvatar ~= settings.defaultAvatar) then
 		local default = settings.defaultAvatar
-		M.new_avatar:set(if default and AVATAR_BY_ID[default] then default else "")
+		if default and AVATAR_BY_ID[default] then
+			M.new_avatar:set(default)
+		else
+			M.new_avatar:set("")
+			if previous and previous.defaultAvatar then
+				M.roll_random_avatar(previous.defaultAvatar)
+			end
+		end
 	end
 end
 
@@ -886,8 +945,16 @@ function M.new_config(): { [string]: any }
 	local crew = M.new_crew:peek()
 	local settings = M.settings:peek()
 	local av = M.new_avatar:peek()
-	if av == "random" then
-		av = M.AVATARS[math.random(1, #M.AVATARS)].id
+	local has_profile_default = settings ~= nil
+		and type(settings.defaultAvatar) == "string"
+		and AVATAR_BY_ID[settings.defaultAvatar] ~= nil
+	if av == "random" or (av == "" and settings ~= nil and not has_profile_default) then
+		if random_avatar_consumed then
+			av = M.roll_random_avatar(M.random_avatar:peek())
+		else
+			av = M.random_avatar:peek()
+		end
+		random_avatar_consumed = true
 	end
 	local wa = M.new_worker_access:peek()
 	local rev_ov = normalize_reviewer_override(M.new_reviewer:peek())

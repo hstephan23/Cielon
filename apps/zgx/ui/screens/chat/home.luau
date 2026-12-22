@@ -441,7 +441,7 @@ local function avatar_picker(trigger: Node, picking_avatar: State<boolean>): Nod
 					include_random = true,
 					compact = true,
 					on_select = function(id: string?)
-						navigator.new_avatar:set(id or "random")
+						navigator.select_new_avatar(id)
 						picking_avatar:set(false)
 					end,
 				},
@@ -518,12 +518,21 @@ local Home = ui.component(function(): Node
 		return route.current:get().name == "home"
 	end)
 
+	local was_nav_home = on_home:peek() and navigator.new_kind:peek() == "navigator"
 	ui.effect(function()
-		if on_home:get() and navigator.new_kind:get() == "navigator" then
+		local active = on_home:get() and navigator.new_kind:get() == "navigator"
+		if active then
 			navigator.ensure_loaded()
+			if not was_nav_home then
+				local av = navigator.new_avatar:peek()
+				if av == "" or av == "random" then
+					navigator.roll_random_avatar(nil)
+				end
+			end
 		else
 			picking_avatar:set(false)
 		end
+		was_nav_home = active
 	end)
 
 	local drafting = ui.computed(function(): boolean
@@ -741,9 +750,9 @@ local Home = ui.component(function(): Node
 						return false
 					end,
 					on_click = activate_hero,
-					ui.presence(navigator.new_avatar, function(id: string): Node
+					ui.presence(navigator.home_avatar_id, function(id: string): Node
 						return NavigatorRobot.WavingRobot {
-							rig = navigator.waving_rig_for(id, "navigator-home-preview"),
+							rig = navigator.waving_rig_for(id, nil),
 							size = hero_size,
 							drafting = drafting,
 							wave_trigger = wave_trigger,

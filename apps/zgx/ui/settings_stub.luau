@@ -298,6 +298,20 @@ ui.command {
 	end,
 }
 
+ui.command {
+	id = "settings_stub.navigator_avatar_distribution",
+	title = "Sample fallback avatar hashing across distinct chat IDs",
+	run = function()
+		local navigator = require("@account/navigator")
+		local counts: { [string]: number } = {}
+		for i = 1, 256 do
+			local id = navigator.avatar_for(nil, string.format("chat-%04d-4abc-8def-%012d", i, i * 2654435761 % 1000000000)).id
+			counts[id] = (counts[id] or 0) + 1
+		end
+		log(`navigator.avatar_distribution:{ui.json.encode(counts)}`)
+	end,
+}
+
 local function navigator_all_presets(cfg: { [string]: any }): { any }
 	local out = deep_clone(navigator_builtins)
 	local by_id: { [string]: number } = {}
