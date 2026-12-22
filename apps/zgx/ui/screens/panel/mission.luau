@@ -516,6 +516,7 @@ local function shelf_header(props: {
 	id: string?,
 	title: string,
 	open: State<boolean>,
+	touched: State<boolean>?,
 	count: () -> number,
 	hue: string,
 	dot_kind: ds.StatusKind?,
@@ -537,6 +538,9 @@ local function shelf_header(props: {
 		hover = { bg = "$hover", color = "$text.secondary" },
 		active = { bg = "$pressed" },
 		on_click = function()
+			if props.touched then
+				props.touched:set(true)
+			end
 			props.open:set(not props.open:peek())
 		end,
 		ui.div {
@@ -701,6 +705,7 @@ end
 
 local function task_row(parent_id: string, first: TaskVM, now: State<any>, busy_map: State<{ [string]: boolean }>): Node
 	local tid = first.id
+	local hovered = ui.use_state(false)
 	local function cur(): TaskVM
 		return (now:get() or first) :: TaskVM
 	end
@@ -793,6 +798,9 @@ local function task_row(parent_id: string, first: TaskVM, now: State<any>, busy_
 		end,
 		hover = { bg = "$hover" },
 		active = { bg = "$pressed" },
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
+		end,
 		-- Subtle left accent bar ONLY for Needs approval / Question / Failed
 		ui.show(function(): boolean
 			local vm = cur()
@@ -815,7 +823,7 @@ local function task_row(parent_id: string, first: TaskVM, now: State<any>, busy_
 			w_full = true,
 			min_w = 0,
 			px = "$space.2",
-			py = "$zeron.space.tight",
+			py = "$space.1",
 			gap = "$space.1",
 			-- Prefer the worker lane when the task has both chats.
 			ui.row {
@@ -872,6 +880,8 @@ local function task_row(parent_id: string, first: TaskVM, now: State<any>, busy_
 						},
 						ui.row {
 							shrink = 0,
+							-- Center the xs hit target without changing the line height on hover.
+							h = 18,
 							items = "center",
 							gap = "$space.1",
 							ui.show(function(): boolean
@@ -944,13 +954,15 @@ local function task_row(parent_id: string, first: TaskVM, now: State<any>, busy_
 								return ds.Badge { vm.badge_label, tone = vm.badge_tone :: any, size = "sm" }
 							end),
 							ui.show(function(): boolean
-								return cur().is_planned
+								local vm = cur()
+								return not vm.is_terminal and (vm.is_planned or hovered:get())
 							end, function(): Node
 								return ds.Button {
 									tone = "ghost",
 									size = "xs",
 									icon = true,
 									tooltip = "Cancel task",
+									label = "Cancel",
 									disabled = is_busy,
 									on_click = discard_task,
 									ds.Icon { name = "close", size = 12 },
@@ -1043,7 +1055,7 @@ local function task_row(parent_id: string, first: TaskVM, now: State<any>, busy_
 			-- Contextual action row outside the clickable task title.
 			ui.show(function(): boolean
 				local vm = cur()
-				return vm.can_land or vm.can_restore or (not vm.is_planned and not vm.is_terminal)
+				return vm.can_land or vm.can_restore
 			end, function(): Node
 				return ui.row {
 					w_full = true,
@@ -1072,20 +1084,102 @@ local function task_row(parent_id: string, first: TaskVM, now: State<any>, busy_
 							"Restore worktree",
 						}
 					end),
-					ui.show(function(): boolean
-						local vm = cur()
-						return not vm.is_planned and not vm.is_terminal
-					end, function(): Node
-						return ds.Button {
-							tone = "ghost",
-							size = "xs",
-							disabled = is_busy,
-							on_click = discard_task,
-							"Cancel",
-						}
-					end),
 				}
 			end),
+		},
+	}
+end
+
+-- Keep each separator with its label when the policy strip wraps.
+local function policy_detail(props: { id: string?, text: string, dot: string?, tooltip: string? }): Node
+	return ui.row {
+		id = props.id,
+		shrink = 0,
+		items = "center",
+		gap = "$space.1",
+		tooltip = props.tooltip,
+		ui.div {
+			w = 4,
+			h = 4,
+			rounded = "$radius.full",
+			bg = props.dot or "$text.tertiary",
+			opacity = if props.dot then 0.8 else 0.5,
+		},
+		ui.text {
+			props.text,
+			literal = true,
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		},
+	}
+end
+
+local function mission_goal(goal: string): Node
+	local function text(value: string, collapsed: boolean): Node
+		return ui.text {
+			id = "mission-board-goal",
+			value,
+			literal = true,
+			w_full = true,
+			min_w = 0,
+			wrap = true,
+			lines = if collapsed then 2 else nil,
+			truncate = collapsed,
+			line_height = 18,
+			text_size = "$font.size.xs",
+			color = "$text.secondary",
+		}
+	end
+
+	-- Cut at a word boundary on wide panels, and let ZGX clamp narrower previews.
+	local cut = utf8.offset(goal, 116)
+	if not cut or cut > #goal then
+		return text(goal, false)
+	end
+	local prefix = string.sub(goal, 1, cut - 1)
+	if string.find(goal, "^%S", cut) then
+		prefix = string.match(prefix, "^(.*%S)%s") or prefix
+	end
+	local preview = string.gsub(prefix, "%s+", " ") .. "…"
+	local expanded = ui.use_state(false)
+	local function toggle_label(): string
+		return if expanded:get() then "Show less" else "Show more"
+	end
+	return ui.button {
+		w_full = true,
+		min_w = 0,
+		p = 0,
+		items = "start",
+		gap = "$space.1",
+		rounded = "$radius.sm",
+		cursor = "pointer",
+		bg = "#00000000",
+		color = "$text.tertiary",
+		hover = { color = "$text.primary" },
+		active = { color = "$text.primary" },
+		focus = control.ring,
+		label = toggle_label,
+		tooltip = ds.Tooltip { toggle_label },
+		expanded = expanded,
+		on_click = function()
+			expanded:set(not expanded:peek())
+		end,
+		ui.div {
+			grow = 1,
+			basis = 0,
+			min_w = 0,
+			ui.show(expanded, text(goal, false), text(preview, true)),
+		},
+		ui.div {
+			h = 18,
+			shrink = 0,
+			justify = "center",
+			ds.Icon {
+				name = function()
+					return if expanded:get() then "alt-arrow-up" else "alt-arrow-down"
+				end,
+				size = 11,
+			},
 		},
 	}
 end
@@ -1096,12 +1190,14 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 	local sending_map = ui.use_state({} :: { [string]: boolean })
 	local continuing = ui.use_state(false)
 	local picking_avatar = ui.use_state(false)
+	local hovering_avatar = ui.use_state(false)
 	local picking_access = ui.use_state(false)
 	local picking_crew = ui.use_state(false)
 	local open_needs = ui.use_state(true)
 	local open_working = ui.use_state(true)
 	local open_planned = ui.use_state(true)
-	local open_completed = ui.use_state(true)
+	local open_completed = ui.use_state(false)
+	local completed_touched = ui.use_state(false)
 
 	local snapshot = ui.computed(function()
 		local s = chat.session:get()
@@ -1258,19 +1354,33 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 		return snapshot:get().completed_tasks
 	end)
 
-	local avatar_inner_radius = ui.raw(control.nest("$radius.xl", 1, "$zeron.space.hair"), "concentric avatar corners")
-	local avatar_trigger = ui.div {
+	ui.effect(function()
+		if not completed_touched:get() then
+			local st = snap()
+			open_completed:set(#st.working_tasks == 0 and #st.planned_tasks == 0 and st.needs_count == 0)
+		end
+	end)
+
+	local avatar_trigger = ui.button {
 		id = "mission-navigator-logo",
 		cursor = "pointer",
-		p = "$zeron.space.hair",
 		shrink = 0,
+		p = 0,
 		rounded = "$radius.xl",
-		bg = "$surface.raised",
+		bg = "#00000000",
+		hover = { bg = "#00000000" },
+		active = { bg = "#00000000" },
 		border = 1,
+		border_over = true,
 		border_color = function(): string
-			return if picking_avatar:get() then "$accent" else "$border"
+			return if picking_avatar:get() then "$accent" elseif hovering_avatar:get() then "$border" else "$border.subtle"
 		end,
+		label = "Change Navigator icon",
 		tooltip = "Change Navigator icon",
+		expanded = picking_avatar,
+		on_hover = function(inside: boolean)
+			hovering_avatar:set(inside)
+		end,
 		on_click = function()
 			local next_open = not picking_avatar:peek()
 			picking_avatar:set(next_open)
@@ -1284,10 +1394,10 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 		end, function(src: string): Node
 			return ui.image {
 				src = src,
-				w = 40,
-				h = 40,
+				w = 50,
+				h = 50,
 				fit = "cover",
-				rounded = avatar_inner_radius,
+				rounded = "$radius.xl",
 			}
 		end),
 	}
@@ -1342,7 +1452,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 		cursor = "pointer",
 		items = "center",
 		gap = "$zeron.space.hair",
-		max_w = "100%",
+		w_full = true,
 		min_w = 0,
 		rounded = "$radius.sm",
 		color = "$text.tertiary",
@@ -1377,7 +1487,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			id = "mission-crew-popover",
 			open = picking_crew,
 			anchor = crew_trigger,
-			placement = { side = "bottom", align = "start", offset = 6 },
+			placement = { side = "bottom", align = "center", offset = 6 },
 			w = ui.raw(236, "mission fleet switcher popover width"),
 			build = function(): Node
 				return ui.column {
@@ -1423,10 +1533,30 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 		}),
 	}
 
-	local access_trigger = ui.div {
+	local access_trigger = ui.button {
 		id = "mission-worker-access",
 		cursor = "pointer",
-		shrink = 0,
+		max_w = "100%",
+		min_w = 0,
+		items = "center",
+		gap = "$space.1",
+		px = "$space.1",
+		py = "$zeron.space.hair",
+		rounded = "$radius.md",
+		bg = "#00000000",
+		color = "$text.secondary",
+		hover = { bg = "$hover" },
+		active = { bg = "$pressed" },
+		focus = control.ring,
+		expanded = picking_access,
+		tooltip = ds.Tooltip {
+			function(): string
+				if snap().write_policy == "readOnly" then
+					return "Navigator always delegates edits. Scouts and reviewers stay read-only. Click to adjust worker access."
+				end
+				return "Navigator delegates edits until all tasks land. Scouts and reviewers stay read-only. Click to adjust worker access."
+			end,
+		},
 		on_click = function()
 			local next_open = not picking_access:peek()
 			picking_access:set(next_open)
@@ -1435,23 +1565,21 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 				picking_crew:set(false)
 			end
 		end,
-		ds.Badge {
+		ui.text {
 			function(): string
 				return snap().access_badge_label
 			end,
-			tone = "accent",
-			size = "sm",
-			tooltip = function(): string
-				if snap().write_policy == "readOnly" then
-					return "Strict read-only policy: Navigator always delegates edits while workers run with this access policy (scouts and reviewers stay read-only). Click to adjust."
-				end
-				return "Navigator delegates edits while workers run with this access policy (scouts and reviewers stay read-only), and unlocks direct write access once all tasks are landed. Click to adjust."
-			end,
+			literal = true,
+			min_w = 0,
+			truncate = true,
+			text_size = "$font.size.xs",
 		},
+		ds.Icon { name = "alt-arrow-down", size = 9 },
 	}
 
 	local access_control = ui.div {
 		shrink = 0,
+		max_w = "100%",
 		ui.popover(Menu.panel {
 			id = "mission-access-popover",
 			open = picking_access,
@@ -1540,7 +1668,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			gap = "$space.2",
 			px = "$space.3",
 			py = "$space.3",
-			-- Row 1: Navigator avatar + Mission title & single Fleet switcher subtitle + right-aligned Configure fleet
+			-- Navigator, mission title and fleet controls
 			ui.row {
 				w_full = true,
 				min_w = 0,
@@ -1567,80 +1695,52 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 					id = "mission-configure-crew",
 					tone = "ghost",
 					size = "xs",
+					icon = true,
 					shrink = 0,
-					px = "$zeron.space.tight",
-					gap = "$space.1",
+					label = "Configure fleet",
 					tooltip = "Configure fleet preset & guardrails",
 					on_click = function()
 						navigator.open_crew_settings(snap_peek().preset_id)
 					end,
-					ds.Icon { name = "tuning", size = 12 },
-					ui.text {
-						"Configure fleet",
-						literal = true,
-						text_size = "$font.size.xs",
-						weight = "$font.weight.medium",
-					},
+					ds.Icon { name = "tuning", size = 14 },
 				},
 			},
-			-- Row 2: Compact policy strip (Worker Access picker + active-only indicators)
+			-- Worker access and effective policy
 			ui.row {
 				w_full = true,
 				min_w = 0,
 				items = "center",
-				gap = "$space.1",
+				gap_x = "$zeron.space.tight",
+				gap_y = "$zeron.space.hair",
 				flex_wrap = true,
 				access_control,
-				ui.presence(function(): string
+				ui.presence(function(): number?
+					return snap().eff_threads
+				end, function(limit: number): Node
+					return policy_detail { text = `Max {limit} threads` }
+				end),
+				ui.show(function(): boolean
+					return snap().eff_reviewer
+				end, policy_detail { text = "Reviewer gate", dot = "$success" }),
+				ui.presence(function(): string?
 					local st = snap()
 					if st.write_unlocked then
 						return "unlocked"
 					elseif st.write_policy == "readOnly" then
 						return "readOnly"
 					end
-					return ""
+					return nil
 				end, function(phase: string): Node
-					if phase == "unlocked" then
-						return ui.div {
-							id = "mission-write-phase",
-							shrink = 0,
-							ds.Badge {
-								"Direct write unlocked",
-								tone = "info",
-								size = "sm",
-								tooltip = "All mission tasks are landed with zero active workers — Navigator can now make direct edits, run tests, and commit/push on this branch (bounded by the Access pill).",
-							},
-						}
-					elseif phase == "readOnly" then
-						return ui.div {
-							id = "mission-write-phase",
-							shrink = 0,
-							ds.Badge {
-								"Always read-only",
-								tone = "neutral",
-								size = "sm",
-								tooltip = "Strict read-only policy is enabled in Navigator settings; all writes are delegated to workers.",
-							},
-						}
-					end
-					return ui.div {}
+					local unlocked = phase == "unlocked"
+					return policy_detail {
+						id = "mission-write-phase",
+						text = if unlocked then "Direct write unlocked" else "Always read-only",
+						dot = if unlocked then "$info" else nil,
+						tooltip = if unlocked
+							then "All tasks have landed and no workers are active. Navigator can edit directly within the current access limits."
+							else "Navigator is set to read-only and delegates all writes to workers.",
+					}
 				end),
-				ui.show(function(): boolean
-					return snap().eff_threads ~= nil
-				end, ds.Badge {
-					function(): string
-						return `Max {snap().eff_threads or 0} threads`
-					end,
-					tone = "neutral",
-					size = "sm",
-				}),
-				ui.show(function(): boolean
-					return snap().eff_reviewer
-				end, ds.Badge {
-					"Reviewer gate",
-					tone = "success",
-					size = "sm",
-				}),
 			},
 		},
 		ui.div { h = 1, w_full = true, shrink = 0, bg = "$border.subtle" },
@@ -1660,28 +1760,19 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 				px = "$space.2",
 				py = "$space.2",
 				gap = "$space.3",
-				-- Calm mission goal summary inside scroll body
-				ui.show(function(): boolean
-					return snap().goal ~= ""
-				end, ui.div {
-					w_full = true,
-					min_w = 0,
-					px = "$space.2",
-					pt = "$space.1",
-					ui.text {
-						id = "mission-board-goal",
-						function(): string
-							return snap().goal
-						end,
-						literal = true,
+				-- Preserve expansion across task updates, resetting only when the goal changes.
+				ui.presence(function(): string?
+					local goal = snap().goal
+					return if goal ~= "" then goal else nil
+				end, function(goal: string): Node
+					return ui.div {
 						w_full = true,
 						min_w = 0,
-						wrap = true,
-						line_height = 18,
-						text_size = "$font.size.xs",
-						color = "$text.secondary",
-					},
-				}),
+						px = "$space.2",
+						pt = "$space.1",
+						mission_goal(goal),
+					}
+				end),
 				-- Shelf 1: Needs you (Guardrail pause + live worker approvals & questions)
 				ui.show(function(): boolean
 					return snap().needs_count > 0
@@ -1863,6 +1954,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 						id = "mission-shelf-completed-head",
 						title = "Completed",
 						open = open_completed,
+						touched = completed_touched,
 						count = function(): number
 							return #completed_list:get()
 						end,
