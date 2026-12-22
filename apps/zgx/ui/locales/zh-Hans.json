@@ -1919,7 +1919,7 @@
       },
       "org_vault": {
         "title": "组织凭据库",
-        "description": "组织的共享 API 密钥、组织 GitHub 访问权限及本地设备短期租约。",
+        "description": "组织的共享团队 API 密钥、组织 GitHub 访问权限及本地设备短期租约（不存储个人消费者 OAuth 登录）。",
         "refresh": "刷新组织凭据库",
         "member_readonly": "只读视图 — 仅组织管理员可以配置组织凭据库密钥或 GitHub 连接。",
         "failed_title": "无法加载组织凭据库",
@@ -2447,7 +2447,7 @@
       },
       "allow_local_host_drivers": {
         "label": "允许协作者操作本地设备会话",
-        "description": "允许队友在成员电脑托管的会话中担任操作者。"
+        "description": "允许队友在成员电脑托管的会话中担任操作者。即使启用此项，个人消费者 OAuth 账户（Antigravity、Codex、Claude Code）仍保持仅限所有者本人驱动。"
       },
       "allow_local_vault_leases": {
         "label": "允许本地设备租用组织凭据",
@@ -5212,7 +5212,15 @@
       "local_banner": "你可以在这里评论。只有驾驶者和所有者能向智能体发送指令。",
       "viewer_banner": "你可以在这里评论。评论不会进入智能体的上下文。",
       "frozen_banner": "此会话已冻结 — 仅可查看历史记录和团队备注",
-      "archived_banner": "此共享对话已归档，当前为只读状态。"
+      "archived_banner": "此共享对话已归档，当前为只读状态。",
+      "owner_driven_antigravity_banner": "根据 Google Antigravity 服务条款，此个人 OAuth 账户仅限会话所有者本人驱动。你仍可使用团队备注以及分叉并提交提议。",
+      "owner_driven_codex_banner": "根据 OpenAI 使用条款，此个人 ChatGPT/Codex OAuth 账户仅限会话所有者本人驱动。你仍可使用团队备注以及分叉并提交提议。",
+      "owner_driven_claude_banner": "根据 Anthropic 消费者条款，此个人 Claude OAuth 账户仅限会话所有者本人驱动。你仍可使用团队备注以及分叉并提交提议。",
+      "owner_driven_generic_banner": "根据该提供商的服务条款，此个人 OAuth 账户仅限会话所有者本人驱动。你仍可使用团队备注以及分叉并提交提议。",
+      "driver_paused_antigravity_banner": "智能体驾驶已暂停 — 此会话使用个人 Antigravity OAuth 账户（根据 Google Antigravity 服务条款仅限所有者本人驱动）。@协作者消息、团队备注以及分叉并提交提议仍可正常使用。",
+      "driver_paused_codex_banner": "智能体驾驶已暂停 — 此会话使用个人 ChatGPT/Codex OAuth 账户（根据 OpenAI 使用条款仅限所有者本人驱动）。@协作者消息、团队备注以及分叉并提交提议仍可正常使用。",
+      "driver_paused_claude_banner": "智能体驾驶已暂停 — 此会话使用个人 Claude OAuth 账户（根据 Anthropic 消费者条款仅限所有者本人驱动）。@协作者消息、团队备注以及分叉并提交提议仍可正常使用。",
+      "driver_paused_generic_banner": "智能体驾驶已暂停 — 此会话使用个人消费者 OAuth 账户（根据该提供商的服务条款仅限所有者本人驱动）。@协作者消息、团队备注以及分叉并提交提议仍可正常使用。"
     },
     "error": {
       "policy_denied": "被组织策略阻止",

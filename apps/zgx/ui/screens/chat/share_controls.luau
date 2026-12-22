@@ -45,10 +45,13 @@ local function current_chat_meta(chat_id: string?): { [string]: any }?
 		if row.host_kind == "org_cloud" or row.host_kind == "personal_cloud" or row.host_kind == "local" then
 			return row.host_kind :: multiplayer.HostKind
 		end
-		local dev = if type(row.device) == "string" then row.device else ""
-		if string.sub(dev, 1, 10) == "org-cloud-" then
+		if row.cloud_scope == "org" or row.scope == "org" then
 			return "org_cloud"
-		elseif string.sub(dev, 1, 6) == "cloud-" or row.cloud == true then
+		end
+		local dev = if type(row.device) == "string" then row.device else ""
+		if dev == "org-cloud" or string.sub(dev, 1, 10) == "org-cloud-" then
+			return "org_cloud"
+		elseif dev == "cloud" or string.sub(dev, 1, 6) == "cloud-" or row.cloud == true then
 			return "personal_cloud"
 		end
 		return "local"

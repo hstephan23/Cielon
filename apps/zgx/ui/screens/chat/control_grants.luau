@@ -219,6 +219,28 @@ function M.provider_tos_message(reason: string?): string
 	return locale.s("multiplayer.control.error_provider_tos_owner_only")
 end
 
+function M.owner_driven_viewer_message(reason: string?): any
+	if reason == "antigravity_consumer_oauth" then
+		return locale.t("multiplayer.readonly.owner_driven_antigravity_banner")
+	elseif reason == "codex_consumer_oauth" then
+		return locale.t("multiplayer.readonly.owner_driven_codex_banner")
+	elseif reason == "claude_consumer_oauth" then
+		return locale.t("multiplayer.readonly.owner_driven_claude_banner")
+	end
+	return locale.t("multiplayer.readonly.owner_driven_generic_banner")
+end
+
+function M.owner_driven_driver_message(reason: string?): any
+	if reason == "antigravity_consumer_oauth" then
+		return locale.t("multiplayer.readonly.driver_paused_antigravity_banner")
+	elseif reason == "codex_consumer_oauth" then
+		return locale.t("multiplayer.readonly.driver_paused_codex_banner")
+	elseif reason == "claude_consumer_oauth" then
+		return locale.t("multiplayer.readonly.driver_paused_claude_banner")
+	end
+	return locale.t("multiplayer.readonly.driver_paused_generic_banner")
+end
+
 function M.error_message(err: any, reason_hint: string?): string
 	local code = if type(err) == "table" and type(err.message) == "string"
 		then err.message
@@ -310,6 +332,9 @@ function M.open_request_modal(chat_id: string)
 	end
 	local share = multiplayer.peek_share_for(chat_id)
 	if not share or share.role ~= "viewer" or share.archived == true then
+		return
+	end
+	if provider_tos_owner_only_reason_peek(chat_id, share) ~= nil then
 		return
 	end
 	modal_used:set(true)
@@ -476,7 +501,7 @@ function M.Banner(chat_id_fn: () -> string?): Node
 			if (eff_status == "declined" or eff_status == "revoked" or eff_status == "expired") and dismissed_viewer:get()[dismiss_key] == sig then
 				return ""
 			end
-			return `viewer|{id}|{latest.id}|{grant_watermark(latest)}|{eff_status}|{eff_reason or ""}|{share.host_kind}|{tostring(share.frozen)}|{tostring(multiplayer.supports_control_grants(id))}|{provider_tos_owner_only_reason(id, share) or ""}`
+			return `viewer|{id}|{latest.id}|{grant_watermark(latest)}|{eff_status}|{eff_reason or ""}|{share.host_kind}|{tostring(share.frozen)}|{tostring(share.archived == true)}|{tostring(multiplayer.supports_control_grants(id))}|{tostring(settings_store.features:get().driving == true)}|{tostring(local_drivers_disallowed(share))}|{provider_tos_owner_only_reason(id, share) or ""}`
 		end
 		return ""
 	end)

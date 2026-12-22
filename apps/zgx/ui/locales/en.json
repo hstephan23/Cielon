@@ -1919,7 +1919,7 @@
       },
       "org_vault": {
         "title": "Org Vault",
-        "description": "Shared API keys, Org GitHub access, and short-lived local device leases for your organization.",
+        "description": "Shared team API keys, Org GitHub access, and short-lived local device leases for your organization (does not store individual consumer OAuth logins).",
         "refresh": "Refresh Org Vault",
         "member_readonly": "View only — only organization admins can configure shared Org Vault keys or GitHub connections.",
         "failed_title": "Couldn't load Org Vault",
@@ -2447,7 +2447,7 @@
       },
       "allow_local_host_drivers": {
         "label": "Allow remote drivers on local devices",
-        "description": "Let teammates act as drivers on sessions hosted on a member's computer."
+        "description": "Let teammates act as drivers on sessions hosted on a member's computer. Individual consumer OAuth accounts (Antigravity, Codex, Claude Code) stay owner-driven even when this is enabled."
       },
       "allow_local_vault_leases": {
         "label": "Allow local org credential leases",
@@ -5212,7 +5212,15 @@
       "local_banner": "You can comment here. Only Drivers and the owner can prompt the agent.",
       "viewer_banner": "You can comment here. Comments stay out of the agent’s context.",
       "frozen_banner": "This session is frozen — reading history and Team Notes only",
-      "archived_banner": "This shared chat is archived and read-only."
+      "archived_banner": "This shared chat is archived and read-only.",
+      "owner_driven_antigravity_banner": "Owner-driven under Google Antigravity's Terms of Service — only the session owner can prompt this individual OAuth account. Team Notes and Fork & Propose are available.",
+      "owner_driven_codex_banner": "Owner-driven under OpenAI's Terms of Use — only the session owner can prompt this individual ChatGPT/Codex OAuth account. Team Notes and Fork & Propose are available.",
+      "owner_driven_claude_banner": "Owner-driven under Anthropic's Consumer Terms — only the session owner can prompt this individual Claude OAuth account. Team Notes and Fork & Propose are available.",
+      "owner_driven_generic_banner": "Owner-driven under this provider's Terms — only the session owner can prompt this individual OAuth account. Team Notes and Fork & Propose are available.",
+      "driver_paused_antigravity_banner": "Agent driving is paused — this session uses an individual Antigravity OAuth account (owner-driven under Google Antigravity's Terms of Service). @human notes, Team Notes, and Fork & Propose still work.",
+      "driver_paused_codex_banner": "Agent driving is paused — this session uses an individual ChatGPT/Codex OAuth account (owner-driven under OpenAI's Terms of Use). @human notes, Team Notes, and Fork & Propose still work.",
+      "driver_paused_claude_banner": "Agent driving is paused — this session uses an individual Claude OAuth account (owner-driven under Anthropic's Consumer Terms). @human notes, Team Notes, and Fork & Propose still work.",
+      "driver_paused_generic_banner": "Agent driving is paused — this session uses an individual consumer OAuth account (owner-driven under this provider's Terms). @human notes, Team Notes, and Fork & Propose still work."
     },
     "error": {
       "policy_denied": "Blocked by organization policy",
