@@ -57,6 +57,84 @@ const REOPEN_REFRESH_SPACING_MS: i64 = 15_000;
 const REOPEN_REFRESH_DEADLINE_MS: i64 = 20_000;
 const QUIESCE_LEASE: std::time::Duration = std::time::Duration::from_secs(180);
 
+const ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION: &str = "Google Antigravity Terms of Service do not allow sharing an individual Antigravity account across users. Use Team Notes or Fork & Propose onto your own machine, or configure GEMINI_API_KEY / enterprise auth for shared driving.";
+
+fn read_antigravity_settings_auth_method(path: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let method = value
+        .pointer("/auth/type")
+        .or_else(|| value.pointer("/security/auth/selectedType"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(match method {
+        "vertex-ai" => "agent-platform".to_owned(),
+        other => other.to_owned(),
+    })
+}
+
+fn saved_antigravity_auth_method(home: &Path) -> Option<String> {
+    read_antigravity_settings_auth_method(&home.join("antigravity-cli").join("settings.json"))
+        .or_else(|| zeron_harness::acp::antigravity_saved_auth_method(home))
+}
+
+fn is_non_consumer_antigravity_auth_method(method: &str) -> bool {
+    matches!(
+        method.trim(),
+        "gemini-api-key" | "agent-platform" | "vertex-ai"
+    )
+}
+
+fn env_has_non_empty(
+    request: Option<&zeron_proto::RunRequest>,
+    env_var: &impl Fn(&str) -> Option<String>,
+    key: &str,
+) -> bool {
+    request
+        .and_then(|r| r.env.get(key))
+        .is_some_and(|v| !v.trim().is_empty())
+        || env_var(key).is_some_and(|v| !v.trim().is_empty())
+}
+
+fn antigravity_uses_non_consumer_auth_with_env(
+    host_kind: zeron_proto::SessionHostKind,
+    request: Option<&zeron_proto::RunRequest>,
+    home: Option<&Path>,
+    env_var: impl Fn(&str) -> Option<String>,
+) -> bool {
+    if host_kind == zeron_proto::SessionHostKind::OrgCloud {
+        return true;
+    }
+    if env_has_non_empty(request, &env_var, "GEMINI_API_KEY")
+        || env_has_non_empty(request, &env_var, "GOOGLE_CLOUD_PROJECT")
+    {
+        return true;
+    }
+    home.and_then(saved_antigravity_auth_method)
+        .is_some_and(|method| is_non_consumer_antigravity_auth_method(&method))
+}
+
+/// Returns `true` when an Antigravity session is configured with non-consumer
+/// authentication (`GEMINI_API_KEY`, enterprise ADC / `agent-platform`, or Org Cloud)
+/// rather than an individual consumer Google OAuth subscription.
+pub(crate) fn antigravity_uses_non_consumer_auth(
+    host_kind: zeron_proto::SessionHostKind,
+    request: Option<&zeron_proto::RunRequest>,
+    home: Option<&Path>,
+) -> bool {
+    antigravity_uses_non_consumer_auth_with_env(host_kind, request, home, |key| {
+        std::env::var(key).ok()
+    })
+}
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+struct AntigravityAuthTestOverride {
+    home: Option<std::path::PathBuf>,
+    env: std::collections::BTreeMap<String, String>,
+}
+
 #[cfg(test)]
 static SYNC_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -315,6 +393,8 @@ struct DocHostInner {
     scheduler_passes: AtomicUsize,
     #[cfg(test)]
     remote_wake_scans: AtomicUsize,
+    #[cfg(test)]
+    antigravity_auth_test_override: Mutex<Option<AntigravityAuthTestOverride>>,
     tasks: TaskTracker,
     handles: Mutex<HashMap<String, Arc<ChatDocHandle>>>,
     document_loads: AtomicU64,
@@ -2086,6 +2166,8 @@ impl DocHost {
                 scheduler_passes: AtomicUsize::new(0),
                 #[cfg(test)]
                 remote_wake_scans: AtomicUsize::new(0),
+                #[cfg(test)]
+                antigravity_auth_test_override: Mutex::new(None),
                 tasks: TaskTracker::new(),
                 handles: Mutex::new(HashMap::new()),
                 document_loads: AtomicU64::new(0),
@@ -6349,6 +6431,7 @@ impl DocHost {
             queued_author = Some((Some(uid), name));
         }
         let share = self.org_sync().and_then(|o| o.share_for(chat_id));
+        let mut non_owner_queued_uid: Option<String> = None;
         if let Some(share_ref) = share.as_ref() {
             let _ = handle.doc.mark_was_shared();
             if share_ref.frozen {
@@ -6391,6 +6474,7 @@ impl DocHost {
             };
             if let Some(uid) = resolved_uid.as_deref() {
                 if uid != share_ref.owner_user_id {
+                    non_owner_queued_uid = Some(uid.to_owned());
                     let is_permanent_driver = share_ref
                         .members
                         .iter()
@@ -6525,6 +6609,38 @@ impl DocHost {
         }
         let mut attachments = item.attachments.clone();
         let held = lock(&handle.held_sends).remove(&item.id);
+        if let Some(uid) = non_owner_queued_uid.as_deref() {
+            let queued_harness = if send == QueueSend::Steer
+                && item
+                    .config
+                    .as_ref()
+                    .is_none_or(|cfg| sessions.live_run_matches_config(chat_id, cfg))
+            {
+                sessions.live_harness(chat_id)
+            } else {
+                None
+            }
+            .or_else(|| item.config.as_ref().map(|cfg| cfg.harness))
+            .or_else(|| held.as_ref().and_then(|r| r.harness))
+            .or_else(|| {
+                self.workspace()
+                    .and_then(|ws| ws.chat_config(chat_id))
+                    .map(|c| c.harness)
+            })
+            .or_else(|| sessions.last_request(chat_id).and_then(|r| r.harness))
+            .unwrap_or_else(|| self.harness_for(chat_id));
+            if let Some((_, reason)) = self.antigravity_shared_driver_rejection(
+                share.as_ref(),
+                Some(uid),
+                queued_harness,
+                held.as_ref(),
+            ) {
+                let _ = handle.doc.clear_queued_meta(&message_id);
+                return Err(EngineError::PermissionDenied(
+                    reason.unwrap_or_else(|| ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION.into()),
+                ));
+            }
+        }
         let raw_prompt = if held.is_some() {
             item.text.clone()
         } else {
@@ -8434,6 +8550,34 @@ impl DocHost {
         if !matches!(entry.payload, SessionCommandPayload::PostMessage { .. })
             && let Some(message_id) = self.cancelled_by_stop(handle, entry)
         {
+            let stopped_harness = match &entry.payload {
+                SessionCommandPayload::Run { request, .. } => Some(if local_driver {
+                    self.harness_for(chat_id)
+                } else {
+                    self.harness_for_request(chat_id, request)
+                }),
+                SessionCommandPayload::Steer { .. } => Some(
+                    sessions
+                        .live_harness(chat_id)
+                        .or_else(|| {
+                            sessions
+                                .last_request(chat_id)
+                                .map(|req| self.harness_for_request(chat_id, &req))
+                        })
+                        .unwrap_or_else(|| self.harness_for(chat_id)),
+                ),
+                _ => None,
+            };
+            if let Some(harness) = stopped_harness
+                && let Some(rejected) = self.antigravity_shared_driver_rejection(
+                    share.as_ref(),
+                    verified_uid.as_deref(),
+                    harness,
+                    None,
+                )
+            {
+                return Ok(rejected);
+            }
             if let Some(share_ref) = share.as_ref()
                 && let Err(rejected) = self
                     .authorize_shared_command_grant(
@@ -8515,6 +8659,15 @@ impl DocHost {
                 request.disable_native_subagents = false;
                 request.code_mode = false;
                 request.zeron_mcp_only = false;
+                let harness = self.harness_for_request(chat_id, &request);
+                if let Some(rejected) = self.antigravity_shared_driver_rejection(
+                    share.as_ref(),
+                    verified_uid.as_deref(),
+                    harness,
+                    Some(&request),
+                ) {
+                    return Ok(rejected);
+                }
                 self.resolve_request_attachments(&mut request);
                 let worktree_spec = request.worktree.take();
                 let fresh_worktree = match &worktree_spec {
@@ -8554,7 +8707,6 @@ impl DocHost {
                         fresh_worktree.as_ref(),
                     );
                 }
-                let harness = self.harness_for_request(chat_id, &request);
                 let chat_config = self.workspace().and_then(|ws| ws.chat_config(chat_id));
                 if let Some(config) = &chat_config {
                     request.inherit_chat_config(harness, config);
@@ -8864,11 +9016,19 @@ impl DocHost {
                 request.prompt = respond_input_prompt(&questions, answers);
                 request.resume = None;
                 request.attachments = Vec::new();
+                let harness = self.harness_for_request(chat_id, &request);
+                if let Some(rejected) = self.antigravity_shared_driver_rejection(
+                    share.as_ref(),
+                    verified_uid.as_deref(),
+                    harness,
+                    Some(&request),
+                ) {
+                    return Ok(rejected);
+                }
                 if let Err(err) = handle.doc.resolve_input(request_id, answers) {
                     tracing::warn!(chat = %chat_id, request = %request_id, error = %err,
                         "orphaned input resolve failed");
                 }
-                let harness = self.harness_for_request(chat_id, &request);
                 self.dispatch_with_source_context(sessions, chat_id, harness, request, None)
                     .await?;
                 Ok((
@@ -9032,6 +9192,55 @@ impl DocHost {
         }
     }
 
+    #[cfg(test)]
+    fn set_antigravity_auth_test_override(
+        &self,
+        home: Option<std::path::PathBuf>,
+        env: std::collections::BTreeMap<String, String>,
+    ) {
+        *lock(&self.inner.antigravity_auth_test_override) =
+            Some(AntigravityAuthTestOverride { home, env });
+    }
+
+    fn antigravity_shared_driver_rejection(
+        &self,
+        share: Option<&zeron_proto::ShareSummary>,
+        verified_uid: Option<&str>,
+        harness: HarnessId,
+        request: Option<&zeron_proto::RunRequest>,
+    ) -> Option<(SessionCommandStatus, Option<String>)> {
+        if harness != HarnessId::Antigravity {
+            return None;
+        }
+        let share = share?;
+        if verified_uid == Some(share.owner_user_id.as_str()) {
+            return None;
+        }
+        #[cfg(test)]
+        if let Some(probe) = lock(&self.inner.antigravity_auth_test_override).clone() {
+            if antigravity_uses_non_consumer_auth_with_env(
+                share.host_kind,
+                request,
+                probe.home.as_deref(),
+                |key| probe.env.get(key).cloned(),
+            ) {
+                return None;
+            }
+            return Some((
+                SessionCommandStatus::Rejected,
+                Some(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION.into()),
+            ));
+        }
+        let home = zeron_harness::acp::antigravity_home().ok();
+        if antigravity_uses_non_consumer_auth(share.host_kind, request, home.as_deref()) {
+            return None;
+        }
+        Some((
+            SessionCommandStatus::Rejected,
+            Some(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION.into()),
+        ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn deliver_prompt(
         &self,
@@ -9050,6 +9259,25 @@ impl DocHost {
         is_shared_multi: bool,
     ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
         let chat_id = &handle.chat_id;
+        let steer_request = sessions
+            .last_request(chat_id)
+            .or_else(|| self.request_from_chat_row(chat_id, prompt));
+        let steer_harness = sessions
+            .live_harness(chat_id)
+            .or_else(|| {
+                steer_request
+                    .as_ref()
+                    .map(|req| self.harness_for_request(chat_id, req))
+            })
+            .unwrap_or_else(|| self.harness_for(chat_id));
+        if let Some(rejected) = self.antigravity_shared_driver_rejection(
+            share,
+            verified_uid.as_deref(),
+            steer_harness,
+            steer_request.as_ref(),
+        ) {
+            return Ok(rejected);
+        }
         let raw_prompt = self.resolve_prompt_attachments(prompt);
         let speaker = verified_name.clone().or_else(|| verified_uid.clone());
         let effective_message_id = message_id
@@ -14217,5 +14445,861 @@ mod m3_co_driving_tests {
         // In-memory board is restored to the last durably persisted state.
         assert_eq!(host.mission_board(chat_id).unwrap(), Some(initial));
         host.shutdown_workers().await;
+    }
+
+    struct ConfigurableCaptureHarness {
+        id: HarnessId,
+        prompts: Arc<std::sync::Mutex<Vec<(HarnessId, String)>>>,
+        notify: Arc<tokio::sync::Notify>,
+        gate: Option<Arc<tokio::sync::Notify>>,
+    }
+
+    #[async_trait]
+    impl Harness for ConfigurableCaptureHarness {
+        fn id(&self) -> HarnessId {
+            self.id
+        }
+        fn display_name(&self) -> &str {
+            match self.id {
+                HarnessId::Antigravity => "Antigravity",
+                _ => "Mock",
+            }
+        }
+        fn supports_steering(&self) -> bool {
+            true
+        }
+        fn steering_mode(&self) -> SteeringMode {
+            SteeringMode::StepBoundary
+        }
+        fn reasoning_levels(&self) -> &[ReasoningLevel] {
+            &[ReasoningLevel::Medium]
+        }
+        async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+            Ok(vec![Model {
+                default: true,
+                id: "model-1".into(),
+                label: "Model 1".into(),
+                provider: None,
+                description: None,
+                reasoning_levels: vec![ReasoningLevel::Medium],
+                options: vec![],
+            }])
+        }
+        fn access_modes(&self) -> &[AccessMode] {
+            &[AccessMode::FullAccess]
+        }
+        async fn run(
+            &self,
+            request: RunRequest,
+            _controls: RunControls,
+        ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+            self.prompts
+                .lock()
+                .unwrap()
+                .push((self.id, request.prompt.clone()));
+            self.notify.notify_waiters();
+            let gate = self.gate.clone();
+            let first = futures::stream::once(async {
+                Ok(AgentEvent::TextDelta { text: "ok".into() })
+            });
+            let rest = futures::stream::once(async move {
+                if let Some(gate) = gate {
+                    gate.notified().await;
+                }
+                Ok(AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: None,
+                })
+            });
+            Ok(Box::pin(futures::StreamExt::chain(first, rest)))
+        }
+    }
+
+    #[test]
+    fn antigravity_uses_non_consumer_auth_classifies_auth_modes() {
+        let no_env = |_: &str| -> Option<String> { None };
+        let empty_home = tempfile::tempdir().unwrap();
+        let base_req = dummy_run_req("/tmp", "hello");
+
+        // Default / empty home -> false on Local, PersonalCloud, and Unknown.
+        assert!(!antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(empty_home.path()),
+            no_env,
+        ));
+        assert!(!antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::PersonalCloud,
+            Some(&base_req),
+            Some(empty_home.path()),
+            no_env,
+        ));
+        assert!(!antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::Unknown,
+            Some(&base_req),
+            None,
+            no_env,
+        ));
+
+        // Explicit oauth-personal in antigravity-acp/settings.json -> false.
+        let oauth_acp_home = tempfile::tempdir().unwrap();
+        let acp_dir = oauth_acp_home.path().join("antigravity-acp");
+        std::fs::create_dir_all(&acp_dir).unwrap();
+        std::fs::write(
+            acp_dir.join("settings.json"),
+            r#"{"auth": {"type": "oauth-personal"}}"#,
+        )
+        .unwrap();
+        assert!(!antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(oauth_acp_home.path()),
+            no_env,
+        ));
+
+        // Explicit oauth-personal in antigravity-cli/settings.json fails closed even if
+        // a stale antigravity-acp/settings.json has gemini-api-key.
+        let oauth_cli_home = tempfile::tempdir().unwrap();
+        let cli_dir = oauth_cli_home.path().join("antigravity-cli");
+        let stale_acp_dir = oauth_cli_home.path().join("antigravity-acp");
+        std::fs::create_dir_all(&cli_dir).unwrap();
+        std::fs::create_dir_all(&stale_acp_dir).unwrap();
+        std::fs::write(
+            cli_dir.join("settings.json"),
+            r#"{"auth": {"type": "oauth-personal"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            stale_acp_dir.join("settings.json"),
+            r#"{"auth": {"type": "gemini-api-key"}}"#,
+        )
+        .unwrap();
+        assert!(!antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(oauth_cli_home.path()),
+            no_env,
+        ));
+
+        // Blank GEMINI_API_KEY does not count.
+        let mut blank_key_req = dummy_run_req("/tmp", "hello");
+        blank_key_req
+            .env
+            .insert("GEMINI_API_KEY".into(), "   ".into());
+        assert!(!antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&blank_key_req),
+            Some(empty_home.path()),
+            no_env,
+        ));
+
+        // GEMINI_API_KEY in request.env -> true.
+        let mut key_req = dummy_run_req("/tmp", "hello");
+        key_req
+            .env
+            .insert("GEMINI_API_KEY".into(), "AIza-test-key".into());
+        assert!(antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&key_req),
+            Some(empty_home.path()),
+            no_env,
+        ));
+        assert!(antigravity_uses_non_consumer_auth(
+            SessionHostKind::Local,
+            Some(&key_req),
+            Some(empty_home.path()),
+        ));
+
+        // GOOGLE_CLOUD_PROJECT in request.env or process env -> true.
+        let mut gcp_req = dummy_run_req("/tmp", "hello");
+        gcp_req
+            .env
+            .insert("GOOGLE_CLOUD_PROJECT".into(), "my-enterprise-proj".into());
+        assert!(antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&gcp_req),
+            Some(empty_home.path()),
+            no_env,
+        ));
+        assert!(antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(empty_home.path()),
+            |k| (k == "GEMINI_API_KEY").then(|| "AIza-env-key".into()),
+        ));
+        assert!(antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(empty_home.path()),
+            |k| (k == "GOOGLE_CLOUD_PROJECT").then(|| "enterprise-adc-proj".into()),
+        ));
+
+        // gemini-api-key in antigravity-acp/settings.json -> true.
+        let api_key_acp_home = tempfile::tempdir().unwrap();
+        let dir = api_key_acp_home.path().join("antigravity-acp");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"auth": {"type": "gemini-api-key"}}"#,
+        )
+        .unwrap();
+        assert!(antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(api_key_acp_home.path()),
+            no_env,
+        ));
+        assert!(antigravity_uses_non_consumer_auth(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(api_key_acp_home.path()),
+        ));
+
+        // gemini-api-key in antigravity-cli/settings.json -> true.
+        let api_key_cli_home = tempfile::tempdir().unwrap();
+        let dir = api_key_cli_home.path().join("antigravity-cli");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"auth": {"type": "gemini-api-key"}}"#,
+        )
+        .unwrap();
+        assert!(antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(api_key_cli_home.path()),
+            no_env,
+        ));
+
+        // agent-platform and vertex-ai alias in settings.json -> true.
+        for (subdir, method) in [
+            ("antigravity-acp", "agent-platform"),
+            ("antigravity-cli", "agent-platform"),
+            ("antigravity-acp", "vertex-ai"),
+            ("antigravity-cli", "vertex-ai"),
+        ] {
+            let enterprise_home = tempfile::tempdir().unwrap();
+            let dir = enterprise_home.path().join(subdir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("settings.json"),
+                format!(r#"{{"auth": {{"type": "{method}"}}}}"#),
+            )
+            .unwrap();
+            assert!(
+                antigravity_uses_non_consumer_auth_with_env(
+                    SessionHostKind::Local,
+                    Some(&base_req),
+                    Some(enterprise_home.path()),
+                    no_env,
+                ),
+                "{subdir} with {method} should count as non-consumer auth"
+            );
+            assert!(antigravity_uses_non_consumer_auth(
+                SessionHostKind::Local,
+                Some(&base_req),
+                Some(enterprise_home.path()),
+            ));
+        }
+
+        // OrgCloud always returns true (Org Cloud only uses org GEMINI_API_KEY).
+        assert!(antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::OrgCloud,
+            Some(&base_req),
+            Some(oauth_acp_home.path()),
+            no_env,
+        ));
+        assert!(antigravity_uses_non_consumer_auth(
+            SessionHostKind::OrgCloud,
+            None,
+            None,
+        ));
+    }
+
+    #[tokio::test]
+    async fn consumer_antigravity_blocks_non_owner_driver_run_and_steer_but_allows_owner_and_non_consumer_auth() {
+        let mut authors = HashMap::new();
+        for cmd_id in [
+            "cmd-driver-run-local",
+            "cmd-driver-run-spoof-env",
+            "cmd-driver-steer-idle",
+            "cmd-driver-steer-live",
+            "cmd-driver-post",
+            "cmd-driver-run-personal-cloud",
+            "cmd-driver-run-api-key-env",
+            "cmd-driver-steer-api-key-env",
+            "cmd-driver-run-settings-key",
+            "cmd-driver-run-org-cloud",
+            "cmd-driver-run-mock",
+        ] {
+            authors.insert(
+                cmd_id.into(),
+                serde_json::json!({
+                    "commandId": cmd_id,
+                    "authorUserId": "u-alice",
+                    "role": "driver",
+                    "createdAt": 100
+                }),
+            );
+        }
+        let (addr, server) = spawn_author_edge_stub(authors).await;
+
+        let root = tempfile::tempdir().unwrap();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::<(HarnessId, String)>::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let agy_gate = Arc::new(tokio::sync::Notify::new());
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(ConfigurableCaptureHarness {
+            id: HarnessId::Antigravity,
+            prompts: prompts.clone(),
+            notify: notify.clone(),
+            gate: Some(agy_gate.clone()),
+        }));
+        registry.register(Arc::new(ConfigurableCaptureHarness {
+            id: HarnessId::Mock,
+            prompts: prompts.clone(),
+            notify: notify.clone(),
+            gate: None,
+        }));
+
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("host-dev")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Antigravity,
+            Some(edge),
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+
+        let consumer_home = tempfile::tempdir().unwrap();
+        let consumer_acp = consumer_home.path().join("antigravity-acp");
+        std::fs::create_dir_all(&consumer_acp).unwrap();
+        std::fs::write(
+            consumer_acp.join("settings.json"),
+            r#"{"auth": {"type": "oauth-personal"}}"#,
+        )
+        .unwrap();
+        core.doc_host.set_antigravity_auth_test_override(
+            Some(consumer_home.path().to_path_buf()),
+            std::collections::BTreeMap::new(),
+        );
+
+        let cwd = root.path().to_string_lossy().into_owned();
+        core.workspace
+            .create_chat("c-shared", None, Some(&core.device_id), None, Some(cwd.clone()))
+            .unwrap();
+        core.workspace
+            .set_chat_config(
+                "c-shared",
+                &zeron_proto::ChatConfig {
+                    harness: HarnessId::Antigravity,
+                    model: Some("model-1".into()),
+                    reasoning: None,
+                    unrecognized_reasoning: None,
+                    unrecognized_sandbox: None,
+                    model_options: Default::default(),
+                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    access: AccessMode::FullAccess,
+                    plan: false,
+                },
+            )
+            .unwrap();
+        core.org_sync.register_member_name("u-alice", "Alice");
+        core.org_sync.register_member_name("u-owner", "Owner");
+        let members = vec![
+            ShareMember {
+                user_id: "u-owner".into(),
+                role: ShareRole::Owner,
+                invited_by: "u-owner".into(),
+                created_at: 1,
+            },
+            ShareMember {
+                user_id: "u-alice".into(),
+                role: ShareRole::Driver,
+                invited_by: "u-owner".into(),
+                created_at: 2,
+            },
+        ];
+        core.org_sync
+            .seed_shares_for_test(vec![shared_summary(&core.device_id, true, members.clone())]);
+
+        let handle = core.doc_host.open("c-shared").unwrap();
+
+        let agy_req = |prompt: &str| {
+            let mut req = dummy_run_req(&cwd, prompt);
+            req.harness = Some(HarnessId::Antigravity);
+            req
+        };
+
+        // 1. Non-owner Driver Run on local consumer OAuth Antigravity thread is rejected.
+        let driver_run = SessionCommandEntry {
+            id: "cmd-driver-run-local".into(),
+            payload: SessionCommandPayload::Run {
+                request: agy_req("Driver local run"),
+                message_id: "msg-driver-local".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 100,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION));
+        assert!(prompts.lock().unwrap().is_empty());
+        assert!(
+            handle
+                .doc()
+                .read_entries()
+                .unwrap()
+                .iter()
+                .all(|e| e.id != "msg-driver-local"),
+            "rejected driver run must not write a user message"
+        );
+
+        // 2. Untrusted remote Driver cannot bypass the gate by smuggling GEMINI_API_KEY in request.env.
+        let mut spoofed_req = agy_req("Spoofed key run");
+        spoofed_req
+            .env
+            .insert("GEMINI_API_KEY".into(), "spoofed-key".into());
+        let driver_spoof_run = SessionCommandEntry {
+            id: "cmd-driver-run-spoof-env".into(),
+            payload: SessionCommandPayload::Run {
+                request: spoofed_req,
+                message_id: "msg-driver-spoof".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 101,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_spoof_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 3. Non-owner Driver Steer (idle fallback) on local consumer Antigravity thread is rejected.
+        let driver_steer_idle = SessionCommandEntry {
+            id: "cmd-driver-steer-idle".into(),
+            payload: SessionCommandPayload::Steer {
+                prompt: "Driver idle steer".into(),
+                message_id: Some("msg-driver-steer-idle".into()),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 102,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_steer_idle)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 4. Human-only PostMessage from non-owner Driver is never blocked.
+        let driver_post = SessionCommandEntry {
+            id: "cmd-driver-post".into(),
+            payload: SessionCommandPayload::PostMessage {
+                text: "@owner check line 42".into(),
+                message_id: "msg-driver-post".into(),
+                mentions: Vec::new(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 103,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_post)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 5. Owner Run on the same consumer Antigravity thread passes the gate;
+        //    while live, non-owner Driver Steer is still rejected without queuing.
+        let owner_run = SessionCommandEntry {
+            id: "cmd-owner-run".into(),
+            payload: SessionCommandPayload::Run {
+                request: agy_req("Owner run"),
+                message_id: "msg-owner-1".into(),
+            },
+            issued_by: core.device_id.clone(),
+            issued_at: 104,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &owner_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("owner run should reach Antigravity harness");
+        assert_eq!(prompts.lock().unwrap()[0].0, HarnessId::Antigravity);
+
+        let driver_steer_live = SessionCommandEntry {
+            id: "cmd-driver-steer-live".into(),
+            payload: SessionCommandPayload::Steer {
+                prompt: "Driver live steer".into(),
+                message_id: Some("msg-driver-steer-live".into()),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 105,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_steer_live)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION));
+        assert!(
+            handle.doc().read_queue().unwrap().is_empty(),
+            "rejected live steer must not be held in queue"
+        );
+
+        // Release owner's turn and wait for idle.
+        agy_gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("c-shared") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("owner turn should complete");
+        prompts.lock().unwrap().clear();
+
+        // 6. PersonalCloud with consumer OAuth also blocks non-owner Driver Run.
+        let mut personal_cloud_share = shared_summary(&core.device_id, false, members.clone());
+        personal_cloud_share.host_kind = SessionHostKind::PersonalCloud;
+        core.org_sync
+            .seed_shares_for_test(vec![personal_cloud_share]);
+        let driver_pc_run = SessionCommandEntry {
+            id: "cmd-driver-run-personal-cloud".into(),
+            payload: SessionCommandPayload::Run {
+                request: agy_req("Driver PersonalCloud run"),
+                message_id: "msg-driver-pc".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 106,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_pc_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 7. Local Antigravity thread WITH host GEMINI_API_KEY allows non-owner Driver Run & Steer.
+        core.org_sync
+            .seed_shares_for_test(vec![shared_summary(&core.device_id, true, members.clone())]);
+        core.doc_host.set_antigravity_auth_test_override(
+            Some(consumer_home.path().to_path_buf()),
+            std::collections::BTreeMap::from([(
+                "GEMINI_API_KEY".into(),
+                "AIza-host-configured".into(),
+            )]),
+        );
+        let driver_key_run = SessionCommandEntry {
+            id: "cmd-driver-run-api-key-env".into(),
+            payload: SessionCommandPayload::Run {
+                request: agy_req("Driver with host GEMINI_API_KEY"),
+                message_id: "msg-driver-key-1".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 107,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_key_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("driver run with host GEMINI_API_KEY should reach Antigravity");
+        agy_gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("c-shared") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        let driver_key_steer = SessionCommandEntry {
+            id: "cmd-driver-steer-api-key-env".into(),
+            payload: SessionCommandPayload::Steer {
+                prompt: "Driver steer with host GEMINI_API_KEY".into(),
+                message_id: Some("msg-driver-key-steer".into()),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 108,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_key_steer)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("driver steer with host GEMINI_API_KEY should reach Antigravity");
+        agy_gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("c-shared") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        // 8. Local Antigravity thread with gemini-api-key in antigravity-cli/settings.json allows Driver.
+        let cli_key_home = tempfile::tempdir().unwrap();
+        let cli_dir = cli_key_home.path().join("antigravity-cli");
+        std::fs::create_dir_all(&cli_dir).unwrap();
+        std::fs::write(
+            cli_dir.join("settings.json"),
+            r#"{"auth": {"type": "gemini-api-key"}}"#,
+        )
+        .unwrap();
+        core.doc_host.set_antigravity_auth_test_override(
+            Some(cli_key_home.path().to_path_buf()),
+            std::collections::BTreeMap::new(),
+        );
+        let driver_settings_run = SessionCommandEntry {
+            id: "cmd-driver-run-settings-key".into(),
+            payload: SessionCommandPayload::Run {
+                request: agy_req("Driver with settings gemini-api-key"),
+                message_id: "msg-driver-settings".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 109,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_settings_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("driver run with settings gemini-api-key should reach Antigravity");
+        agy_gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("c-shared") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        // 9. OrgCloud Antigravity thread allows non-owner Driver even without local key/settings.
+        core.doc_host.set_antigravity_auth_test_override(
+            Some(consumer_home.path().to_path_buf()),
+            std::collections::BTreeMap::new(),
+        );
+        let mut org_cloud_share = shared_summary(&core.device_id, false, members.clone());
+        org_cloud_share.host_kind = SessionHostKind::OrgCloud;
+        core.org_sync.seed_shares_for_test(vec![org_cloud_share]);
+        let driver_org_run = SessionCommandEntry {
+            id: "cmd-driver-run-org-cloud".into(),
+            payload: SessionCommandPayload::Run {
+                request: agy_req("Driver on OrgCloud"),
+                message_id: "msg-driver-org-cloud".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 110,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_org_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("driver run on OrgCloud Antigravity should succeed");
+        agy_gate.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("c-shared") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        // 10. Non-Antigravity thread on local host is NOT blocked even when Antigravity is consumer OAuth.
+        core.org_sync
+            .seed_shares_for_test(vec![shared_summary(&core.device_id, true, members)]);
+        core.workspace
+            .set_chat_config(
+                "c-shared",
+                &zeron_proto::ChatConfig {
+                    harness: HarnessId::Mock,
+                    model: Some("model-1".into()),
+                    reasoning: None,
+                    unrecognized_reasoning: None,
+                    unrecognized_sandbox: None,
+                    model_options: Default::default(),
+                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    access: AccessMode::FullAccess,
+                    plan: false,
+                },
+            )
+            .unwrap();
+        let driver_mock_run = SessionCommandEntry {
+            id: "cmd-driver-run-mock".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(&cwd, "Driver on non-Antigravity harness"),
+                message_id: "msg-driver-mock".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 111,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_mock_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("driver run on non-Antigravity thread should succeed");
+        assert_eq!(prompts.lock().unwrap()[0].0, HarnessId::Mock);
+
+        core.shutdown().await;
+        server.abort();
     }
 }

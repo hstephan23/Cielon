@@ -29,7 +29,7 @@ Cielon drives each agent through a dedicated native driver or its shared Agent C
 | **Grok** | `grok --no-auto-update agent --no-leader stdio` | `GROK_EXECUTABLE` | xAI OIDC OAuth with token refresh; credit usage probe. |
 | **Hermes** | `hermes acp` | `HERMES_EXECUTABLE` | Nous Portal / multi-provider API keys; keyed usage probe. *(May require Hermes' ACP Python extra.)* |
 | **fx** | `fx acp` | `FX_EXECUTABLE` | CLI-managed (`fx login` / `fx setup`). *(Unix one-click installer; manual setup on Windows.)* |
-| **Antigravity** | `agy_acp_server` | `ANTIGRAVITY_ACP_EXECUTABLE` | Google OAuth; per-model-group Session & Week meters (`Gemini`, `Claude & GPT`) and tier badge. |
+| **Antigravity** | `agy acp` | `ANTIGRAVITY_ACP_EXECUTABLE` | Native `agy` CLI auth locally (Google OAuth, `GEMINI_API_KEY`, or enterprise `agent-platform`) with usage meters via `agy usage --json`; `GEMINI_API_KEY` on Cloud. |
 
 ---
 
@@ -40,9 +40,12 @@ Cielon **never** downloads or installs an agent CLI automatically when detecting
 1. Open **Settings → Providers** (choose the target device at the top if you are connected to multiple devices or Cloud).
 2. Click **Install** next to any built-in agent to run that vendor's official installer on the selected device.
    - Installers run non-interactively (`CI=1`, `NONINTERACTIVE=1`, 15-minute timeout, redacted output, no `sudo` elevation).
-   - For Antigravity, Cielon downloads the verified Google-hosted release from the ACP registry (with a bundled archive pin as fallback).
+   - For Antigravity, Cielon installs the official Google-published release from the [ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) (verifying the registry digest when published).
    - For the full command table across Unix and Windows, see [Explicit agent installation](../../crates/harness/README.md).
 3. Sign in to the agent from **Settings → Providers** or via the agent's own CLI.
+
+> [!NOTE]
+> **Antigravity authentication & Cloud posture:** Locally, Antigravity manages its own authentication through the native `agy` CLI and reports rate-limit windows via `agy usage --json`. Cloud sandboxes authenticate Antigravity with `GEMINI_API_KEY` rather than syncing personal Google OAuth tokens, and consumer OAuth sessions stay owner-driven in [Multiplayer & Sharing](multiplayer.md#provider-account-sharing-rules-antigravity).
 
 ### Update policies
 

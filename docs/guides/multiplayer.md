@@ -99,3 +99,7 @@ Cielon enforces strict, server-backed security boundaries depending on where the
 
 > [!WARNING]
 > On a **Local** session, even though direct file/terminal access is disabled and approval prompts stay Owner-only, prompts sent by a **Driver** still run the agent on your computer — including actions your agent is configured to run automatically without asking for approval. Keep teammates as **Viewers** (or grant **1 turn** control) whenever you want tighter review.
+
+### Provider account-sharing rules (Antigravity)
+
+Consumer **Google Antigravity** OAuth sessions stay **owner-driven** in accordance with Google Antigravity's Terms of Service, which prohibit sharing an individual account across multiple users. On those sessions, teammates still have full **Viewer** access, **Team Notes**, **Catch me up**, **Follow & Point**, and **Fork & Propose** (running agents on their own subscription and machine); shared **Driver** turns require `GEMINI_API_KEY`, enterprise authentication (`agent-platform` / `GOOGLE_CLOUD_PROJECT`), or an **Org Cloud** sandbox.

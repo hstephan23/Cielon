@@ -117,7 +117,7 @@
     "category": "Core Workspace",
     "url": "/docs/agents#built-in-acp-drivers-5",
     "snippet": "Agent Command Executable override Auth & rate-limit probes Devin devin acp DEVIN_EXECUTABLE Devin login or API key; seat and credit usage probe. Grok grok --no-…",
-    "text": "Agent Command Executable override Auth & rate-limit probes Devin devin acp DEVIN_EXECUTABLE Devin login or API key; seat and credit usage probe. Grok grok --no-auto-update agent --no-leader stdio GROK_EXECUTABLE xAI OIDC OAuth with token refresh; credit usage probe. Hermes hermes acp HERMES_EXECUTABLE Nous Portal / multi-provider API keys; keyed usage probe. (May require Hermes' ACP Python extra.) fx fx acp FX_EXECUTABLE CLI-managed (fx login / fx setup). (Unix one-click installer; manual setup on Windows.) Antigravity agy_acp_server ANTIGRAVITY_ACP_EXECUTABLE Google OAuth; per-model-group Ses"
+    "text": "Agent Command Executable override Auth & rate-limit probes Devin devin acp DEVIN_EXECUTABLE Devin login or API key; seat and credit usage probe. Grok grok --no-auto-update agent --no-leader stdio GROK_EXECUTABLE xAI OIDC OAuth with token refresh; credit usage probe. Hermes hermes acp HERMES_EXECUTABLE Nous Portal / multi-provider API keys; keyed usage probe. (May require Hermes' ACP Python extra.) fx fx acp FX_EXECUTABLE CLI-managed (fx login / fx setup). (Unix one-click installer; manual setup on Windows.) Antigravity agy acp ANTIGRAVITY_ACP_EXECUTABLE Native agy CLI auth locally (Google OAut"
   },
   {
     "title": "AI Coding Agents",
@@ -125,7 +125,7 @@
     "category": "Core Workspace",
     "url": "/docs/agents#installing-and-updating-agent-clis",
     "snippet": "Cielon never downloads or installs an agent CLI automatically when detecting what is on your computer. Open Settings → Providers (choose the target device at th…",
-    "text": "Cielon never downloads or installs an agent CLI automatically when detecting what is on your computer. Open Settings → Providers (choose the target device at the top if you are connected to multiple devices or Cloud). Installers run non-interactively (CI=1, NONINTERACTIVE=1, 15-minute timeout, redacted output, no sudo elevation). For Antigravity, Cielon downloads the verified Google-hosted release from the ACP registry (with a bundled archive pin as fallback). For the full command table across Unix and Windows, see Explicit agent installation. Click Install next to any built-in agent to run th"
+    "text": "Cielon never downloads or installs an agent CLI automatically when detecting what is on your computer. Open Settings → Providers (choose the target device at the top if you are connected to multiple devices or Cloud). Installers run non-interactively (CI=1, NONINTERACTIVE=1, 15-minute timeout, redacted output, no sudo elevation). For Antigravity, Cielon installs the official Google-published release from the ACP Registry (verifying the registry digest when published). For the full command table across Unix and Windows, see Explicit agent installation. Click Install next to any built-in agent t"
   },
   {
     "title": "AI Coding Agents",
@@ -550,6 +550,14 @@
     "url": "/docs/multiplayer#local-vs-cloud-security-boundaries",
     "snippet": "Cielon enforces strict, server-backed security boundaries depending on where the shared session runs: Host type AI account & billing Direct guest file / termina…",
     "text": "Cielon enforces strict, server-backed security boundaries depending on where the shared session runs: Host type AI account & billing Direct guest file / terminal access Tool & command approvals Local computer Runs on the Owner's machine using the Owner's AI account. Requires org policy Allow remote drivers on local devices + Owner confirmation. Always disabled (server hard-enforces no direct peer file or terminal access for guests). Owner-only (hard-enforced by Edge; guests can never answer approval prompts). Personal Cloud Runs in the creator's Cloud sandbox using the creator's credits & AI a"
+  },
+  {
+    "title": "Multiplayer & Sharing",
+    "section": "Provider account-sharing rules (Antigravity)",
+    "category": "Collaborate",
+    "url": "/docs/multiplayer#provider-account-sharing-rules-antigravity",
+    "snippet": "Consumer Google Antigravity OAuth sessions stay owner-driven in accordance with Google Antigravity's Terms of Service, which prohibit sharing an individual acco…",
+    "text": "Consumer Google Antigravity OAuth sessions stay owner-driven in accordance with Google Antigravity's Terms of Service, which prohibit sharing an individual account across multiple users. On those sessions, teammates still have full Viewer access, Team Notes, Catch me up, Follow & Point, and Fork & Propose (running agents on their own subscription and machine); shared Driver turns require GEMINI_API_KEY, enterprise authentication (agent-platform / GOOGLE_CLOUD_PROJECT), or an Org Cloud sandbox."
   },
   {
     "title": "Accountless Teams",
