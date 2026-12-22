@@ -80,14 +80,23 @@ export function linkDownload(html, release, sha256, options = {}) {
     return html.replace(
       slot,
       `<!-- community-download -->
-        <p>Cielon Community starts locally on Apple silicon Macs (macOS 13+) with no account required — plus accountless teams via password-gated edge.cielon.dev or your own self-hosted Edge.</p>
-        <div class="actions">
-          <a class="button primary" href="/community">${label} <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-          <a class="button glass" href="https://github.com/${repo}/tree/main/edge">Self-host Edge <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+        <p class="closing-sub">
+          Cielon Community starts locally on Apple silicon Macs with no account required—plus accountless teams on edge.cielon.dev or your own self-hosted Edge.
+        </p>
+
+        <div class="closing-actions">
+          <a class="c-btn c-btn--primary" href="/community">
+            <span>${label}</span>
+            <svg class="c-btn__arw" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 8h9m-3.5-3.5L12.5 8 9 11.5"/></svg>
+          </a>
+          <a class="c-btn c-btn--ghost" href="https://github.com/${repo}/tree/main/edge">
+            <span>Self-host Edge</span>
+          </a>
         </div>
+
         <div class="closing-links">
-          <a class="text-link" href="https://cielon-install.harrison-b86.workers.dev/">Private team installer <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
-          <a class="text-link" href="https://github.com/${repo}/tree/main/community">Build from source <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+          <a href="https://cielon-install.harrison-b86.workers.dev/">Private team installer ↗</a>
+          <a href="https://github.com/${repo}/tree/main/community">Build from source ↗</a>
         </div>
         <!-- /community-download -->`,
     )
@@ -96,14 +105,23 @@ export function linkDownload(html, release, sha256, options = {}) {
   return html.replace(
     slot,
     `<!-- community-download -->
-        <p>Cielon Community starts locally on Apple silicon Macs (macOS 13+) with no account required — plus accountless teams via password-gated edge.cielon.dev or your own self-hosted Edge.</p>
-        <div class="actions">
-          <a class="button primary" href="${url}">${label} <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
-          <a class="button glass" href="https://github.com/${repo}/tree/main/edge">Self-host Edge <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+        <p class="closing-sub">
+          Cielon Community starts locally on Apple silicon Macs with no account required—plus accountless teams on edge.cielon.dev or your own self-hosted Edge.
+        </p>
+
+        <div class="closing-actions">
+          <a class="c-btn c-btn--primary" href="${url}">
+            <span>${label}</span>
+            <svg class="c-btn__arw" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 3.5v9m-3.5-3.5L8 12.5 11.5 9"/></svg>
+          </a>
+          <a class="c-btn c-btn--ghost" href="https://github.com/${repo}/tree/main/edge">
+            <span>Self-host Edge</span>
+          </a>
         </div>
+
         <div class="closing-links">
-          <a class="text-link" href="/community">Terminal installer <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-          <a class="text-link" href="https://cielon-install.harrison-b86.workers.dev/">Private team installer <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+          <a href="/community">Terminal installer →</a>
+          <a href="https://cielon-install.harrison-b86.workers.dev/">Private team installer ↗</a>
         </div>
         <!-- /community-download -->`,
   )
