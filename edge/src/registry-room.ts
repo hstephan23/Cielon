@@ -11,7 +11,15 @@ import {
 } from "./registry-runner";
 import { isAnyCloudDevice } from "./cloud/policy";
 import { RUNNER_DROP_PATH, type RunnerDrop } from "./runner-revocation";
-import { AUTH_USER_HEADER, RUNNER_ACCOUNT_HEADER, RUNNER_DEVICE_HEADER, apnsConfig, type Env } from "./env";
+import {
+  AUTH_ORG_HEADER,
+  AUTH_USER_HEADER,
+  RUNNER_ACCOUNT_HEADER,
+  RUNNER_DEVICE_HEADER,
+  apnsConfig,
+  type Env
+} from "./env";
+import { orgRoomName } from "./org-policies";
 import { isDeadToken, sendApns, type ApnsEnvironment } from "./apns";
 import { WriteMeter } from "./write-meter";
 import { isPurged, PURGE_INVENTORY_PATH, PURGE_PATH, purgedResponse, wipeRoom } from "./room-purge";
@@ -41,6 +49,7 @@ const BOOKKEEPING_FLUSH_MS = 5 * 60_000;
 interface SocketState {
   userId: string;
   device: string;
+  orgId?: string;
   ready?: boolean;
   runner?: string;
   runnerAccount?: string;
@@ -108,6 +117,7 @@ export class RegistryRoom implements DurableObject {
   private readonly sql: WriteMeter;
   private readonly unflushedOutcomes = new Map<string, PushOutcome>();
   private flushAt?: number;
+  private orgId?: string;
 
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
@@ -367,6 +377,8 @@ export class RegistryRoom implements DurableObject {
     const url = new URL(request.url);
     const userId = request.headers.get(AUTH_USER_HEADER);
     if (!userId) return json({ error: "unauthenticated" }, 401);
+    const reqOrgId = request.headers.get(AUTH_ORG_HEADER) || undefined;
+    if (reqOrgId) this.orgId = reqOrgId;
     const runner = request.headers.get(RUNNER_DEVICE_HEADER) || undefined;
     const runnerAccount = runner === undefined ? undefined : request.headers.get(RUNNER_ACCOUNT_HEADER) || undefined;
     if (runner !== undefined && !["/ws", "/rows", "/push"].includes(url.pathname)) {
@@ -396,9 +408,11 @@ export class RegistryRoom implements DurableObject {
       const device = runner ?? url.searchParams.get("device") ?? "";
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1]);
+      const effectiveOrgId = reqOrgId ?? this.orgId;
       const state: SocketState = {
         userId,
         device,
+        ...(effectiveOrgId ? { orgId: effectiveOrgId } : {}),
         ...(runner ? { runner } : {}),
         ...(runnerAccount ? { runnerAccount } : {})
       };
@@ -474,7 +488,12 @@ export class RegistryRoom implements DurableObject {
         return json({ error: "bad_request" }, 400);
       }
       const chatId = typeof body.chatId === "string" ? body.chatId : "";
-      const category: SharePushKind = body.category === "mention" ? "mention" : "share_invited";
+      const category: SharePushKind =
+        body.category === "mention" ||
+        body.category === "review_request" ||
+        body.category === "pending_decision"
+          ? body.category
+          : "share_invited";
       const collapseId = typeof body.collapseId === "string" && body.collapseId.length > 0 ? body.collapseId : chatId || "share";
       const targets = this.pushTargets();
       if (targets.length === 0 || body.payload === undefined) {
@@ -571,7 +590,7 @@ export class RegistryRoom implements DurableObject {
       } catch {
         return json({ error: "bad_push", message: "malformed body" }, 400);
       }
-      const outcome = this.applyPushBatch(device, frame, runner);
+      const outcome = this.applyPushBatch(device, frame, runner, userId, reqOrgId ?? this.orgId);
       if (!outcome.ok) return json({ error: outcome.code, message: outcome.message, ...refusedBatch(outcome) }, 400);
       return json({
         batch: outcome.batch,
@@ -670,7 +689,9 @@ export class RegistryRoom implements DurableObject {
       send(ws, { t: "error", code: "bad_push", message: "hello first / malformed push" });
       return;
     }
-    const outcome = this.applyPushBatch(state.device, frame, state.runner);
+    const effectiveOrgId = state.orgId ?? this.orgId;
+    if (state.orgId && !this.orgId) this.orgId = state.orgId;
+    const outcome = this.applyPushBatch(state.device, frame, state.runner, state.userId, effectiveOrgId);
     if (!outcome.ok) {
       send(ws, { t: "error", code: outcome.code, message: outcome.message, ...refusedBatch(outcome) });
       return;
@@ -690,7 +711,9 @@ export class RegistryRoom implements DurableObject {
   private applyPushBatch(
     device: string,
     frame: Record<string, unknown>,
-    runner?: string
+    runner?: string,
+    userId?: string,
+    orgId?: string
   ): PushRefusal | { ok: true; batch: string; seq: number; applied: number; rejected: RejectedOp[] } {
     const batch = typeof frame.batch === "string" ? frame.batch : "";
     if (batch === "" || !Array.isArray(frame.ops)) {
@@ -720,6 +743,7 @@ export class RegistryRoom implements DurableObject {
     const nextSeq = this.seq() + 1;
     const touched = new Map<string, Row>();
     const sessionsBefore = new Map<string, Row | undefined>();
+    const chatsBefore = new Map<string, Row | undefined>();
     let applied = 0;
     const rejected: RejectedOp[] = [];
     const reach = runner === undefined ? undefined : this.runnerReach(runner);
@@ -735,6 +759,7 @@ export class RegistryRoom implements DurableObject {
         }
       }
       if (op.kind === "sessions" && !sessionsBefore.has(op.id)) sessionsBefore.set(op.id, before);
+      if (op.kind === "chats" && !chatsBefore.has(op.id)) chatsBefore.set(op.id, before);
       const { row, changed } = applyOp(before, op);
       if (!changed || row === undefined) continue;
       applied += 1;
@@ -767,8 +792,68 @@ export class RegistryRoom implements DurableObject {
         send(socket, { t: "rows", seq, rows: this.visible(rows, runner, view) });
       }
       this.notifySessions(sessionsBefore, touched);
+      if (userId && orgId && chatsBefore.size > 0) {
+        this.propagateChatLifecycle(userId, orgId, chatsBefore, touched);
+      }
     }
     return { ok: true, batch, seq, applied, rejected };
+  }
+
+  private propagateChatLifecycle(
+    userId: string,
+    orgId: string,
+    beforeMap: Map<string, Row | undefined>,
+    touched: Map<string, Row>
+  ): void {
+    if (!this.env.ORG_ROOMS) return;
+    const tasks: Promise<unknown>[] = [];
+    const headers = {
+      [AUTH_USER_HEADER]: userId,
+      [AUTH_ORG_HEADER]: orgId,
+      "content-type": "application/json"
+    };
+    let stub: DurableObjectStub | undefined;
+    const getStub = () => {
+      if (!stub) {
+        stub = this.env.ORG_ROOMS.get(this.env.ORG_ROOMS.idFromName(orgRoomName(orgId)));
+      }
+      return stub;
+    };
+    for (const [chatId, before] of beforeMap) {
+      if (!ID_RE.test(chatId)) continue;
+      const after = touched.get(`chats ${chatId}`);
+      if (!after) continue;
+      if (!before?.deleted && after.deleted) {
+        tasks.push(
+          getStub()
+            .fetch("https://org/internal/chat-deleted", {
+              method: "POST",
+              headers,
+              body: JSON.stringify({ chatId, reason: "chat_deleted", purgeRoom: true })
+            })
+            .then((res) => res.arrayBuffer())
+            .catch(() => {})
+        );
+      } else if (!after.deleted) {
+        const wasArchived = Boolean(before && !before.deleted && before.fields?.archived);
+        const isArchived = Boolean(after.fields?.archived);
+        if (wasArchived !== isArchived) {
+          tasks.push(
+            getStub()
+              .fetch("https://org/internal/chat-archived", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ chatId, archived: isArchived })
+              })
+              .then((res) => res.arrayBuffer())
+              .catch(() => {})
+          );
+        }
+      }
+    }
+    if (tasks.length > 0) {
+      this.ctx.waitUntil(Promise.allSettled(tasks));
+    }
   }
 
   private pushTargets(): PushTarget[] {

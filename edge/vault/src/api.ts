@@ -72,8 +72,17 @@ export const ANTIGRAVITY_VAULT_UPLOAD_REFUSAL =
 export const ANTIGRAVITY_VAULT_GRANT_REFUSAL =
   "Antigravity Google sign-ins cannot be granted from Cielon Vault per Google Antigravity Terms of Service — add a Gemini API key (gemini-key) for Cloud instead.";
 
+export const ORG_VAULT_OAUTH_REFUSAL =
+  "Organization Vault only supports team API keys and GitHub App connections. Individual OAuth subscriptions cannot be shared across an organization.";
+
+export const ORG_VAULT_OAUTH_GRANT_REFUSAL =
+  "This individual OAuth credential cannot be leased from an Organization Vault. Replace it with a team API key in Settings → Providers → Org Cloud.";
+
 export const isKeyProvider = (provider: VaultProviderId): provider is VaultKeyProviderId =>
   (VAULT_KEY_PROVIDERS as readonly string[]).includes(provider);
+
+export const isOrgVaultAllowedProvider = (provider: VaultProviderId): boolean =>
+  provider === "github" || isKeyProvider(provider);
 
 export type VaultScope = "personal" | "org";
 

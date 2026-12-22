@@ -30,7 +30,13 @@ async fn initialize_is_shared_and_curated_metadata_survives_the_live_union() {
     assert_eq!(catalog.source, "live");
     assert_eq!(commands.unwrap()[0].name, "review");
     assert_eq!(catalog.models[0].id, "claude-fable-5-1");
-    for gone in ["claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"] {
+    for gone in [
+        "claude-fable-5-2",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+    ] {
         assert!(catalog.models.iter().all(|m| m.id != gone), "{gone}");
     }
     let defaults: Vec<_> = catalog
@@ -42,8 +48,9 @@ async fn initialize_is_shared_and_curated_metadata_survives_the_live_union() {
     assert_eq!(defaults, ["claude-opus-5-5"]);
     let at = |id: &str| catalog.models.iter().position(|m| m.id == id).unwrap();
     assert_eq!(at("claude-opus-5-5") + 1, at("claude-opus-5-5[1m]"));
-    for curated in zeron_harness::claude::catalog::static_models() {
+    for mut curated in zeron_harness::claude::catalog::static_models() {
         if let Some(row) = catalog.models.iter().find(|m| m.id == curated.id) {
+            curated.default = curated.id == "claude-opus-5-5";
             assert_eq!(row, &curated);
         }
     }

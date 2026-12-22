@@ -35,7 +35,7 @@ local function chat_of(id: string): any
 		end
 	end
 	local share = multiplayer.share_for(id)
-	if share then
+	if share and share.archived ~= true then
 		return {
 			id = share.chat_id,
 			title = share.title or "",

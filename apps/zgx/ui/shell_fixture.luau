@@ -1382,6 +1382,40 @@ ui.command {
 		publish()
 	end,
 }
+ui.command {
+	id = "navigator_chats",
+	title = "Add Navigator sessions to the sidebar",
+	run = function()
+		table.insert(model.chats, 1, {
+			id = "nav1",
+			title = "Refactor auth",
+			project = "atlas",
+			device = "mac",
+			branch = "feat/auth",
+			status = "working",
+			running_subagents = 2,
+			updated = NOW - 30,
+			created = NOW - HOUR,
+			agent = "claude",
+			kind = "navigator",
+			navigator_avatar = "navigator_agent_01_glacier_blue",
+			navigator = { crewPresetId = "cross-review" },
+		})
+		table.insert(model.chats, 2, {
+			id = "nav2",
+			title = "Migrate API",
+			project = "borealis",
+			device = "box",
+			updated = NOW - 90 * 60,
+			created = NOW - 4 * HOUR,
+			agent = "openai",
+			kind = "navigator",
+			navigator_avatar = "navigator_agent_04_cyberpunk_violet",
+			navigator = { crewPresetId = "cloud-parallel" },
+		})
+		publish()
+	end,
+}
 local messages = 0
 ui.command {
 	id = "message",
@@ -1842,5 +1876,28 @@ ui.effect(function()
 end)
 ui.command { id = "theme_light", title = "Light theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-light") end }
 ui.command { id = "theme_dark", title = "Dark theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-dark") end }
+ui.command {
+	id = "catalog_multi_agent",
+	title = "Multi-agent catalog",
+	run = function()
+		store.catalog:set({
+			state = "ready",
+			complete = true,
+			harnesses = {
+				{ id = "claude-code", label = "Claude", mark = "claude" },
+				{ id = "codex", label = "Codex", mark = "openai" },
+				{ id = "gemini", label = "Gemini", mark = "provider-gemini" },
+				{ id = "cursor", label = "Cursor", mark = "cursor" },
+			},
+			models = {
+				{ value = "claude-code/opus", label = "Opus", harness = "claude-code", default = true },
+				{ value = "claude-code/sonnet", label = "Sonnet", harness = "claude-code" },
+				{ value = "codex/gpt-5.4", label = "GPT-5.4 Codex", harness = "codex", default = true },
+				{ value = "gemini/2.5-pro", label = "Gemini 2.5 Pro", harness = "gemini", default = true },
+				{ value = "cursor/auto", label = "Cursor Auto", harness = "cursor", default = true },
+			},
+		} :: any)
+	end,
+}
 local shell = require("@app/screens/shell")
 return shell()

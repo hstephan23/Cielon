@@ -17,11 +17,11 @@ local NEEDS_YOU: { [string]: boolean } = { input = true, approval = true, failed
 local minute = ui.state("activity_minute", 0)
 
 function M.shelf(c: sessions.Chat, status: string?): string?
-	if not M.on:get() then
-		return nil
-	end
 	if c.sleep_until then
 		return "asleep"
+	end
+	if not M.on:get() then
+		return nil
 	end
 	if M.working_shelf:get() and status and UNDER_WAY[status] then
 		return "working"
@@ -214,13 +214,13 @@ local function beat()
 		if beat_gen:peek() ~= my_beat then
 			return
 		end
-		if M.on:peek() then
-			for _, c in sessions.now:peek().chats do
-				if c.sleep_until then
-					minute:set(minute:peek() + 1)
-					break
-				end
+		for _, c in sessions.now:peek().chats do
+			if c.sleep_until then
+				minute:set(minute:peek() + 1)
+				break
 			end
+		end
+		if M.on:peek() then
 			sweep()
 		end
 		beat()

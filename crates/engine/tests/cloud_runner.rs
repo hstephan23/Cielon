@@ -1681,7 +1681,7 @@ fn key_grant(provider: &str, key: &str, generation: i64) -> Value {
 }
 
 #[tokio::test]
-async fn pi_gets_chatgpt_in_its_file_and_keys_in_its_environment_in_one_request() {
+async fn pi_uses_api_keys_in_one_request_and_never_receives_third_party_oauth() {
     let rig = Rig::new().await;
     let identity = rig.enrolled().await;
     rig.grant(
@@ -1691,18 +1691,22 @@ async fn pi_gets_chatgpt_in_its_file_and_keys_in_its_environment_in_one_request(
                "accountId": "acct_1", "generation": 4}),
     );
     rig.grant(
+        "claude",
+        200,
+        json!({"provider": "claude", "accessToken": "sk-ant-oat-1", "expiresAt": in_ms(86_400),
+               "generation": 6}),
+    );
+    rig.grant("copilot", 200, key_grant("copilot", "gho_copilot", 3));
+    rig.grant(
         "openrouter-key",
         200,
         key_grant("openrouter-key", "sk-or-1", 2),
     );
-    rig.grant("copilot", 200, key_grant("copilot", "gho_copilot", 3));
+    rig.grant("openai-key", 200, key_grant("openai-key", "sk-openai-1", 5));
     let pi = rig.home.join(".pi/agent");
     std::fs::create_dir_all(&pi).unwrap();
-    std::fs::write(
-        pi.join("auth.json"),
-        r#"{"kimi-coding": {"type": "api_key", "key": "k"}}"#,
-    )
-    .unwrap();
+    let initial = json!({"kimi-coding": {"type": "api_key", "key": "k"}});
+    std::fs::write(pi.join("auth.json"), initial.to_string()).unwrap();
     let broker = rig.broker(identity.clone(), "http://127.0.0.1:9");
     let mut request = run_request();
     broker.prepare(HarnessId::Pi, &mut request).await.unwrap();
@@ -1712,43 +1716,36 @@ async fn pi_gets_chatgpt_in_its_file_and_keys_in_its_environment_in_one_request(
         Some("sk-or-1")
     );
     assert_eq!(
-        request.env.get("COPILOT_GITHUB_TOKEN").map(String::as_str),
-        Some("gho_copilot")
+        request.env.get("OPENAI_API_KEY").map(String::as_str),
+        Some("sk-openai-1")
     );
+    assert!(!request.env.contains_key("COPILOT_GITHUB_TOKEN"));
     assert!(!request.env.contains_key("ANTHROPIC_API_KEY"));
-    let auth = read(&pi.join("auth.json"));
-    assert_eq!(auth["openai-codex"]["access"], "chatgpt-at");
     assert_eq!(
-        auth["openai-codex"]["refresh"], "",
-        "the vault is the only refresher"
+        read(&pi.join("auth.json")),
+        initial,
+        "Pi on Cloud never writes third-party OAuth tokens into auth.json"
     );
-    assert_eq!(auth["openai-codex"]["accountId"], "acct_1");
-    assert_eq!(auth["kimi-coding"]["key"], "k");
-    assert_eq!(mode(&pi.join("auth.json")), 0o600);
-    assert!(!pi.join("auth.json.lock").exists(), "Pi's lock is released");
     {
         let edge = rig.state.lock().unwrap();
         assert_eq!(edge.batches.len(), 1, "one signed round trip");
-        assert!(edge.batches[0].contains(&"codex".to_owned()));
-        assert_eq!(edge.grant_requests.get("codex"), None, "no single grants");
+        assert!(edge.batches[0].contains(&"openrouter-key".to_owned()));
+        assert!(edge.batches[0].contains(&"openai-key".to_owned()));
+        for forbidden in ["codex", "claude", "copilot"] {
+            assert!(
+                !edge.batches[0].contains(&forbidden.to_owned()),
+                "Pi on Cloud must never request {forbidden}"
+            );
+            assert_eq!(edge.grant_requests.get(forbidden), None);
+        }
     }
     let credential = broker.credential(HarnessId::Pi).await.unwrap();
-    assert_eq!(credential, "codex:4,copilot:3,openrouter-key:2");
+    assert_eq!(credential, "openai-key:5,openrouter-key:2");
     assert_eq!(
         rig.state.lock().unwrap().batches.len(),
         1,
         "cached within the turn"
     );
-
-    rig.state.lock().unwrap().grants.remove("codex");
-    let broker = rig.broker(identity.clone(), "http://127.0.0.1:9");
-    broker
-        .prepare(HarnessId::Pi, &mut run_request())
-        .await
-        .unwrap();
-    let auth = read(&pi.join("auth.json"));
-    assert!(auth.get("openai-codex").is_none());
-    assert_eq!(auth["kimi-coding"]["key"], "k");
 }
 
 #[tokio::test]
@@ -2051,8 +2048,18 @@ async fn an_agent_with_nothing_to_sign_in_with_says_where_to_add_it() {
         .unwrap_err();
     assert_eq!(
         refused,
-        "Hermes isn't signed in on Cloud. Sign in with ChatGPT, Nous Portal or xAI, or add an \
-         API key for one of its providers, in Settings → Providers → Cloud, then send again."
+        "Hermes isn't signed in on Cloud. Sign in with Nous Portal or add an \
+         API key for one of its providers in Settings → Providers → Cloud, then send again."
+    );
+    assert_eq!(
+        not_signed_in(HarnessId::Pi),
+        "Pi isn't signed in on Cloud. Add an API key for one of its providers in \
+         Settings → Providers → Cloud, then send again."
+    );
+    assert_eq!(
+        not_signed_in(HarnessId::Opencode),
+        "OpenCode isn't signed in on Cloud. Add an API key for one of its providers in \
+         Settings → Providers → Cloud, then send again."
     );
     assert_eq!(
         not_signed_in(HarnessId::Grok),
@@ -2150,7 +2157,7 @@ async fn a_vault_out_of_reach_lets_the_run_try_what_is_on_disk() {
 }
 
 #[tokio::test]
-async fn background_refresh_keeps_grok_and_pis_chatgpt_files_ahead_of_expiry() {
+async fn background_refresh_keeps_grok_and_codex_files_ahead_of_expiry_without_touching_pi() {
     let rig = Rig::new().await;
     let identity = rig.enrolled().await;
     let grok = |token: &str, secs: i64| {
@@ -2166,24 +2173,25 @@ async fn background_refresh_keeps_grok_and_pis_chatgpt_files_ahead_of_expiry() {
         .await
         .unwrap();
     broker
-        .prepare(HarnessId::Pi, &mut run_request())
+        .prepare(HarnessId::Codex, &mut run_request())
         .await
         .unwrap();
     let grok_file = rig.home.join(".grok/auth.json");
-    let pi_file = rig.home.join(".pi/agent/auth.json");
+    let codex_file = rig.data_dir.join("cloud/codex-home/auth.json");
     assert_eq!(read(&grok_file)["https://auth.x.ai::c"]["key"], "grok-1");
-    assert_eq!(read(&pi_file)["openai-codex"]["access"], "chatgpt-1");
+    assert_eq!(read(&codex_file)["tokens"]["access_token"], "chatgpt-1");
 
     rig.grant("grok", 200, grok("grok-2", 3600));
     rig.grant("codex", 200, codex("chatgpt-2", 86_400));
     broker.refresh_due().await;
     assert_eq!(read(&grok_file)["https://auth.x.ai::c"]["key"], "grok-2");
-    assert_eq!(read(&pi_file)["openai-codex"]["access"], "chatgpt-2");
-    assert_eq!(read(&pi_file)["openai-codex"]["refresh"], "");
+    assert_eq!(read(&codex_file)["tokens"]["access_token"], "chatgpt-2");
+    assert_eq!(read(&codex_file)["tokens"]["refresh_token"], "");
+    assert!(!rig.home.join(".pi/agent/auth.json").exists());
 }
 
 #[tokio::test]
-async fn opencode_gets_its_logins_handed_over_in_one_variable_and_keys_in_its_environment() {
+async fn opencode_uses_api_keys_only_and_never_receives_third_party_oauth() {
     let rig = Rig::new().await;
     let identity = rig.enrolled().await;
     rig.grant(
@@ -2201,47 +2209,55 @@ async fn opencode_gets_its_logins_handed_over_in_one_variable_and_keys_in_its_en
         .prepare(HarnessId::Opencode, &mut request)
         .await
         .unwrap();
-    let handed: Value = serde_json::from_str(
-        request
+    assert!(
+        !request
             .env
-            .get(zeron_harness::opencode::CREDENTIALS_ENV)
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        handed,
-        json!([
-            {"integrationID": "openai", "value": {"type": "oauth", "refresh": "", "access": "chatgpt-at",
-              "expires": 1_900_000_000_000_i64, "metadata": {"accountID": "acct_1"}}},
-            {"integrationID": "github-copilot", "value": {"type": "oauth", "refresh": "gho_cloud",
-              "access": "gho_cloud", "expires": 0}},
-        ])
+            .contains_key(zeron_harness::opencode::CREDENTIALS_ENV),
+        "OpenCode on Cloud must not inject OAuth credentials via CREDENTIALS_ENV"
     );
-    assert!(!request.env.contains_key("OPENAI_API_KEY"));
+    assert_eq!(
+        request.env.get("OPENAI_API_KEY").map(String::as_str),
+        Some("sk-openai")
+    );
     assert_eq!(
         request.env.get("ANTHROPIC_API_KEY").map(String::as_str),
         Some("sk-ant")
     );
     assert_eq!(
         broker.credential(HarnessId::Opencode).await.as_deref(),
-        Some("anthropic-key:4,codex:7,copilot:2")
+        Some("anthropic-key:4,openai-key:3")
     );
+    {
+        let edge = rig.state.lock().unwrap();
+        for forbidden in ["codex", "copilot", "claude"] {
+            assert!(
+                edge.batches
+                    .iter()
+                    .all(|batch| !batch.contains(&forbidden.to_owned())),
+                "OpenCode on Cloud must never request {forbidden}"
+            );
+            assert_eq!(edge.grant_requests.get(forbidden), None);
+        }
+    }
 
-    rig.state.lock().unwrap().grants.clear();
+    rig.state.lock().unwrap().grants.remove("openai-key");
+    rig.state.lock().unwrap().grants.remove("anthropic-key");
     let broker = rig.broker(identity, "http://127.0.0.1:9");
     let mut request = run_request();
-    let _ = broker.prepare(HarnessId::Opencode, &mut request).await;
-    assert_eq!(
-        request
+    let err = broker
+        .prepare(HarnessId::Opencode, &mut request)
+        .await
+        .unwrap_err();
+    assert_eq!(err, not_signed_in(HarnessId::Opencode));
+    assert!(
+        !request
             .env
-            .get(zeron_harness::opencode::CREDENTIALS_ENV)
-            .map(String::as_str),
-        Some("[]")
+            .contains_key(zeron_harness::opencode::CREDENTIALS_ENV)
     );
 }
 
 #[tokio::test]
-async fn hermes_runs_on_its_chatgpt_nous_and_xai_logins_written_under_its_lock() {
+async fn hermes_runs_on_nous_and_api_keys_without_third_party_oauth() {
     let rig = Rig::new().await;
     let identity = rig.enrolled().await;
     rig.grant(
@@ -2265,6 +2281,7 @@ async fn hermes_runs_on_its_chatgpt_nous_and_xai_logins_written_under_its_lock()
                "settings": {"token_endpoint": "https://auth.x.ai/oauth2/token", "token_type": "Bearer"}}),
     );
     rig.grant("openrouter-key", 200, key_grant("openrouter-key", "sk-or", 4));
+    rig.grant("xai-key", 200, key_grant("xai-key", "sk-xai", 5));
     let hermes = rig.home.join(".hermes");
     std::fs::create_dir_all(&hermes).unwrap();
     std::fs::write(
@@ -2280,26 +2297,44 @@ async fn hermes_runs_on_its_chatgpt_nous_and_xai_logins_written_under_its_lock()
         .unwrap();
     let auth = read(&hermes.join("auth.json"));
     let providers = &auth["providers"];
-    assert_eq!(providers["openai-codex"]["tokens"]["access_token"], "chatgpt-at");
-    assert_eq!(providers["openai-codex"]["tokens"]["refresh_token"], "");
-    assert_eq!(providers["openai-codex"]["tokens"]["id_token"], "i.d.t");
+    assert!(
+        providers.get("openai-codex").is_none(),
+        "Hermes on Cloud must never inject ChatGPT OAuth"
+    );
+    assert!(
+        providers.get("xai-oauth").is_none(),
+        "Hermes on Cloud must never inject xAI OAuth"
+    );
     assert_eq!(providers["nous"]["access_token"], "nous-at");
     assert_eq!(providers["nous"]["refresh_token"], "");
-    assert_eq!(providers["xai-oauth"]["tokens"]["access_token"], "xai-at");
-    assert_eq!(providers["xai-oauth"]["tokens"]["refresh_token"], "");
-    assert!(providers["openai-codex"]["last_refresh"].is_string());
     assert_eq!(providers["anthropic"]["tokens"]["refresh_token"], "own-rt");
     assert_eq!(mode(&hermes.join("auth.json")), 0o600);
     assert_eq!(
         request.env.get("OPENROUTER_API_KEY").map(String::as_str),
         Some("sk-or")
     );
+    assert_eq!(
+        request.env.get("XAI_API_KEY").map(String::as_str),
+        Some("sk-xai")
+    );
     let shared = request.env.get("HERMES_SHARED_AUTH_DIR").unwrap();
     assert!(Path::new(shared).is_dir() && shared.starts_with(rig.data_dir.to_str().unwrap()));
     assert_eq!(
         broker.credential(HarnessId::Hermes).await.as_deref(),
-        Some("codex:1,nous:2,openrouter-key:4,xai-oauth:3")
+        Some("nous:2,openrouter-key:4,xai-key:5")
     );
+    {
+        let edge = rig.state.lock().unwrap();
+        for forbidden in ["codex", "xai-oauth", "claude", "copilot"] {
+            assert!(
+                edge.batches
+                    .iter()
+                    .all(|batch| !batch.contains(&forbidden.to_owned())),
+                "Hermes on Cloud must never request {forbidden}"
+            );
+            assert_eq!(edge.grant_requests.get(forbidden), None);
+        }
+    }
     rig.state.lock().unwrap().grants.remove("nous");
     let broker = rig.broker(identity, "http://127.0.0.1:9");
     broker
@@ -2312,7 +2347,7 @@ async fn hermes_runs_on_its_chatgpt_nous_and_xai_logins_written_under_its_lock()
 }
 
 #[tokio::test]
-async fn pi_takes_the_claude_login_before_an_anthropic_key() {
+async fn pi_uses_anthropic_api_key_and_never_injects_claude_oauth() {
     let rig = Rig::new().await;
     let identity = rig.enrolled().await;
     rig.grant(
@@ -2321,14 +2356,25 @@ async fn pi_takes_the_claude_login_before_an_anthropic_key() {
         json!({"provider": "claude", "accessToken": "sk-ant-oat-1", "expiresAt": in_ms(8 * 3600), "generation": 5}),
     );
     rig.grant("anthropic-key", 200, key_grant("anthropic-key", "sk-ant", 6));
-    let broker = rig.broker(identity, "http://127.0.0.1:9");
+    let broker = rig.broker(identity.clone(), "http://127.0.0.1:9");
     let mut request = run_request();
     broker.prepare(HarnessId::Pi, &mut request).await.unwrap();
-    let auth = read(&rig.home.join(".pi/agent/auth.json"));
-    assert_eq!(auth["anthropic"]["access"], "sk-ant-oat-1");
-    assert_eq!(auth["anthropic"]["refresh"], "");
-    assert_eq!(auth["anthropic"]["type"], "oauth");
-    assert!(!request.env.contains_key("ANTHROPIC_API_KEY"));
+    assert_eq!(
+        request.env.get("ANTHROPIC_API_KEY").map(String::as_str),
+        Some("sk-ant")
+    );
+    assert!(
+        !rig.home.join(".pi/agent/auth.json").exists(),
+        "Pi on Cloud must never write a Claude OAuth token file"
+    );
+
+    rig.state.lock().unwrap().grants.remove("anthropic-key");
+    let broker = rig.broker(identity, "http://127.0.0.1:9");
+    let err = broker
+        .prepare(HarnessId::Pi, &mut run_request())
+        .await
+        .unwrap_err();
+    assert_eq!(err, not_signed_in(HarnessId::Pi));
 }
 
 #[tokio::test]
@@ -2368,31 +2414,37 @@ async fn muse_runs_on_its_login_document_from_a_file_store() {
 }
 
 #[tokio::test]
-async fn background_refresh_replaces_logins_agents_would_refresh_themselves() {
+async fn background_refresh_replaces_hermes_nous_and_claude_code_logins_only() {
     let rig = Rig::new().await;
     let identity = rig.enrolled().await;
-    let xai = |token: &str, secs: i64| {
-        json!({"provider": "xai-oauth", "accessToken": token, "expiresAt": in_ms(secs), "generation": 1})
+    let nous = |token: &str, secs: i64| {
+        json!({"provider": "nous", "accessToken": token, "expiresAt": in_ms(secs), "generation": 1,
+               "settings": {"portal_base_url": "https://portal.nousresearch.com", "client_id": "hermes-cli"}})
     };
     let claude = |token: &str, secs: i64| {
         json!({"provider": "claude", "accessToken": token, "expiresAt": in_ms(secs), "generation": 1})
     };
-    rig.grant("xai-oauth", 200, xai("xai-1", 70 * 60));
+    rig.grant("nous", 200, nous("nous-1", 7 * 60));
     rig.grant("claude", 200, claude("claude-1", 7 * 60));
     let broker = rig.broker(identity, "http://127.0.0.1:9");
     broker
         .prepare(HarnessId::Hermes, &mut run_request())
         .await
         .unwrap();
-    broker.prepare(HarnessId::Pi, &mut run_request()).await.unwrap();
+    broker
+        .prepare(HarnessId::ClaudeCode, &mut run_request())
+        .await
+        .unwrap();
     let hermes = rig.home.join(".hermes/auth.json");
-    let pi = rig.home.join(".pi/agent/auth.json");
-    assert_eq!(read(&hermes)["providers"]["xai-oauth"]["tokens"]["access_token"], "xai-1");
+    let claude_file = rig.home.join(".claude/.credentials.json");
+    assert_eq!(read(&hermes)["providers"]["nous"]["access_token"], "nous-1");
+    assert_eq!(read(&claude_file)["claudeAiOauth"]["accessToken"], "claude-1");
 
-    rig.grant("xai-oauth", 200, xai("xai-2", 6 * 3600));
+    rig.grant("nous", 200, nous("nous-2", 6 * 3600));
     rig.grant("claude", 200, claude("claude-2", 8 * 3600));
     broker.refresh_due().await;
-    assert_eq!(read(&hermes)["providers"]["xai-oauth"]["tokens"]["access_token"], "xai-2");
-    assert_eq!(read(&hermes)["providers"]["xai-oauth"]["tokens"]["refresh_token"], "");
-    assert_eq!(read(&pi)["anthropic"]["access"], "claude-2");
+    assert_eq!(read(&hermes)["providers"]["nous"]["access_token"], "nous-2");
+    assert_eq!(read(&hermes)["providers"]["nous"]["refresh_token"], "");
+    assert_eq!(read(&claude_file)["claudeAiOauth"]["accessToken"], "claude-2");
+    assert!(!rig.home.join(".pi/agent/auth.json").exists());
 }

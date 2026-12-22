@@ -170,12 +170,29 @@ export const handleOrgRoute = async (
       return forwardOrg(request, "/shares/children", "", access.isAdmin);
     }
 
+    if (
+      parts.length === 5 &&
+      parts[3] === "children" &&
+      parts[4] &&
+      ID_RE.test(parts[4]) &&
+      request.method === "DELETE"
+    ) {
+      const access = await verifyOrgAccess(env, auth, orgId, false);
+      if (access.denied) return access.denied;
+      return forwardOrg(request, `/shares/children/${parts[4]}`, url.search, access.isAdmin);
+    }
+
     const chatId = parts[3];
     if (parts.length === 4 && chatId && chatId !== "children" && ID_RE.test(chatId)) {
       if (request.method === "GET" || request.method === "PUT" || request.method === "DELETE") {
         const access = await verifyOrgAccess(env, auth, orgId, false);
         if (access.denied) return access.denied;
-        return forwardOrg(request, `/shares/${chatId}`, "", access.isAdmin);
+        return forwardOrg(
+          request,
+          `/shares/${chatId}`,
+          request.method === "DELETE" ? url.search : "",
+          access.isAdmin
+        );
       }
     }
 

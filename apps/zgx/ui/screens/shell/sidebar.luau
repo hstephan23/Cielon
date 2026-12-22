@@ -35,7 +35,7 @@ export type Props = {
 
 local shared = {
 	compact = ui.persist("shell_sidebar_compact", true),
-	organize = ui.persist("shell_sidebar_organize", { "project", "device" } :: any),
+	organize = ui.persist("shell_sidebar_organize", { "project" } :: any),
 	organize_order = ui.persist("shell_sidebar_organize_order", { "project", "device" }),
 	sort = ui.persist("shell_sidebar_sort", "updated"),
 	width = ui.persist("shell_sidebar_width", fit.SIDEBAR_DEFAULT),
@@ -51,6 +51,7 @@ local shared = {
 		project_filter = ui.persist("shell_sidebar_show_project_filter", false),
 		empty_projects = ui.persist("shell_sidebar_show_empty_projects", false),
 		keep_active = ui.persist("shell_sidebar_keep_active", true),
+		separate_navigators = ui.persist("shell_sidebar_separate_navigators", true),
 	},
 	expanded = ui.state("shell_sidebar_expanded", {} :: { [string]: boolean }),
 	project = ui.persist("shell_sidebar_project", nil :: string?),
@@ -442,14 +443,32 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		local group = (c.project and by[c.project]) or loose
 		local status = sidebar_status(c)
 		local act = activity.on:get()
-		if act and c.woke and (status == nil or status == "done") then
+		if c.woke and (status == nil or status == "done") then
 			status = "woke"
 		end
 		if only and not only.statuses[status or "idle"] then
 			continue
 		end
 		local on_shelf = activity.shelf(c, status)
-		local rank = if act then activity.rank(c, on_shelf) else nil
+		local rank = if act or on_shelf == "asleep" then activity.rank(c, on_shelf) else nil
+		local fleet: string? = nil
+		if c.kind == "navigator" then
+			local nav_store: any = boundary.load("@account/navigator")
+			if nav_store and nav_store.preset_name then
+				local preset_id = if type(c.navigator) == "table" and type(c.navigator.crewPresetId) == "string" and c.navigator.crewPresetId ~= ""
+					then c.navigator.crewPresetId
+					else nil
+				if not preset_id and nav_store.settings then
+					local s = nav_store.settings:get()
+					if type(s) == "table" and type(s.defaultCrewPresetId) == "string" and s.defaultCrewPresetId ~= "" then
+						preset_id = s.defaultCrewPresetId
+					end
+				end
+				if preset_id then
+					fleet = nav_store.preset_name(preset_id)
+				end
+			end
+		end
 		table.insert(group.sessions, kept({
 			id = c.id,
 			title = c.title,
@@ -460,6 +479,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			created = c.created,
 			kind = c.kind,
 			navigator_avatar = c.navigator_avatar,
+			fleet = fleet,
 			agent = c.agent :: any,
 			device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
 			cloud = if c.device then cloud_by_id[c.device] == true else nil,
@@ -1186,7 +1206,7 @@ local function menu_of(wanted: { string }): { any }?
 			icon = "folder-with-files",
 			submenu = sections_menu(ids),
 		},
-		not side and activity.on:peek() and sleep_entry(chats),
+		not side and sleep_entry(chats),
 		stop_waiting_entry(chats),
 		stop_delegated_entry(chats),
 		{ separator = true },
@@ -1571,7 +1591,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 	end
 	local card = not props.island and props.card ~= false
 	local function has_local(): boolean
-		return #projects:get() > 0 or (#shelf:get() > 0 and (activity.on:get() or shared.details.archived:get()))
+		return #projects:get() > 0 or #shelf:get() > 0
 	end
 	local bar = ds.Sidebar {
 		compact = shared.compact,
@@ -1605,6 +1625,13 @@ M.Sidebar = ui.component(function(props: Props): Node
 		card = card,
 		on_new = function(project: string?, device: string?)
 			route.new_chat(if device then project else checkout_here(project), if device then device_named(device, project) else nil)
+		end,
+		on_new_navigator = function()
+			local nav_store: any = boundary.load("@account/navigator")
+			if nav_store and nav_store.new_kind then
+				nav_store.new_kind:set("navigator")
+			end
+			route.new_chat(nil)
 		end,
 		on_archive = M.archive,
 		archived = shelf,

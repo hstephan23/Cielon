@@ -691,19 +691,25 @@ secret later without touching records' format.
 | `claude` | Claude Code credential blob from a sign-in through Claude's own OAuth flow (`claudeAiOauth`), or a long-lived `claude setup-token` token | `POST https://platform.claude.com/v1/oauth/token` (`grant_type=refresh_token`, Claude Code client id); setup tokens never refresh |
 | `github` | GitHub App user token + refresh token (never granted; see "GitHub") | `POST https://github.com/login/oauth/access_token` with `GITHUB_APP_CLIENT_ID/SECRET` (vault secrets) |
 | `grok` | The xAI OIDC token set `grok login --device-auth` writes to `auth.json` (`{grokAuth: entry, scope: "{issuer}::{client_id}"}`) | `POST {oidc_issuer}/oauth2/token` (form, `grant_type=refresh_token`, the entry's own `oidc_client_id`); the issuer must be an `https` `x.ai` host |
-| `xai-oauth` | Hermes' `providers["xai-oauth"]` record (`{xaiOauth}`: an xAI OAuth token set with Hermes' API scopes) | `POST {token_endpoint}` (default `https://auth.x.ai/oauth2/token`, an `x.ai` host only; Hermes' public client); kept ≥ 2 h (or half its life) from expiry, since Hermes refreshes an hour ahead itself |
+| `xai-oauth` | Retired for Cloud (kept as a valid provider ID so legacy stored rows can be forgotten; Hermes uses `xai-key` for xAI on Cloud) | none |
 | `nous` | Hermes' `providers.nous` record (`{nousAuth}`) | `POST {portal}/api/oauth/token` (form `grant_type=refresh_token`, `client_id=hermes-cli`; refresh token in the `x-nous-refresh-token` header); portal an `https` `nousresearch.com` host. Single-use refresh tokens: reuse revokes the session |
 | `antigravity` | Retired (kept as a valid provider ID only so legacy stored rows can be inspected, disconnected, forgotten, or purged; uploads and grants are rejected) | none — Cloud / Org Cloud Antigravity authenticates via `gemini-key` (`GEMINI_API_KEY`) only, per Google Antigravity Terms of Service |
 | `muse` | Muse's whole `auth.json` (`{museAuth}`), its `providers.meta` login | none: Muse mints its model keys from the access token, which lasts until `expires_at`; then `needs_reconnect` |
-| `copilot` | `{copilotToken, login}`: the GitHub token of Copilot's editor app (device flow), which agents exchange for Copilot sessions themselves | none (does not expire; revoked on GitHub) |
+| `copilot` | Retired for Cloud (kept as a valid provider ID so legacy stored rows can be forgotten; Pi and OpenCode use provider API keys only on Cloud) | none |
 | `devin` | `{devinCredentials}`: Devin's `credentials.toml` as a table (`windsurf_api_key` and its server urls), written by Devin's own browser sign-in | none (long-lived) |
 | `cursor-key` | `{key, expiresAt?}`: a Cursor user API key, minted by Cursor's browser sign-in (named, expiring) or pasted | none; an expiring one turns `needs_reconnect` at its expiry |
 | `anthropic-key`, `openai-key`, `openrouter-key`, `gemini-key`, `xai-key`, `deepseek-key`, `ai-gateway-key`, `meta-key` | `{key}`: the user's own API key for that vendor | none (static) |
 
-Every sign-in an agent offers on a computer, it offers on Cloud (`cloud_login_options` =
-`login_options`). Logins and keys are per account, not per agent: one ChatGPT sign-in runs
-Codex, Pi, OpenCode and Hermes on Cloud; one Claude sign-in runs Claude Code and Pi; one Copilot
-sign-in runs Pi and OpenCode; one OpenRouter key serves every agent that reaches OpenRouter.
+On Personal Cloud, official first-party CLIs support their own sign-in (`Claude Code` → `claude`,
+`Codex` → `codex`, `Grok` → `grok`, `Devin` → `devin`, `Muse Code` → `muse`, `Hermes` → `nous`,
+`Cursor` → `cursor-key`), while `Pi`, `OpenCode`, `Antigravity` and `fx` use provider API keys
+only (`cloud_login_options` is empty for them, and `Hermes` exposes only `nous` on Cloud).
+Third-party consumer OAuth tokens (`claude`, `codex`, `copilot`, `xai-oauth`) are never injected
+across harnesses. API keys are shared per account: one OpenRouter or Anthropic key serves every
+agent that uses it. **Org Vault / Org Cloud** accepts team API keys and GitHub App credentials
+only — individual OAuth sign-ins (`StartAgentLogin`) and activating legacy org OAuth slots are
+rejected, Org Cloud readiness and cards count API keys only, and admins can still forget legacy
+org OAuth rows.
 Which agent runs on which credential is one table, `zeron_proto::providers::cloud_credentials`:
 
 | Agent | Cloud credentials (preference order within a group) | How the machine hands them over |
@@ -713,57 +719,58 @@ Which agent runs on which credential is one table, `zeron_proto::providers::clou
 | Cursor | `cursor-key` | `CURSOR_API_KEY` |
 | Devin | `devin` | `$XDG_DATA_HOME/devin/credentials.toml` (0600) |
 | Grok | `grok`, else `xai-key` | `~/.grok/auth.json` entry (empty refresh token, rewritten ahead of expiry), else `XAI_API_KEY` |
-| Pi | `codex`, `claude`, `copilot`, every vendor key | `auth.json` `openai-codex` / `anthropic` entries (empty refresh token, under Pi's lock); `COPILOT_GITHUB_TOKEN`; vendor env vars |
-| OpenCode | `codex`, `copilot`, vendor keys | the logins through OpenCode's own credential API (`/api/credential`) when its server starts; keys as env vars |
-| Hermes | `codex`, `nous`, `xai-oauth`, vendor keys | `$HERMES_HOME/auth.json` `providers.*` records (empty refresh token, fresh `last_refresh`, under `auth.lock`); keys as env vars |
+| Pi | vendor API keys only (`anthropic-key`, `openai-key`, `openrouter-key`, `gemini-key`, `xai-key`, `deepseek-key`, `ai-gateway-key`) | vendor API key env vars |
+| OpenCode | vendor API keys only (`anthropic-key`, `openai-key`, `openrouter-key`, `gemini-key`, `xai-key`, `deepseek-key`, `ai-gateway-key`) | vendor API key env vars |
+| Hermes | `nous`, vendor API keys (`anthropic-key`, `openai-key`, `openrouter-key`, `gemini-key`, `xai-key`, `deepseek-key`) | `$HERMES_HOME/auth.json` `providers.nous` record (empty refresh token, fresh `obtained_at`, under `auth.lock`); keys as env vars |
 | fx | `ai-gateway-key`, `openai-key`, `anthropic-key` | `AI_GATEWAY_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` |
 | Antigravity | `gemini-key` | `GEMINI_API_KEY` (Cloud / Org Cloud Antigravity authenticates via API key only, per Google Antigravity Terms of Service) |
 | Muse Code | `muse`, else `meta-key` | its `auth.json` (refresh tokens emptied), else `META_API_KEY` |
 
-Saving a key in Cloud's "API keys" list never signs a login out (a login is shared by several
-agents); within one card's group a machine runs the login first, and activating the key on that
-card is how to prefer it.
+Saving a key in Cloud's "API keys" list never signs a login out; within one card's group a
+machine runs the first-party login first on Personal Cloud, and activating the key on that card
+is how to prefer it. On Org Cloud, only API keys are active.
 
 **Claude subscriptions.** Anthropic's published Claude Code terms restrict third parties from
 storing or intermediating Claude.ai credentials "unless we've mutually agreed otherwise".
-Cielon holds Claude logins in the vault under its arrangement with Anthropic for running
-Claude Code on users' Cloud devices (confirmed by Wing, 2026-10-01; keep the written
+Cielon holds Claude logins in Personal Cloud's vault under its arrangement with Anthropic for
+running Claude Code on users' Cloud devices (confirmed by Wing, 2026-10-01; keep the written
 confirmation on file next to this doc). Claude grants are delivered only to the user's own
-Cloud machines: to the unmodified Claude Code CLI, and — by Wing's decision of 2026-11-18 — to
-Pi's Claude provider, which signs in with the same Claude client; sign-in always completes
-through Claude's own OAuth flow. Alternatives that need no
-vault: the CLI's own `claude auth login` inside the Cloud device, or the user's own Anthropic
-API key (`anthropic-key`).
+Personal Cloud machines for the unmodified Claude Code CLI (never to Pi or other third-party
+harnesses, and never on Org Cloud); sign-in always completes through Claude's own OAuth flow.
+Alternatives that need no vault: the CLI's own `claude auth login` inside the Cloud device, or
+the user's own Anthropic API key (`anthropic-key`).
 
 ### Sign-in stays on the device
 
-- **Codex**: the laptop runs `codex login` into a throwaway `CODEX_HOME` (the existing account
-  flow), reads `auth.json`, uploads it, and deletes the temp home. The laptop's own login is
-  untouched, so there is exactly one refresher (the vault) for the uploaded grant.
-- **Claude**: the laptop runs the existing Claude sign-in (Claude's own OAuth flow) in a
-  capture-only mode that never activates the result locally, and uploads the credential blob.
-  Again one refresher.
+- **Codex** (Personal Cloud): the laptop runs `codex login` into a throwaway `CODEX_HOME` (the
+  existing account flow), reads `auth.json`, uploads it, and deletes the temp home. The laptop's
+  own login is untouched, so there is exactly one refresher (the vault) for the uploaded grant.
+- **Claude** (Personal Cloud): the laptop runs the existing Claude sign-in (Claude's own OAuth
+  flow) in a capture-only mode that never activates the result locally, and uploads the
+  credential blob. Again one refresher.
 - **GitHub**: device flow. The laptop asks the edge to start it; the user approves on
   github.com; the *vault* polls GitHub and stores the result, so the token never transits a
   device. Separately, the user installs the App on the accounts / repositories Cloud may reach
   (`githubInstallUrl` in the vault status → `github.com/apps/{slug}/installations/new`).
-- **Grok**: `grok login --device-auth` into a throwaway `GROK_HOME`; its `auth.json` entry is
-  uploaded and the home shredded.
-- **Cursor**: Cursor's own browser sign-in (the SDK's PKCE flow) mints a named user API key into
-  a throwaway store; the key and its expiry are uploaded.
-- **Devin**: Devin's own browser sign-in (ACP `authenticate`) into a throwaway
+- **Grok** (Personal Cloud): `grok login --device-auth` into a throwaway `GROK_HOME`; its
+  `auth.json` entry is uploaded and the home shredded.
+- **Cursor** (Personal Cloud): Cursor's own browser sign-in (the SDK's PKCE flow) mints a named
+  user API key into a throwaway store; the key and its expiry are uploaded. (On Org Cloud, paste
+  a team Cursor API key directly.)
+- **Devin** (Personal Cloud): Devin's own browser sign-in (ACP `authenticate`) into a throwaway
   `XDG_DATA_HOME`; its `credentials.toml` is uploaded.
-- **GitHub Copilot** (Pi): GitHub's device flow with Copilot's editor app, run by the laptop's
-  engine; the token is uploaded with its login.
-- **ChatGPT for Pi, OpenCode and Hermes**: the Codex capture above (one `codex` login); Claude
-  for Pi: the Claude capture (one `claude` login); Copilot for OpenCode: the Copilot capture.
-- **Hermes' Nous Portal and xAI**: `hermes auth add <provider>` (device code) into a throwaway
-  `HERMES_HOME`; its `providers.<id>` record is uploaded.
+- **Pi and OpenCode**: provider API keys only on Cloud (no third-party OAuth tokens are uploaded
+  for or injected into Pi or OpenCode).
+- **Hermes' Nous Portal** (Personal Cloud): `hermes auth add nous` (device code) into a
+  throwaway `HERMES_HOME`; its `providers.nous` record is uploaded. Other Hermes providers on
+  Cloud use vendor API keys.
 - **Antigravity**: Google sign-ins stay strictly local and are never uploaded to Cielon Vault per
   Google Antigravity Terms of Service; Cloud and Org Cloud Antigravity authenticate via a
   `gemini-key` (`GEMINI_API_KEY`) only.
-- **Muse**: its own sign-in into a throwaway config root, file-backed; `auth.json` is uploaded.
-- **API keys**: pasted on the laptop, uploaded once.
+- **Muse** (Personal Cloud): its own sign-in into a throwaway config root, file-backed;
+  `auth.json` is uploaded.
+- **API keys** (Personal Cloud & Org Cloud): pasted on the laptop, uploaded once. Org Cloud /
+  Org Vault accepts API keys and GitHub App credentials only.
 
 The vault only refreshes. It owns each refresh token from upload on.
 
@@ -945,11 +952,10 @@ refresh contract changes is caught within a day, before users' grants start fail
   access token and an empty refresh token, rewritten before expiry), else the native sandbox
   login, else `anthropic-key`. Every other agent runs on what `cloud_credentials` lists for it
   (see "Providers"): its grants are drawn in one batched call, keys become its environment
-  variables, and its logins go where the agent reads them (Grok's `auth.json` entry, Devin's
-  `credentials.toml`, Pi's `openai-codex` / `anthropic` entries, Hermes' `providers.*` records
-  under its `auth.lock`, Muse's
-  `auth.json`, OpenCode's `/api/credential` through its harness), always with an empty refresh
-  token and rewritten ahead of expiry. A login the sandbox made itself (a real refresh
+  variables, and first-party logins go where the agent reads them (Grok's `auth.json` entry,
+  Devin's `credentials.toml`, Hermes' `providers.nous` record under its `auth.lock`, Muse's
+  `auth.json`), always with an empty refresh token and rewritten ahead of expiry. A login the
+  sandbox made itself (a real refresh
   token) is left alone. The first run of an agent whose CLI the machine lacks installs it (once;
   a failed install is retried after ten minutes). GitHub grants (App installation tokens for the session
   repository, requested with `repo`) are kept fresh in a git credential store file (`{data_dir}/cloud/git-credentials`, 0600,

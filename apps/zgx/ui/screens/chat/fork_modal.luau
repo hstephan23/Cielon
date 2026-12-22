@@ -191,6 +191,52 @@ function M.Modal(): Node
 			if busy:peek() then
 				busy:set(false)
 			end
+			return
+		end
+		local src = source_chat_id:get()
+		if src == "" then
+			return
+		end
+		local function close_deleted()
+			request_seq += 1
+			open_org = nil
+			open_signed_in = false
+			ui.batch(function()
+				busy:set(false)
+				error_msg:set(nil)
+				open:set(false)
+			end)
+		end
+		if multiplayer.removed_reason_for(src) == "chat_deleted" or multiplayer.is_former_non_owner_share(src) then
+			close_deleted()
+			return
+		end
+		local sess = chat_store.session:get()
+		if sess and sess.id == src and (sess.state == "deleted" or sess.state == "revoked" or sess.state == "missing") then
+			close_deleted()
+			return
+		end
+		if multiplayer.state:get() == "ready" and sessions.state:get() == "ready" then
+			if multiplayer.share_for(src) == nil then
+				local owned = false
+				for _, c in sessions.now:get().chats do
+					if c.id == src then
+						owned = true
+						break
+					end
+				end
+				if not owned then
+					for _, c in sessions.now:get().archived or {} do
+						if c.id == src then
+							owned = true
+							break
+						end
+					end
+				end
+				if not owned then
+					close_deleted()
+				end
+			end
 		end
 	end)
 	local space_options = ui.computed(function(): { ds_select.Option }

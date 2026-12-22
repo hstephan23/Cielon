@@ -314,7 +314,7 @@ test("While agent is working setting controls Queue, Steer, and Wait modes", fun
 	expect(app:state("calls")).to_contain("send:s1:Queued next")
 	expect(app:state("calls")).to_contain("running_mode:queue")
 
-	-- Steer
+	-- Steer: Enter steers immediately, while ⌘↩ queues instead
 	app:set_state("settings_send_while_running", "steer")
 	settle(app)
 	app:type("role:textbox", "Steer now")
@@ -324,6 +324,23 @@ test("While agent is working setting controls Queue, Steer, and Wait modes", fun
 	settle(app)
 	expect(app:state("calls")).to_contain("send:s1:Steer now")
 	expect(app:state("calls")).to_contain("running_mode:steer")
+
+	app:type("role:textbox", "Queue with cmd")
+	settle(app)
+	app:key("cmd+Enter")
+	settle(app)
+	expect(app:state("calls")).to_contain("send:s1:Queue with cmd,running_mode:queue")
+
+	-- Under mod_enter, ⌘↩ is the primary send key and preserves Steer
+	app:set_state("settings_send_with", "mod_enter")
+	settle(app)
+	app:type("role:textbox", "Steer via mod")
+	settle(app)
+	app:key("cmd+Enter")
+	settle(app)
+	expect(app:state("calls")).to_contain("send:s1:Steer via mod,running_mode:steer")
+	app:set_state("settings_send_with", "enter")
+	settle(app)
 
 	-- Wait (blocks sending while running, keeps Stop visible and preserves draft)
 	app:set_state("settings_send_while_running", "wait")

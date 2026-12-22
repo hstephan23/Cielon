@@ -1,4 +1,4 @@
-//! Standard USD list rates, checked 2026-12-18.
+//! Standard USD list rates, checked 2026-12-22.
 //! https://developers.openai.com/api/docs/pricing.md
 //! https://platform.claude.com/docs/en/about-claude/pricing
 //! https://ai.google.dev/gemini-api/docs/pricing
@@ -177,11 +177,11 @@ fn static_rates(
         "claude-fable-5-2" | "claude-mythos-5-2" => (8000, 200, 40000, false),
         "claude-fable-5-1" | "claude-mythos-5-1" => (10000, 250, 50000, false),
         "claude-fable-5" | "claude-mythos-5" => (10000, 1000, 50000, false),
-        "claude-opus-5-5" => (4000, 200, 20000, false),
+        "claude-opus-5-6" | "claude-opus-5-5" => (4000, 200, 20000, false),
         "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6"
         | "claude-opus-4-5" => (5000, 500, 25000, false),
         "claude-opus-4-1" | "claude-opus-4" => (15000, 1500, 75000, false),
-        "claude-sonnet-5-5" => (2000, 100, 10000, false),
+        "claude-sonnet-5-6" | "claude-sonnet-5-5" => (2000, 100, 10000, false),
         "claude-sonnet-5" => (2000, 200, 10000, false),
         "claude-sonnet-4-6" | "claude-sonnet-4-5" | "claude-sonnet-4" => (3000, 300, 15000, false),
         "claude-haiku-4-5" => (1000, 100, 5000, false),
@@ -666,5 +666,27 @@ mod tests {
         );
         assert_eq!(estimated.unpriced_tokens, 0);
         assert_eq!(estimated.cost_nanos, 15_000_000);
+    }
+
+    #[test]
+    fn claude_5_6_models_price_at_flat_list_rates() {
+        let usage = ApiUsage {
+            input: 100_000,
+            cache_read: 50_000,
+            cache_write: 10_000,
+            output: 2_000,
+            ..Default::default()
+        };
+        // Opus 5.6 ($4/$0.20/$5/$20): 100k*4000 + 50k*200 + 10k*5000 + 2k*20000 = 500_000_000
+        let opus = estimate("claude-opus-5-6", usage);
+        assert_eq!(opus.unpriced_tokens, 0);
+        assert_eq!(opus.cost_nanos, 500_000_000);
+        assert_eq!(estimate("claude-opus-5-6[1m]", usage).cost_nanos, 500_000_000);
+
+        // Sonnet 5.6 ($2/$0.10/$2.50/$10): 100k*2000 + 50k*100 + 10k*2500 + 2k*10000 = 250_000_000
+        let sonnet = estimate("claude-sonnet-5-6", usage);
+        assert_eq!(sonnet.unpriced_tokens, 0);
+        assert_eq!(sonnet.cost_nanos, 250_000_000);
+        assert_eq!(estimate("claude-sonnet-5-6[1m]", usage).cost_nanos, 250_000_000);
     }
 }

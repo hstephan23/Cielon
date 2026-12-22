@@ -887,7 +887,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				add.open()
 			end
 		end,
-		on_send = function(text: string)
+		on_send = function(text: string, opts: { running_mode: string? }?)
 			if not split then
 				Typing.stop(chat)
 			end
@@ -927,7 +927,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				notice:set({ tone = "danger", text = where.blocked:peek(), dismissable = true })
 				return
 			end
-			local running_mode = prefs.send_while_running:peek()
+			local running_mode = (opts and opts.running_mode) or prefs.send_while_running:peek()
 			local mention_info = SendDestination.classify_mentions(text, said_atoms, said_quotes)
 			if not is_unsent and running:peek() and running_mode == "wait" then
 				if not mention_info.human_only then
@@ -1261,9 +1261,12 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 	end, function(): number
 		return if split and focused_now() then Shared.dock_target:get() else dock_target:get()
 	end)
+	local function unavailable_state(state: string?): boolean
+		return state == "missing" or state == "deleted" or state == "revoked"
+	end
 	local function lane_session(): any
 		local s = view.session:get()
-		return if s and s.state ~= "missing" then s else nil
+		return if s and not unavailable_state(s.state) then s else nil
 	end
 	local pictures = ReplyImages.for_session(lane_session)
 	local sent_pictures = ReplyImages.for_attachments(function(): any
@@ -1273,7 +1276,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end
 		local parent = data.parent
 		local open = store.session:get()
-		if not parent or not open or open.id ~= parent or open.state == "missing" then
+		if not parent or not open or open.id ~= parent or unavailable_state(open.state) then
 			return nil
 		end
 		return { id = open.id, device = open.device, cwd = open.cwd, here = sessions.here:get() }
@@ -1565,6 +1568,35 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 	if tab.kind == "subagent" then
 		return ui.column { id = `lane-{slot}`, class = "lane-tab subagent-tab", provide = { session = chat }, grow = 1, w_full = true, min_h = 0, relative = true, transcript, find.Bar() }
 	end
+	local pane_state = ui.computed(function(): string
+		if kind:get() == "fork" then
+			return "fork"
+		end
+		if kind:get() == "unsent" then
+			return "chat"
+		end
+		local s = view.session:get()
+		if s and s.id == chat then
+			if s.state == "deleted" or s.state == "revoked" or s.state == "missing" or s.state == "offline" then
+				return s.state
+			end
+		end
+		return "chat"
+	end)
+	local function close_pane_action(): any
+		if not split then
+			return nil
+		end
+		return {
+			label = "Close pane",
+			on_click = function()
+				local splits_mod: any = boundary.load("@app/screens/shell/split")
+				if splits_mod and splits_mod.evict_chat then
+					splits_mod.evict_chat(chat)
+				end
+			end,
+		}
+	end
 	return ui.column {
 		id = `lane-{slot}`,
 		class = "lane-tab side-chat-tab",
@@ -1572,11 +1604,51 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		grow = 1,
 		w_full = true,
 		min_h = 0,
-		ui.presence(function(): string
-			return if kind:get() == "fork" then "fork" else "chat"
-		end, function(k: string): Node
+		ui.presence(pane_state, function(k: string): Node
 			if k == "fork" then
 				return forking(chat)
+			elseif k == "deleted" then
+				return ds.EmptyState {
+					icon = "trash-bin-minimalistic",
+					size = "sm",
+					title = "This shared chat was deleted",
+					body = "The owner permanently deleted this conversation.",
+					action = close_pane_action(),
+					fill = true,
+				}
+			elseif k == "revoked" then
+				return ds.EmptyState {
+					icon = "shield-check",
+					size = "sm",
+					title = "Access removed",
+					body = "You no longer have access to this shared chat.",
+					action = close_pane_action(),
+					fill = true,
+				}
+			elseif k == "missing" then
+				return ds.EmptyState {
+					icon = "chat-round-line",
+					size = "sm",
+					title = ui.t("chat.session.missing_title") :: any,
+					body = ui.t("chat.session.missing_body") :: any,
+					action = close_pane_action(),
+					fill = true,
+				}
+			elseif k == "offline" then
+				return ds.EmptyState {
+					icon = "wifi-off",
+					size = "sm",
+					title = ui.t("chat.session.offline_title") :: any,
+					body = ui.t("chat.session.offline_body") :: any,
+					action = {
+						label = ui.t("common.retry") :: any,
+						on_click = function()
+							lanes.watch(slot, nil)
+							lanes.watch(slot, chat, data.frozen == true, data.parent)
+						end,
+					},
+					fill = true,
+				}
 			end
 			local body: { [any]: any } = {
 				grow = 1,

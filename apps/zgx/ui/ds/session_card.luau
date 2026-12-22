@@ -11,6 +11,7 @@ export type Props = {
 	project: string? | () -> string?,
 	waiting: string? | () -> string?,
 	branch: string? | () -> string?,
+	fleet: string? | () -> string?,
 	session: string?,
 }
 
@@ -69,6 +70,11 @@ return function(props: Props): Node
 				local secs = status.since(t)
 				return if secs < 60 then locale.s("time.just_now") else locale.s("ds.session_card.ago", { when = status.ago(secs) })
 			end),
+			ui.show(function(): boolean
+				return read(props.fleet) ~= nil
+			end, line("star", function(): string
+				return read(props.fleet) or ""
+			end)),
 			ui.show(function(): boolean
 				return read(props.waiting) ~= nil
 			end, line("side-chat", function(): string

@@ -453,6 +453,8 @@
       "projects": "Projects",
       "devices": "Devices",
       "sessions": "Sessions",
+      "navigators": "Navigators",
+      "new_navigator": "New Navigator",
       "new_chat_in": "New chat in {name}",
       "new_chat_in_on": "New chat in {name} on {device}",
       "new_chat": "New chat",
@@ -495,9 +497,12 @@
         "devices_first": "Devices first",
         "projects_first": "Projects first",
         "empty_projects": "Empty projects",
+        "separate_navigators": "Separate Navigators",
+        "lens": "Sidebar view",
         "activity": "Activity",
         "activity_settings": "Activity settings…"
       },
+      "cloud": "Cloud",
       "empty": "No sessions yet",
       "resize": "Resize sidebar",
       "show_less": "Show less",
@@ -3848,7 +3853,11 @@
       "body": "A project is a folder on one of your devices.",
       "action": "Add a project",
       "headline": "Start a session anywhere",
-      "navigator_headline": "Chart a mission with your fleet"
+      "navigator_headline": "Chart a mission with your fleet",
+      "horizon_active": "{agent} — Choose model",
+      "horizon_active_model": "{agent} · {model} — Choose model",
+      "horizon_switch": "Switch to {agent}",
+      "horizon_add": "Add agent"
     },
     "link_notice": {
       "offline_intent": "Offline — messages will send when you're back online.",

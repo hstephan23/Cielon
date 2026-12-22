@@ -4,6 +4,7 @@ local CommandPalette = require("@ds/command_palette")
 local material = require("@ds/material")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
+local multiplayer = require("@account/multiplayer")
 local route = require("@app/screens/shell/route")
 local splits = require("@app/screens/shell/split")
 local view = require("@app/screens/shell/view")
@@ -451,7 +452,8 @@ local function root(): { Item }
 				if c.kind == "navigator" then
 					is_navigator = true
 				end
-				if c.status ~= "working" then
+				local share = multiplayer.share_for(id)
+				if c.status ~= "working" and c.status ~= "waiting" and (share == nil or share.role == "owner") then
 					table.insert(out, {
 						id = "a-archive",
 						label = locale.s("shell.palette.archive_session"),
@@ -460,9 +462,12 @@ local function root(): { Item }
 						shortcut = "cmd+shift+a",
 						keywords = "thread",
 						run = function()
+							splits.evict_chat(id)
 							local sidebar: any = boundary.load("@app/screens/shell/sidebar")
 							if sidebar then
 								sidebar.archive(id)
+							else
+								sessions.archive(id)
 							end
 						end,
 					})

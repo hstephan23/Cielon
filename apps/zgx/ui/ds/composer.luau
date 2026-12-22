@@ -128,7 +128,7 @@ export type Props = {
 	on_reach: ((reach: string) -> ())?,
 	reach: State<string?>?,
 	reach_default: (() -> string?)?,
-	on_send: ((text: string) -> ())?,
+	on_send: ((text: string, opts: { running_mode: string? }?) -> ())?,
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
@@ -1014,7 +1014,7 @@ return ui.component(function(props: Props): Node
 		end
 		value:set("")
 	end
-	local function send()
+	local function send(opts: { running_mode: string? }?)
 		if spoken and spoken.before_send() then
 			return
 		end
@@ -1030,14 +1030,16 @@ return ui.component(function(props: Props): Node
 			return
 		end
 		if props.on_send then
-			if (props.on_send(text) :: any) == false then
+			if (props.on_send(text, opts) :: any) == false then
 				return
 			end
 		end
 		value:set("")
 	end
 	if spoken then
-		spoken.send = send
+		spoken.send = function()
+			send()
+		end
 	end
 	local function stopping(): boolean
 		return running ~= nil and running:get() and not has_text() and not has_cargo() and not asking() and not dictating()
@@ -1459,7 +1461,9 @@ return ui.component(function(props: Props): Node
 				return disabled() or send_blocked() or not (has_text() or has_cargo() or dictating())
 			end,
 			on_press = if spoken then spoken.on_send_press else nil,
-			on_click = send,
+			on_click = function()
+				send()
+			end,
 			Icon { name = "arrow-up", size = 14 },
 		}
 	end
@@ -2073,7 +2077,19 @@ return ui.component(function(props: Props): Node
 						if stopping() or wait_blocked() then
 							return true
 						end
-						send()
+						local mode_override: string? = nil
+						if
+							e.cmd
+							and (props.send_with == nil or props.send_with() == "enter")
+							and running ~= nil
+							and running:get()
+							and not asking()
+							and not running_allowed()
+							and running_mode() == "steer"
+						then
+							mode_override = "queue"
+						end
+						send(if mode_override then { running_mode = mode_override } else nil)
 						return true
 					end
 					if e.key == "Enter" and (e.shift or enter_breaks) then

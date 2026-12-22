@@ -7,8 +7,10 @@ local Icon = require("@ds/icon")
 local ContextMenu = require("@ds/context_menu")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
+local multiplayer = require("@account/multiplayer")
 local cloud = require("@account/cloud")
 local route = require("@app/screens/shell/route")
+local splits = require("@app/screens/shell/split")
 
 local M = {}
 
@@ -17,9 +19,20 @@ local query = ui.state("settings_archived_query", "")
 local shown = ui.state("settings_archived_shown", M.SHOWN)
 local deleting = ui.state("settings_archived_deleting", nil :: string?)
 local delete_open = ui.state("settings_archived_delete_open", false)
+local delete_subagents = ui.state("settings_archived_delete_subagents", 0)
+local delete_sides = ui.state("settings_archived_delete_sides", 0)
+local delete_ask_seq = 0
 local delete_all_open = ui.state("settings_archived_delete_all_open", false)
 local delete_all_ids = ui.state("settings_archived_delete_all_ids", {} :: { string })
 local busy = ui.state("settings_archived_busy", 0)
+
+local function shared_for(id: string): multiplayer.ShareSummary?
+	local share = multiplayer.share_for(id)
+	if share and multiplayer.has_audience(share) then
+		return share
+	end
+	return nil
+end
 
 
 local function all(): { sessions.Chat }
@@ -119,8 +132,26 @@ local function title_of(c: sessions.Chat): string
 	return if c.title ~= "" then (string.gsub(c.title, "%s+", " ")) else locale.s("settings.archived.untitled")
 end
 local function ask_delete(id: string)
-	deleting:set(id)
-	delete_open:set(true)
+	delete_ask_seq += 1
+	local seq = delete_ask_seq
+	ui.batch(function()
+		delete_subagents:set(0)
+		delete_sides:set(0)
+		deleting:set(id)
+		delete_open:set(true)
+	end)
+	local call = sessions.deleted_with(id)
+	if call and call.after then
+		call:after(function(with: any)
+			if seq ~= delete_ask_seq or deleting:peek() ~= id then
+				return
+			end
+			ui.batch(function()
+				delete_subagents:set(tonumber(with and with.subagents) or 0)
+				delete_sides:set(tonumber(with and with.sides) or 0)
+			end)
+		end, function() end)
+	end
 end
 
 local Row = ui.component(function(props: { now: State<any> }): Node
@@ -174,6 +205,14 @@ local Row = ui.component(function(props: { now: State<any> }): Node
 				return if lit() then 0 else 1
 			end,
 			pointer_events = "none",
+			ui.show(function(): boolean
+				return shared_for(c().id) ~= nil
+			end, ds.Badge {
+				icon = "users-group-rounded",
+				size = "sm",
+				tone = "info",
+				locale.t("multiplayer.shared.title"),
+			}),
 			SessionRow.mark(cur, function(): boolean
 				return false
 			end),
@@ -265,14 +304,23 @@ local function group(g: Group, _i: number, now: State<any>): Node
 	}
 end
 
-function M.delete_all_body(count: number, on_cloud: number): string
+function M.delete_all_body(count: number, on_cloud: number, shared_count: number?): string
 	local what = locale.s("settings.archived.sessions", { n = count })
 	if on_cloud == 1 and count == 1 then
 		what ..= locale.s("settings.archived.its_machine")
 	elseif on_cloud > 0 then
 		what ..= locale.s("settings.archived.machines", { n = on_cloud })
 	end
-	return locale.s("settings.archived.delete_all_body", { what = what })
+	local text = locale.s("settings.archived.delete_all_body", { what = what })
+	local sc = shared_count or 0
+	if sc > 0 then
+		if sc == 1 then
+			text ..= " 1 shared session is included — teammates will lose access and its Team Notes will be removed."
+		else
+			text ..= ` {sc} shared sessions are included — teammates will lose access and their Team Notes will be removed.`
+		end
+	end
+	return text
 end
 
 local function delete_all()
@@ -305,11 +353,15 @@ local function delete_all()
 		local call = sessions.delete(id)
 		if call and call.after then
 			call:after(function()
+				splits.evict_chat(id)
+				route.forget_chat(id)
 				settled(true)
 			end, function()
 				settled(false)
 			end)
 		else
+			splits.evict_chat(id)
+			route.forget_chat(id)
 			settled(true)
 		end
 	end
@@ -350,7 +402,7 @@ local function delete_all_button(): Node
 end
 
 local function body(says: () -> string): Node
-	return ui.text { says, w_full = true, wrap = true, text_size = "$font.size.md", line_height = 20, color = "$text.secondary" }
+	return ui.text { says, literal = true, w_full = true, wrap = true, text_size = "$font.size.md", line_height = 20, color = "$text.secondary" }
 end
 
 function M.view(): Node
@@ -442,7 +494,33 @@ function M.view(): Node
 					local id = deleting:peek()
 					deleting:set(nil)
 					if id then
-						sessions.delete(id)
+						local title = id
+						for _, c in all() do
+							if c.id == id then
+								title = title_of(c)
+								break
+							end
+						end
+						local call = sessions.delete(id)
+						if call and call.after then
+							call:after(function()
+								splits.evict_chat(id)
+								route.forget_chat(id)
+							end, function(err: any)
+								local err_text = if type(err) == "string" and err ~= ""
+									then err
+									elseif type(err) == "table" and type(err.message) == "string" and err.message ~= "" then err.message
+									else nil
+								ds.toast.show {
+									title = locale.s("shell.sidebar.session.couldnt_delete", { title = title }),
+									body = err_text,
+									tone = "danger",
+								}
+							end)
+						else
+							splits.evict_chat(id)
+							route.forget_chat(id)
+						end
 					end
 				end,
 			},
@@ -450,7 +528,21 @@ function M.view(): Node
 				local id = deleting:get()
 				for _, c in all() do
 					if c.id == id then
-						return locale.s("shell.sidebar.session.will_delete", { title = title_of(c) })
+						local will = locale.s("shell.sidebar.session.will_delete", { title = title_of(c) })
+						local subagents, sides = delete_subagents:get(), delete_sides:get()
+						local also = if subagents > 0 and sides > 0
+							then locale.s("shell.sidebar.session.also_deletes_both", { of = 1, subagents = subagents, sides = sides })
+							elseif subagents > 0 then locale.s("shell.sidebar.session.also_deletes_subagents", { of = 1, n = subagents })
+							elseif sides > 0 then locale.s("shell.sidebar.session.also_deletes_side", { of = 1, n = sides })
+							else nil
+						local text = if also then locale.s("shell.sidebar.session.will_delete_with", { will = will, also = also }) else will
+						if M.on_cloud(c) then
+							text ..= " Its Cloud machine will also be deleted."
+						end
+						if shared_for(c.id) ~= nil then
+							text ..= " Teammates will lose access and its Team Notes will be removed."
+						end
+						return text
 					end
 				end
 				return ""
@@ -472,12 +564,18 @@ function M.view(): Node
 					mine[id] = true
 				end
 				local on_cloud = 0
+				local shared_count = 0
 				for _, c in all() do
-					if mine[c.id] and M.on_cloud(c) then
-						on_cloud += 1
+					if mine[c.id] then
+						if M.on_cloud(c) then
+							on_cloud += 1
+						end
+						if shared_for(c.id) ~= nil then
+							shared_count += 1
+						end
 					end
 				end
-				return M.delete_all_body(#ids, on_cloud)
+				return M.delete_all_body(#ids, on_cloud, shared_count)
 			end),
 		},
 	}

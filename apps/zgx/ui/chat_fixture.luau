@@ -136,6 +136,44 @@ do
 		end,
 	}
 	ui.command {
+		id = "delegated_queued",
+		title = "s2 waits on a queued/booting worker chat whose own live status hasn't arrived yet",
+		run = function()
+			local now = table.clone(sessions.now:peek() :: any)
+			local chats = {}
+			local seen = false
+			for _, c in now.chats or {} do
+				local copy = table.clone(c)
+				if copy.id == "s2" then
+					seen = true
+					copy.status = "waiting"
+					copy.waiting = {
+						{ id = "w1", kind = "chat", label = "Queued cloud worker", chat = "k_wait", since = os.time() - 12 },
+					}
+				end
+				table.insert(chats, copy)
+			end
+			if not seen then
+				table.insert(chats, {
+					id = "s2",
+					title = "s2",
+					device = "mac",
+					status = "waiting",
+					waiting = {
+						{ id = "w1", kind = "chat", label = "Queued cloud worker", chat = "k_wait", since = os.time() - 12 },
+					},
+				})
+			end
+			local children = table.clone(now.children or {})
+			children.s2 = {
+				{ id = "k_wait", parent = "s2", title = "Queued cloud worker", device = "cloud-1", updated = 20, created = 20, child_kind = "subagent", harness_name = "Codex" },
+			}
+			now.chats = chats
+			now.children = children
+			sessions.now:set(now)
+		end,
+	}
+	ui.command {
 		id = "delegated",
 		title = "s2 waits on children it delegated to, one asking for approval",
 		run = function()

@@ -494,9 +494,10 @@ function M.View(has_local: () -> boolean): Node
 			return ui.button {
 				id = "shared-inbox-btn",
 				w_full = true,
-				h = ui.raw(SessionRow.TITLE, "matches sidebar row height"),
-				px = "$space.2",
-				rounded = "$radius.md",
+				h = ui.raw(SessionRow.SLOT, "matches sidebar row height"),
+				pl = 0,
+				pr = "$space.2",
+				rounded = "$radius.lg",
 				cursor = "pointer",
 				bg = "#00000000",
 				border = 0,
@@ -512,14 +513,22 @@ function M.View(has_local: () -> boolean): Node
 				end,
 				ui.row {
 					w_full = true,
+					h_full = true,
 					items = "center",
-					gap = "$space.2",
-					ds.Icon { name = "inbox", size = 13, color = "$text.secondary" },
+					gap = 0,
+					ui.div {
+						w = ui.raw(SessionRow.SLOT, "matches sidebar lead slot"),
+						h = ui.raw(SessionRow.SLOT, "matches sidebar lead slot"),
+						shrink = 0,
+						items = "center",
+						justify = "center",
+						color = "$text.secondary",
+						ds.Icon { name = "inbox", size = 15 },
+					},
 					ui.text {
 						locale.t("multiplayer.inbox.button"),
-						text_size = "$font.size.xs",
-						weight = "$font.weight.medium",
-						color = "$text.secondary",
+						text_size = "$font.size.md",
+						color = "$text.primary",
 					},
 					ui.div { grow = 1 },
 					ui.show(function(): boolean
@@ -542,6 +551,7 @@ function M.View(has_local: () -> boolean): Node
 		ui.show(has_shared_section, ui.column {
 			id = "shared-section",
 			w_full = true,
+			pb = "$space.2",
 			gap = "$zeron.space.hair",
 			ui.show(function(): boolean
 				return #multiplayer.sidebar_shares:get() > 0
@@ -562,44 +572,23 @@ function M.View(has_local: () -> boolean): Node
 			}),
 			ui.show(function(): boolean
 				return #sharing.separate:get() > 0
-			end, ui.button {
-				id = "shared-section-toggle",
-				w_full = true,
-				h = ui.raw(SessionRow.TITLE, "matches Activity section header"),
-				px = "$space.2",
-				rounded = "$radius.md",
-				cursor = "pointer",
-				bg = "#00000000",
-				border = 0,
-				hover = { bg = "$hover" },
-				active = { bg = "$pressed" },
-				focus = { outline = 0, border = 0 },
-				label = locale.t("multiplayer.shared.title"),
-				on_click = function()
+			end, SessionRow.Section {
+				title = locale.t("multiplayer.shared.title"),
+				open = function(): boolean
+					return expanded:get()
+				end,
+				on_toggle = function()
 					expanded:toggle()
 				end,
-				ui.row {
+				count = function(): number
+					return #sharing.separate:get()
+				end,
+				frame = {
+					id = "shared-section-toggle",
 					w_full = true,
-					items = "center",
-					gap = "$space.1",
-					ui.text {
-						locale.t("multiplayer.shared.title"),
-						text_size = "$font.size.xs",
-						weight = "$font.weight.medium",
-						color = "$text.tertiary",
-					},
-					ui.div { grow = 1 },
-					ui.text {
-						function(): string return tostring(#sharing.separate:get()) end,
-						literal = true, tabular = true, text_size = "$font.size.xs", color = "$text.tertiary",
-					},
-					ds.Icon {
-						name = function()
-							return if expanded:get() then "alt-arrow-down" else "alt-arrow-right"
-						end,
-						size = 12,
-						color = "$text.tertiary",
-					},
+					role = "button",
+					label = locale.t("multiplayer.shared.title"),
+					focusable = true,
 				},
 			}),
 			ui.column {
@@ -689,15 +678,6 @@ function M.View(has_local: () -> boolean): Node
 					id = "shared-empty-filter", locale.t("multiplayer.shared.empty_filter"),
 					wrap = true, px = "$space.2", py = "$space.1", text_size = "$font.size.xs", color = "$text.tertiary",
 				}),
-			},
-			ui.div {
-				w_full = true,
-				h = 1,
-				shrink = 0,
-				bg = "$border.subtle",
-				mt = "$space.2",
-				mb = "$space.1",
-				aria_hidden = true,
 			},
 		}),
 	})

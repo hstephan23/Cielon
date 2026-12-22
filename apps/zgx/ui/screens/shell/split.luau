@@ -278,16 +278,15 @@ local known = steady(function(): { [string]: boolean }?
 	for _, c in now.chats do
 		out[c.id] = true
 	end
-	for _, c in now.archived or {} do
-		out[c.id] = true
-	end
 	for _, list in now.children or {} do
 		for _, c in list do
 			out[c.id] = true
 		end
 	end
 	for _, s in multiplayer.shares:get() do
-		out[s.chat_id] = true
+		if s.archived ~= true then
+			out[s.chat_id] = true
+		end
 	end
 	return out
 end)
@@ -549,12 +548,72 @@ M.shown = steady(function(): Node?
 	local there = known:get()
 	if there then
 		for _, member in leaves(t) do
-			if member ~= id and not there[member] then
+			if not there[member] then
 				t = without(t, member)
 			end
 		end
 	end
 	return if t and #leaves(t) >= 2 then t else nil
+end)
+
+ui.effect(function()
+	local there = known:get()
+	if not there then
+		return
+	end
+	if multiplayer.state:get() == "loading" then
+		return
+	end
+	local list = trees:get()
+	local focused = M.focused:peek()
+	local out: { Node } = {}
+	local changed = false
+	local removed_ids: { string } = {}
+	local next_focus: string? = nil
+	for _, t in list do
+		local key = key_of(t)
+		local orig_leaves = leaves(t)
+		local pruned: Node? = t
+		local removed_focused = false
+		for _, member in orig_leaves do
+			if not there[member] then
+				pruned = without(pruned, member)
+				changed = true
+				table.insert(removed_ids, member)
+				if member == focused then
+					removed_focused = true
+				end
+			end
+		end
+		if pruned then
+			table.insert(out, keyed(pruned, key))
+			if removed_focused and #orig_leaves >= 2 then
+				local surviving = leaves(pruned)
+				if surviving[1] then
+					next_focus = surviving[1]
+				end
+			end
+		end
+	end
+	if not changed then
+		return
+	end
+	local cur_lenses = M.lenses:peek()
+	local cur_zoom = M.zoomed:peek()
+	ui.batch(function()
+		for _, rid in removed_ids do
+			if cur_lenses[rid] ~= nil then
+				M.lenses:set_key(rid, nil)
+			end
+			if cur_zoom == rid then
+				M.zoomed:set(nil)
+			end
+		end
+		trees:set(out)
+		if next_focus and route.current:peek().name == "session" then
+			route.open_session(next_focus)
+		end
+	end)
 end)
 
 M.members = steady(function(): { string }
@@ -912,6 +971,66 @@ function M.join_tab(id: string, key: string)
 		end
 		trees:set(out)
 		route.open_session(id)
+	end)
+end
+
+function M.evict_chat(id: string)
+	if not id or id == "" then
+		return
+	end
+	local focused = M.focused:peek()
+	local list: { Node } = {}
+	local next_id: string? = nil
+	local clear_lenses: { string } = { id }
+	local clear_zoom = M.zoomed:peek() == id
+	for _, t in trees:peek() do
+		if not holds(t, id) then
+			table.insert(list, t)
+		else
+			local key = key_of(t)
+			local order = leaves(t)
+			local at = table.find(order, id)
+			local rest = without(t, id)
+			if rest then
+				table.insert(list, keyed(rest, key))
+				if #leaves(rest) < 2 then
+					for _, rem in leaves(rest) do
+						table.insert(clear_lenses, rem)
+					end
+					if M.zoomed:peek() ~= nil and holds(t, M.zoomed:peek() :: string) then
+						clear_zoom = true
+					end
+				end
+				if focused == id and at then
+					next_id = order[at + 1] or order[at - 1]
+				end
+			elseif M.zoomed:peek() ~= nil and holds(t, M.zoomed:peek() :: string) then
+				clear_zoom = true
+			end
+		end
+	end
+	local cur_lenses = M.lenses:peek()
+	ui.batch(function()
+		for _, lid in clear_lenses do
+			if cur_lenses[lid] ~= nil then
+				M.lenses:set_key(lid, nil)
+			end
+		end
+		if clear_zoom then
+			M.zoomed:set(nil)
+		end
+		trees:set(list)
+		if focused == id then
+			if route.current:peek().name == "session" then
+				if next_id then
+					route.open_session(next_id)
+				else
+					route.new_chat()
+				end
+			else
+				route.forget_chat(id)
+			end
+		end
 	end)
 end
 

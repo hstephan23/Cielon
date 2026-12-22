@@ -7,6 +7,7 @@ local Icon = require("@ds/icon")
 local Tile = require("@ds/tile")
 local Tooltip = require("@ds/tooltip")
 local sessions = require("@account/sessions")
+local multiplayer = require("@account/multiplayer")
 local cloud = require("@account/cloud")
 local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
@@ -15,6 +16,8 @@ local Dock = require("@app/screens/chat/dock")
 local api = require("@app/screens/panel/home_api")
 local Previews = require("@app/screens/panel/previews")
 local lanes_seen = require("@app/screens/panel/lanes_seen")
+local panel_state = require("@app/screens/panel/state")
+local lanes_mod = require("@app/screens/chat/lanes")
 
 local M = {}
 
@@ -75,8 +78,84 @@ local function chat_of(id: string?): sessions.Chat?
 			return c
 		end
 	end
+	local share = multiplayer.share_for(id)
+	if share then
+		return {
+			id = share.chat_id,
+			title = share.title or "",
+			project = share.space_id,
+			device = share.host_device_id or "",
+			cloud = share.host_kind ~= "local",
+			host_kind = share.host_kind,
+			branch = share.branch,
+			updated = 0,
+			created = 0,
+		} :: any
+	end
 	return nil
 end
+
+local seen_side_chats: { [string]: boolean } = {}
+local function close_side_chat_tabs(target_id: string)
+	local all_panels = panel_state.sessions:peek()
+	for k, sess in all_panels do
+		for _, tab in table.clone(sess.tabs) do
+			if tab.kind == "side_chat" and tab.chat == target_id then
+				panel_state.close(k, tab.id)
+				lanes_mod.watch(tab.id, nil)
+			end
+		end
+	end
+end
+
+ui.effect(function()
+	local now = sessions.now:get()
+	local _shares = multiplayer.shares_now:get()
+	if now.state ~= "ready" then
+		return
+	end
+	local live_children: { [string]: boolean } = {}
+	for _, list in now.children or {} do
+		for _, c in list do
+			live_children[c.id] = true
+			seen_side_chats[c.id] = true
+		end
+	end
+	local live_chats: { [string]: boolean } = {}
+	for _, c in now.chats do
+		live_chats[c.id] = true
+	end
+	local archived_ids: { [string]: boolean } = {}
+	for _, c in now.archived or {} do
+		archived_ids[c.id] = true
+	end
+	local unsent = lanes_mod.unsent:peek()
+	local forks = lanes_mod.forks:peek()
+	local to_close: { { key: string, id: string } } = {}
+	for k, sess in panel_state.sessions:peek() do
+		for _, tab in sess.tabs do
+			local cid = tab.chat
+			if tab.kind == "side_chat" and type(cid) == "string" and cid ~= "" then
+				if unsent[cid] == nil and forks[cid] == nil and not live_children[cid] and not live_chats[cid] then
+					local gone = seen_side_chats[cid] == true
+						or archived_ids[cid] == true
+						or multiplayer.peek_removed_reason_for(cid) == "chat_deleted"
+					if gone then
+						table.insert(to_close, { key = k, id = tab.id })
+					end
+				end
+			end
+		end
+	end
+	if #to_close > 0 then
+		ui.batch(function()
+			for _, item in to_close do
+				panel_state.close(item.key, item.id)
+				lanes_mod.watch(item.id, nil)
+			end
+		end)
+	end
+end)
 local function device_of(id: string?): sessions.Device?
 	for _, d in sessions.devices:get() do
 		if d.id == id then
@@ -823,6 +902,9 @@ local function lanes(props: Props, sid: string): Node
 		return nil
 	end
 	local function side_archive(l: any)
+		if l and type(l.id) == "string" then
+			close_side_chat_tabs(l.id)
+		end
 		local sidebar: any = boundary.load("@app/screens/shell/sidebar")
 		if sidebar and sidebar.archive then
 			sidebar.archive(l.id)

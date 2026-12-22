@@ -158,7 +158,7 @@ test("a group taller than the list folds and opens around a session in a state f
 		app:frames(1)
 		if shows(app, "Atlas 45") and shows(app, "Borealis") then
 			local over = top(app, "Atlas 45") - top(app, "Fix the build") - pitch
-			local under = top(app, "Borealis") - top(app, "Atlas 45") - pitch
+			local under = top(app, "Borealis") - top(app, "Atlas 45") - pitch - 6
 			if under >= pitch / 2 then
 				measured += 1
 				expect(`over {over}, under {under}: 46 to 6 {math.abs(over / under - 46 / 6) < 1}`).to_be(`over {over}, under {under}: 46 to 6 true`)
@@ -171,7 +171,7 @@ test("a group taller than the list folds and opens around a session in a state f
 	expect(shows(app, "Write the docs")).to_be(false)
 	expect(shows(app, "Show less")).to_be(false)
 	expect(order(app)).to_be("a1,y45,b1,b2")
-	expect(top(app, "Atlas 45") - top(app, "Fix the build")).to_be(top(app, "Borealis") - top(app, "Atlas 45"))
+	expect(top(app, "Borealis") - top(app, "Atlas 45")).to_be(top(app, "Atlas 45") - top(app, "Fix the build") + 6)
 
 	app:click(`{SIDE} >> role:button "Atlas"`)
 	for _ = 1, 60 do

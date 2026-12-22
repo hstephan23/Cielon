@@ -162,6 +162,9 @@ local stub_store = store :: any
 local send_fails = ui.state("test_send_fails", false)
 stub_store.send = function(req: any): any
 	note(`send:{req.session}:{req.text}{if req.fresh then ":fresh" else ""}`)
+	if req.running_mode then
+		note(`running_mode:{req.running_mode}`)
+	end
 	note(`pick:{req.session}:{req.model or ""}:{req.harness or ""}:{req.effort or ""}:{req.access or ""}{if req.worktree then ":worktree" else ""}`)
 	note(`mode:{req.session}:{if req.fast then "fast" else ""}:{if req.plan then "plan" else ""}`)
 	for _, a in req.attachments or {} do

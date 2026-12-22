@@ -22,6 +22,8 @@ export type Session = {
 	title: string,
 	kind: string?,
 	navigator_avatar: string?,
+	fleet: string?,
+	cloud: boolean?,
 	status: status.Kind?,
 	time: (number | string)?,
 	agent: Mark.Name?,
@@ -115,33 +117,45 @@ function M.mark(cur: () -> Session, strong: () -> boolean): Node
 		end
 		return if c.agent_icon then `{h}\0icon` else h
 	end
+	local function navigator_ring(): string
+		local st = cur().status
+		if st == "approval" or st == "input" or st == "failed" or st == "limited" or st == "working" or st == "connecting" then
+			return `$zeron.status.{st}`
+		end
+		return "$border.subtle"
+	end
 	return ui.div {
-		opacity = function(): number
-			return if strong() then 0.9 else 0.38
-		end,
 		ui.show(
 			function(): boolean
 				return cur().kind == "navigator"
 			end,
-			ui.presence(function(): string
-				local c = cur()
-				return if c.kind == "navigator" then navigator_avatar_src(c) else ""
-			end, function(src: string): Node
-				if src == "" then
-					return ui.div {}
-				end
-				return ui.div {
-					w = 22,
-					h = 22,
-					shrink = 0,
-					rounded = "$radius.full",
-					border = 1,
-					border_color = "$border.subtle",
-					overflow = "hidden",
-					ui.image { src = src, w = 22, h = 22, fit = "cover", rounded = "$radius.full" },
-				}
-			end),
 			ui.div {
+				opacity = function(): number
+					return if strong() then 1 else 0.85
+				end,
+				ui.presence(function(): string
+					local c = cur()
+					return if c.kind == "navigator" then navigator_avatar_src(c) else ""
+				end, function(src: string): Node
+					if src == "" then
+						return ui.div {}
+					end
+					return ui.div {
+						w = 20,
+						h = 20,
+						shrink = 0,
+						rounded = "$radius.full",
+						border = 1,
+						border_color = navigator_ring,
+						overflow = "hidden",
+						ui.image { src = src, w = 20, h = 20, fit = "cover", rounded = "$radius.full" },
+					}
+				end),
+			},
+			ui.div {
+				opacity = function(): number
+					return if strong() then 0.9 else 0.38
+				end,
 				ui.show(
 					function(): boolean
 						return registry() ~= ""
@@ -423,11 +437,18 @@ function M.where(project: string?, device: string?, by: any): string?
 	end
 	return p or d
 end
-function M.detail(project: string?, device: string?, branch: string?, by: any, location: boolean, branch_shown: boolean): string
+function M.detail(project: string?, device: string?, branch: string?, by: any, location: boolean, branch_shown: boolean, fleet: string?): string
 	local parts: { string } = {}
-	local where = M.where(project, device, by)
-	if where and location then
-		table.insert(parts, where)
+	if fleet and fleet ~= "" then
+		table.insert(parts, fleet)
+		if project and location and not M.groups_by(by, "project") then
+			table.insert(parts, project)
+		end
+	else
+		local where = M.where(project, device, by)
+		if where and location then
+			table.insert(parts, where)
+		end
 	end
 	if branch and branch_shown then
 		table.insert(parts, branch)
@@ -493,14 +514,14 @@ function M.pager_says(whole: () -> boolean, more: () -> number): () -> string
 	end
 end
 
-function M.header_words(name: () -> string, count: () -> string, folded: () -> boolean, trail: Node?, trail_shown: (() -> boolean)?): Node
+function M.header_words(name: () -> string, count: () -> string, folded: () -> boolean, trail: Node?, trail_shown: (() -> boolean)?, sub: boolean?): Node
 	return M.line(
 		FadeText {
 			name,
 			grow = 1,
-			text_size = "$font.size.md",
+			text_size = if sub then "$font.size.sm" else "$font.size.md",
 			weight = "$font.weight.medium",
-			color = "$text.primary",
+			color = if sub then "$text.secondary" else "$text.primary",
 		},
 		ui.row {
 			shrink = 0,
@@ -623,15 +644,18 @@ export type FrameProps = {
 	provide: { [string]: any }?,
 }
 
-local function words_inset(): number
-	return (ui.theme.get("space.2") :: number?) or 8
+local function words_inset(indented: boolean?): number
+	return (ui.theme.get(if indented then "space.3" else "space.2") :: number?) or (if indented then 12 else 8)
 end
 
 function M.Frame(r: FrameProps): Node
 	local hovered = r.hovered or ui.use_state(false)
 	local leads = r.leads
 	local function slot_w(): number
-		return if leads and not leads() then words_inset() else M.SLOT
+		if leads and not leads() then
+			return words_inset(r.indent ~= nil and r.indent() > 0)
+		end
+		return M.SLOT
 	end
 	local content: { any } = {
 		ui.div {
@@ -831,6 +855,7 @@ export type HeaderProps = {
 	tree: (() -> Tree?)?,
 	gap: number?,
 	trail: Node?,
+	sub: boolean?,
 }
 
 function M.Header(props: HeaderProps): Node
@@ -873,13 +898,14 @@ function M.Header(props: HeaderProps): Node
 				then function(): boolean
 					return hovered:get()
 				end
-				else nil
+				else nil,
+			props.sub
 		),
 		on_click = props.on_toggle,
 	}
 	if tree then
 		return M.on_tree(body, tree, function(): number
-			return if leads == nil or leads() then (M.SLOT - 18) / 2 else words_inset()
+			return if leads == nil or leads() then (M.SLOT - 18) / 2 else words_inset(true)
 		end, props.gap)
 	end
 	return body

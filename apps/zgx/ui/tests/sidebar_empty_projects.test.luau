@@ -122,7 +122,7 @@ end)
 
 test("with Archived shown, an empty project stays in the fold, its sessions on the shelf", function()
 	local app = open()
-	app:set_state(ARCHIVED, true)
+	app:click(`{SIDE} >> "Archived"`)
 	app:frames(40)
 	expect(shows(app, "2 empty projects")).to_be(true)
 	expect(shows(app, "Old Cobalt work")).to_be(true)

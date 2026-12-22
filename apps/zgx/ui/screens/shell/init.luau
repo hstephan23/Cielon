@@ -620,6 +620,26 @@ return function(): Node
 								return here
 							end,
 							waiting = waiting_label,
+							fleet = function(): string?
+								local c = chat()
+								if not c or c.kind ~= "navigator" then
+									return nil
+								end
+								local nav_store: any = boundary.load("@account/navigator")
+								if not (nav_store and nav_store.preset_name) then
+									return nil
+								end
+								local preset_id = if type(c.navigator) == "table" and type(c.navigator.crewPresetId) == "string" and c.navigator.crewPresetId ~= ""
+									then c.navigator.crewPresetId
+									else nil
+								if not preset_id and nav_store.settings then
+									local s = nav_store.settings:get()
+									if type(s) == "table" and type(s.defaultCrewPresetId) == "string" and s.defaultCrewPresetId ~= "" then
+										preset_id = s.defaultCrewPresetId
+									end
+								end
+								return if preset_id then nav_store.preset_name(preset_id) else nil
+							end,
 							project = function(): string?
 								local c = chat()
 								if not c or not c.project then

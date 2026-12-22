@@ -302,3 +302,163 @@ fn composer_metrics_width_fast_path_cannot_reuse_an_editor_replaced_under_the_sa
     assert_ne!(editor_only(&mut app), original);
     assert_eq!(number(&ready(&app), "width"), 120.);
 }
+
+#[test]
+fn composer_metrics_publish_live_edit_synchronously_after_width_change_while_unwrapped() {
+    let mut app = mount();
+    let node = editor_only(&mut app);
+    app.ui.input.focus(&app.ui.scene, Some(node));
+    app.ui.dispatch(zgx::input::InputEvent::Text("short".into()));
+    app.settle();
+    app.frames(3);
+    let settled = ready(&app);
+    assert_eq!(number(&settled, "width"), 320.);
+
+    app.host
+        .set_state("fixture_metrics_width", Value::Num(480.))
+        .unwrap();
+    assert_eq!(
+        ready(&app),
+        settled,
+        "unwrapped short text does not follow width before the next edit"
+    );
+
+    app.ui.dispatch(zgx::input::InputEvent::Text("\n".into()));
+    app.settle();
+    app.ui.prepare_frame();
+    app.settle();
+    let sample = ready(&app);
+    assert_eq!(number(&sample, "width"), 480.);
+    assert!(
+        number(&sample, "wrapped_height") >= 2. * number(&sample, "line_height"),
+        "live newline after a width change must publish synchronously without waiting for after(0): {sample:?}"
+    );
+}
+
+#[test]
+fn composer_metrics_rapid_edits_do_not_starve_pending_deferred_publish() {
+    let mut app = mount();
+    app.host
+        .set_state("fixture_metrics_estimate", Value::Bool(true))
+        .unwrap();
+    let node = editor_only(&mut app);
+    app.ui.input.focus(&app.ui.scene, Some(node));
+    let ten = (1..=10)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.ui.dispatch(zgx::input::InputEvent::Text(ten.into()));
+    app.settle();
+    app.frames(3);
+    let _ = ready(&app);
+
+    app.ui.dispatch(zgx::input::InputEvent::Text("\n11".into()));
+    app.settle();
+    let _ = ready(&app);
+
+    app.host
+        .set_state("fixture_metrics_text", Value::from("seed"))
+        .unwrap();
+    assert_eq!(result(&app).field("status"), Some(&Value::from("stale")));
+    assert!(app.host.run_command("fixture.metrics.probe_defer"));
+
+    for chunk in ["a", "\n", "b", "\n", "c"] {
+        app.ui.dispatch(zgx::input::InputEvent::Text(chunk.into()));
+        app.settle();
+    }
+    assert_eq!(result(&app).field("status"), Some(&Value::from("stale")));
+
+    app.frame();
+    let probe = app
+        .host
+        .states()
+        .into_iter()
+        .find(|(n, _)| n == "fixture_metrics_probe")
+        .expect("probe state")
+        .1;
+    assert_eq!(
+        probe.field("status"),
+        Some(&Value::from("ready")),
+        "rapid edits must not cancel and push the pending after(0) publish behind later timers: {probe:?}"
+    );
+    let probed_sample = probe.field("sample").expect("probed sample");
+    assert!(
+        number(probed_sample, "wrapped_height") >= 3. * number(probed_sample, "line_height"),
+        "original after(0) publish must emit the latest multi-line draft: {probe:?}"
+    );
+
+    app.ui.dispatch(zgx::input::InputEvent::Text("\n".into()));
+    app.settle();
+    app.ui.prepare_frame();
+    app.settle();
+    let next = ready(&app);
+    assert!(
+        number(&next, "wrapped_height") >= 4. * number(&next, "line_height"),
+        "edits after deferred publication settle must take the synchronous fast path: {next:?}"
+    );
+}
+
+#[test]
+fn composer_metrics_revalidates_cleanly_when_exiting_estimate_mode() {
+    let mut app = mount();
+    app.host
+        .set_state("fixture_metrics_estimate", Value::Bool(true))
+        .unwrap();
+    let node = editor_only(&mut app);
+    app.ui.input.focus(&app.ui.scene, Some(node));
+    let ten = (1..=10)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.ui.dispatch(zgx::input::InputEvent::Text(ten.into()));
+    app.settle();
+    app.frames(3);
+    let before_est = ready(&app);
+    assert_eq!(
+        number(&before_est, "wrapped_height"),
+        10. * number(&before_est, "line_height")
+    );
+
+    app.ui.dispatch(zgx::input::InputEvent::Text("\n11".into()));
+    app.settle();
+    let estimated = ready(&app);
+    assert!(
+        number(&estimated, "wrapped_height") >= 11. * number(&estimated, "line_height"),
+        "crossing the cap enters estimate synchronously: {estimated:?}"
+    );
+
+    app.ui.dispatch(zgx::input::InputEvent::Text("\n12".into()));
+    app.settle();
+
+    app.host
+        .set_state("fixture_metrics_text", Value::from("short"))
+        .unwrap();
+    assert_eq!(
+        result(&app).field("status"),
+        Some(&Value::from("stale")),
+        "exiting estimate via an external write must not publish stale pre-reconcile editor metrics"
+    );
+    app.frames(3);
+    let exact_after = ready(&app);
+    assert_eq!(
+        number(&exact_after, "wrapped_height"),
+        number(&exact_after, "line_height"),
+        "exiting estimate must settle to exact 1-line metrics: {exact_after:?}"
+    );
+
+    app.host
+        .set_state("fixture_metrics_width", Value::Num(460.))
+        .unwrap();
+    let editor = app.ui.editor(node).unwrap();
+    editor.set_selection(5, 5);
+    app.ui.dispatch(zgx::input::InputEvent::Text("\n".into()));
+    app.settle();
+    app.ui.prepare_frame();
+    app.settle();
+    let grown = ready(&app);
+    assert_eq!(number(&grown, "width"), 460.);
+    assert!(
+        number(&grown, "wrapped_height") >= 2. * number(&grown, "line_height"),
+        "subsequent live edit after exiting estimate publishes synchronously: {grown:?}"
+    );
+}

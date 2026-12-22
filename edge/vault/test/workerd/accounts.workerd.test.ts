@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { accountStub } from "../../src/names";
-import { CLAUDE_USAGE_URL, CODEX_USAGE_URL } from "../../src/providers/usage";
+import { CLAUDE_USAGE_URL } from "../../src/providers/usage";
 import { fakeJwt } from "../support";
 import { DAY, codexMaterial, json, mockUpstream, runnerCaller, sec, setup, signedGrant, value, vault } from "./helpers";
 
@@ -137,26 +137,48 @@ describe("multiple accounts per provider", () => {
     expect(new Headers(upstream.calls[0]!.init?.headers).get("x-api-key")).toBe("test-gateway-token");
   });
 
-  it("usage is read by the vault for one login; a rejection never marks it", async () => {
+  it("usage is read by the vault for Claude logins; a rejection never marks it, and Codex does not call ChatGPT", async () => {
     const ctx = await setup();
-    const ada = codexLogin("ada@example.com");
-    await putCodex(ctx, ada);
-    const slot = value(await vault().accounts(ctx.caller, "codex"))[0]!.slot;
+    const claudeToken = `sk-ant-oat01-usage-${crypto.randomUUID()}`;
+    value(
+      await vault().putCredential(ctx.caller, "claude", {
+        material: {
+          claudeAiOauth: {
+            accessToken: claudeToken,
+            refreshToken: `sk-ant-ort01-usage-${crypto.randomUUID()}`,
+            expiresAt: Date.now() + DAY,
+            scopes: ["user:inference", "user:profile"],
+            subscriptionType: "max"
+          }
+        },
+        authorizedDevices: [ctx.device.deviceId]
+      })
+    );
+    const claudeSlot = value(await vault().accounts(ctx.caller, "claude"))[0]!.slot;
 
-    let answer = () => json({ plan_type: "pro", rate_limit: { primary_window: { used_percent: 12 } } });
-    const upstream = mockUpstream({ [CODEX_USAGE_URL]: () => answer() });
-    const usage = value(await vault().accountUsage(ctx.caller, "codex", slot));
-    expect(usage.body).toMatchObject({ plan_type: "pro" });
+    let answer = () => json({ five_hour: { utilization: 12 } });
+    const upstream = mockUpstream({ [CLAUDE_USAGE_URL]: () => answer() });
+    const usage = value(await vault().accountUsage(ctx.caller, "claude", claudeSlot));
+    expect(usage.body).toMatchObject({ five_hour: { utilization: 12 } });
     const call = upstream.calls[0]!;
-    expect(new Headers(call.init?.headers).get("authorization")).toBe(`Bearer ${ada.access_token}`);
-    expect(new Headers(call.init?.headers).get("chatgpt-account-id")).toBe("acct-ada@example.com");
+    expect(new Headers(call.init?.headers).get("authorization")).toBe(`Bearer ${claudeToken}`);
+    expect(new Headers(call.init?.headers).get("anthropic-beta")).toBe("oauth-2025-04-20");
 
     answer = () => json({ error: "nope" }, 403);
-    const refused = await vault().accountUsage(ctx.caller, "codex", slot);
+    const refused = await vault().accountUsage(ctx.caller, "claude", claudeSlot);
     expect(!refused.ok && refused.error).toBe("upstream");
-    expect(value(await vault().accounts(ctx.caller, "codex"))[0]!.status).toBe("connected");
+    expect(value(await vault().accounts(ctx.caller, "claude"))[0]!.status).toBe("connected");
 
-    const keyless = await vault().accountUsage(ctx.caller, "anthropic-key", slot);
+    // Codex usage scraping (chatgpt.com/backend-api/wham/usage) is disabled in Vault.
+    const ada = codexLogin("ada@example.com");
+    await putCodex(ctx, ada);
+    const codexSlot = value(await vault().accounts(ctx.caller, "codex"))[0]!.slot;
+    const callsBeforeCodex = upstream.calls.length;
+    const codexUsage = await vault().accountUsage(ctx.caller, "codex", codexSlot);
+    expect(codexUsage).toMatchObject({ ok: false, error: "not_found", status: 404 });
+    expect(upstream.calls).toHaveLength(callsBeforeCodex);
+
+    const keyless = await vault().accountUsage(ctx.caller, "anthropic-key", claudeSlot);
     expect(!keyless.ok && keyless.error).toBe("not_found");
     expect(CLAUDE_USAGE_URL).toBe("https://api.anthropic.com/api/oauth/usage");
   });

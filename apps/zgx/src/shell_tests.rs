@@ -949,17 +949,75 @@ fn sidebar_time_ago_and_shared_activity_luau_suites_pass() {
     }
 }
 
-fn assert_chat_stage(app: &mut TestApp) {
+#[test]
+fn sidebar_navigators_and_views_luau_suites_pass() {
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    for filter in [
+        "sidebar lens:",
+        "sidebar navigators:",
+        "sidebar projects:",
+        "Activity:",
+        "the sidebar opens with Activity",
+        "the Archived shelf starts folded",
+        "every Organize setting",
+        "folding at each level",
+        "the view menu: both levels",
+        "groups stand the most recently active first",
+        "a collapsed group still lists its sessions",
+        "a group taller than the list folds",
+        "empty projects fold into one row",
+        "with Archived shown, an empty project stays",
+        "a device's header under its project",
+        "the rail's tiles and an open flyout",
+        "every folded section's count ends on the same line",
+        "every sidebar view option draws a side chat",
+        "sidebar sharing:",
+        "brought back, it can be archived again",
+        "on the shelf it has its project's icon",
+        "a group folds and opens in one motion",
+    ] {
+        let report = zgx_script::test_runner::run(&ui, Some(filter), |outcome| {
+            if let Some(failure) = &outcome.failure {
+                eprintln!("FAIL {}: {failure}", outcome.name);
+            }
+        })
+        .expect("luau tests run");
+        assert!(!report.outcomes.is_empty(), "no test matched {filter:?}");
+        assert_eq!(report.failed(), 0, "{filter}: {report:?}");
+    }
+}
+
+fn assert_chat_stage(app: &mut TestApp) -> Rect {
     assert!(app.find("#home-headline-row >> \"Start a session anywhere\"").is_some());
-    assert!(app.shown("#home-ribbon-top"));
-    assert!(app.shown("#home-ribbon-bottom"));
+    assert!(app.shown("#home-chat-hero"));
+    assert!(app.shown("#home-horizon-arc"));
+    assert!(app.find("#home-horizon-zenith").is_some(), "active agent zenith station must render");
+    assert!(app.find("#home-horizon-add").is_some(), "subtle add-agent station must render");
+    assert!(app.find("#home-ribbon-top").is_none());
+    assert!(app.find("#home-ribbon-bottom").is_none());
     assert!(app.find("#home-navigator-hero").is_none());
     assert!(app.find("#home-navigator-logo").is_none());
+    let pane = app.bounds("#chat-home");
+    let arc = app.bounds("#home-horizon-arc");
+    let headline = app.bounds("#home-headline-row");
+    let preferred: f32 = if pane.height >= 560. { 156. } else if pane.height >= 460. { 112. } else { 72. };
+    let available = headline.y - pane.y - 20.;
+    assert!(
+        arc.height >= 60. && (arc.height - preferred.min(available)).abs() <= 1.,
+        "expected responsive Horizon Arc height above {headline:?} in {pane:?}, got {arc:?}"
+    );
+    assert!(
+        (arc.x + arc.width / 2. - (pane.x + pane.width / 2.)).abs() <= 1.
+            && arc.y >= pane.y + 8.
+            && arc.y + arc.height <= headline.y - 8.,
+        "Horizon Arc {arc:?} must be centered and clear of the top of {pane:?} and {headline:?}"
+    );
+    arc
 }
 
 fn assert_captain_stage(app: &mut TestApp) -> Rect {
-    assert!(app.find("#home-ribbon-top").is_none());
-    assert!(app.find("#home-ribbon-bottom").is_none());
+    assert!(app.find("#home-chat-hero").is_none());
+    assert!(app.find("#home-horizon-arc").is_none());
     assert!(app.find("#home-headline-row >> \"Chart a mission with your fleet\"").is_some());
     assert!(app.find("#home-navigator-hero >> role:button \"Change Navigator icon\"").is_some());
     let pane = app.bounds("#chat-home");
@@ -2917,9 +2975,8 @@ fn navigator_home_captain_waves_without_overlapping_or_flickering_across_sizes()
         if label == "cielon-liquid" {
             assert!(app.find("#liquid-composer").is_some());
         }
-        if h >= 760. {
-            assert_chat_stage(&mut app);
-        }
+        let chat_arc = assert_chat_stage(&mut app);
+        let chat_headline = app.bounds("#home-headline-row");
         let chat_switch = app.bounds("#home-kind-segmented");
         let chat_composer = app.bounds("#chat-composer");
         app.click("#home-kind-switch >> \"Navigator\"");
@@ -2930,6 +2987,10 @@ fn navigator_home_captain_waves_without_overlapping_or_flickering_across_sizes()
         let switcher = app.bounds("#home-kind-segmented");
         let composer = app.bounds("#chat-composer");
         let controls = app.bounds("#home-navigator-controls");
+
+        assert_eq!(headline.y, chat_headline.y, "{label}: headline shifted vertically between Chat and Navigator");
+        assert_eq!(logo.y, chat_arc.y, "{label}: hero top anchor shifted between Chat Horizon Arc and Navigator Captain");
+        assert_eq!(logo.height, chat_arc.height, "{label}: hero height shifted between Chat Horizon Arc and Navigator Captain");
 
         assert!(
             headline.y + headline.height <= switcher.y,
@@ -3037,6 +3098,128 @@ fn navigator_home_captain_waves_without_overlapping_or_flickering_across_sizes()
         }
         assert_navigator_clean(&app);
     }
+}
+
+#[test]
+fn chat_horizon_arc_switches_agents_opens_picker_and_respects_reduced_motion() {
+    use zgx_gpu::GpuRenderer;
+
+    let (w, h) = (1240., 820.);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/shell_fixture.luau");
+    let mut app = TestApp::new(|runtime| {
+        let host = crate::plugins::lend_design_system(ScriptHost::new(runtime, path.clone()), &path);
+        host.shared("zgx.window.size", zgx_script::window_size_value(w, h));
+        host
+    });
+    app.ui.scene.borrow_mut().resize(w, h);
+    let mut gpu = GpuRenderer::new(w as u32, h as u32).expect("gpu");
+    for font in crate::fonts() {
+        font.unwrap().install(&mut gpu.text_system().borrow_mut());
+    }
+    gpu.install_text(&mut app.ui.scene.borrow_mut());
+    app.ui.refresh_text_geometry();
+    assert!(app.host.run_command("catalog_multi_agent"));
+    app.frames(25);
+
+    let arc = assert_chat_stage(&mut app);
+    let zenith = app.bounds("#home-horizon-zenith");
+    let add = app.bounds("#home-horizon-add");
+    assert!(
+        zenith.x >= arc.x && zenith.y >= arc.y && zenith.x + zenith.width <= arc.x + arc.width && zenith.y + zenith.height <= arc.y + arc.height,
+        "zenith {zenith:?} must stay inside arc {arc:?}"
+    );
+    assert!(
+        add.x >= arc.x && add.y >= arc.y && add.x + add.width <= arc.x + arc.width && add.y + add.height <= arc.y + arc.height,
+        "add station {add:?} must stay inside arc {arc:?}"
+    );
+    assert!(app.find("#home-horizon-arc >> role:button \"Claude — Choose model\"").is_some()
+        || app.find("#home-horizon-arc >> role:button \"Claude · Opus — Choose model\"").is_some());
+    assert!(app.find("#home-horizon-arc >> role:button \"Switch to Codex\"").is_some());
+    assert!(app.find("#home-horizon-arc >> role:button \"Switch to Gemini\"").is_some());
+    assert!(app.find("#home-horizon-arc >> role:button \"Switch to Cursor\"").is_some());
+
+    // Clicking a side station switches the active agent and promotes it to the zenith
+    app.click("#home-horizon-arc >> role:button \"Switch to Codex\"");
+    app.frames(20);
+    assert_eq!(state_json(&app, "chat_model"), "codex/gpt-5.4");
+    assert!(app.find("#home-horizon-arc >> role:button \"Switch to Claude\"").is_some());
+
+    // Clicking the zenith opens the model picker
+    app.click("#home-horizon-zenith");
+    app.frames(20);
+    assert!(
+        app.find("role:option \"GPT-5.4 Codex\"").is_some() || app.find("role:textbox").is_some(),
+        "clicking zenith must open the model picker"
+    );
+    app.keys("Escape");
+    app.frames(15);
+
+    // Verify GPU rendering: smooth halo breath in normal motion, zero arc pixel change under reduced motion
+    let all = [Rect { x: 0., y: 0., width: w, height: h }];
+    let pw = w as u32;
+    let ph = h as u32;
+    let headline = app.bounds("#home-headline-row");
+    let switcher = app.bounds("#home-kind-segmented");
+    let changed_pixels = |r: Rect, prev_rgba: &[u8], rgba: &[u8]| -> usize {
+        let x0 = (r.x.max(0.) as u32).min(pw);
+        let y0 = (r.y.max(0.) as u32).min(ph);
+        let x1 = ((r.x + r.width).ceil().max(0.) as u32).min(pw);
+        let y1 = ((r.y + r.height).ceil().max(0.) as u32).min(ph);
+        let mut n = 0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = ((y * pw + x) * 4) as usize;
+                if rgba[i..i + 4] != prev_rgba[i..i + 4] {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    // Move focus and pointer back to the composer so resting state and reduced motion checks are clean
+    app.click("role:textbox \"Message\"");
+    app.frames(20);
+    for reduced in [false, true] {
+        set_json_state(&app, "motion_reduce", json!(reduced));
+        for _ in 0..3 {
+            app.frame();
+            let _ = app.ui.scene.borrow_mut().flush();
+            gpu.render(&app.ui.scene.borrow(), &all).expect("warmup");
+        }
+        let mut prev = gpu.readback().expect("readback");
+        let mut arc_diff = 0usize;
+        for _ in 0..8 {
+            app.frame();
+            let report = app.ui.scene.borrow_mut().flush();
+            gpu.render(&app.ui.scene.borrow(), &report.damage).expect("incr");
+            let rgba = gpu.readback().expect("readback");
+            assert_eq!(changed_pixels(headline, &prev, &rgba), 0, "headline flickered");
+            assert_eq!(changed_pixels(switcher, &prev, &rgba), 0, "switcher flickered");
+            arc_diff += changed_pixels(arc, &prev, &rgba);
+            prev = rgba;
+        }
+        if reduced {
+            assert_eq!(arc_diff, 0, "Horizon Arc moved under reduced motion");
+        } else {
+            assert!(arc_diff > 0, "Horizon Arc zenith halo should gently breathe when motion is enabled");
+        }
+    }
+    set_json_state(&app, "motion_reduce", json!(false));
+
+    // Drafting hides both the Horizon Arc and the headline in lockstep
+    app.type_text("role:textbox \"Message\"", "Ship the Horizon Arc");
+    app.frames(25);
+    assert!(!app.shown("#home-chat-hero"));
+    assert!(!app.shown("#home-headline-row"));
+    assert_eq!(app.opacity("#home-chat-hero"), app.opacity("#home-headline-row"));
+
+    // Clear draft, then click "+" station to open Providers settings
+    set_json_state(&app, "chat.composer.text", json!(""));
+    app.frames(25);
+    assert!(app.shown("#home-chat-hero"));
+    app.click("#home-horizon-add");
+    app.frames(20);
+    assert!(app.find("#settings").is_some(), "clicking + station should open Settings");
 }
 
 #[test]

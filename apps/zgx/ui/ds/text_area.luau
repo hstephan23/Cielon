@@ -32,20 +32,53 @@ local function first_line(s: string): string
 	return string.match(s, "^[^\n]*") or ""
 end
 
+local function explicit_lines(s: string, cap: number): number
+	local lines = 1
+	local at = 1
+	while lines < cap do
+		local nl = string.find(s, "\n", at, true)
+		if not nl then
+			break
+		end
+		lines += 1
+		at = nl + 1
+	end
+	return lines
+end
+
 return ui.component(function(props: Props): Node
 	local size: control.Size = props.size or "md"
 	local value = props.value
 	local focused = ui.use_state(false)
 	local hovered = ui.use_state(false)
-	local measure = ui.ref()
 	local input_ref = props.input_ref or ui.ref()
 	local line = ui.theme.get("zeron.field.line") :: number? or 20
-	local rows, max_rows = props.rows or 3, props.max_rows or 10
+	local pad_y = ui.theme.get("zeron.space.tight") :: number? or PAD_Y
+	local rows = math.max(1, props.rows or 3)
+	local max_rows = math.max(rows, props.max_rows or 10)
 	local font = if props.mono then "$font.mono" else nil
 
+	local area_w = ui.computed(function(): number
+		return input_ref.width or 0
+	end)
+
 	local height = ui.computed(function(): number
-		local h = measure.height or line
-		return math.clamp(h, line * rows, line * max_rows) + PAD_Y * 2 + 2
+		local min_h = line * rows
+		local cap_h = line * max_rows
+		local lines = explicit_lines(value:get(), max_rows)
+		if lines >= max_rows then
+			return cap_h + pad_y * 2 + 2
+		end
+		local h = lines * line
+		local el = input_ref:get()
+		local w = area_w:get()
+		if el and w > 0 then
+			local m = el:text_metrics(w)
+			if m then
+				h = math.max(h, m.wrapped_height, m.line_height)
+			end
+		end
+		return math.clamp(h, min_h, cap_h) + pad_y * 2 + 2
 	end)
 
 	local count: field.Count? = props.count
@@ -131,7 +164,7 @@ return ui.component(function(props: Props): Node
 		focused = focused,
 		hovered = hovered,
 		error = props.error,
-		h = ui.tween(height, { duration = 160, ease = "out(3)" }),
+		h = height,
 		py = "$zeron.space.tight",
 		items = "stretch",
 		relative = true,
@@ -144,23 +177,6 @@ return ui.component(function(props: Props): Node
 			end
 		end,
 		area,
-		ui.text {
-			ref = measure,
-			absolute = true,
-			left = control.PAD_PT[size],
-			right = control.PAD_PT[size],
-			top = 0,
-			opacity = 0,
-			pointer_events = "none",
-			aria_hidden = true,
-			wrap = true,
-			font = font,
-			text_size = control.TEXT[size],
-			line_height = line,
-			function()
-				return value:get() .. "\u{200B}"
-			end,
-		},
 	}
 	return field.wrap {
 		label = props.label,
