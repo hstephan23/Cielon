@@ -321,7 +321,7 @@ fn stored_tool_picture(path: &str, data_dir: Option<&std::path::Path>) -> bool {
         Some(file.starts_with(data) && file.components().any(|c| c.as_os_str() == "uploads"))
     };
     meta.is_file()
-        && meta.len() <= zeron_proto::IMAGE_MAX_BYTES as u64
+        && meta.len() <= cielon_proto::IMAGE_MAX_BYTES as u64
         && within().unwrap_or(false)
 }
 
@@ -373,7 +373,7 @@ mod tests {
         let outside = elsewhere.path().join(name);
         std::fs::write(&outside, b"\x89PNG\r\n\x1a\n").unwrap();
         let big = uploads.join(name.replace("01-image", "02-image"));
-        std::fs::File::create(&big).unwrap().set_len(zeron_proto::IMAGE_MAX_BYTES as u64 + 1).unwrap();
+        std::fs::File::create(&big).unwrap().set_len(cielon_proto::IMAGE_MAX_BYTES as u64 + 1).unwrap();
         let dir = Some(data.path());
         let ok = |p: &std::path::Path| stored_tool_picture(p.to_str().unwrap(), dir);
         assert!(ok(&inside));

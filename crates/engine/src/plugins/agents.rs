@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use serde_json::{Map, Value as Json, json};
-use zeron_proto::{
+use cielon_proto::{
     AgentAccount, AgentAccountsSnapshot, Chat, ChatConfig, DoneStatus, HarnessId, Model, ReasoningLevel,
     Session, SessionStatus, UserInputAnswer, run_errors::ProviderProblem,
 };
@@ -323,7 +323,7 @@ fn percent(fraction: f32) -> f64 {
     (f64::from(fraction.clamp(0.0, 1.0)) * 1000.0).round() / 10.0
 }
 
-fn window_json(w: &zeron_proto::AgentUsageWindow) -> Json {
+fn window_json(w: &cielon_proto::AgentUsageWindow) -> Json {
     json!({
         "label": w.label,
         "used": percent(w.used_fraction),
@@ -363,7 +363,7 @@ fn usage_row(a: &AgentAccount) -> Json {
 
 fn signed_out(error: &Option<String>) -> bool {
     error.as_deref().is_some_and(|e| {
-        zeron_proto::run_errors::provider_problem(e) == Some(ProviderProblem::SignedOut)
+        cielon_proto::run_errors::provider_problem(e) == Some(ProviderProblem::SignedOut)
             || e.to_ascii_lowercase().contains("sign in")
     })
 }
@@ -1030,7 +1030,7 @@ impl Agents {
                 unrecognized_reasoning: None,
                 unrecognized_sandbox: None,
                 model_options: Map::new(),
-                sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
                 access: Default::default(),
                 plan: false,
             },
@@ -1285,7 +1285,7 @@ impl Agents {
                 }
                 let signed_out = |e: &Option<String>| {
                     e.as_deref().is_some_and(|e| {
-                        zeron_proto::run_errors::provider_problem(e) == Some(ProviderProblem::SignedOut)
+                        cielon_proto::run_errors::provider_problem(e) == Some(ProviderProblem::SignedOut)
                             || e.to_ascii_lowercase().contains("sign in")
                     })
                 };
@@ -1505,7 +1505,7 @@ impl Agents {
     }
 
     pub fn observe_problem(&self, chat: &str, message: &str) {
-        let Some(problem) = zeron_proto::run_errors::provider_problem(message) else { return };
+        let Some(problem) = cielon_proto::run_errors::provider_problem(message) else { return };
         {
             let mut st = self.state();
             if st.problems.get(chat) == Some(&problem) {

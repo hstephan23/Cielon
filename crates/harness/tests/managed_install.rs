@@ -1,8 +1,8 @@
 use futures::StreamExt;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use zeron_harness::{AcpHarness, Harness, RunControls};
-use zeron_proto::{AgentEvent, RunRequest};
+use cielon_harness::{AcpHarness, Harness, RunControls};
+use cielon_proto::{AgentEvent, RunRequest};
 
 #[tokio::test]
 #[ignore = "network + npm; installs the pinned Grok CLI for real"]
@@ -32,7 +32,7 @@ async fn managed_install_reaches_session_started() {
         reasoning: None,
         model_options: serde_json::Map::new(),
         cwd: std::env::temp_dir().display().to_string(),
-        sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+        sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
         auto_approve: true,
         access: Default::default(),
         plan: false,

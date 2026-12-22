@@ -4,7 +4,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
-use zeron_rpc::{RpcError, methods};
+use cielon_rpc::{RpcError, methods};
 
 use super::{ToolDef, Tools, parse};
 
@@ -677,7 +677,7 @@ mod tests {
     use async_trait::async_trait;
     use futures::StreamExt;
     use std::sync::{Arc, Mutex};
-    use zeron_rpc::{RpcReply, RpcService, memory_client};
+    use cielon_rpc::{RpcReply, RpcService, memory_client};
 
     fn tools_reply(names: &[&str]) -> Value {
         json!({

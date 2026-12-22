@@ -7,13 +7,13 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use ring::signature::{ED25519, UnparsedPublicKey};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use zeron_engine::identity::{
+use cielon_engine::identity::{
     ActiveWorkspace, DeviceDelegationCert, NativeDeviceTier, NativeIdentity,
     derive_native_user_id, device_cert_message, load_team_registry,
     native_device_revoke_message, native_step_up_message, native_token_message,
 };
-use zeron_engine::{AuthMode, Engine, EngineConfig, HarnessId, WorkspaceScope};
-use zeron_rpc::{memory_client, methods};
+use cielon_engine::{AuthMode, Engine, EngineConfig, HarnessId, WorkspaceScope};
+use cielon_rpc::{memory_client, methods};
 
 fn native_config(data_dir: &std::path::Path, edge_url: String, org_id: Option<&str>) -> EngineConfig {
     EngineConfig {
@@ -913,7 +913,7 @@ async fn native_multi_edge_teams_invites_delegation_and_step_up_end_to_end() {
     // 5. Alice pairs a delegated second device (no root key) and verifies delegate restrictions + revocation
     let alice_root = NativeIdentity::load_or_create(alice_dir.path()).unwrap();
     let delegate_dir = tempfile::tempdir().unwrap();
-    let (delegate_seed, delegate_pub) = zeron_engine::identity::generate_ed25519_keypair().unwrap();
+    let (delegate_seed, delegate_pub) = cielon_engine::identity::generate_ed25519_keypair().unwrap();
     let delegate_cert = DeviceDelegationCert {
         v: 1,
         user_id: alice_root.user_id().to_string(),
@@ -991,7 +991,7 @@ async fn promote_local_chat_copies_idle_and_forks_active_turns_cleanly() {
         .unwrap();
 
     let now = chrono::Utc::now();
-    let space: zeron_proto::Space = serde_json::from_value(serde_json::json!({
+    let space: cielon_proto::Space = serde_json::from_value(serde_json::json!({
         "id": "space_local_1",
         "deviceId": local_runtime.core().device_id,
         "name": "My Repo",
@@ -1000,7 +1000,7 @@ async fn promote_local_chat_copies_idle_and_forks_active_turns_cleanly() {
     }))
     .unwrap();
     local_runtime.core().workspace.import_space_row(&space).unwrap();
-    let chat: zeron_proto::Chat = serde_json::from_value(serde_json::json!({
+    let chat: cielon_proto::Chat = serde_json::from_value(serde_json::json!({
         "id": "chat_local_42",
         "deviceId": local_runtime.core().device_id,
         "spaceId": "space_local_1",

@@ -6021,7 +6021,7 @@ fn split_chats(words: &str) -> (String, Vec<(String, String)>) {
     }
     let mut chats = Vec::new();
     for bullet in &bullets {
-        let links = zeron_proto::chat_mentions::chat_mention_links(bullet);
+        let links = cielon_proto::chat_mentions::chat_mention_links(bullet);
         match links.as_slice() {
             [link] if link.range == (0..bullet.len()) => chats.push((link.title.clone(), link.chat_id.clone())),
             _ => return (words.to_owned(), Vec::new()),
@@ -6833,10 +6833,10 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
             if image_note_only(entry) {
                 return None;
             }
-            if zeron_proto::delegation::wake_notice(&text).is_some() {
+            if cielon_proto::delegation::wake_notice(&text).is_some() {
                 return Some(wake_row(id));
             }
-            let sender = zeron_proto::agent_messages::agent_message_sender(&text);
+            let sender = cielon_proto::agent_messages::agent_message_sender(&text);
             let body = sender.as_ref().map_or(text.as_str(), |(_, body)| *body);
             let sender = sender.as_ref().map_or(Value::Nil, |(from, _)| {
                 Value::record([("chat", Value::from(from.chat_id.as_str())), ("title", Value::from(from.title.as_str()))])
@@ -6982,18 +6982,18 @@ fn blocks(entry: &Json) -> Value {
     blocks_of(&parts, entry["status"].as_str() == Some("streaming"))
 }
 
-fn delegating_part(part: &Json) -> Option<(zeron_proto::delegation::DelegatingKind, Vec<zeron_proto::delegation::Delegating>)> {
+fn delegating_part(part: &Json) -> Option<(cielon_proto::delegation::DelegatingKind, Vec<cielon_proto::delegation::Delegating>)> {
     use serde::Deserialize;
     let call = &part["call"];
     let name = call["tool"].as_str().or(call["name"].as_str())?;
     if part["kind"].as_str() != Some("tool") || !(name.contains("create_chat") || name.contains("send_message")) {
         return None;
     }
-    zeron_proto::delegation::delegating(&zeron_proto::ToolCall::deserialize(call).ok()?)
+    cielon_proto::delegation::delegating(&cielon_proto::ToolCall::deserialize(call).ok()?)
 }
 
 fn delegated_block(parts: &mut Vec<&Json>) -> Option<Value> {
-    use zeron_proto::delegation::DelegatingKind;
+    use cielon_proto::delegation::DelegatingKind;
     let first = parts.first()?;
     let (kind, _) = delegating_part(first)?;
     let id = format!("d:{}", first["id"].as_str().unwrap_or_default());
@@ -7632,7 +7632,7 @@ fn cloud_setup_step(part: &Json) -> Option<&str> {
     if call["kind"].as_str() != Some("unknown") {
         return None;
     }
-    call["input"][zeron_proto::CLOUD_SETUP_KEY].as_str()
+    call["input"][cielon_proto::CLOUD_SETUP_KEY].as_str()
 }
 
 fn tool_row(part: &Json, live: bool) -> Option<Value> {
@@ -8444,7 +8444,7 @@ fn on_cloud(chat: &Json) -> bool {
 
 fn from_its_send(row: Value, id: &str, prompt: Option<&(String, f64)>) -> Value {
     let Some((prompt, sent)) = prompt else { return row };
-    if zeron_proto::cloud_setup_message_id(id) != Some(prompt.as_str()) || *sent <= 0. {
+    if cielon_proto::cloud_setup_message_id(id) != Some(prompt.as_str()) || *sent <= 0. {
         return row;
     }
     let started = match row.field("started") {
@@ -9483,10 +9483,10 @@ mod tests {
         let reply = |id: &str, started: f64| Value::record([("id", Value::from(id)), ("started", Value::Num(started))]);
         let prompt = ("m1".to_owned(), 100.);
         let turn_from = |row: Value| row.field("turn_from").and_then(|v| if let Value::Num(n) = v { Some(*n) } else { None });
-        let setup = zeron_proto::cloud_setup_entry_id("m1");
+        let setup = cielon_proto::cloud_setup_entry_id("m1");
         assert_eq!(turn_from(from_its_send(reply(&setup, 160.), &setup, Some(&prompt))), Some(100.));
         assert_eq!(turn_from(from_its_send(reply("r2", 160.), "r2", Some(&prompt))), None, "an ordinary reply");
-        let other = zeron_proto::cloud_setup_entry_id("m0");
+        let other = cielon_proto::cloud_setup_entry_id("m0");
         assert_eq!(turn_from(from_its_send(reply(&other, 160.), &other, Some(&prompt))), None, "another message's setup");
         assert_eq!(turn_from(from_its_send(reply(&setup, 90.), &setup, Some(&prompt))), None, "never later than the reply");
         assert_eq!(turn_from(from_its_send(reply(&setup, 160.), &setup, None)), None);
@@ -10489,7 +10489,7 @@ mod tests {
     fn a_message_from_another_chat_says_who_over_its_words() {
         let id = "cd27c5c2-0000-4000-8000-000000000000";
         let said = |text: String| json!({ "id": "u", "role": "user", "parts": [{ "kind": "text", "id": "t", "text": text }] });
-        let m = message(&said(zeron_proto::agent_messages::agent_message("Layout pass (cd27c5c2)", id, "All done.")), None).unwrap();
+        let m = message(&said(cielon_proto::agent_messages::agent_message("Layout pass (cd27c5c2)", id, "All done.")), None).unwrap();
         let sender = m.field("sender").unwrap();
         let is = |v: Option<&Value>, want: &str| matches!(v, Some(Value::Str(s)) if s.as_ref() == want);
         assert!(is(sender.field("chat"), id));

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use zeron_doc::{SessionCommandPayload, TranscriptWindow};
-use zeron_proto::{
+use cielon_doc::{SessionCommandPayload, TranscriptWindow};
+use cielon_proto::{
     AccessMode, Chat, ChatConfig, HarnessId, ReasoningLevel, RunRequest, SandboxLevel, Session, SessionStatus,
     Space, UserInputAnswer,
 };
@@ -741,7 +741,7 @@ async fn read_visual_assets(
     cwd: Option<&str>,
 ) -> anyhow::Result<serde_json::Map<String, Value>> {
     use base64::Engine as _;
-    use zeron_proto::{
+    use cielon_proto::{
         VISUAL_MAX_ASSET_BYTES as MAX_ASSET_BYTES, VISUAL_MAX_ASSETS as MAX_ASSETS,
         VISUAL_MAX_TOTAL_ASSET_BYTES as MAX_TOTAL_ASSET_BYTES,
         valid_visual_asset_name as valid_name,
@@ -787,7 +787,7 @@ async fn read_visual_assets(
 }
 
 async fn read_image(path: &str, cwd: Option<&str>) -> anyhow::Result<Vec<u8>> {
-    use zeron_proto::IMAGE_MAX_BYTES;
+    use cielon_proto::IMAGE_MAX_BYTES;
     let too_large = format!("{path} is over {} MB", IMAGE_MAX_BYTES / (1024 * 1024));
     read_confined_file(path, cwd, IMAGE_MAX_BYTES, too_large).await
 }
@@ -906,7 +906,7 @@ struct CreateChatArgs {
     #[serde(default)]
     role: Option<String>,
     #[serde(default)]
-    isolation: Option<zeron_proto::TaskIsolation>,
+    isolation: Option<cielon_proto::TaskIsolation>,
     #[serde(default)]
     reuse_worktree_of: Option<String>,
     #[serde(default)]
@@ -1011,11 +1011,11 @@ fn status_of(session: Option<&Session>) -> (String, Option<i64>) {
         return ("idle".into(), None);
     };
     let age = chrono::Utc::now() - session.updated_at;
-    let label = match zeron_proto::view::effective_indicator(Some(session), chrono::Utc::now()) {
-        zeron_proto::view::Indicator::Working => "working",
-        zeron_proto::view::Indicator::AwaitingInput => "awaitingInput",
-        zeron_proto::view::Indicator::Errored => "errored",
-        zeron_proto::view::Indicator::None => "idle",
+    let label = match cielon_proto::view::effective_indicator(Some(session), chrono::Utc::now()) {
+        cielon_proto::view::Indicator::Working => "working",
+        cielon_proto::view::Indicator::AwaitingInput => "awaitingInput",
+        cielon_proto::view::Indicator::Errored => "errored",
+        cielon_proto::view::Indicator::None => "idle",
     };
     (label.into(), Some(age.num_seconds().max(0)))
 }
@@ -1028,7 +1028,7 @@ fn summarize_chat(chat: &Chat, spaces: &[Space], sessions: &[Session]) -> Value 
     let session = session_for(sessions, chat);
     let (_, status_age) = status_of(session.as_ref());
     let now = chrono::Utc::now();
-    let status = zeron_proto::view::display_status(chat, session.as_ref(), now);
+    let status = cielon_proto::view::display_status(chat, session.as_ref(), now);
     json!({
         "id": chat.id,
         "title": chat.title,
@@ -1048,10 +1048,10 @@ fn summarize_chat(chat: &Chat, spaces: &[Space], sessions: &[Session]) -> Value 
         "childKind": chat.child_kind,
         "status": status,
         "sessionStatus": session.as_ref().map(|s| s.status),
-        "statusStale": session.as_ref().is_some_and(|s| zeron_proto::view::session_stale(s, now)),
+        "statusStale": session.as_ref().is_some_and(|s| cielon_proto::view::session_stale(s, now)),
         "lastTurnOutcome": session.as_ref().and_then(|s| s.last_turn_outcome),
         "terminalActivity": session.as_ref().and_then(|s| s.terminal_activity.as_ref()),
-        "waitingOn": zeron_proto::view::waiting(session.as_ref(), now).map(|w| &w.on),
+        "waitingOn": cielon_proto::view::waiting(session.as_ref(), now).map(|w| &w.on),
         "statusAgeSecs": status_age,
         "lastMessageAt": chat.last_message_at,
         "lastMessagePreview": chat.last_message_preview,
@@ -1364,7 +1364,7 @@ impl Tools {
             }
             ZERON_CALL => Box::pin(self.zeron_call_outcome(args, from_cli, peer_pid)).await,
             _ => {
-                let badge = zeron_proto::delegation::badge(&zeron_proto::ToolCall::Mcp {
+                let badge = cielon_proto::delegation::badge(&cielon_proto::ToolCall::Mcp {
                     server: "zeron".into(),
                     tool: name.to_owned(),
                     input: Some(args.clone()),
@@ -1621,7 +1621,7 @@ impl Tools {
                 .map(serde_json::from_value)
                 .collect();
             let origin_chat = if let Some(origin_id) = self.zeron.origin().chat_id.as_deref()
-                && !zeron_proto::voice::is_orchestrator_chat(origin_id)
+                && !cielon_proto::voice::is_orchestrator_chat(origin_id)
             {
                 self.zeron.resolve_chat(origin_id).await.ok()
             } else {
@@ -1631,12 +1631,12 @@ impl Tools {
             let any_explicit_auto = parsed.iter().any(|r| {
                 r.as_ref()
                     .ok()
-                    .is_some_and(|a| a.isolation == Some(zeron_proto::TaskIsolation::Auto))
+                    .is_some_and(|a| a.isolation == Some(cielon_proto::TaskIsolation::Auto))
             });
             if origin_is_navigator || any_explicit_auto {
                 let mut boards: std::collections::HashMap<
                     Option<String>,
-                    Option<zeron_proto::MissionBoard>,
+                    Option<cielon_proto::MissionBoard>,
                 > = std::collections::HashMap::new();
                 for req in parsed.iter().filter_map(|r| r.as_ref().ok()) {
                     if req.task_id.is_none() {
@@ -1768,11 +1768,11 @@ impl Tools {
         }
         let stats = match self
             .zeron
-            .call_rpc(zeron_rpc::methods::DEVICE_STATS, params)
+            .call_rpc(cielon_rpc::methods::DEVICE_STATS, params)
             .await
         {
             Ok(stats) => stats,
-            Err(zeron_rpc::RpcError::UnknownMethod(_)) => anyhow::bail!(
+            Err(cielon_rpc::RpcError::UnknownMethod(_)) => anyhow::bail!(
                 "This device's running Cielon is too old to report stats: update Cielon and restart it"
             ),
             Err(error) => anyhow::bail!("{error}"),
@@ -1925,7 +1925,7 @@ impl Tools {
                 Some(key) => Some(self.zeron.resolve_chat(key).await?.id),
                 None => self.zeron.origin().chat_id.clone(),
             }
-            .filter(|parent| !zeron_proto::voice::is_orchestrator_chat(parent))
+            .filter(|parent| !cielon_proto::voice::is_orchestrator_chat(parent))
         };
         anyhow::ensure!(
             !matches!(args.kind, Some(ChatKind::Side | ChatKind::Subagent)) || parent_chat_id.is_some(),
@@ -1946,11 +1946,11 @@ impl Tools {
         let mut parent_cwd: Option<String> = None;
         let mut max_depth: u8 = 1;
         let mut local_device_cache: Option<String> = None;
-        let mut cached_mission_board: Option<Option<zeron_proto::MissionBoard>> = None;
+        let mut cached_mission_board: Option<Option<cielon_proto::MissionBoard>> = None;
         // Resolve origin and parent chats upfront so Navigator `cwd`s are available
         // for `reuse_worktree_of` distinctness validation BEFORE configuring or creating a chat.
         let origin_chat = if let Some(origin_id) = self.zeron.origin().chat_id.as_deref()
-            && !zeron_proto::voice::is_orchestrator_chat(origin_id)
+            && !cielon_proto::voice::is_orchestrator_chat(origin_id)
         {
             let resolved = self.zeron.resolve_chat(origin_id).await?;
             own_cwd = resolved.cwd.clone();
@@ -2038,13 +2038,13 @@ impl Tools {
                                 .as_deref()
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
-                                .map(zeron_proto::MissionRole::parse_with_name)
+                                .map(cielon_proto::MissionRole::parse_with_name)
                                 .is_some_and(|(role, _)| role.is_read_only());
                             if args.isolation.is_none()
-                                && task.isolation != zeron_proto::TaskIsolation::Auto
-                                && !(task.isolation == zeron_proto::TaskIsolation::Worktree
+                                && task.isolation != cielon_proto::TaskIsolation::Auto
+                                && !(task.isolation == cielon_proto::TaskIsolation::Worktree
                                     && (reusing_checkout || effective_role_read_only))
-                                && !(task.isolation == zeron_proto::TaskIsolation::Cloud
+                                && !(task.isolation == cielon_proto::TaskIsolation::Cloud
                                     && args.cloud == Some(false))
                             {
                                 args.isolation = Some(task.isolation);
@@ -2065,7 +2065,7 @@ impl Tools {
                     .map(str::trim)
                     .is_some_and(|s| !s.is_empty());
                 if (has_project || has_explicit_device)
-                    && !(args.isolation == Some(zeron_proto::TaskIsolation::Cloud)
+                    && !(args.isolation == Some(cielon_proto::TaskIsolation::Cloud)
                         && has_explicit_device)
                 {
                     pre_resolved_target = Some(
@@ -2093,7 +2093,7 @@ impl Tools {
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .map(zeron_proto::MissionRole::parse_with_name)
+                    .map(cielon_proto::MissionRole::parse_with_name)
                     .map(|(role, name)| name.unwrap_or_else(|| role.as_str().to_string()))
                     .unwrap_or_else(|| "implementer".to_string());
                 ceiling = crew.worker_ceiling(&effective_role, navigator_access);
@@ -2129,7 +2129,7 @@ impl Tools {
                         .map(str::trim)
                         .is_some_and(|s| !s.is_empty());
                     if (has_project || has_explicit_device)
-                        && !(args.isolation == Some(zeron_proto::TaskIsolation::Cloud)
+                        && !(args.isolation == Some(cielon_proto::TaskIsolation::Cloud)
                             && has_explicit_device)
                     {
                         pre_resolved_target = self
@@ -2194,7 +2194,7 @@ impl Tools {
                 );
             }
         }
-        if args.isolation == Some(zeron_proto::TaskIsolation::Cloud) {
+        if args.isolation == Some(cielon_proto::TaskIsolation::Cloud) {
             anyhow::ensure!(
                 args.cloud != Some(false),
                 "isolation 'cloud' cannot be used with cloud=false"
@@ -2222,7 +2222,7 @@ impl Tools {
             Some(id) => Some(id),
             None => self.zeron.local_device_id().await.ok(),
         };
-        if args.isolation == Some(zeron_proto::TaskIsolation::Remote) {
+        if args.isolation == Some(cielon_proto::TaskIsolation::Remote) {
             anyhow::ensure!(
                 !cloud,
                 "isolation 'remote' cannot be combined with cloud=true"
@@ -2253,24 +2253,24 @@ impl Tools {
             Some(id) if space.is_none() => self.zeron.spaces().await?.into_iter().find(|s| s.id == id),
             _ => space,
         };
-        let find_cloud_host = |devices: &[zeron_proto::Device]| -> Option<String> {
+        let find_cloud_host = |devices: &[cielon_proto::Device]| -> Option<String> {
             devices
                 .iter()
                 .find(|d| {
                     d.capabilities
                         .iter()
-                        .any(|c| c == zeron_proto::CLOUD_ACCOUNT_CAPABILITY)
+                        .any(|c| c == cielon_proto::CLOUD_ACCOUNT_CAPABILITY)
                 })
                 .or_else(|| {
                     devices
                         .iter()
-                        .find(|d| zeron_proto::is_cloud_device(&d.id, &d.platform))
+                        .find(|d| cielon_proto::is_cloud_device(&d.id, &d.platform))
                 })
                 .map(|d| d.id.clone())
         };
         let cloud_host: Option<String> = if cloud {
-            if zeron_proto::is_cloud_device(&device_id, "")
-                || device_id == zeron_proto::CLOUD_ACCOUNTS_DEVICE
+            if cielon_proto::is_cloud_device(&device_id, "")
+                || device_id == cielon_proto::CLOUD_ACCOUNTS_DEVICE
                 || device_id == "org-cloud"
             {
                 Some(device_id.clone())
@@ -2453,7 +2453,7 @@ impl Tools {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(zeron_proto::MissionRole::parse_with_name);
+            .map(cielon_proto::MissionRole::parse_with_name);
         let role_is_read_only = parsed_role
             .as_ref()
             .is_some_and(|(role, _)| role.is_read_only());
@@ -2477,7 +2477,7 @@ impl Tools {
             None => delegation::inherited_access(ceiling, modes),
         };
         let (sandbox, access, capped) =
-            zeron_proto::cap_access((asked_sandbox, asked_access), (sandbox_ceiling, ceiling));
+            cielon_proto::cap_access((asked_sandbox, asked_access), (sandbox_ceiling, ceiling));
         let capped = capped.then(|| {
             format!(
                 "This chat runs {} in a {} sandbox, so the new chat runs with no more: {}, {} sandbox (asked {}, {}).",
@@ -2527,8 +2527,8 @@ impl Tools {
         if let Some(parent) = &parent_chat_id {
             mutate["parentChatId"] = json!(parent);
             mutate["childKind"] = json!(match kind {
-                ChatKind::Side => zeron_proto::ChildKind::Side,
-                _ => zeron_proto::ChildKind::Subagent,
+                ChatKind::Side => cielon_proto::ChildKind::Side,
+                _ => cielon_proto::ChildKind::Subagent,
             });
         }
         let mut effective_branch = args
@@ -2561,11 +2561,11 @@ impl Tools {
         }
         let requested_isolation = args.isolation.or_else(|| {
             if cloud {
-                Some(zeron_proto::TaskIsolation::Cloud)
+                Some(cielon_proto::TaskIsolation::Cloud)
             } else if reusing_checkout || role_is_read_only {
-                Some(zeron_proto::TaskIsolation::Shared)
+                Some(cielon_proto::TaskIsolation::Shared)
             } else if inherited.as_ref().is_some_and(Chat::is_navigator) {
-                Some(zeron_proto::TaskIsolation::Auto)
+                Some(cielon_proto::TaskIsolation::Auto)
             } else {
                 None
             }
@@ -2574,7 +2574,7 @@ impl Tools {
             mutate["isolation"] = json!(iso);
         }
         if args.sub_navigator {
-            mutate["kind"] = json!(zeron_proto::ChatKind::Navigator);
+            mutate["kind"] = json!(cielon_proto::ChatKind::Navigator);
         }
         let mut cwd = effective_cwd_override
             .or_else(|| inherited.as_ref().and_then(|own| own.cwd.clone()));
@@ -2585,10 +2585,10 @@ impl Tools {
                 d.id == device_id
                     && d.capabilities
                         .iter()
-                        .any(|c| c == zeron_proto::capabilities::PROJECTLESS_SCRATCH_V1)
+                        .any(|c| c == cielon_proto::capabilities::PROJECTLESS_SCRATCH_V1)
             })
         {
-            cwd = Some(zeron_proto::projectless::scratch_cwd(
+            cwd = Some(cielon_proto::projectless::scratch_cwd(
                 &chat_id,
                 chrono::Utc::now(),
             ));
@@ -2653,11 +2653,11 @@ impl Tools {
                 (None, None)
             };
             let resolved_iso = if bound_worktree_path.is_some() {
-                zeron_proto::TaskIsolation::Worktree
+                cielon_proto::TaskIsolation::Worktree
             } else if cloud {
-                zeron_proto::TaskIsolation::Cloud
+                cielon_proto::TaskIsolation::Cloud
             } else {
-                requested_isolation.unwrap_or(zeron_proto::TaskIsolation::Shared)
+                requested_isolation.unwrap_or(cielon_proto::TaskIsolation::Shared)
             };
             match self
                 .bind_worker_to_mission(
@@ -2751,15 +2751,15 @@ impl Tools {
                 harness_session_harness: None,
                 parent_chat_id: parent_chat_id.clone(),
                 child_kind: match kind {
-                    ChatKind::Side => Some(zeron_proto::ChildKind::Side),
-                    ChatKind::Subagent => Some(zeron_proto::ChildKind::Subagent),
+                    ChatKind::Side => Some(cielon_proto::ChildKind::Side),
+                    ChatKind::Subagent => Some(cielon_proto::ChildKind::Subagent),
                     ChatKind::Chat => None,
                 },
                 space_id: space.as_ref().map(|s| s.id.clone()),
                 last_seen_at: None,
                 room_gen: None,
                 api_usage: None,
-                kind: zeron_proto::ChatKind::Standard,
+                kind: cielon_proto::ChatKind::Standard,
                 navigator: None,
                 sleep: None,
             };
@@ -2794,7 +2794,7 @@ impl Tools {
             let queued_for_slot = task.as_ref().is_some_and(|t| t.queued_for_slot);
             let is_reviewer = parsed_role
                 .as_ref()
-                .is_some_and(|(r, _)| *r == zeron_proto::MissionRole::Reviewer);
+                .is_some_and(|(r, _)| *r == cielon_proto::MissionRole::Reviewer);
             let delivered = if queued_for_slot {
                 let started = task.as_ref().unwrap();
                 Box::pin(self.enqueue_slot_delivery(
@@ -3106,7 +3106,7 @@ impl Tools {
         let shown = self
             .zeron
             .call(
-                zeron_rpc::methods::PUBLISH_VISUAL,
+                cielon_rpc::methods::PUBLISH_VISUAL,
                 json!({
                     "chatId": chat_id,
                     "title": args.title,
@@ -3138,7 +3138,7 @@ impl Tools {
         let shown = self
             .zeron
             .call(
-                zeron_rpc::methods::PUBLISH_IMAGE,
+                cielon_rpc::methods::PUBLISH_IMAGE,
                 json!({
                     "chatId": chat_id,
                     "name": name,
@@ -3163,7 +3163,7 @@ impl Tools {
         let marked = self
             .zeron
             .call(
-                zeron_rpc::methods::AWAIT_BACKGROUND,
+                cielon_rpc::methods::AWAIT_BACKGROUND,
                 json!({ "chatId": chat_id, "taskIds": args.task_ids, "waiting": waiting }),
             )
             .await?;
@@ -3250,7 +3250,7 @@ impl Tools {
             }
             _ => short(origin_id).to_owned(),
         };
-        zeron_proto::agent_messages::agent_message(&label, origin_id, text)
+        cielon_proto::agent_messages::agent_message(&label, origin_id, text)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3522,22 +3522,22 @@ impl Tools {
             pending_input = view.info.pending_input.map(|p| json!(p));
             replies = render_entries(&view.entries, RenderOptions::default())
                 .into_iter()
-                .filter(|m| m.role == zeron_doc::MessageRole::Assistant)
+                .filter(|m| m.role == cielon_doc::MessageRole::Assistant)
                 .collect();
             if !expect_turn
                 || outcome != TurnOutcome::Completed
                 || replies
                     .iter()
-                    .any(|m| m.status != Some(zeron_doc::MessageStatus::Streaming))
+                    .any(|m| m.status != Some(cielon_doc::MessageStatus::Streaming))
             {
                 break;
             }
         }
         let now = chrono::Utc::now();
-        let status = zeron_proto::view::display_status(chat, session.as_ref(), now);
+        let status = cielon_proto::view::display_status(chat, session.as_ref(), now);
         let stale = session
             .as_ref()
-            .is_some_and(|s| zeron_proto::view::session_stale(s, now));
+            .is_some_and(|s| cielon_proto::view::session_stale(s, now));
         let mut turn = json!({
             "outcome": outcome,
             "status": status,
@@ -3581,8 +3581,8 @@ fn default_harness(harnesses: &[HarnessInfo]) -> anyhow::Result<HarnessId> {
 fn promote_batch_auto_writers(
     requests: &mut [Result<CreateChatArgs, serde_json::Error>],
     origin_is_navigator: bool,
-    boards: &std::collections::HashMap<Option<String>, Option<zeron_proto::MissionBoard>>,
-    preset: Option<&zeron_proto::CrewPreset>,
+    boards: &std::collections::HashMap<Option<String>, Option<cielon_proto::MissionBoard>>,
+    preset: Option<&cielon_proto::CrewPreset>,
 ) {
     let mut local_writer_indices: Vec<usize> = Vec::new();
     for (idx, item) in requests.iter().enumerate() {
@@ -3638,7 +3638,7 @@ fn promote_batch_auto_writers(
             .filter(|s| !s.is_empty())
             .or_else(|| board_task.map(|t| t.effective_role_name()));
         if effective_role
-            .map(zeron_proto::MissionRole::parse_with_name)
+            .map(cielon_proto::MissionRole::parse_with_name)
             .is_some_and(|(role, _)| role.is_read_only())
         {
             continue;
@@ -3648,8 +3648,8 @@ fn promote_batch_auto_writers(
             .isolation
             .or_else(|| {
                 board_task.and_then(|t| {
-                    (t.isolation != zeron_proto::TaskIsolation::Auto
-                        && !(t.isolation == zeron_proto::TaskIsolation::Cloud
+                    (t.isolation != cielon_proto::TaskIsolation::Auto
+                        && !(t.isolation == cielon_proto::TaskIsolation::Cloud
                             && args.cloud == Some(false)))
                     .then_some(t.isolation)
                 })
@@ -3658,8 +3658,8 @@ fn promote_batch_auto_writers(
                 preset
                     .and_then(|p| p.role_spec(role_for_preset))
                     .and_then(|spec| {
-                        (spec.default_isolation != zeron_proto::TaskIsolation::Auto
-                            && !(spec.default_isolation == zeron_proto::TaskIsolation::Cloud
+                        (spec.default_isolation != cielon_proto::TaskIsolation::Auto
+                            && !(spec.default_isolation == cielon_proto::TaskIsolation::Cloud
                                 && args.cloud == Some(false)))
                         .then_some(spec.default_isolation)
                     })
@@ -3667,9 +3667,9 @@ fn promote_batch_auto_writers(
         if matches!(
             effective_isolation,
             Some(
-                zeron_proto::TaskIsolation::Shared
-                    | zeron_proto::TaskIsolation::Remote
-                    | zeron_proto::TaskIsolation::Cloud
+                cielon_proto::TaskIsolation::Shared
+                    | cielon_proto::TaskIsolation::Remote
+                    | cielon_proto::TaskIsolation::Cloud
             )
         ) {
             continue;
@@ -3677,7 +3677,7 @@ fn promote_batch_auto_writers(
         if !origin_is_navigator
             && !matches!(
                 effective_isolation,
-                Some(zeron_proto::TaskIsolation::Auto | zeron_proto::TaskIsolation::Worktree)
+                Some(cielon_proto::TaskIsolation::Auto | cielon_proto::TaskIsolation::Worktree)
             )
         {
             continue;
@@ -3688,9 +3688,9 @@ fn promote_batch_auto_writers(
     if local_writer_indices.len() >= 2 {
         for idx in local_writer_indices {
             if let Ok(args) = &mut requests[idx]
-                && matches!(args.isolation, None | Some(zeron_proto::TaskIsolation::Auto))
+                && matches!(args.isolation, None | Some(cielon_proto::TaskIsolation::Auto))
             {
-                args.isolation = Some(zeron_proto::TaskIsolation::Worktree);
+                args.isolation = Some(cielon_proto::TaskIsolation::Worktree);
             }
         }
     }
@@ -3703,7 +3703,7 @@ mod tests {
     use async_trait::async_trait;
     use futures::StreamExt;
     use std::sync::Mutex;
-    use zeron_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
+    use cielon_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
 
     #[derive(Default)]
     struct World {
@@ -3720,11 +3720,11 @@ mod tests {
         catalog_error: Option<&'static str>,
         reads: Mutex<Vec<(String, Value)>>,
         stats: Option<Value>,
-        mission_board: Mutex<Option<zeron_proto::MissionBoard>>,
+        mission_board: Mutex<Option<cielon_proto::MissionBoard>>,
         retry_limit: Option<u32>,
         sessions: Vec<Value>,
         steered_active_turn: Option<bool>,
-        upsert_conflict_once: Mutex<Option<zeron_proto::MissionBoard>>,
+        upsert_conflict_once: Mutex<Option<cielon_proto::MissionBoard>>,
         provision_worktree_reply: Option<(String, String)>,
         devices_error: bool,
         cloud_device: bool,
@@ -3780,7 +3780,7 @@ mod tests {
                     if self.cloud_device {
                         devs.push(json!({
                             "id": "cloud-acct", "name": "Cloud", "platform": "cloud",
-                            "lastSeenAt": null, "capabilities": [zeron_proto::CLOUD_ACCOUNT_CAPABILITY]
+                            "lastSeenAt": null, "capabilities": [cielon_proto::CLOUD_ACCOUNT_CAPABILITY]
                         }));
                     }
                     stream(Value::Array(devs))
@@ -3857,8 +3857,8 @@ mod tests {
                             limit
                         };
                         if task.attempts >= eff_limit {
-                            board.status = zeron_proto::MissionStatus::PausedGuardrail;
-                            board.pause_reason = Some(zeron_proto::MissionPauseReason::RetryLimit {
+                            board.status = cielon_proto::MissionStatus::PausedGuardrail;
+                            board.pause_reason = Some(cielon_proto::MissionPauseReason::RetryLimit {
                                 task_id: task.id.clone(),
                                 attempts: task.attempts,
                             });
@@ -3897,10 +3897,10 @@ mod tests {
                 }])),
                 methods::GET_MISSION_BOARD => {
                     let mut guard = self.mission_board.lock().unwrap();
-                    let board = guard.get_or_insert_with(|| zeron_proto::MissionBoard {
-                        tasks: vec![zeron_proto::MissionTask {
+                    let board = guard.get_or_insert_with(|| cielon_proto::MissionBoard {
+                        tasks: vec![cielon_proto::MissionTask {
                             id: "scout-task".into(),
-                            role: zeron_proto::MissionRole::Scout,
+                            role: cielon_proto::MissionRole::Scout,
                             ..Default::default()
                         }],
                         ..Default::default()
@@ -3914,7 +3914,7 @@ mod tests {
                             "MISSION_BOARD_CONFLICT: concurrent update".into(),
                         ));
                     }
-                    let mut board: zeron_proto::MissionBoard =
+                    let mut board: cielon_proto::MissionBoard =
                         serde_json::from_value(params["board"].clone()).unwrap();
                     let mut guard = self.mission_board.lock().unwrap();
                     if let Some(expected_raw) = params.get("expectedUpdatedAt")
@@ -4110,7 +4110,7 @@ mod tests {
             + SHOW_VISUAL_GUIDE[start..]
                 .find("\n\nCielon runs the script")
                 .unwrap();
-        let report = zeron_visual::check(&SHOW_VISUAL_GUIDE[start..end], 1).unwrap();
+        let report = cielon_visual::check(&SHOW_VISUAL_GUIDE[start..end], 1).unwrap();
         assert_eq!(report.interactions, 2, "both tabs");
     }
 
@@ -4138,7 +4138,7 @@ mod tests {
             },
         );
         assert!(inside.has("show_visual"));
-        for name in zeron_visual::TOKEN_NAMES {
+        for name in cielon_visual::TOKEN_NAMES {
             assert!(SHOW_VISUAL_GUIDE.contains(name), "{name}");
         }
         let guide = inside
@@ -4219,7 +4219,7 @@ mod tests {
         let huge = dir.path().join("huge.png");
         std::fs::File::create(&huge)
             .unwrap()
-            .set_len(zeron_proto::IMAGE_MAX_BYTES as u64 + 1)
+            .set_len(cielon_proto::IMAGE_MAX_BYTES as u64 + 1)
             .unwrap();
         let error = inside
             .call("show_image", json!({ "path": huge.to_string_lossy() }))
@@ -5016,19 +5016,19 @@ mod tests {
 
     #[tokio::test]
     async fn shared_worker_never_records_navigator_cwd_as_worktree_path_and_isolated_worktree_does() {
-        let board = zeron_proto::MissionBoard {
+        let board = cielon_proto::MissionBoard {
             mission_id: "m-wt".into(),
             tasks: vec![
-                zeron_proto::MissionTask {
+                cielon_proto::MissionTask {
                     id: "shared-task".into(),
                     title: "Shared edit".into(),
-                    isolation: zeron_proto::TaskIsolation::Shared,
+                    isolation: cielon_proto::TaskIsolation::Shared,
                     ..Default::default()
                 },
-                zeron_proto::MissionTask {
+                cielon_proto::MissionTask {
                     id: "isolated-task".into(),
                     title: "Isolated edit".into(),
-                    isolation: zeron_proto::TaskIsolation::Worktree,
+                    isolation: cielon_proto::TaskIsolation::Worktree,
                     ..Default::default()
                 },
             ],
@@ -5067,7 +5067,7 @@ mod tests {
             let t = b.as_ref().unwrap().task("shared-task").unwrap();
             assert_eq!(t.worktree_path, None);
             assert_eq!(t.worktree_id, None);
-            assert_eq!(t.isolation, zeron_proto::TaskIsolation::Shared);
+            assert_eq!(t.isolation, cielon_proto::TaskIsolation::Shared);
         }
 
         // Worktree worker with distinct managed worktree DOES record worktree_path & worktree_id.
@@ -5083,7 +5083,7 @@ mod tests {
             let t = b.as_ref().unwrap().task("isolated-task").unwrap();
             assert_eq!(t.worktree_path.as_deref(), Some("/repo/.worktrees/wt-1"));
             assert_eq!(t.worktree_id.as_deref(), Some("wt-managed-1"));
-            assert_eq!(t.isolation, zeron_proto::TaskIsolation::Worktree);
+            assert_eq!(t.isolation, cielon_proto::TaskIsolation::Worktree);
         }
     }
 
@@ -5100,23 +5100,23 @@ mod tests {
         let nav_str = nav_dir.to_str().unwrap().to_owned();
         let wt_str = wt_dir.to_str().unwrap().to_owned();
 
-        let board = zeron_proto::MissionBoard {
+        let board = cielon_proto::MissionBoard {
             mission_id: "m-reuse".into(),
             tasks: vec![
-                zeron_proto::MissionTask {
+                cielon_proto::MissionTask {
                     id: "t1".into(),
                     title: "Implement feature".into(),
-                    isolation: zeron_proto::TaskIsolation::Worktree,
+                    isolation: cielon_proto::TaskIsolation::Worktree,
                     worktree_id: Some("wt-1".into()),
                     worktree_path: Some(wt_str.clone()),
                     branch: Some("cielon/t1".into()),
                     harness: Some(HarnessId::Codex),
                     ..Default::default()
                 },
-                zeron_proto::MissionTask {
+                cielon_proto::MissionTask {
                     id: "t-stale".into(),
                     title: "Stale parent checkout".into(),
-                    isolation: zeron_proto::TaskIsolation::Worktree,
+                    isolation: cielon_proto::TaskIsolation::Worktree,
                     worktree_id: Some("wt-stale".into()),
                     worktree_path: Some(nav_str.clone()),
                     ..Default::default()
@@ -5606,16 +5606,16 @@ mod tests {
     #[tokio::test]
     async fn mission_update_retries_on_optimistic_concurrency_conflict_without_clobbering() {
         let t0 = chrono::Utc::now();
-        let initial = zeron_proto::MissionBoard {
+        let initial = cielon_proto::MissionBoard {
             mission_id: "m-cas".into(),
             updated_at: t0,
             tasks: vec![
-                zeron_proto::MissionTask {
+                cielon_proto::MissionTask {
                     id: "t1".into(),
                     title: "Task 1".into(),
                     ..Default::default()
                 },
-                zeron_proto::MissionTask {
+                cielon_proto::MissionTask {
                     id: "t2".into(),
                     title: "Task 2".into(),
                     ..Default::default()
@@ -5625,7 +5625,7 @@ mod tests {
         };
         let mut concurrent = initial.clone();
         concurrent.updated_at = t0 + chrono::Duration::seconds(1);
-        concurrent.task_mut("t2").unwrap().status = zeron_proto::MissionTaskStatus::Landed;
+        concurrent.task_mut("t2").unwrap().status = cielon_proto::MissionTaskStatus::Landed;
         concurrent.task_mut("t2").unwrap().landed_commit = Some("deadbeef".into());
 
         let world = Arc::new(World {
@@ -5654,7 +5654,7 @@ mod tests {
         );
         assert_eq!(
             final_board.task("t2").unwrap().status,
-            zeron_proto::MissionTaskStatus::Landed
+            cielon_proto::MissionTaskStatus::Landed
         );
         assert_eq!(
             final_board.task("t2").unwrap().landed_commit.as_deref(),
@@ -5664,9 +5664,9 @@ mod tests {
 
     #[tokio::test]
     async fn send_message_downgrades_unsteerable_steer_and_accounts_attempt() {
-        let board = zeron_proto::MissionBoard {
+        let board = cielon_proto::MissionBoard {
             mission_id: "m-steer".into(),
-            tasks: vec![zeron_proto::MissionTask {
+            tasks: vec![cielon_proto::MissionTask {
                 id: "t1".into(),
                 title: "Work".into(),
                 worker_chat_id: Some("chat-worker".into()),
@@ -5757,7 +5757,7 @@ mod tests {
         {
             let board = world.mission_board.lock().unwrap().clone().unwrap();
             let task = board.task("ui-1").unwrap();
-            assert_eq!(task.role, zeron_proto::MissionRole::Custom);
+            assert_eq!(task.role, cielon_proto::MissionRole::Custom);
             assert_eq!(task.role_name.as_deref(), Some("ui-and-visual-specialist"));
             assert_eq!(task.effective_role_name(), "ui-and-visual-specialist");
             assert_eq!(task.max_attempts, 0);
@@ -5788,7 +5788,7 @@ mod tests {
             let board = world.mission_board.lock().unwrap().clone().unwrap();
             let task = board.task("ui-1").unwrap();
             assert_eq!(task.attempts, 1);
-            assert_eq!(task.status, zeron_proto::MissionTaskStatus::Running);
+            assert_eq!(task.status, cielon_proto::MissionTaskStatus::Running);
             assert_eq!(task.worker_chat_id.as_deref(), Some(first_chat_id.as_str()));
         }
 
@@ -5796,7 +5796,7 @@ mod tests {
         {
             let mut guard = world.mission_board.lock().unwrap();
             guard.as_mut().unwrap().task_mut("ui-1").unwrap().status =
-                zeron_proto::MissionTaskStatus::FixRequested;
+                cielon_proto::MissionTaskStatus::FixRequested;
         }
         let err = t
             .call(
@@ -5813,13 +5813,13 @@ mod tests {
         // Board stays PausedGuardrail, task rolled back to FixRequested / attempts=1 / original worker,
         // and the orphaned rejected chat was archived!
         let board = world.mission_board.lock().unwrap().clone().unwrap();
-        assert_eq!(board.status, zeron_proto::MissionStatus::PausedGuardrail);
+        assert_eq!(board.status, cielon_proto::MissionStatus::PausedGuardrail);
         assert!(matches!(
             board.pause_reason,
-            Some(zeron_proto::MissionPauseReason::RetryLimit { attempts: 1, .. })
+            Some(cielon_proto::MissionPauseReason::RetryLimit { attempts: 1, .. })
         ));
         let task = board.task("ui-1").unwrap();
-        assert_eq!(task.status, zeron_proto::MissionTaskStatus::FixRequested);
+        assert_eq!(task.status, cielon_proto::MissionTaskStatus::FixRequested);
         assert_eq!(task.attempts, 1);
         assert_eq!(task.worker_chat_id.as_deref(), Some(first_chat_id.as_str()));
 
@@ -7048,24 +7048,24 @@ mod tests {
 
     #[test]
     fn batch_auto_writer_promotion_isolates_concurrent_writers_without_overriding_explicit_or_read_only() {
-        let board = zeron_proto::MissionBoard {
+        let board = cielon_proto::MissionBoard {
             tasks: vec![
-                zeron_proto::MissionTask {
+                cielon_proto::MissionTask {
                     id: "t-impl".into(),
-                    role: zeron_proto::MissionRole::Implementer,
-                    isolation: zeron_proto::TaskIsolation::Auto,
+                    role: cielon_proto::MissionRole::Implementer,
+                    isolation: cielon_proto::TaskIsolation::Auto,
                     ..Default::default()
                 },
-                zeron_proto::MissionTask {
+                cielon_proto::MissionTask {
                     id: "t-scout".into(),
-                    role: zeron_proto::MissionRole::Scout,
-                    isolation: zeron_proto::TaskIsolation::Auto,
+                    role: cielon_proto::MissionRole::Scout,
+                    isolation: cielon_proto::TaskIsolation::Auto,
                     ..Default::default()
                 },
-                zeron_proto::MissionTask {
+                cielon_proto::MissionTask {
                     id: "t-shared".into(),
-                    role: zeron_proto::MissionRole::Implementer,
-                    isolation: zeron_proto::TaskIsolation::Shared,
+                    role: cielon_proto::MissionRole::Implementer,
+                    isolation: cielon_proto::TaskIsolation::Shared,
                     ..Default::default()
                 },
             ],
@@ -7094,15 +7094,15 @@ mod tests {
         promote_batch_auto_writers(&mut mixed, true, &boards, None);
         assert_eq!(
             mixed[0].as_ref().unwrap().isolation,
-            Some(zeron_proto::TaskIsolation::Worktree)
+            Some(cielon_proto::TaskIsolation::Worktree)
         );
         assert_eq!(
             mixed[1].as_ref().unwrap().isolation,
-            Some(zeron_proto::TaskIsolation::Worktree)
+            Some(cielon_proto::TaskIsolation::Worktree)
         );
         assert_eq!(
             mixed[2].as_ref().unwrap().isolation,
-            Some(zeron_proto::TaskIsolation::Shared)
+            Some(cielon_proto::TaskIsolation::Shared)
         );
         assert_eq!(mixed[3].as_ref().unwrap().isolation, None);
         assert_eq!(mixed[4].as_ref().unwrap().isolation, None);
@@ -7134,11 +7134,11 @@ mod tests {
         promote_batch_auto_writers(&mut non_nav, false, &boards, None);
         assert_eq!(
             non_nav[0].as_ref().unwrap().isolation,
-            Some(zeron_proto::TaskIsolation::Worktree)
+            Some(cielon_proto::TaskIsolation::Worktree)
         );
         assert_eq!(
             non_nav[1].as_ref().unwrap().isolation,
-            Some(zeron_proto::TaskIsolation::Worktree)
+            Some(cielon_proto::TaskIsolation::Worktree)
         );
     }
 
@@ -7156,23 +7156,23 @@ mod tests {
                 "createdAt": "2026-09-01T00:00:00Z",
                 "config": { "harness": "claude-code", "model": null, "reasoning": null, "sandbox": "workspace-write" },
             })],
-            mission_board: Mutex::new(Some(zeron_proto::MissionBoard {
+            mission_board: Mutex::new(Some(cielon_proto::MissionBoard {
                 mission_id: "m1".into(),
                 wave: 1,
                 goal: "Batch test".into(),
                 tasks: vec![
-                    zeron_proto::MissionTask {
+                    cielon_proto::MissionTask {
                         id: "t1".into(),
                         title: "Task 1".into(),
-                        role: zeron_proto::MissionRole::Implementer,
-                        isolation: zeron_proto::TaskIsolation::Auto,
+                        role: cielon_proto::MissionRole::Implementer,
+                        isolation: cielon_proto::TaskIsolation::Auto,
                         ..Default::default()
                     },
-                    zeron_proto::MissionTask {
+                    cielon_proto::MissionTask {
                         id: "t2".into(),
                         title: "Task 2".into(),
-                        role: zeron_proto::MissionRole::Implementer,
-                        isolation: zeron_proto::TaskIsolation::Auto,
+                        role: cielon_proto::MissionRole::Implementer,
+                        isolation: cielon_proto::TaskIsolation::Auto,
                         ..Default::default()
                     },
                 ],
@@ -7248,9 +7248,9 @@ mod tests {
 
         // Mission Board tasks MUST remain Planned with attempts == 0 (commit_worker_dispatch skipped).
         let board = world.mission_board.lock().unwrap().clone().unwrap();
-        assert_eq!(board.task("t1").unwrap().status, zeron_proto::MissionTaskStatus::Planned);
+        assert_eq!(board.task("t1").unwrap().status, cielon_proto::MissionTaskStatus::Planned);
         assert_eq!(board.task("t1").unwrap().attempts, 0);
-        assert_eq!(board.task("t2").unwrap().status, zeron_proto::MissionTaskStatus::Planned);
+        assert_eq!(board.task("t2").unwrap().status, cielon_proto::MissionTaskStatus::Planned);
         assert_eq!(board.task("t2").unwrap().attempts, 0);
     }
 

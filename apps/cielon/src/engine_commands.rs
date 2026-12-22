@@ -1,4 +1,4 @@
-use zeron_cli::EngineCommand;
+use cielon_cli::EngineCommand;
 
 use crate::{auth_cli, engine_config_from_env, ipc_cli, mcp_cli, navigator_cli, plugin_cli, team_cli};
 
@@ -13,7 +13,7 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
                     config.data_dir.clone(),
                     config.edge_url.clone(),
                 );
-                let engine = zeron_engine::Engine::new(config);
+                let engine = cielon_engine::Engine::new(config);
                 engine.run().await
             })
         }
@@ -52,8 +52,8 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
             runtime.block_on(ipc_cli::quiesce_cli(config.ipc_port, &config.data_dir))
         }
         EngineCommand::Mcp => crate::run_mcp(),
-        EngineCommand::McpPool(args) => zeron_mcp::cli::run_mcp_command(&args),
-        EngineCommand::Tool(args) => zeron_mcp::cli::run_tool_command(&args),
+        EngineCommand::McpPool(args) => cielon_mcp::cli::run_mcp_command(&args),
+        EngineCommand::Tool(args) => cielon_mcp::cli::run_tool_command(&args),
         EngineCommand::McpServers(command) => {
             let runtime = tokio::runtime::Runtime::new()?;
             let config = engine_config_from_env();
@@ -81,7 +81,7 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
         EngineCommand::Engine => crate::background::run(),
         EngineCommand::DiscoverModels(harness) => {
             let runtime = tokio::runtime::Runtime::new()?;
-            runtime.block_on(zeron_engine::sign_in_catalog::print_discovered(&harness))
+            runtime.block_on(cielon_engine::sign_in_catalog::print_discovered(&harness))
         }
     }
 }

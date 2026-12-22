@@ -65,7 +65,7 @@ pub fn check_id(id: &str) -> Result<(), String> {
 }
 
 pub fn valid_command(name: &str) -> bool {
-    zeron_plugin_guard::commands::valid_name(name)
+    cielon_plugin_guard::commands::valid_name(name)
 }
 
 pub fn valid_service_path(path: &str) -> bool {
@@ -400,7 +400,7 @@ impl Manifest {
         if !self.network_hosts.is_empty() && !asks("network") {
             return Some("It names hosts to reach but doesn't ask for \"network\"".into());
         }
-        if let Err(problem) = zeron_plugin_guard::net::Policy::new(&self.network_hosts) {
+        if let Err(problem) = cielon_plugin_guard::net::Policy::new(&self.network_hosts) {
             return Some(problem);
         }
         if !self.tools.is_empty() && !asks("tools") {

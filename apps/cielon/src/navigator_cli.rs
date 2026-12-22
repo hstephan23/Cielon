@@ -1,6 +1,6 @@
 use serde_json::json;
-use zeron_cli::NavigatorCommand;
-use zeron_rpc::methods;
+use cielon_cli::NavigatorCommand;
+use cielon_rpc::methods;
 
 pub async fn run(
     command: NavigatorCommand,

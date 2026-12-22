@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
-use zeron_proto::{
+use cielon_proto::{
     McpAuthKind, McpServerStatus, McpServerView, McpStorage, McpTransport, WorkspaceScope,
 };
 

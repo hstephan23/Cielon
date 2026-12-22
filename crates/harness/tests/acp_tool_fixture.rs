@@ -6,8 +6,8 @@ use std::time::Duration;
 use futures::StreamExt;
 use tokio::sync::{mpsc, oneshot};
 
-use zeron_harness::{AcpHarness, CancellationToken, Harness, RunControls, SteerMessage};
-use zeron_proto::{AgentEvent, DoneStatus, McpServer, RunRequest, SandboxLevel};
+use cielon_harness::{AcpHarness, CancellationToken, Harness, RunControls, SteerMessage};
+use cielon_proto::{AgentEvent, DoneStatus, McpServer, RunRequest, SandboxLevel};
 
 const STUB_MCP: &str = r#"#!/usr/bin/env python3
 import json, os, sys

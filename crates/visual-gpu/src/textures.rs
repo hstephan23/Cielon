@@ -1,8 +1,8 @@
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, Weak};
 
-use zeron_visual::TextureData;
-use zeron_visual::image::{Image, Pixels};
+use cielon_visual::TextureData;
+use cielon_visual::image::{Image, Pixels};
 
 pub(crate) const BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
@@ -120,7 +120,7 @@ impl Textures {
                 return entry.loaded.clone();
             }
         }
-        let loaded = zeron_visual::image::decode_texture(data)
+        let loaded = cielon_visual::image::decode_texture(data)
             .and_then(|image| upload(device, queue, &image, space));
         if let Err(error) = &loaded {
             tracing::warn!(%error, "visual texture unusable");

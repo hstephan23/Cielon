@@ -16,7 +16,7 @@ fn every_subcommand_s_help_is_the_shared_command_line_s() {
     let dir = tempfile::tempdir().unwrap();
     let zeron = zeron(dir.path());
     let version = env!("CARGO_PKG_VERSION");
-    for path in zeron_cli::subcommand_paths(version) {
+    for path in cielon_cli::subcommand_paths(version) {
         let out = Command::new(&zeron)
             .args(&path)
             .arg("--help")
@@ -26,7 +26,7 @@ fn every_subcommand_s_help_is_the_shared_command_line_s() {
         assert!(out.status.success(), "{path:?}: {out:?}");
         assert_eq!(
             String::from_utf8_lossy(&out.stdout).trim_end(),
-            zeron_cli::help_for(version, &path).trim_end(),
+            cielon_cli::help_for(version, &path).trim_end(),
             "cielon {} --help",
             path.join(" ")
         );

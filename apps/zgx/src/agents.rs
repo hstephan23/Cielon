@@ -408,7 +408,7 @@ pub(crate) fn glyph(id: &str) -> Option<String> {
     }
 }
 
-fn harness_id(id: &str) -> Option<zeron_proto::HarnessId> {
+fn harness_id(id: &str) -> Option<cielon_proto::HarnessId> {
     serde_json::from_value(json!(id)).ok()
 }
 
@@ -421,12 +421,12 @@ struct Group {
     key: Option<String>,
 }
 
-fn provider_groups(harness: zeron_proto::HarnessId, accounts: &[Json]) -> Vec<Group> {
+fn provider_groups(harness: cielon_proto::HarnessId, accounts: &[Json]) -> Vec<Group> {
     provider_groups_on(harness, accounts, false)
 }
 
-fn provider_groups_on(harness: zeron_proto::HarnessId, accounts: &[Json], cloud: bool) -> Vec<Group> {
-    use zeron_proto::providers::{
+fn provider_groups_on(harness: cielon_proto::HarnessId, accounts: &[Json], cloud: bool) -> Vec<Group> {
+    use cielon_proto::providers::{
         account_group_label, api_key_option, api_key_options, cloud_credentials, cloud_login_options, login_option,
         login_options,
     };
@@ -463,7 +463,7 @@ fn provider_groups_on(harness: zeron_proto::HarnessId, accounts: &[Json], cloud:
             let (login, key) = if cloud {
                 let held: Vec<_> = cloud_credentials(harness).iter().filter(|c| c.group == provider).collect();
                 let keys: Vec<_> = held.iter().filter(|c| c.vault.is_api_key()).collect();
-                let signed_into = zeron_proto::providers::cloud_login_vault(harness, None);
+                let signed_into = cielon_proto::providers::cloud_login_vault(harness, None);
                 let only = cloud_login_options(harness)
                     .into_iter()
                     .find(|o| o.provider.is_none() && held.iter().any(|c| Some(c.vault) == signed_into))
@@ -471,7 +471,7 @@ fn provider_groups_on(harness: zeron_proto::HarnessId, accounts: &[Json], cloud:
                 (cloud_login(&provider).or(only), keys.first().and_then(|c| c.vault.key_vendor()).map(String::from))
             } else {
                 (
-                    login_option(harness, &provider).or_else(|| (harness == zeron_proto::HarnessId::ClaudeCode).then(|| login_options(harness)[0])).map(|o| o.label.to_owned()),
+                    login_option(harness, &provider).or_else(|| (harness == cielon_proto::HarnessId::ClaudeCode).then(|| login_options(harness)[0])).map(|o| o.label.to_owned()),
                     api_key_option(harness, &provider).map(|o| o.label.to_owned()),
                 )
             };
@@ -482,7 +482,7 @@ fn provider_groups_on(harness: zeron_proto::HarnessId, accounts: &[Json], cloud:
 }
 
 fn logins_value() -> Value {
-    use zeron_proto::providers::{groups_by_provider, PROVIDERS};
+    use cielon_proto::providers::{groups_by_provider, PROVIDERS};
     let by = PROVIDERS.iter().filter(|(h, _, _)| groups_by_provider(*h)).filter_map(|(harness, _, _)| {
         let id = serde_json::to_value(harness).ok()?.as_str()?.to_owned();
         let groups: Vec<(String, Value)> = provider_groups(*harness, &[])
@@ -589,7 +589,7 @@ impl Agents {
         let logins = self.logins.borrow();
         let sign_ins = self.sign_ins.borrow();
         let resets = self.resets.borrow();
-        let cloud = self.target.borrow().as_deref() == Some(zeron_proto::CLOUD_ACCOUNTS_DEVICE);
+        let cloud = self.target.borrow().as_deref() == Some(cielon_proto::CLOUD_ACCOUNTS_DEVICE);
         let account_value = |account: &Json| {
             let reset = account["id"].as_str().and_then(|id| resets.get(id));
             account_value(account, reset, cloud)
@@ -611,9 +611,9 @@ impl Agents {
                     Some(login) if login.failed => "failed",
                     _ => "idle",
                 };
-                let groups = harness_id(id).filter(|h| cloud || *h == zeron_proto::HarnessId::ClaudeCode || zeron_proto::providers::groups_by_provider(*h)).map(|harness| {
+                let groups = harness_id(id).filter(|h| cloud || *h == cielon_proto::HarnessId::ClaudeCode || cielon_proto::providers::groups_by_provider(*h)).map(|harness| {
                     let list = accounts.get(id).map(Vec::as_slice).unwrap_or_default();
-                    let read_only = !cloud && !zeron_proto::providers::switches_accounts(harness);
+                    let read_only = !cloud && !cielon_proto::providers::switches_accounts(harness);
                     let groups: Vec<Value> = provider_groups_on(harness, list, cloud)
                         .into_iter()
                         .map(|g| {
@@ -637,13 +637,13 @@ impl Agents {
                     ("groups", groups.unwrap_or(Value::Nil)),
                     (
                         "can_add",
-                        Value::Bool(!cloud || harness.is_some_and(|h| !zeron_proto::providers::cloud_credentials(h).is_empty())),
+                        Value::Bool(!cloud || harness.is_some_and(|h| !cielon_proto::providers::cloud_credentials(h).is_empty())),
                     ),
                     (
                         "cloud_note",
                         harness
                             .filter(|_| cloud)
-                            .and_then(zeron_proto::providers::cloud_note)
+                            .and_then(cielon_proto::providers::cloud_note)
                             .map_or(Value::Nil, Value::from),
                     ),
                     (
@@ -662,7 +662,7 @@ impl Agents {
                     (
                         "terms_url",
                         harness
-                            .and_then(zeron_proto::providers::terms_url)
+                            .and_then(cielon_proto::providers::terms_url)
                             .map_or(Value::Nil, Value::from),
                     ),
                     ("enabled", Value::Bool(h["enabled"].as_bool().unwrap_or(true))),
@@ -973,7 +973,7 @@ impl Agents {
     fn device_value(&self) -> Value {
         let devices = self.device_accounts.borrow();
         Value::record(devices.iter().map(|(key, device)| {
-            let cloud = key == zeron_proto::CLOUD_ACCOUNTS_DEVICE;
+            let cloud = key == cielon_proto::CLOUD_ACCOUNTS_DEVICE;
             let rows = Self::displayed_device_accounts(device);
             (key.as_str(), device_accounts_value(&rows, cloud))
         }))
@@ -1591,7 +1591,7 @@ impl Agents {
     }
 
     async fn add_key(&self, id: String, provider: String, key: String, name: Option<String>, base_url: Option<String>) -> Result<Value, String> {
-        if self.target.borrow().as_deref() == Some(zeron_proto::CLOUD_ACCOUNTS_DEVICE) {
+        if self.target.borrow().as_deref() == Some(cielon_proto::CLOUD_ACCOUNTS_DEVICE) {
             return self.add_cloud_key(&id, &provider, key.trim(), name, base_url).await;
         }
         let mut params = json!({ "harness": id, "provider": provider, "name": name, "baseUrl": base_url });
@@ -1626,9 +1626,9 @@ impl Agents {
             .call("VaultPutApiKey", params)
             .await
             .map_err(|error| if engine::outcome(&error) == "offline" { "offline".into() } else { error })?;
-        self.changed(zeron_proto::CLOUD_ACCOUNTS_DEVICE);
-        self.invalidate_device_loads(zeron_proto::CLOUD_ACCOUNTS_DEVICE);
-        self.reconcile(zeron_proto::CLOUD_ACCOUNTS_DEVICE, true).await;
+        self.changed(cielon_proto::CLOUD_ACCOUNTS_DEVICE);
+        self.invalidate_device_loads(cielon_proto::CLOUD_ACCOUNTS_DEVICE);
+        self.reconcile(cielon_proto::CLOUD_ACCOUNTS_DEVICE, true).await;
         Ok(Value::Nil)
     }
 
@@ -2070,10 +2070,10 @@ fn device_accounts_value(accounts: &[Json], cloud: bool) -> Value {
     let mut by: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for account in accounts {
         let Some(harness) = account["harness"].as_str() else { continue };
-        let Ok(id) = serde_json::from_value::<zeron_proto::HarnessId>(account["harness"].clone()) else {
+        let Ok(id) = serde_json::from_value::<cielon_proto::HarnessId>(account["harness"].clone()) else {
             continue;
         };
-        if !zeron_proto::providers::signs_in(id) {
+        if !cielon_proto::providers::signs_in(id) {
             continue;
         }
         let windows: Vec<Value> = account["usageWindows"]
@@ -2097,9 +2097,9 @@ fn device_accounts_value(accounts: &[Json], cloud: bool) -> Value {
             ("key", Value::Bool(normalized_auth_kind(account) == Some("api_key"))),
             ("windows", Value::List(windows.into())),
         ];
-        if let Some(provider) = account["provider"].as_str().filter(|_| zeron_proto::providers::groups_by_provider(id)) {
+        if let Some(provider) = account["provider"].as_str().filter(|_| cielon_proto::providers::groups_by_provider(id)) {
             fields.push(("provider", Value::from(provider)));
-            fields.push(("group", Value::from(zeron_proto::providers::account_group_label(id, provider).as_str())));
+            fields.push(("group", Value::from(cielon_proto::providers::account_group_label(id, provider).as_str())));
         }
         if let Some(error) = account["usageError"].as_str() {
             fields.push(("error", Value::from(error)));
@@ -2111,7 +2111,7 @@ fn device_accounts_value(accounts: &[Json], cloud: bool) -> Value {
 
 fn can_switch(account: &Json, cloud: bool) -> bool {
     account["switchable"].as_bool().unwrap_or(false)
-        && (cloud || account["harness"].as_str().and_then(harness_id).is_some_and(zeron_proto::providers::switches_accounts))
+        && (cloud || account["harness"].as_str().and_then(harness_id).is_some_and(cielon_proto::providers::switches_accounts))
 }
 
 fn account_name(account: &Json) -> &str {
@@ -2162,7 +2162,7 @@ mod tests {
             (group.to_string(), login.map(String::from), key.map(String::from))
         };
         let pi = provider_groups_on(
-            zeron_proto::HarnessId::Pi,
+            cielon_proto::HarnessId::Pi,
             &[json!({ "id": "anthropic-key:a", "harness": "pi", "provider": "anthropic" })],
             true,
         );
@@ -2176,20 +2176,20 @@ mod tests {
             ]
         );
         assert_eq!(pi[0].rows, [0]);
-        let hermes = provider_groups_on(zeron_proto::HarnessId::Hermes, &[], true);
+        let hermes = provider_groups_on(cielon_proto::HarnessId::Hermes, &[], true);
         let logins: Vec<_> = hermes.iter().filter_map(|g| g.login.clone()).collect();
         assert_eq!(logins, ["Nous Portal"]);
-        let claude = provider_groups_on(zeron_proto::HarnessId::ClaudeCode, &[], true);
+        let claude = provider_groups_on(cielon_proto::HarnessId::ClaudeCode, &[], true);
         assert_eq!(named(&claude), [row("anthropic", Some("Claude Code"), Some("Anthropic"))]);
-        let muse = provider_groups_on(zeron_proto::HarnessId::Muse, &[], true);
+        let muse = provider_groups_on(cielon_proto::HarnessId::Muse, &[], true);
         assert_eq!(named(&muse), [row("meta", Some("Muse Code"), Some("Meta"))]);
-        let cursor = provider_groups_on(zeron_proto::HarnessId::Cursor, &[], true);
+        let cursor = provider_groups_on(cielon_proto::HarnessId::Cursor, &[], true);
         assert_eq!(named(&cursor), [row("cursor", Some("Cursor"), Some("Cursor"))]);
     }
 
     #[test]
     fn a_cloud_cards_key_is_the_vendor_key_its_group_takes() {
-        use zeron_proto::VaultProvider as V;
+        use cielon_proto::VaultProvider as V;
         assert_eq!(cloud_key_provider("claude-code", "anthropic"), Some(V::AnthropicKey));
         assert_eq!(cloud_key_provider("pi", "openrouter"), Some(V::OpenrouterKey));
         assert_eq!(cloud_key_provider("hermes", "gemini"), Some(V::GeminiKey));
@@ -2213,7 +2213,7 @@ mod tests {
         let agy = list.iter().find(|r| r.field("id").map(text).as_deref() == Some("antigravity")).expect("antigravity");
         assert_eq!(
             agy.field("terms_url").map(text).as_deref(),
-            Some(zeron_proto::providers::ANTIGRAVITY_TERMS_URL)
+            Some(cielon_proto::providers::ANTIGRAVITY_TERMS_URL)
         );
         let codex = list.iter().find(|r| r.field("id").map(text).as_deref() == Some("codex")).expect("codex");
         assert!(matches!(codex.field("terms_url"), None | Some(Value::Nil)));
@@ -2945,9 +2945,9 @@ pub(crate) fn shown_target() -> Option<String> {
     AGENTS.with(|a| a.target.borrow().clone())
 }
 
-fn cloud_key_provider(id: &str, group: &str) -> Option<zeron_proto::VaultProvider> {
+fn cloud_key_provider(id: &str, group: &str) -> Option<cielon_proto::VaultProvider> {
     let harness = harness_id(id)?;
-    let credentials = zeron_proto::providers::cloud_credentials(harness);
+    let credentials = cielon_proto::providers::cloud_credentials(harness);
     credentials
         .iter()
         .find(|c| c.vault.is_api_key() && (c.group == group || c.vault.as_str() == group))

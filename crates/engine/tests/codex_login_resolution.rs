@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use zeron_engine::{AgentAccounts, AgentAccountsConfig};
-use zeron_proto::{AgentLoginMode, AgentLoginStatus, HarnessId};
+use cielon_engine::{AgentAccounts, AgentAccountsConfig};
+use cielon_proto::{AgentLoginMode, AgentLoginStatus, HarnessId};
 
 fn test_accounts(root: &Path) -> AgentAccounts {
     let config = AgentAccountsConfig {
@@ -62,7 +62,7 @@ async fn login_child() {
         assert_eq!(start.url, FAKE_URL);
         accounts.cancel_login(&start.login_id);
     } else {
-        accounts.override_installer(zeron_engine::agent_accounts::SignInInstaller {
+        accounts.override_installer(cielon_engine::agent_accounts::SignInInstaller {
             installed: std::sync::Arc::new(|_| false),
             install: std::sync::Arc::new(|_| Box::pin(async { Err("offline".to_string()) })),
         });

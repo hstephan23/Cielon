@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
-use zeron_proto::{AccessMode, Chat, SandboxLevel, agent_messages, cap_access};
-use zeron_rpc::{Caller, RpcError, methods};
+use cielon_proto::{AccessMode, Chat, SandboxLevel, agent_messages, cap_access};
+use cielon_rpc::{Caller, RpcError, methods};
 
 use super::EngineRpc;
 
@@ -25,7 +25,7 @@ fn refused(message: impl Into<String>) -> RpcError {
 impl EngineRpc {
     fn calling(&self, chat_id: &str, chats: &[Chat]) -> Calling {
         let chat = chats.iter().find(|c| c.id == chat_id);
-        let ceiling = if zeron_proto::voice::is_orchestrator_chat(chat_id) {
+        let ceiling = if cielon_proto::voice::is_orchestrator_chat(chat_id) {
             None
         } else {
             Some(match chat.and_then(|c| c.config.as_ref()) {
@@ -69,7 +69,7 @@ impl EngineRpc {
     async fn check_provider_agent_delegation(
         &self,
         parent_chat_id: Option<&str>,
-        target_harness: zeron_proto::HarnessId,
+        target_harness: cielon_proto::HarnessId,
     ) -> Result<(), RpcError> {
         let Some(parent_id) = parent_chat_id else {
             return Ok(());
@@ -85,7 +85,7 @@ impl EngineRpc {
     }
 
     pub(super) async fn agent_gate(&self, method: &str, mut params: Value) -> Result<Value, RpcError> {
-        let Caller::Agent { chat } = zeron_rpc::caller() else {
+        let Caller::Agent { chat } = cielon_rpc::caller() else {
             return Ok(params);
         };
         if matches!(
@@ -123,7 +123,7 @@ impl EngineRpc {
                     .as_ref()
                     .and_then(|t| self.workspace.chat_config(&t.child_chat_id).map(|c| c.harness))
                     .or_else(|| {
-                        serde_json::from_value::<zeron_proto::HarnessId>(
+                        serde_json::from_value::<cielon_proto::HarnessId>(
                             command["request"]["harness"].clone(),
                         )
                         .ok()
@@ -149,7 +149,7 @@ impl EngineRpc {
             let delegated = calling.as_ref().is_some_and(|c| {
                 chats.iter().any(|chat| {
                     chat.id == target
-                        && chat.child_kind == Some(zeron_proto::ChildKind::Subagent)
+                        && chat.child_kind == Some(cielon_proto::ChildKind::Subagent)
                         && chat.parent_chat_id.as_deref() == Some(c.id.as_str())
                 })
             });
@@ -183,7 +183,7 @@ impl EngineRpc {
                         return Err(refused("An agent's new chat names its config (harness, sandbox, access)"));
                     };
                     let target_harness =
-                        serde_json::from_value::<zeron_proto::HarnessId>(config["harness"].clone())
+                        serde_json::from_value::<cielon_proto::HarnessId>(config["harness"].clone())
                             .ok()
                             .unwrap_or_else(|| self.doc_host.default_harness());
                     if let Some((max_sandbox, max_access)) = calling.as_ref().and_then(|c| c.ceiling) {
@@ -228,7 +228,7 @@ impl EngineRpc {
                 let target_harness = params
                     .get("config")
                     .and_then(|c| c.get("harness"))
-                    .and_then(|h| serde_json::from_value::<zeron_proto::HarnessId>(h.clone()).ok())
+                    .and_then(|h| serde_json::from_value::<cielon_proto::HarnessId>(h.clone()).ok())
                     .or_else(|| target_chat.and_then(|c| c.config.as_ref()).map(|c| c.harness))
                     .or_else(|| self.sessions.live_harness(&target))
                     .or_else(|| self.sessions.last_request(&target).and_then(|r| r.harness))
@@ -278,7 +278,7 @@ impl EngineRpc {
                             .and_then(|c| c.config.as_ref())
                             .map(|c| c.harness)
                             .or_else(|| {
-                                serde_json::from_value::<zeron_proto::HarnessId>(
+                                serde_json::from_value::<cielon_proto::HarnessId>(
                                     request["harness"].clone(),
                                 )
                                 .ok()
@@ -332,8 +332,8 @@ impl EngineRpc {
 mod tests {
     use serde_json::{Value, json};
     use crate::registry::HarnessRegistry;
-    use zeron_proto::{HarnessId, agent_messages};
-    use zeron_rpc::{Caller, RpcService, methods, with_caller};
+    use cielon_proto::{HarnessId, agent_messages};
+    use cielon_rpc::{Caller, RpcService, methods, with_caller};
 
     async fn core() -> (tempfile::TempDir, crate::EngineCore) {
         let temp = tempfile::tempdir().unwrap();
@@ -381,8 +381,8 @@ mod tests {
         .await
         .unwrap();
         let child = core.workspace.chat("child").unwrap().unwrap().config.unwrap();
-        assert_eq!(child.sandbox, zeron_proto::SandboxLevel::ReadOnly);
-        assert_eq!(child.access, zeron_proto::AccessMode::Supervised);
+        assert_eq!(child.sandbox, cielon_proto::SandboxLevel::ReadOnly);
+        assert_eq!(child.access, cielon_proto::AccessMode::Supervised);
 
         let gated = with_caller(agent("careful"), async {
             rpc.agent_gate(
@@ -416,7 +416,7 @@ mod tests {
         .await
         .unwrap();
         let theirs = core.workspace.chat("theirs").unwrap().unwrap().config.unwrap();
-        assert_eq!(theirs.sandbox, zeron_proto::SandboxLevel::DangerFullAccess);
+        assert_eq!(theirs.sandbox, cielon_proto::SandboxLevel::DangerFullAccess);
         core.sessions.shutdown().await;
     }
 
@@ -447,7 +447,7 @@ mod tests {
                     with_caller(agent(who), async { rpc.agent_gate(method, open.clone()).await })
                         .await;
                 assert!(
-                    matches!(&refused, Err(zeron_rpc::RpcError::Failed(m)) if m.contains("only a chat with full access")),
+                    matches!(&refused, Err(cielon_rpc::RpcError::Failed(m)) if m.contains("only a chat with full access")),
                     "{who} {method}: {refused:?}"
                 );
             }
@@ -480,7 +480,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let zeron_rpc::RpcReply::Value(ran) = ran else {
+        let cielon_rpc::RpcReply::Value(ran) = ran else {
             panic!("a stream")
         };
         assert_eq!(
@@ -505,12 +505,12 @@ mod tests {
         let (_temp, core) = core().await;
         chat(&core, "free", "Free", "danger-full-access", "full-access").await;
         core.sessions
-            .seed_status("free", zeron_proto::SessionStatus::Working);
+            .seed_status("free", cielon_proto::SessionStatus::Working);
         let rpc = core.rpc_service();
         let dir = tempfile::tempdir().unwrap();
-        let value = |reply: zeron_rpc::RpcReply| match reply {
-            zeron_rpc::RpcReply::Value(value) => value,
-            zeron_rpc::RpcReply::Stream(_) => panic!("a stream"),
+        let value = |reply: cielon_rpc::RpcReply| match reply {
+            cielon_rpc::RpcReply::Value(value) => value,
+            cielon_rpc::RpcReply::Stream(_) => panic!("a stream"),
         };
         let start = |command: &str| {
             with_caller(
@@ -601,7 +601,7 @@ mod tests {
             assert!(refused.is_err(), "{op}");
         }
         let config = core.workspace.chat("careful").unwrap().unwrap().config.unwrap();
-        assert_eq!(config.sandbox, zeron_proto::SandboxLevel::ReadOnly);
+        assert_eq!(config.sandbox, cielon_proto::SandboxLevel::ReadOnly);
         core.sessions.shutdown().await;
     }
 
@@ -747,19 +747,19 @@ mod tests {
         .await
         .unwrap();
 
-        core.org_sync.seed_shares_for_test(vec![zeron_proto::ShareSummary {
+        core.org_sync.seed_shares_for_test(vec![cielon_proto::ShareSummary {
             chat_id: "shared-root".into(),
             root_chat_id: "shared-root".into(),
             org_id: "org-1".into(),
             owner_user_id: "u-owner".into(),
             host_device_id: core.device_id.clone(),
-            host_kind: zeron_proto::SessionHostKind::Local,
+            host_kind: cielon_proto::SessionHostKind::Local,
             space_id: None,
             repo_id: None,
             github_repo: None,
             branch: None,
             title: "Shared".into(),
-            org_role: zeron_proto::OrgShareRole::None,
+            org_role: cielon_proto::OrgShareRole::None,
             local_terminal_opt_in: false,
             local_write_opt_in: false,
             owner_only_approvals: true,
@@ -767,7 +767,7 @@ mod tests {
             archived: false,
             acl_version: 1,
             updated_at: 100,
-            role: zeron_proto::ShareRole::Owner,
+            role: cielon_proto::ShareRole::Owner,
             members: Vec::new(),
             supports_control_grants: true,
             owner_driven_reason: None,
@@ -783,7 +783,7 @@ mod tests {
         })
         .await
         .unwrap_err();
-        assert!(matches!(err, zeron_rpc::RpcError::PermissionDenied(_)), "{err:?}");
+        assert!(matches!(err, cielon_rpc::RpcError::PermissionDenied(_)), "{err:?}");
 
         // Agent inside shared chat cannot archive another private workspace chat either.
         let err = with_caller(agent("shared-root"), async {
@@ -795,7 +795,7 @@ mod tests {
         })
         .await
         .unwrap_err();
-        assert!(matches!(err, zeron_rpc::RpcError::PermissionDenied(_)), "{err:?}");
+        assert!(matches!(err, cielon_rpc::RpcError::PermissionDenied(_)), "{err:?}");
 
         // Subagent of a shared chat cannot archive chats either.
         let err = with_caller(agent("shared-child"), async {
@@ -807,7 +807,7 @@ mod tests {
         })
         .await
         .unwrap_err();
-        assert!(matches!(err, zeron_rpc::RpcError::PermissionDenied(_)), "{err:?}");
+        assert!(matches!(err, cielon_rpc::RpcError::PermissionDenied(_)), "{err:?}");
 
         // Agent in a private chat cannot archive a shared chat.
         let err = with_caller(agent("private-chat"), async {
@@ -819,7 +819,7 @@ mod tests {
         })
         .await
         .unwrap_err();
-        assert!(matches!(err, zeron_rpc::RpcError::PermissionDenied(_)), "{err:?}");
+        assert!(matches!(err, cielon_rpc::RpcError::PermissionDenied(_)), "{err:?}");
 
         // Agent in a private chat CAN still archive another private chat.
         let ok = with_caller(agent("private-chat"), async {
@@ -893,19 +893,19 @@ mod tests {
             .unwrap();
         }
 
-        core.org_sync.seed_shares_for_test(vec![zeron_proto::ShareSummary {
+        core.org_sync.seed_shares_for_test(vec![cielon_proto::ShareSummary {
             chat_id: "shared-root".into(),
             root_chat_id: "shared-root".into(),
             org_id: "org-1".into(),
             owner_user_id: "u-owner".into(),
             host_device_id: core.device_id.clone(),
-            host_kind: zeron_proto::SessionHostKind::Local,
+            host_kind: cielon_proto::SessionHostKind::Local,
             space_id: None,
             repo_id: None,
             github_repo: None,
             branch: None,
             title: "Shared Root".into(),
-            org_role: zeron_proto::OrgShareRole::Viewer,
+            org_role: cielon_proto::OrgShareRole::Viewer,
             local_terminal_opt_in: false,
             local_write_opt_in: false,
             owner_only_approvals: true,
@@ -913,10 +913,10 @@ mod tests {
             archived: false,
             acl_version: 1,
             updated_at: 100,
-            role: zeron_proto::ShareRole::Owner,
-            members: vec![zeron_proto::ShareMember {
+            role: cielon_proto::ShareRole::Owner,
+            members: vec![cielon_proto::ShareMember {
                 user_id: "u-alice".into(),
-                role: zeron_proto::ShareRole::Driver,
+                role: cielon_proto::ShareRole::Driver,
                 invited_by: "u-owner".into(),
                 created_at: 1,
             }],
@@ -937,8 +937,8 @@ mod tests {
                         harness,
                         model: None,
                         title: format!("Slot {child}"),
-                        mode: zeron_proto::DelegationMode::Async,
-                        completion_wake: zeron_proto::CompletionWake::default(),
+                        mode: cielon_proto::DelegationMode::Async,
+                        completion_wake: cielon_proto::CompletionWake::default(),
                         baseline: Default::default(),
                     },
                     true,
@@ -953,9 +953,9 @@ mod tests {
         core.doc_host
             .record_turn_author("shared-root", Some("u-alice"), None);
 
-        let assert_tos_refused = |res: Result<Value, zeron_rpc::RpcError>, expected: &str, ctx: &str| {
+        let assert_tos_refused = |res: Result<Value, cielon_rpc::RpcError>, expected: &str, ctx: &str| {
             assert!(
-                matches!(&res, Err(zeron_rpc::RpcError::Failed(msg)) if msg == expected),
+                matches!(&res, Err(cielon_rpc::RpcError::Failed(msg)) if msg == expected),
                 "{ctx}: expected {expected:?}, got {res:?}"
             );
         };
@@ -1206,7 +1206,7 @@ mod tests {
 
         for method in [methods::ROUTE_TO_NAVIGATOR, methods::DISPATCH_FLEET_ROLE] {
             assert!(
-                !zeron_rpc::agent_allowed(method),
+                !cielon_rpc::agent_allowed(method),
                 "{method} must not be agent_allowed"
             );
             for caller in [agent("sub-1"), Caller::Agent { chat: None }] {
@@ -1226,7 +1226,7 @@ mod tests {
                 .await
                 .unwrap_err();
                 assert!(
-                    matches!(err, zeron_rpc::RpcError::PermissionDenied(_)),
+                    matches!(err, cielon_rpc::RpcError::PermissionDenied(_)),
                     "{method} must return PermissionDenied for agent caller, got {err:?}"
                 );
             }

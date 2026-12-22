@@ -7,16 +7,16 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
 use sha2::{Digest as _, Sha256};
 
-use zeron_engine::{
+use cielon_engine::{
     AgentAccounts, AgentAccountsConfig, EngineCore, HarnessRegistry, Repos, Uploads,
     worktree_branch_from_title,
 };
-use zeron_harness::mock::MockHarness;
-use zeron_proto::{
+use cielon_harness::mock::MockHarness;
+use cielon_proto::{
     AgentAccountsSnapshot, AgentEvent, AgentLoginMode, AgentLoginStatus, DoneStatus, HarnessId,
     SandboxLevel,
 };
-use zeron_rpc::methods;
+use cielon_rpc::methods;
 
 fn test_accounts(root: &Path) -> (AgentAccounts, AgentAccountsConfig) {
     let config = AgentAccountsConfig {
@@ -591,7 +591,7 @@ async fn grok_devin_opencode_and_pi_logins_swap_round_trip() {
         snapshot
             .accounts
             .iter()
-            .find(|a| a.harness == harness && a.active && a.auth_kind != Some(zeron_proto::AgentAuthKind::ApiKey))
+            .find(|a| a.harness == harness && a.active && a.auth_kind != Some(cielon_proto::AgentAuthKind::ApiKey))
             .map(|a| a.id.clone())
             .expect("live login listed")
     };
@@ -614,7 +614,7 @@ async fn grok_devin_opencode_and_pi_logins_swap_round_trip() {
         let rows: Vec<_> = second
             .accounts
             .iter()
-            .filter(|a| a.harness == *harness && a.auth_kind != Some(zeron_proto::AgentAuthKind::ApiKey))
+            .filter(|a| a.harness == *harness && a.auth_kind != Some(cielon_proto::AgentAuthKind::ApiKey))
             .collect();
         assert_eq!(rows.len(), 2, "{harness:?} keeps both logins");
         assert_eq!(rows.iter().filter(|a| a.active).count(), 1);
@@ -895,7 +895,7 @@ async fn titling_e2e_names_chat_and_renames_worktree_branch() {
         .set_chat_branch(chat_id, &worktree.branch)
         .expect("set branch");
 
-    let request = zeron_proto::RunRequest {
+    let request = cielon_proto::RunRequest {
         mcp: None,
         prompt: "please fix the login flow".into(),
         harness: None,
@@ -946,7 +946,7 @@ async fn titling_e2e_names_chat_and_renames_worktree_branch() {
     core.workspace
         .rename_chat(chat_id, "My Custom Name")
         .expect("rename");
-    let request = zeron_proto::RunRequest {
+    let request = cielon_proto::RunRequest {
         mcp: None,
         prompt: "another request".into(),
         harness: None,
@@ -1060,7 +1060,7 @@ async fn rename_worktree_branch_guards_and_collisions() {
 async fn rpc_dispatch_for_m5c_methods() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let core = assemble_with_mock(&tmp.path().join("data"), Vec::new());
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
 
     let payload = b"fake png bytes".to_vec();
     let ok = client

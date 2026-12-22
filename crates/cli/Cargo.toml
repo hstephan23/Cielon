@@ -1,17 +1,17 @@
 [package]
-name = "zeron-cli"
+name = "cielon-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [features]
-selfhost = ["zeron-update/selfhost"]
-community = ["zeron-update/community"]
+selfhost = ["cielon-update/selfhost"]
+community = ["cielon-update/community"]
 
 [dependencies]
-zeron-launch.workspace = true
-zeron-update.workspace = true
+cielon-launch.workspace = true
+cielon-update.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 libc.workspace = true

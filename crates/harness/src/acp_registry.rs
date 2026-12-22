@@ -7,7 +7,7 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
-use zeron_proto::RegistryAgent;
+use cielon_proto::RegistryAgent;
 
 use crate::HarnessError;
 
@@ -608,7 +608,7 @@ pub fn remove(agent: RegistryAgent) -> Result<(), HarnessError> {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => {
-            tracing::warn!(target: "zeron_harness::acp_registry", "{} left files behind: {e}", dir.display());
+            tracing::warn!(target: "cielon_harness::acp_registry", "{} left files behind: {e}", dir.display());
             Ok(())
         }
     }

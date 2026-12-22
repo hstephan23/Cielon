@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
-use zeron_proto::{ChatIndicator, ContextUsage, UserInputQuestion};
+use cielon_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
+use cielon_proto::{ChatIndicator, ContextUsage, UserInputQuestion};
 
 use crate::connectivity::SendState;
 
@@ -65,19 +65,19 @@ pub struct SessionSnapshot {
     pub working_since_ms: Option<i64>,
     pub pending: Vec<PendingSend>,
     pub context_usage: Option<ContextUsage>,
-    pub mission_board: Option<zeron_proto::MissionBoard>,
+    pub mission_board: Option<cielon_proto::MissionBoard>,
     pub hydrated: bool,
     pub restored_at_ms: Option<i64>,
     pub delta: SnapshotDelta,
-    pub share_role: zeron_proto::ShareRole,
+    pub share_role: cielon_proto::ShareRole,
     pub read_only: bool,
     pub frozen: bool,
     pub archived: bool,
     pub share_removal_reason: Option<String>,
-    pub host_kind: zeron_proto::SessionHostKind,
-    pub presence: Vec<zeron_proto::PresenceMember>,
-    pub comments: Vec<zeron_proto::SessionComment>,
-    pub comments_state: zeron_proto::SubscriptionState,
+    pub host_kind: cielon_proto::SessionHostKind,
+    pub presence: Vec<cielon_proto::PresenceMember>,
+    pub comments: Vec<cielon_proto::SessionComment>,
+    pub comments_state: cielon_proto::SubscriptionState,
     pub(crate) index: Arc<HashMap<String, usize>>,
 }
 
@@ -252,7 +252,7 @@ pub(crate) fn transcript_load(i: LoadInputs) -> TranscriptLoad {
     if !i.room_answered {
         return if i.waited_too_long { TranscriptLoad::Reconnecting } else { TranscriptLoad::Syncing };
     }
-    if i.generation < zeron_proto::relay_gen::RELAY_ROOM_GEN {
+    if i.generation < cielon_proto::relay_gen::RELAY_ROOM_GEN {
         return TranscriptLoad::Ready;
     }
     if i.host_online && !i.waited_too_long {

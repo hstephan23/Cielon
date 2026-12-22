@@ -5,14 +5,14 @@ use anyhow::{Context, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
-use zeron_doc::{
+use cielon_doc::{
     SessionCommandPayload, SessionMessageEntry, TranscriptFrame, TranscriptWindow,
     TranscriptWindowInfo, apply_transcript_frame,
 };
-use zeron_proto::{
+use cielon_proto::{
     Chat, Device, HarnessId, Model, ReasoningLevel, Session, SessionStatus, Space, SteeringMode,
 };
-use zeron_rpc::{RpcClient, RpcError, RpcSubscription, connect_ipc_as_agent, methods};
+use cielon_rpc::{RpcClient, RpcError, RpcSubscription, connect_ipc_as_agent, methods};
 
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(15);
 const HOST_READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -28,7 +28,7 @@ pub struct Origin {
     pub waits_on_background: bool,
     pub delegation: Delegation,
     pub compact_bridge: bool,
-    pub access: zeron_proto::AccessMode,
+    pub access: cielon_proto::AccessMode,
     pub cwd: Option<String>,
     pub allow_external_pool_calls: bool,
 }
@@ -42,7 +42,7 @@ impl Default for Origin {
             waits_on_background: false,
             delegation: Delegation::Off,
             compact_bridge: false,
-            access: zeron_proto::AccessMode::FullAccess,
+            access: cielon_proto::AccessMode::FullAccess,
             cwd: None,
             allow_external_pool_calls: true,
         }
@@ -52,7 +52,7 @@ impl Default for Origin {
 impl Origin {
     pub fn allows_external_pool_calls(&self) -> bool {
         self.allow_external_pool_calls
-            && (!self.compact_bridge || self.access == zeron_proto::AccessMode::FullAccess)
+            && (!self.compact_bridge || self.access == cielon_proto::AccessMode::FullAccess)
     }
 }
 
@@ -93,16 +93,16 @@ impl Origin {
         Self {
             chat_id: read("ZERON_CHAT_ID"),
             device_id: read("ZERON_DEVICE_ID"),
-            side_chats_only: read(zeron_proto::McpServer::SIDE_CHATS_ONLY_ENV).as_deref()
+            side_chats_only: read(cielon_proto::McpServer::SIDE_CHATS_ONLY_ENV).as_deref()
                 == Some("1"),
-            waits_on_background: read(zeron_proto::McpServer::WAITS_ON_BACKGROUND_ENV)
+            waits_on_background: read(cielon_proto::McpServer::WAITS_ON_BACKGROUND_ENV)
                 .as_deref()
                 == Some("1"),
             delegation: Delegation::from_env_value(
-                read(zeron_proto::McpServer::ASYNC_DELEGATION_ENV).as_deref(),
+                read(cielon_proto::McpServer::ASYNC_DELEGATION_ENV).as_deref(),
             ),
             compact_bridge: false,
-            access: zeron_proto::AccessMode::FullAccess,
+            access: cielon_proto::AccessMode::FullAccess,
             cwd: std::env::current_dir()
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned()),
@@ -131,7 +131,7 @@ pub struct HarnessInfo {
     #[serde(default)]
     pub enabled: Option<bool>,
     #[serde(default)]
-    pub access_modes: Vec<zeron_proto::AccessMode>,
+    pub access_modes: Vec<cielon_proto::AccessMode>,
     #[serde(default)]
     pub supports_plan: bool,
     #[serde(skip)]
@@ -326,7 +326,7 @@ impl Zeron {
 
     pub async fn shared_chats_feed(
         &self,
-    ) -> Result<zeron_proto::SharesFeedSnapshot, RpcError> {
+    ) -> Result<cielon_proto::SharesFeedSnapshot, RpcError> {
         let value = self.snapshot_rpc(methods::WATCH_SHARED_CHATS, json!({})).await?;
         serde_json::from_value(value)
             .map_err(|e| RpcError::Failed(format!("{}: unexpected shape: {e}", methods::WATCH_SHARED_CHATS)))
@@ -335,11 +335,11 @@ impl Zeron {
     pub async fn chat_share(
         &self,
         chat_id: &str,
-    ) -> Result<Option<zeron_proto::ShareSummary>, RpcError> {
+    ) -> Result<Option<cielon_proto::ShareSummary>, RpcError> {
         #[derive(Deserialize)]
         struct Resp {
             #[serde(default)]
-            share: Option<zeron_proto::ShareSummary>,
+            share: Option<cielon_proto::ShareSummary>,
         }
         let value = self
             .call_rpc(methods::GET_CHAT_SHARE, json!({ "chatId": chat_id }))
@@ -405,7 +405,7 @@ impl Zeron {
             .call(methods::LIST_AGENT_ACCOUNTS, params)
             .await
             .ok()
-            .and_then(|v| serde_json::from_value::<zeron_proto::AgentAccountsSnapshot>(v).ok());
+            .and_then(|v| serde_json::from_value::<cielon_proto::AgentAccountsSnapshot>(v).ok());
         if let Some(snapshot) = accounts {
             for harness in &mut harnesses {
                 harness.signed_in = Some(if harness.id.uses_agent_accounts() {
@@ -702,7 +702,7 @@ impl Zeron {
                         || session.last_completed_turn != b.last_completed_turn
                         || session.last_turn_outcome != b.last_turn_outcome
                 });
-                if zeron_proto::view::session_stale(&session, chrono::Utc::now()) {
+                if cielon_proto::view::session_stale(&session, chrono::Utc::now()) {
                     last = Some(session);
                     continue;
                 }
@@ -718,7 +718,7 @@ impl Zeron {
                         return Ok((TurnOutcome::Errored, Some(session)));
                     }
                     SessionStatus::Idle
-                        if zeron_proto::view::waiting(Some(&session), chrono::Utc::now()).is_some() =>
+                        if cielon_proto::view::waiting(Some(&session), chrono::Utc::now()).is_some() =>
                     {
                         saw_working = true;
                         last = Some(session);
@@ -726,7 +726,7 @@ impl Zeron {
                     SessionStatus::Idle => {
                         if session
                             .last_turn_outcome
-                            .is_some_and(|o| o.status == zeron_proto::DoneStatus::Interrupted && !o.resumes)
+                            .is_some_and(|o| o.status == cielon_proto::DoneStatus::Interrupted && !o.resumes)
                             && (!expect_turn
                                 || saw_working
                                 || advanced
@@ -941,9 +941,9 @@ mod tests {
         use futures::StreamExt;
         struct Service(Session);
         #[async_trait::async_trait]
-        impl zeron_rpc::RpcService for Service {
-            async fn handle(&self, _: &str, _: Value) -> Result<zeron_rpc::RpcReply, RpcError> {
-                Ok(zeron_rpc::RpcReply::Stream(
+        impl cielon_rpc::RpcService for Service {
+            async fn handle(&self, _: &str, _: Value) -> Result<cielon_rpc::RpcReply, RpcError> {
+                Ok(cielon_rpc::RpcReply::Stream(
                     futures::stream::iter([json!([self.0])])
                         .chain(futures::stream::pending())
                         .boxed(),
@@ -963,7 +963,7 @@ mod tests {
             if native_finished {
                 current.last_turn_outcome.as_mut().unwrap().finished_at = now;
             }
-            let rpc = zeron_rpc::memory_client(Arc::new(Service(current)));
+            let rpc = cielon_rpc::memory_client(Arc::new(Service(current)));
             let client = Zeron::with_client(rpc, Origin::default());
             let (outcome, _) = client
                 .wait_for_turn(
@@ -990,10 +990,10 @@ mod tests {
         use futures::StreamExt;
         struct Service(Vec<Session>);
         #[async_trait::async_trait]
-        impl zeron_rpc::RpcService for Service {
-            async fn handle(&self, _: &str, _: Value) -> Result<zeron_rpc::RpcReply, RpcError> {
+        impl cielon_rpc::RpcService for Service {
+            async fn handle(&self, _: &str, _: Value) -> Result<cielon_rpc::RpcReply, RpcError> {
                 let frames: Vec<Value> = self.0.iter().map(|s| json!([s])).collect();
-                Ok(zeron_rpc::RpcReply::Stream(
+                Ok(cielon_rpc::RpcReply::Stream(
                     futures::stream::iter(frames).chain(futures::stream::pending()).boxed(),
                 ))
             }
@@ -1010,7 +1010,7 @@ mod tests {
             serde_json::from_value(v).unwrap()
         };
         let baseline = row("idle", Some("t0"), false);
-        let rpc = zeron_rpc::memory_client(Arc::new(Service(vec![
+        let rpc = cielon_rpc::memory_client(Arc::new(Service(vec![
             row("working", Some("t0"), false),
             row("idle", Some("t0"), true),
         ])));
@@ -1020,7 +1020,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(outcome, TurnOutcome::TimedOut);
-        let rpc = zeron_rpc::memory_client(Arc::new(Service(vec![
+        let rpc = cielon_rpc::memory_client(Arc::new(Service(vec![
             row("working", Some("t0"), false),
             row("idle", Some("t0"), true),
             row("idle", Some("t1"), false),
@@ -1038,19 +1038,19 @@ mod tests {
         use futures::StreamExt;
         struct Service(tokio::sync::watch::Sender<()>);
         #[async_trait::async_trait]
-        impl zeron_rpc::RpcService for Service {
+        impl cielon_rpc::RpcService for Service {
             async fn handle(
                 &self,
                 method: &str,
                 _: Value,
-            ) -> Result<zeron_rpc::RpcReply, RpcError> {
+            ) -> Result<cielon_rpc::RpcReply, RpcError> {
                 let first = if method == methods::WATCH_DOC_MESSAGES {
                     json!({"reset":[]})
                 } else {
                     json!([])
                 };
                 let rx = self.0.subscribe();
-                Ok(zeron_rpc::RpcReply::Stream(
+                Ok(cielon_rpc::RpcReply::Stream(
                     futures::stream::unfold((Some(first), rx), |(first, mut rx)| async move {
                         if let Some(item) = first {
                             return Some((item, (None, rx)));
@@ -1063,7 +1063,7 @@ mod tests {
             }
         }
         let (watched, _) = tokio::sync::watch::channel(());
-        let rpc = zeron_rpc::memory_client(Arc::new(Service(watched.clone())));
+        let rpc = cielon_rpc::memory_client(Arc::new(Service(watched.clone())));
         let client = Zeron::with_client(rpc, Origin::default());
         for _ in 0..16 {
             assert!(client.transcript("quiet").await.unwrap().is_empty());
@@ -1108,7 +1108,7 @@ mod tests {
             last_seen_at: None,
             room_gen: None,
             api_usage: None,
-            kind: zeron_proto::ChatKind::Standard,
+            kind: cielon_proto::ChatKind::Standard,
             navigator: None,
             sleep: None,
         }

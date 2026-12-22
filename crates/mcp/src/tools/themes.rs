@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use zeron_rpc::{RpcError, methods};
+use cielon_rpc::{RpcError, methods};
 
 use super::{ToolDef, Tools};
 
@@ -137,7 +137,7 @@ mod tests {
     use async_trait::async_trait;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use zeron_rpc::{RpcReply, RpcService, memory_client};
+    use cielon_rpc::{RpcReply, RpcService, memory_client};
 
     struct Engine {
         dir: PathBuf,
@@ -146,7 +146,7 @@ mod tests {
     #[async_trait]
     impl RpcService for Engine {
         async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
-            use zeron_theme::catalog;
+            use cielon_theme::catalog;
             let dir = &self.dir;
             let said = |e: anyhow::Error| RpcError::Failed(e.to_string());
             let text = |k: &str| params.get(k).and_then(Value::as_str);
@@ -178,8 +178,8 @@ mod tests {
     }
 
     fn palette(seed: &str) -> Value {
-        let v = zeron_theme::builtin_registry().families.iter().flat_map(|f| &f.variants).find(|v| v.id == seed).unwrap();
-        zeron_theme::catalog::Palette::of(v).to_json(None)
+        let v = cielon_theme::builtin_registry().families.iter().flat_map(|f| &f.variants).find(|v| v.id == seed).unwrap();
+        cielon_theme::catalog::Palette::of(v).to_json(None)
     }
 
     #[tokio::test]

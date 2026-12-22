@@ -20,7 +20,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::mpsc;
-use zeron_proto::{AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
+use cielon_proto::{AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
 
 pub(crate) const STATE_QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -144,8 +144,8 @@ impl PiHarness {
         &self,
         cwd: &Path,
         args: &[String],
-        mcp: Option<&zeron_proto::McpServer>,
-        extra_mcp: &[zeron_proto::McpServer],
+        mcp: Option<&cielon_proto::McpServer>,
+        extra_mcp: &[cielon_proto::McpServer],
         run_env: &std::collections::BTreeMap<String, String>,
     ) -> Result<Process, HarnessError> {
         let exe = self.resolve_executable()?;
@@ -180,8 +180,8 @@ pub(crate) struct Launch<'a> {
     pub agent_dir: Option<PathBuf>,
     pub unset: &'static [&'static str],
     pub cwd: &'a Path,
-    pub mcp: Option<&'a zeron_proto::McpServer>,
-    pub extra_mcp: &'a [zeron_proto::McpServer],
+    pub mcp: Option<&'a cielon_proto::McpServer>,
+    pub extra_mcp: &'a [cielon_proto::McpServer],
     pub run_env: &'a std::collections::BTreeMap<String, String>,
 }
 pub(crate) fn spawn(launch: Launch<'_>) -> Result<Process, HarnessError> {
@@ -384,13 +384,13 @@ impl Harness for PiHarness {
             )
             .await
     }
-    async fn commands(&self) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+    async fn commands(&self) -> Result<Vec<cielon_proto::SlashCommand>, HarnessError> {
         self.commands_for(&std::env::current_dir()?).await
     }
     async fn commands_for(
         &self,
         cwd: &Path,
-    ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+    ) -> Result<Vec<cielon_proto::SlashCommand>, HarnessError> {
         self.workspace_commands
             .get(cwd, async {
                 Ok(catalog::commands(&self.probe(cwd, false).await?))
@@ -400,7 +400,7 @@ impl Harness for PiHarness {
     async fn skills(
         &self,
         cwd: &Path,
-    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+    ) -> Result<Option<Vec<cielon_proto::invocation::Skill>>, HarnessError> {
         let mut skills = crate::skills::discover(HarnessId::Pi, cwd).await?;
         let commands = self.commands_for(cwd).await?;
         crate::skills::attach_advertised_commands(HarnessId::Pi, &mut skills, &commands);
@@ -579,7 +579,7 @@ impl Runner {
         self.process.dialogs.cancel(&self.process.transport.client);
         self.emit(AgentEvent::Done {
             status: if self.interrupted {
-                zeron_proto::DoneStatus::Interrupted
+                cielon_proto::DoneStatus::Interrupted
             } else {
                 self.norm.status()
             },

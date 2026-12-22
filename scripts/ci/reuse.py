@@ -37,17 +37,17 @@ SUITE_INPUTS: dict[str, list[str]] = {
 }
 
 SUITE_PACKAGES: dict[str, list[str]] = {
-    "core": ["zeron-harness", "zeron-engine", "zeron-sync", "zeron-update", "zeron-doc", "zeron-preview",
-             "zeron-mcp", "zeron-proto", "zeron-rpc", "zeron-orb", "zeron-voice-session", "zeron-voice-media",
-             "zeron-cli", "zeron-launch", "zeron-notify"],
-    "voice": ["zeron-audio", "zeron-voice-media"],
-    "windows": ["zeron-harness", "zeron", "zeron-update", "zeron-proto", "zeron-engine", "zeron-voice-media"],
-    "macos": ["zeron-update", "zeron-preview", "zeron-text", "zeron"],
-    "ios": ["zeron-mobile", "zeron-text", "zeron-markdown", "zeron-client"],
-    "android": ["zeron-mobile"],
-    "zgx": ["zeron-engine", "zatex", "zeron-theme", "zeron-preview-label", "zeron-cli", "zeron-launch",
-            "zeron-notify", "zeron-proto", "zeron-update", "zeron-visual", "zeron-plugin-guard",
-            "zeron-visual-gpu"],
+    "core": ["cielon-harness", "cielon-engine", "cielon-sync", "cielon-update", "cielon-doc", "cielon-preview",
+             "cielon-mcp", "cielon-proto", "cielon-rpc", "cielon-orb", "cielon-voice-session", "cielon-voice-media",
+             "cielon-cli", "cielon-launch", "cielon-notify"],
+    "voice": ["cielon-audio", "cielon-voice-media"],
+    "windows": ["cielon-harness", "cielon", "cielon-update", "cielon-proto", "cielon-engine", "cielon-voice-media"],
+    "macos": ["cielon-update", "cielon-preview", "cielon-text", "cielon"],
+    "ios": ["cielon-mobile", "cielon-text", "cielon-markdown", "cielon-client"],
+    "android": ["cielon-mobile"],
+    "zgx": ["cielon-engine", "zatex", "cielon-theme", "cielon-preview-label", "cielon-cli", "cielon-launch",
+            "cielon-notify", "cielon-proto", "cielon-update", "cielon-visual", "cielon-plugin-guard",
+            "cielon-visual-gpu"],
 }
 
 RELATIVE_PATH = re.compile(r'"/?((?:\.\./)+[^"\\\n{}./][^"\\\n{}]*)"')
@@ -230,7 +230,7 @@ def covered(path: str, inputs: dict[str, tuple[list[str], set[str]]]) -> bool:
     return False
 
 
-BUILD_PATHS = ["crates/**", "apps/zeron/**", "apps/zgx/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "rust-toolchain.toml"]
+BUILD_PATHS = ["crates/**", "apps/cielon/**", "apps/zgx/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "rust-toolchain.toml"]
 
 
 def passed_jobs(api, repo: str, key: str, trusted_refs: set[str]) -> set[str]:

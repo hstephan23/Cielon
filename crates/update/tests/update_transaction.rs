@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use zeron_update::transaction::{self, BootOptions, Layout, Phase, RestartMode};
+use cielon_update::transaction::{self, BootOptions, Layout, Phase, RestartMode};
 
 const DATA_ENV: &str = "FAKE_ENGINE_DATA";
 const ORIGINAL: &str = "original";
@@ -14,7 +14,7 @@ fn this_version() -> String {
     let dir = exe.parent().unwrap();
     #[cfg(windows)]
     {
-        if std::env::var_os(zeron_update::INSTALLED_AT_ENV).is_some() {
+        if std::env::var_os(cielon_update::INSTALLED_AT_ENV).is_some() {
             return "2.0.0".into();
         }
         std::fs::read_to_string(dir.join("cielon-version")).unwrap_or_else(|_| "1.0.0".into())
@@ -22,7 +22,7 @@ fn this_version() -> String {
     #[cfg(unix)]
     {
         if dir.ends_with("Contents/MacOS") {
-            return zeron_update::bundle_app_version(dir.parent().unwrap().parent().unwrap())
+            return cielon_update::bundle_app_version(dir.parent().unwrap().parent().unwrap())
                 .unwrap();
         }
         dir.file_name().unwrap().to_str().unwrap().to_owned()
@@ -309,7 +309,7 @@ impl Rig {
                 .unwrap_or_else(|_| "1.0.0".into());
         }
         if let Some(mac) = &self.mac {
-            return zeron_update::bundle_app_version(&mac.bundle).unwrap();
+            return cielon_update::bundle_app_version(&mac.bundle).unwrap();
         }
         let target = std::fs::read_link(self.app.join("current")).unwrap();
         target.file_name().unwrap().to_str().unwrap().to_owned()
@@ -396,7 +396,7 @@ mod versioned {
         let id = rig.request(Rig::service(), 60);
         rig.run_until_settled();
         rig.assert_updated(&id);
-        assert_eq!(rig.record().report().state, zeron_update::UpdateState::Updated);
+        assert_eq!(rig.record().report().state, cielon_update::UpdateState::Updated);
     }
 
     impl Rig {
@@ -424,7 +424,7 @@ mod versioned {
             let waited = Instant::now();
             while left() != expected && waited.elapsed() < Duration::from_secs(5) {
                 std::thread::sleep(Duration::from_millis(100));
-                zeron_update::prune_installed_versions(&self.app, kept, abandoned);
+                cielon_update::prune_installed_versions(&self.app, kept, abandoned);
             }
             assert_eq!(left(), expected, "platform {:?}", self.platform);
         }
@@ -477,13 +477,13 @@ mod versioned {
     fn a_boot_doesnt_try_again_a_release_it_went_back_from() {
         for (behavior, deadline) in [("exit-1", 60), ("gives-up", 60), ("hang", 2)] {
             let rig = Rig::new(behavior);
-            let reason = |latest| zeron_update::boot_skip_reason(&rig.data, latest, "1.0.0");
+            let reason = |latest| cielon_update::boot_skip_reason(&rig.data, latest, "1.0.0");
             assert_eq!(reason("2.0.0"), None, "{behavior}: nothing against it yet");
             let id = rig.request(Rig::service(), deadline);
-            assert_eq!(reason("2.0.0"), Some(zeron_update::BootSkipReason::InProgress), "{behavior}");
+            assert_eq!(reason("2.0.0"), Some(cielon_update::BootSkipReason::InProgress), "{behavior}");
             rig.run_until_settled();
             rig.assert_back_on_the_old_version(&id, Phase::RolledBack);
-            assert_eq!(reason("2.0.0"), Some(zeron_update::BootSkipReason::WentBack), "{behavior}");
+            assert_eq!(reason("2.0.0"), Some(cielon_update::BootSkipReason::WentBack), "{behavior}");
             assert_eq!(reason("2.0.1"), None, "{behavior}");
         }
     }
@@ -499,7 +499,7 @@ mod versioned {
         let reason = record.reason.unwrap();
         assert!(reason.starts_with("Cielon was stopped while it was trying the new version"), "{reason}");
         assert!(reason.ends_with("will try 2.0.0 again."), "{reason}");
-        assert_eq!(zeron_update::boot_skip_reason(&rig.data, "2.0.0", "1.0.0"), None);
+        assert_eq!(cielon_update::boot_skip_reason(&rig.data, "2.0.0", "1.0.0"), None);
         assert!(rig.app.join("2.0.0").join("cielon").exists());
     }
 
@@ -517,8 +517,8 @@ mod versioned {
             "{reason}"
         );
         assert_eq!(
-            zeron_update::boot_skip_reason(&rig.data, "2.0.0", "1.0.0"),
-            Some(zeron_update::BootSkipReason::WentBack)
+            cielon_update::boot_skip_reason(&rig.data, "2.0.0", "1.0.0"),
+            Some(cielon_update::BootSkipReason::WentBack)
         );
     }
 
@@ -543,7 +543,7 @@ mod versioned {
         let id = rig.request(Rig::service(), 60);
         rig.run_until_settled();
         rig.assert_back_on_the_old_version(&id, Phase::RolledBack);
-        assert_eq!(rig.record().report().state, zeron_update::UpdateState::RolledBack);
+        assert_eq!(rig.record().report().state, cielon_update::UpdateState::RolledBack);
     }
 
     #[test]
@@ -698,7 +698,7 @@ mod versioned {
         std::fs::remove_dir_all(rig.app.join("2.0.0")).unwrap();
         rig.run_until_settled();
         rig.assert_back_on_the_old_version(&id, Phase::Failed);
-        assert_eq!(rig.record().report().state, zeron_update::UpdateState::Failed);
+        assert_eq!(rig.record().report().state, cielon_update::UpdateState::Failed);
     }
 
     #[test]
@@ -951,14 +951,14 @@ mod mac {
         }
         let mut running = Command::new(&sleeper).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        assert!(zeron_update::process_runs_from(&retired));
-        zeron_update::prune_retired_mac_bundles(&bundle);
+        assert!(cielon_update::process_runs_from(&retired));
+        cielon_update::prune_retired_mac_bundles(&bundle);
         assert!(retired.exists(), "deleted from under a running process");
 
         running.kill().unwrap();
         running.wait().unwrap();
-        assert!(!zeron_update::process_runs_from(&retired));
-        zeron_update::prune_retired_mac_bundles(&bundle);
+        assert!(!cielon_update::process_runs_from(&retired));
+        cielon_update::prune_retired_mac_bundles(&bundle);
         assert!(!retired.exists(), "left behind once nothing ran from it");
         assert!(bundle.exists());
     }

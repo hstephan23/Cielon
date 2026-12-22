@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use zeron_update::windows::{self, Completion};
+use cielon_update::windows::{self, Completion};
 
 use crate::about::APP_VERSION;
 
@@ -47,7 +47,7 @@ pub fn complete_if_needed(argv: &[String]) -> Result<Option<PathBuf>, Failed> {
         return Ok(None);
     };
     let version_dir = directory.join("beta").join(APP_VERSION);
-    if zeron_update::windows_version_files_complete(&version_dir) {
+    if cielon_update::windows_version_files_complete(&version_dir) {
         return Ok(Some(version_dir));
     }
     if !windows::is_managed(&directory.join("cielon.exe")) {
@@ -88,7 +88,7 @@ fn complete(directory: &Path) -> Result<Completion, String> {
         .build()
         .map_err(|error| error.to_string())?;
     runtime
-        .block_on(windows::complete_install(zeron_cli::DEFAULT_EDGE_URL, directory, APP_VERSION))
+        .block_on(windows::complete_install(cielon_cli::DEFAULT_EDGE_URL, directory, APP_VERSION))
         .map_err(|error| format!("{error:#}"))
 }
 

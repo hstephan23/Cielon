@@ -61,14 +61,14 @@ jobs:
       - name: Build tests and the binaries
         run: |
           cargo nextest run --config-file scripts/ci/nextest.toml --no-run --locked \
-            -p zeron-update -p zeron-preview -p zeron-text -p zeron \
+            -p cielon-update -p cielon-preview -p cielon-text -p cielon \
             --lib --bins --tests
       - name: Updater, preview, CoreText and command-line tests
         run: |
           cargo nextest run --config-file scripts/ci/nextest.toml --no-fail-fast --locked \
-            -p zeron-update -p zeron-preview -p zeron-text -p zeron \
+            -p cielon-update -p cielon-preview -p cielon-text -p cielon \
             --lib --bins --tests \
-            -E 'package(zeron-update) | package(zeron-preview) | binary_id(zeron-text::coretext) | binary_id(zeron::cli)'
+            -E 'package(cielon-update) | package(cielon-preview) | binary_id(cielon-text::coretext) | binary_id(cielon::cli)'
       - name: Compiler cache stats
         if: always()
         run: sccache --show-stats || true
@@ -97,12 +97,12 @@ jobs:
           cache-on-failure: true
       - name: Rust mobile core tests
         if: ${{ !inputs.build-only }}
-        run: cargo test --locked -p zeron-text -p zeron-markdown -p zeron-client -p zeron-mobile
+        run: cargo test --locked -p cielon-text -p cielon-markdown -p cielon-client -p cielon-mobile
       - name: Generated bindings are current
         if: ${{ !contains(fromJSON(inputs.skip), 'ios-tests') }}
         run: |
-          cargo build --locked -p zeron-mobile --lib
-          cargo build --locked -p zeron-mobile --bin uniffi-bindgen --features bindgen
+          cargo build --locked -p cielon-mobile --lib
+          cargo build --locked -p cielon-mobile --bin uniffi-bindgen --features bindgen
           target/debug/uniffi-bindgen generate --library target/debug/libzeron_mobile.so \
             --language swift --out-dir "$RUNNER_TEMP/gen" >/dev/null
           diff -u apps/ios/Zeron/Core/Generated/zeron_core.swift "$RUNNER_TEMP/gen/zeron_core.swift"
@@ -155,7 +155,7 @@ jobs:
           cache-on-failure: true
       - name: Build the Rust core for the simulator
         run: |
-          IPHONEOS_DEPLOYMENT_TARGET=26.0 cargo build --locked -p zeron-mobile --lib --target aarch64-apple-ios-sim
+          IPHONEOS_DEPLOYMENT_TARGET=26.0 cargo build --locked -p cielon-mobile --lib --target aarch64-apple-ios-sim
           mkdir -p target/ios-core/iphonesimulator/include
           cp target/aarch64-apple-ios-sim/debug/libzeron_mobile.a target/ios-core/iphonesimulator/
           cp apps/ios/CoreFFI/zeron_coreFFI.h target/ios-core/iphonesimulator/include/zeron_coreFFI.h

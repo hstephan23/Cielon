@@ -68,7 +68,7 @@ sys.exit(r.returncode)' "$ENGINE_BIN" "$@"
   # the build's flags are there (Luau's NDEBUG), as scripts/package-zgx-macos.sh.
   (cd "$ROOT/apps/zgx" && ZERON_BETA_VERSION="$ZGX_VERSION" cargo build --release --locked --features beta \
     --manifest-path "$ROOT/apps/zgx/Cargo.toml" --target-dir "$ROOT/apps/zgx/target")
-  BIN="$ROOT/apps/zgx/target/release/zeron-zgx"
+  BIN="$ROOT/apps/zgx/target/release/cielon-zgx"
   [[ "$("$BIN" --version)" == "cielon $ZGX_VERSION" ]] ||
     { echo "$BIN isn't the $ZGX_VERSION app (it says '$("$BIN" --version)')" >&2; exit 1; }
   if LC_ALL=C grep -aq "Luau was built with its asserts" "$BIN"; then
@@ -85,10 +85,10 @@ sys.exit(r.returncode)' "$ENGINE_BIN" "$@"
   done
 elif [[ "$PROFILE" == "release" ]]; then
   CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 LUAU_CXXFLAGS=-DNDEBUG \
-    cargo build --release -p zeron
+    cargo build --release -p cielon
   BIN="$ROOT/target/release/cielon"
 else
-  cargo build -p zeron
+  cargo build -p cielon
   BIN="$ROOT/target/debug/cielon"
 fi
 ENGINE_BIN="${ENGINE_BIN:-$(dirname "$BIN")/cielon-engine}"

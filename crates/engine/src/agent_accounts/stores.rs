@@ -1048,13 +1048,13 @@ impl AgentAccounts {
         &self,
         harness: HarnessId,
         args: &[&str],
-    ) -> Result<zeron_harness::process::Command, EngineError> {
+    ) -> Result<cielon_harness::process::Command, EngineError> {
         let acp = self
             .acp_harness(harness)
             .ok_or_else(|| EngineError::Other(format!("{harness:?} has no CLI sign-in")))?;
         acp.cli_command(args).await.map_err(|err| {
             EngineError::Other(match err {
-                zeron_harness::HarnessError::NotInstalled(hint) => format!(
+                cielon_harness::HarnessError::NotInstalled(hint) => format!(
                     "The `{}` CLI was not found on this device — install it first. ({hint})",
                     cli_name(harness)
                 ),
@@ -1164,7 +1164,7 @@ impl AgentAccounts {
         let browser = ensure_recording_browser(&self.inner.config.root_dir());
         #[cfg(not(any(unix, windows)))]
         let browser = None;
-        let options = zeron_harness::acp::SignInOptions {
+        let options = cielon_harness::acp::SignInOptions {
             browser,
             method: Some("devin-browser".into()),
             env: vec![
@@ -1201,7 +1201,7 @@ impl AgentAccounts {
             let progress_state = task_state.clone();
             let signed_in = acp
                 .sign_in_with(options, move |progress| {
-                    if let zeron_harness::acp::SignInProgress::OpenBrowser(url) = progress {
+                    if let cielon_harness::acp::SignInProgress::OpenBrowser(url) = progress {
                         let mut state = lock(&progress_state);
                         if state.url.is_none() {
                             state.url = Some(url);
@@ -1295,7 +1295,7 @@ fn hermes_env_secret(var: &str, hermes_home: &Path) -> bool {
         !value.is_empty()
     };
     let env_file = hermes_home.join(".env");
-    if let Ok(text) = zeron_harness::bounded_file::read_to_string(&env_file, 1 << 20) {
+    if let Ok(text) = cielon_harness::bounded_file::read_to_string(&env_file, 1 << 20) {
         for line in text.lines() {
             let line = line.trim();
             let line = line.strip_prefix("export ").unwrap_or(line);
@@ -1343,7 +1343,7 @@ fn hermes_profile(provider: &str, entry: &serde_json::Value, ix: usize) -> SlotP
             .filter(|label| !from_env && !is_hermes_default_key_label(label));
         let key = access_key(entry).filter(|key| api_keys::valid_key(key));
         let (title, line) = api_keys::key_rows(
-            &zeron_proto::providers::account_group_label(HarnessId::Hermes, provider),
+            &cielon_proto::providers::account_group_label(HarnessId::Hermes, provider),
             key.as_deref(),
             named.as_deref(),
             from_env,

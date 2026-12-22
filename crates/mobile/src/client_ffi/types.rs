@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use zeron_client as zc;
+use cielon_client as zc;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum CoreError {
@@ -751,9 +751,9 @@ impl From<&zc::ChatConfig> for ChatConfig {
                 })
                 .collect(),
             sandbox: match c.sandbox {
-                zeron_proto::SandboxLevel::ReadOnly => SandboxLevel::ReadOnly,
-                zeron_proto::SandboxLevel::WorkspaceWrite => SandboxLevel::WorkspaceWrite,
-                zeron_proto::SandboxLevel::DangerFullAccess => SandboxLevel::DangerFullAccess,
+                cielon_proto::SandboxLevel::ReadOnly => SandboxLevel::ReadOnly,
+                cielon_proto::SandboxLevel::WorkspaceWrite => SandboxLevel::WorkspaceWrite,
+                cielon_proto::SandboxLevel::DangerFullAccess => SandboxLevel::DangerFullAccess,
             },
         }
     }
@@ -766,8 +766,8 @@ impl TryFrom<ChatConfig> for zc::ChatConfig {
         let raw = c.reasoning.filter(|r| !r.is_empty());
         let reasoning = raw
             .as_deref()
-            .and_then(|r| from_wire::<zeron_proto::ReasoningLevel>(r, "reasoning level").ok());
-        let harness = zeron_proto::HarnessId::from_peer_slug(&c.harness).ok_or_else(|| {
+            .and_then(|r| from_wire::<cielon_proto::ReasoningLevel>(r, "reasoning level").ok());
+        let harness = cielon_proto::HarnessId::from_peer_slug(&c.harness).ok_or_else(|| {
             CoreError::InvalidArgument {
                 message: format!("unknown harness `{}`", c.harness),
             }
@@ -783,9 +783,9 @@ impl TryFrom<ChatConfig> for zc::ChatConfig {
                 .map(|(k, v)| (k, serde_json::Value::String(v)))
                 .collect(),
             sandbox: match c.sandbox {
-                SandboxLevel::ReadOnly => zeron_proto::SandboxLevel::ReadOnly,
-                SandboxLevel::WorkspaceWrite => zeron_proto::SandboxLevel::WorkspaceWrite,
-                SandboxLevel::DangerFullAccess => zeron_proto::SandboxLevel::DangerFullAccess,
+                SandboxLevel::ReadOnly => cielon_proto::SandboxLevel::ReadOnly,
+                SandboxLevel::WorkspaceWrite => cielon_proto::SandboxLevel::WorkspaceWrite,
+                SandboxLevel::DangerFullAccess => cielon_proto::SandboxLevel::DangerFullAccess,
             },
             unrecognized_sandbox: None,
             access: Default::default(),
@@ -1026,7 +1026,7 @@ pub struct FileMatch {
 
 #[uniffi::export]
 pub fn file_mention_link(path: String, is_dir: bool) -> String {
-    zeron_proto::file_mentions::local_file_link(&path, is_dir)
+    cielon_proto::file_mentions::local_file_link(&path, is_dir)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -1066,7 +1066,7 @@ mod chat_config_tests {
         let back = zc::ChatConfig::try_from(phone).unwrap();
         assert_eq!(
             back.reasoning,
-            Some(zeron_proto::ReasoningLevel::Persistent)
+            Some(cielon_proto::ReasoningLevel::Persistent)
         );
     }
 
@@ -1090,7 +1090,7 @@ mod chat_config_tests {
             serde_json::json!("hyperfocus")
         );
         let known = zc::ChatConfig::try_from(phone_config("xhigh")).unwrap();
-        assert_eq!(known.reasoning, Some(zeron_proto::ReasoningLevel::XHigh));
+        assert_eq!(known.reasoning, Some(cielon_proto::ReasoningLevel::XHigh));
         assert_eq!(known.unrecognized_reasoning, None);
         let empty = zc::ChatConfig::try_from(phone_config("")).unwrap();
         assert_eq!(
@@ -1136,8 +1136,8 @@ mod chat_config_tests {
         let mut next = zc::ChatConfig::try_from(phone).unwrap();
         keep_what_the_phone_cannot_edit(&mut next, &current);
         assert_eq!(next.model.as_deref(), Some("gpt-6.2-sol"));
-        assert_eq!(next.reasoning, Some(zeron_proto::ReasoningLevel::XHigh));
-        assert_eq!(next.access, zeron_proto::AccessMode::Supervised);
+        assert_eq!(next.reasoning, Some(cielon_proto::ReasoningLevel::XHigh));
+        assert_eq!(next.access, cielon_proto::AccessMode::Supervised);
         assert!(next.plan);
         assert_eq!(next.sandbox_wire(), "network-jail");
 

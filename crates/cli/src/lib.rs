@@ -67,7 +67,7 @@ pub use logging::{
     set_error_log_sink, should_capture_error_log,
 };
 
-pub use zeron_launch::{EngineDescriptor, any_profile_held, list_active_descriptors};
+pub use cielon_launch::{EngineDescriptor, any_profile_held, list_active_descriptors};
 
 static SELECTED_ORG: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 
@@ -80,19 +80,19 @@ pub fn selected_org() -> Option<&'static str> {
 pub fn find_org_descriptor(
     data_dir: &std::path::Path,
     org_id: &str,
-) -> Option<zeron_launch::EngineDescriptor> {
-    let active = zeron_launch::list_active_descriptors(data_dir);
+) -> Option<cielon_launch::EngineDescriptor> {
+    let active = cielon_launch::list_active_descriptors(data_dir);
     if let Some(exact) = active
         .iter()
         .find(|desc| desc.org_id.as_deref() == Some(org_id))
     {
         return Some(exact.clone());
     }
-    let sanitized = zeron_launch::sanitize_path_id(org_id);
+    let sanitized = cielon_launch::sanitize_path_id(org_id);
     active.into_iter().find(|desc| {
         desc.org_id
             .as_deref()
-            .is_some_and(|id| zeron_launch::sanitize_path_id(id) == sanitized)
+            .is_some_and(|id| cielon_launch::sanitize_path_id(id) == sanitized)
             || desc.ipc_token_file.parent().is_some_and(|profile_dir| {
                 profile_dir
                     .parent()
@@ -795,25 +795,25 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
     if engines == Engines::Helper && cli.command.as_ref().is_some_and(Command::runs_engine) {
         #[cfg(windows)]
         if matches!(&cli.command, Some(Command::Headless) | Some(Command::Engine)) {
-            zeron_update::windows::cleanup_previous_image();
+            cielon_update::windows::cleanup_previous_image();
         }
         let exe = match std::env::current_exe() {
             Ok(exe) => exe,
             Err(error) => return Launch::Done(Err(error.into())),
         };
-        let error = zeron_launch::exec_helper(&exe, std::env::args_os().skip(1));
+        let error = cielon_launch::exec_helper(&exe, std::env::args_os().skip(1));
         return Launch::Done(Err(anyhow::anyhow!("couldn't start the engine: {error}")));
     }
     #[cfg(windows)]
     if let Some(pid) = cli.wait_for_exit {
-        if let Err(error) = zeron_update::windows::wait_for_exit(pid) {
+        if let Err(error) = cielon_update::windows::wait_for_exit(pid) {
             return Launch::Done(Err(error));
         }
     } else if matches!(
         &cli.command,
         None | Some(Command::Headless) | Some(Command::Engine)
     ) {
-        zeron_update::windows::cleanup_previous_image();
+        cielon_update::windows::cleanup_previous_image();
     }
     let long_running = matches!(&cli.command, None | Some(Command::Headless));
     let mode = if cli.command.is_some() {
@@ -893,7 +893,7 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
                 .map_err(anyhow::Error::from)
                 .and_then(|runtime| runtime.block_on(update_cli::update(&edge_url_from_env(), check))),
         ),
-        Some(Command::UpdateWatchdog) => Launch::Done(zeron_update::transaction::run_watchdog()),
+        Some(Command::UpdateWatchdog) => Launch::Done(cielon_update::transaction::run_watchdog()),
         Some(Command::Daemon { command }) => Launch::Done(match command {
             DaemonCommand::Install => daemon::install(&paths::data_dir()),
             DaemonCommand::Uninstall => daemon::uninstall(),
@@ -1277,9 +1277,9 @@ mod tests {
         use std::os::unix::io::AsRawFd;
 
         let dir = tempfile::tempdir().unwrap();
-        let profile = zeron_launch::synced_profile_root(dir.path(), "org:a/1", "user_1");
+        let profile = cielon_launch::synced_profile_root(dir.path(), "org:a/1", "user_1");
         std::fs::create_dir_all(&profile).unwrap();
-        let desc = zeron_launch::EngineDescriptor {
+        let desc = cielon_launch::EngineDescriptor {
             pid: std::process::id(),
             port: 49999,
             build_id: None,
@@ -1289,7 +1289,7 @@ mod tests {
             ipc_token_file: profile.join("ipc-token"),
             started_at_ms: 123,
         };
-        zeron_launch::write_descriptor_atomic(&profile, &desc).unwrap();
+        cielon_launch::write_descriptor_atomic(&profile, &desc).unwrap();
 
         assert!(find_org_descriptor(dir.path(), "org:a/1").is_none());
         let lock_file = File::create(profile.join("engine.lock")).unwrap();

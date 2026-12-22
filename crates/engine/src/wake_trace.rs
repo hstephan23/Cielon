@@ -111,7 +111,7 @@ impl Timeline {
 
 struct Reporter {
     edge_url: String,
-    tokens: Arc<dyn zeron_rpc::TokenSource>,
+    tokens: Arc<dyn cielon_rpc::TokenSource>,
 }
 
 const PERSIST_FILE: &str = "wake-trace.json";
@@ -164,7 +164,7 @@ fn merged(
     process_start: Option<i64>,
     now: i64,
 ) -> Timeline {
-    let version = Some(zeron_update::current_version().to_owned());
+    let version = Some(cielon_update::current_version().to_owned());
     match earlier {
         Some(mut timeline) => {
             timeline.version = version;
@@ -222,7 +222,7 @@ pub fn note_updating(version: &str) {
     let now = now_ms();
     with_trace(|trace| {
         trace.timeline.update_started.get_or_insert(now);
-        trace.timeline.updated_from = Some(zeron_update::current_version().to_owned());
+        trace.timeline.updated_from = Some(cielon_update::current_version().to_owned());
         trace.timeline.updated_to = Some(version.to_owned());
     });
 }
@@ -243,7 +243,7 @@ pub fn updated_to() -> Option<String> {
         return None;
     }
     with_trace(|trace| trace.timeline.updated_to.clone())
-        .filter(|version| version == zeron_update::current_version())
+        .filter(|version| version == cielon_update::current_version())
 }
 
 pub fn announce_stage(stage: Option<&'static str>) {
@@ -262,7 +262,7 @@ pub fn announce_stage(stage: Option<&'static str>) {
     }
 }
 
-pub fn report_to(edge_url: &str, tokens: Arc<dyn zeron_rpc::TokenSource>) {
+pub fn report_to(edge_url: &str, tokens: Arc<dyn cielon_rpc::TokenSource>) {
     let edge_url = edge_url.trim_end_matches('/').to_owned();
     with_trace(|trace| trace.reporter = Some(Reporter { edge_url, tokens }));
 }
@@ -314,7 +314,7 @@ pub fn note_agent_event(session_started: bool) {
     }
 }
 
-async fn send(url: String, tokens: Arc<dyn zeron_rpc::TokenSource>, body: impl Serialize) {
+async fn send(url: String, tokens: Arc<dyn cielon_rpc::TokenSource>, body: impl Serialize) {
     let http = crate::runner::http_client();
     for attempt in 0..3 {
         if attempt > 0 {
@@ -414,7 +414,7 @@ mod tests {
         assert_eq!(merged.update_started, Some(110));
         assert_eq!(
             merged.version.as_deref(),
-            Some(zeron_update::current_version())
+            Some(cielon_update::current_version())
         );
 
         std::fs::write(

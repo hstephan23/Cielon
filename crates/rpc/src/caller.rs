@@ -6,7 +6,7 @@ pub enum Caller {
     Agent { chat: Option<String> },
     Peer {
         device: Option<String>,
-        grant: Option<zeron_proto::SharedPeerGrant>,
+        grant: Option<cielon_proto::SharedPeerGrant>,
     },
 }
 
@@ -15,7 +15,7 @@ impl Caller {
         matches!(self, Caller::Local)
     }
 
-    pub fn peer_grant(&self) -> Option<&zeron_proto::SharedPeerGrant> {
+    pub fn peer_grant(&self) -> Option<&cielon_proto::SharedPeerGrant> {
         match self {
             Caller::Peer { grant, .. } => grant.as_ref(),
             Caller::Local | Caller::Agent { .. } => None,

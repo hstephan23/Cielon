@@ -5,16 +5,16 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 
-use zeron_doc::{
+use cielon_doc::{
     MessagePart, MessageRole, MessageStatus, SessionCommandPayload, SessionDoc, SessionMessageEntry,
 };
-use zeron_engine::{EngineCore, HarnessRegistry, RunJournal};
-use zeron_harness::{Harness, HarnessError, RunControls};
-use zeron_proto::{
+use cielon_engine::{EngineCore, HarnessRegistry, RunJournal};
+use cielon_harness::{Harness, HarnessError, RunControls};
+use cielon_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SteeringMode,
 };
-use zeron_sync::DocsStore;
+use cielon_sync::DocsStore;
 
 const CHAT: &str = "chat-restart";
 
@@ -547,7 +547,7 @@ async fn persistent_session_serves_multiple_turns_on_one_child() {
 struct SwitchableCredential(Arc<Mutex<String>>);
 
 #[async_trait]
-impl zeron_engine::registry::RunEnvironment for SwitchableCredential {
+impl cielon_engine::registry::RunEnvironment for SwitchableCredential {
     async fn prepare(
         &self,
         _harness: HarnessId,
@@ -613,7 +613,7 @@ async fn a_switched_credential_replaces_the_parked_session() {
 struct DecidedWhilePreparing(Arc<Mutex<Option<String>>>);
 
 #[async_trait]
-impl zeron_engine::registry::RunEnvironment for DecidedWhilePreparing {
+impl cielon_engine::registry::RunEnvironment for DecidedWhilePreparing {
     async fn prepare(
         &self,
         _harness: HarnessId,
@@ -1342,7 +1342,7 @@ async fn real_claude_remembers_codeword_across_engine_restart() {
     let assemble_real = || {
         EngineCore::assemble(
             &dir,
-            Arc::new(zeron_engine::default_registry()),
+            Arc::new(cielon_engine::default_registry()),
             HarnessId::ClaudeCode,
             None,
         )

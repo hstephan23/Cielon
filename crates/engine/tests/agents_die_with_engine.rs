@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::claude::refresh_lock;
-use zeron_harness::{CancellationToken, ClaudeHarness, Harness, RunControls};
-use zeron_proto::{HarnessId, RunRequest, SandboxLevel};
+use cielon_engine::{EngineCore, HarnessRegistry};
+use cielon_harness::claude::refresh_lock;
+use cielon_harness::{CancellationToken, ClaudeHarness, Harness, RunControls};
+use cielon_proto::{HarnessId, RunRequest, SandboxLevel};
 
 const ROLE: &str = "ZERON_AGENTS_DIE_ROLE";
 const TEST: &str = "agents_a_killed_engine_left_running_are_ended_by_the_next";
@@ -210,7 +210,7 @@ fn agents_a_killed_engine_left_running_are_ended_by_the_next() {
     let polite = read_pid(&work.join("polite.pid")).unwrap();
     let stubborn = read_pid(&work.join("stubborn.pid")).unwrap();
     let shell = read_pid(&work.join("stubborn-shell.pid")).unwrap();
-    let ledgers = data.join(zeron_harness::process::registry::LEDGER_DIR);
+    let ledgers = data.join(cielon_harness::process::registry::LEDGER_DIR);
     let ledger_count = || std::fs::read_dir(&ledgers).map_or(0, |dir| dir.count());
     assert_eq!(ledger_count(), 1, "the first engine recorded its agents");
 

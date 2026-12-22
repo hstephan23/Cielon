@@ -1,10 +1,10 @@
 use std::{sync::Arc, time::Duration};
-use zeron_doc::{
+use cielon_doc::{
     MessagePart, MessageRole, MessageStatus, SessionCommandPayload, SessionMessageEntry,
 };
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::CursorHarness;
-use zeron_proto::{HarnessId, RunRequest, SandboxLevel};
+use cielon_engine::{EngineCore, HarnessRegistry};
+use cielon_harness::CursorHarness;
+use cielon_proto::{HarnessId, RunRequest, SandboxLevel};
 
 const CHAT: &str = "cursor-live-audit";
 fn setup(path: &std::path::Path) -> EngineCore {
@@ -136,11 +136,11 @@ async fn remote_steer_batch_reaches_real_muse_with_every_message() {
         .unwrap()
         .as_millis() as i64;
     for (i, token) in tokens.iter().enumerate().skip(1) {
-        handle.doc().queue_command(&zeron_doc::SessionCommandEntry {
+        handle.doc().queue_command(&cielon_doc::SessionCommandEntry {
             id: format!("remote-{i}"),
             payload: SessionCommandPayload::Steer {prompt: format!("Remember {token}. Reply with the immediately previous user token and this token. Do not use tools."), message_id: Some(format!("message-{i}"))},
             issued_by: "remote-viewer".into(), issued_at: now + i as i64,
-            based_on: None, expires_at: None, status: zeron_doc::SessionCommandStatus::Pending, resolution: None,
+            based_on: None, expires_at: None, status: cielon_doc::SessionCommandStatus::Pending, resolution: None,
             author_user_id: None, verified_by_edge: None,
         }).unwrap();
     }
@@ -258,7 +258,7 @@ async fn send_now_recall(stage: u8) {
                     .ok()
                     .is_some_and(|(events, _)| {
                         events.iter().any(|e| {
-                            matches!(e.event, zeron_proto::AgentEvent::SessionStarted { .. })
+                            matches!(e.event, cielon_proto::AgentEvent::SessionStarted { .. })
                         })
                     })
             },
@@ -329,7 +329,7 @@ async fn startup_steering_burst_retains_all_interrupted_messages() {
                     .unwrap()
                     .0
                     .iter()
-                    .filter(|e| matches!(e.event, zeron_proto::AgentEvent::SessionStarted { .. }))
+                    .filter(|e| matches!(e.event, cielon_proto::AgentEvent::SessionStarted { .. }))
                     .count()
                     == i + 1
             },

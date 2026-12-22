@@ -21,7 +21,7 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 fn write_attachment(
     scratch: &ScratchDir,
     index: usize,
-    config: &zeron_proto::McpServer,
+    config: &cielon_proto::McpServer,
 ) -> Result<std::path::PathBuf, HarnessError> {
     let suffix = if index == 0 {
         String::new()
@@ -48,8 +48,8 @@ fn write_attachment(
 
 pub(super) fn configure_all(
     cmd: &mut Command,
-    mcp: Option<&zeron_proto::McpServer>,
-    extras: &[zeron_proto::McpServer],
+    mcp: Option<&cielon_proto::McpServer>,
+    extras: &[cielon_proto::McpServer],
 ) -> Result<Option<ScratchDir>, HarnessError> {
     let mut servers = mcp.into_iter().chain(extras).peekable();
     if servers.peek().is_none() {
@@ -78,7 +78,7 @@ mod tests {
             !include_str!("mcp.mjs").contains("ZERON_PI_MCP"),
             "the bridge must never read credentials from Pi's shared process.env"
         );
-        let zeron = zeron_proto::McpServer {
+        let zeron = cielon_proto::McpServer {
             name: "zeron".into(),
             command: "/opt/zeron/zeron".into(),
             args: vec!["mcp-proxy".into()],
@@ -87,7 +87,7 @@ mod tests {
                 .collect(),
             http: None,
         };
-        let extra = zeron_proto::McpServer {
+        let extra = cielon_proto::McpServer {
             name: "linear".into(),
             command: "/opt/zeron/zeron".into(),
             args: vec!["mcp-proxy".into()],
@@ -119,10 +119,10 @@ mod tests {
         let cfg1_path = scratch.path().join("zeron-mcp-1.json");
         assert_eq!(std::fs::metadata(&cfg0_path).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::metadata(&cfg1_path).unwrap().permissions().mode() & 0o777, 0o600);
-        let first: zeron_proto::McpServer =
+        let first: cielon_proto::McpServer =
             serde_json::from_slice(&std::fs::read(&cfg0_path).unwrap()).unwrap();
         assert_eq!(first, zeron);
-        let second: zeron_proto::McpServer =
+        let second: cielon_proto::McpServer =
             serde_json::from_slice(&std::fs::read(&cfg1_path).unwrap()).unwrap();
         assert_eq!(second, extra);
 

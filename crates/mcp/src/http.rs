@@ -924,7 +924,7 @@ impl Grant {
                 "parent run grant is revoked",
             ));
         }
-        let token = zeron_rpc::ipc_auth::generate_token()?;
+        let token = cielon_rpc::ipc_auth::generate_token()?;
         let child = Arc::new(GrantState {
             id: NEXT_GRANT_ID.fetch_add(1, Ordering::Relaxed),
             run_grant_id: self.state.run_grant_id,
@@ -1270,7 +1270,7 @@ impl McpHttpServer {
     }
 
     fn mint_grant(&self, origin: Origin, scope: GrantScope) -> std::io::Result<Grant> {
-        let token = zeron_rpc::ipc_auth::generate_token()?;
+        let token = cielon_rpc::ipc_auth::generate_token()?;
         let id = NEXT_GRANT_ID.fetch_add(1, Ordering::Relaxed);
         let run_dispatch_gate = Arc::new(Mutex::new(false));
         let state = Arc::new(GrantState {

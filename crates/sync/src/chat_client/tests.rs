@@ -4439,7 +4439,7 @@ async fn presence_and_comment_frames_update_snapshots_and_emit_events() {
     let mut events = client.events();
 
     // Outbound presence state & comment post/sync requests
-    client.send_presence_state(zeron_proto::PresenceState::Typing);
+    client.send_presence_state(cielon_proto::PresenceState::Typing);
     let pres_out = expect_kind(&mut end1, frame_type::PRESENCE).await;
     assert_eq!(pres_out.header["state"], "typing");
 
@@ -4480,8 +4480,8 @@ async fn presence_and_comment_frames_update_snapshots_and_emit_events() {
     assert_eq!(snap.len(), 1);
     assert_eq!(snap[0].user_id, "u2");
     assert_eq!(snap[0].device_id, "dev-2");
-    assert_eq!(snap[0].state, zeron_proto::PresenceState::Commenting);
-    assert_eq!(snap[0].role, Some(zeron_proto::ShareRole::Viewer));
+    assert_eq!(snap[0].state, cielon_proto::PresenceState::Commenting);
+    assert_eq!(snap[0].role, Some(cielon_proto::ShareRole::Viewer));
 
     send(
         &end1,
@@ -4503,7 +4503,7 @@ async fn presence_and_comment_frames_update_snapshots_and_emit_events() {
     assert!(client.presence_snapshot().is_empty());
 
     // Inbound comments sync + live comment event
-    let c1 = zeron_proto::SessionComment {
+    let c1 = cielon_proto::SessionComment {
         seq: 1,
         rev_seq: None,
         id: "c1".into(),
@@ -4517,7 +4517,7 @@ async fn presence_and_comment_frames_update_snapshots_and_emit_events() {
         deleted_at: None,
         ..Default::default()
     };
-    let c2 = zeron_proto::SessionComment {
+    let c2 = cielon_proto::SessionComment {
         seq: 2,
         rev_seq: None,
         id: "c2".into(),
@@ -4606,10 +4606,10 @@ async fn driver_cmd_sends_0x19_and_decodes_0x1a_broadcast() {
     let out = expect_kind(&mut end1, frame_type::DRIVER_CMD).await;
     assert_eq!(out.header["commandId"], "cmd-99");
 
-    let author = zeron_proto::CommandAuthor {
+    let author = cielon_proto::CommandAuthor {
         command_id: "cmd-99".into(),
         author_user_id: "user-alice".into(),
-        role: zeron_proto::ShareRole::Driver,
+        role: cielon_proto::ShareRole::Driver,
         created_at: 1_700_000_010_000,
         command_kind: None,
     };
@@ -4665,7 +4665,7 @@ async fn comment_watermark_tracks_rev_seq_for_edits_and_deletes_and_sorts_by_seq
     let client = join.await.unwrap().unwrap();
     let mut events = client.events();
 
-    let c2 = zeron_proto::SessionComment {
+    let c2 = cielon_proto::SessionComment {
         seq: 2,
         rev_seq: None,
         id: "c2".into(),
@@ -4679,7 +4679,7 @@ async fn comment_watermark_tracks_rev_seq_for_edits_and_deletes_and_sorts_by_seq
         deleted_at: None,
         ..Default::default()
     };
-    let c1 = zeron_proto::SessionComment {
+    let c1 = cielon_proto::SessionComment {
         seq: 1,
         rev_seq: None,
         id: "c1".into(),
@@ -4714,7 +4714,7 @@ async fn comment_watermark_tracks_rev_seq_for_edits_and_deletes_and_sorts_by_seq
     );
 
     // Edit of c1 arrives via COMMENT_EVENT with seq=1, revSeq=5 -> watermark advances to 5.
-    let c1_edited = zeron_proto::SessionComment {
+    let c1_edited = cielon_proto::SessionComment {
         seq: 1,
         rev_seq: Some(5),
         id: "c1".into(),
@@ -4746,7 +4746,7 @@ async fn comment_watermark_tracks_rev_seq_for_edits_and_deletes_and_sorts_by_seq
     assert_eq!(snap[0].rev_seq, Some(5));
 
     // Delete of c2 arrives via COMMENTS_SYNC catch-up with seq=2, revSeq=8 -> watermark=8.
-    let c2_deleted = zeron_proto::SessionComment {
+    let c2_deleted = cielon_proto::SessionComment {
         seq: 2,
         rev_seq: Some(8),
         id: "c2".into(),
@@ -4814,7 +4814,7 @@ async fn desired_presence_is_reannounced_on_reconnect_unless_left() {
     let mut events = client.events();
 
     // Set desired_presence = Typing while connected.
-    client.send_presence_state(zeron_proto::PresenceState::Typing);
+    client.send_presence_state(cielon_proto::PresenceState::Typing);
     let pres1 = expect_kind(&mut end1, frame_type::PRESENCE).await;
     assert_eq!(pres1.header["state"], "typing");
 
@@ -4845,7 +4845,7 @@ async fn desired_presence_is_reannounced_on_reconnect_unless_left() {
     }
 
     // Send Left -> clears desired_presence -> reconnect must NOT re-announce presence.
-    client.send_presence_state(zeron_proto::PresenceState::Left);
+    client.send_presence_state(cielon_proto::PresenceState::Left);
     let left_frame = expect_kind(&mut end2, frame_type::PRESENCE).await;
     assert_eq!(left_frame.header["state"], "left");
 
@@ -4986,7 +4986,7 @@ async fn connection_state_transitions_through_loading_ready_disconnected_ready_a
 
     // Initially Loading until first dial outcome / STATE.
     let mut events = client.events();
-    assert_eq!(client.connection_state().0, zeron_proto::SubscriptionState::Loading);
+    assert_eq!(client.connection_state().0, cielon_proto::SubscriptionState::Loading);
     allow_attempt1.notify_one();
 
     // Wait for first Disconnected (from 500), then unblock Attempt 2.
@@ -4995,10 +4995,10 @@ async fn connection_state_transitions_through_loading_ready_disconnected_ready_a
         loop {
             if let ChatEvent::StateChanged { state, .. } = events.recv().await.unwrap() {
                 states.push(state);
-                if state == zeron_proto::SubscriptionState::Disconnected && states.len() == 1 {
+                if state == cielon_proto::SubscriptionState::Disconnected && states.len() == 1 {
                     allow_attempt2.notify_one();
                 }
-                if state == zeron_proto::SubscriptionState::Failed {
+                if state == cielon_proto::SubscriptionState::Failed {
                     break;
                 }
             }
@@ -5010,15 +5010,15 @@ async fn connection_state_transitions_through_loading_ready_disconnected_ready_a
     assert_eq!(
         states,
         vec![
-            zeron_proto::SubscriptionState::Disconnected,
-            zeron_proto::SubscriptionState::Ready,
-            zeron_proto::SubscriptionState::Disconnected,
-            zeron_proto::SubscriptionState::Ready,
-            zeron_proto::SubscriptionState::Failed,
+            cielon_proto::SubscriptionState::Disconnected,
+            cielon_proto::SubscriptionState::Ready,
+            cielon_proto::SubscriptionState::Disconnected,
+            cielon_proto::SubscriptionState::Ready,
+            cielon_proto::SubscriptionState::Failed,
         ]
     );
     let (final_state, final_err) = client.connection_state();
-    assert_eq!(final_state, zeron_proto::SubscriptionState::Failed);
+    assert_eq!(final_state, cielon_proto::SubscriptionState::Failed);
     assert!(final_err.as_deref().is_some_and(|e| e.contains("4403")));
 
     client.shutdown().await;
@@ -5052,7 +5052,7 @@ async fn connection_state_transitions_through_loading_ready_disconnected_ready_a
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if let ChatEvent::StateChanged { state, .. } = events403.recv().await.unwrap()
-                && state == zeron_proto::SubscriptionState::Failed
+                && state == cielon_proto::SubscriptionState::Failed
             {
                 break;
             }
@@ -5062,7 +5062,7 @@ async fn connection_state_transitions_through_loading_ready_disconnected_ready_a
     .expect("HTTP 403 transitions to Failed");
     assert_eq!(
         client403.connection_state().0,
-        zeron_proto::SubscriptionState::Failed
+        cielon_proto::SubscriptionState::Failed
     );
     client403.shutdown().await;
     srv403.await.unwrap();
@@ -5096,7 +5096,7 @@ async fn delayed_snapshot_must_not_restore_an_older_team_note() {
     )
     .await;
     let client = join.await.unwrap().unwrap();
-    let c2 = zeron_proto::SessionComment {
+    let c2 = cielon_proto::SessionComment {
         seq: 2,
         rev_seq: None,
         id: "c2".into(),
@@ -5112,7 +5112,7 @@ async fn delayed_snapshot_must_not_restore_an_older_team_note() {
     };
 
     // A newer deletion has arrived on the socket when an older HTTP response completes.
-    let deleted = zeron_proto::SessionComment {
+    let deleted = cielon_proto::SessionComment {
         rev_seq: Some(3),
         body: String::new(),
         deleted_at: Some(300),
@@ -5166,7 +5166,7 @@ async fn delayed_comment_event_and_reconciled_cursor_preserve_monotonic_team_not
     let client = join.await.unwrap().unwrap();
     let mut events = client.events();
 
-    let optimistic = zeron_proto::SessionComment {
+    let optimistic = cielon_proto::SessionComment {
         seq: 5,
         rev_seq: None,
         id: "c5".into(),
@@ -5187,7 +5187,7 @@ async fn delayed_comment_event_and_reconciled_cursor_preserve_monotonic_team_not
     while !matches!(events.recv().await.unwrap(), ChatEvent::CommentsCached { .. }) {}
 
     // Authoritative sync at seq 2 advances reconciled_seq to 2 while head_seq remains 5.
-    let c2 = zeron_proto::SessionComment {
+    let c2 = cielon_proto::SessionComment {
         seq: 2,
         rev_seq: None,
         id: "c2".into(),
@@ -5220,13 +5220,13 @@ async fn delayed_comment_event_and_reconciled_cursor_preserve_monotonic_team_not
     assert_eq!(client.comments_snapshot().0, 5);
 
     // Newer edit of c5 (revSeq=7) followed by out-of-order stale COMMENT_EVENT (revSeq=6).
-    let newer_c5 = zeron_proto::SessionComment {
+    let newer_c5 = cielon_proto::SessionComment {
         rev_seq: Some(7),
         body: "newer".into(),
         edited_at: Some(700),
         ..optimistic.clone()
     };
-    let stale_c5 = zeron_proto::SessionComment {
+    let stale_c5 = cielon_proto::SessionComment {
         rev_seq: Some(6),
         body: "stale".into(),
         edited_at: Some(600),
@@ -5248,7 +5248,7 @@ async fn delayed_comment_event_and_reconciled_cursor_preserve_monotonic_team_not
     )
     .await;
     // Trigger an unrelated comment so we know the stale frame has already been processed.
-    let c8 = zeron_proto::SessionComment {
+    let c8 = cielon_proto::SessionComment {
         seq: 8,
         ..c2
     };
@@ -5301,7 +5301,7 @@ async fn reactions_sync_and_live_events_merge_monotonically() {
     let req = expect_kind(&mut end1, frame_type::REACTIONS_SYNC).await;
     assert_eq!(req.header["afterSeq"], 0);
 
-    let r1 = zeron_proto::MessageReaction {
+    let r1 = cielon_proto::MessageReaction {
         seq: 1,
         rev_seq: Some(1),
         chat_id: "chat-1".into(),
@@ -5323,7 +5323,7 @@ async fn reactions_sync_and_live_events_merge_monotonically() {
     assert!(client.reactions_reconciled());
     assert_eq!(client.reactions_reconciled_seq(), 1);
 
-    let r1_removed = zeron_proto::MessageReaction {
+    let r1_removed = cielon_proto::MessageReaction {
         rev_seq: Some(3),
         removed_at: Some(300),
         ..r1.clone()
@@ -5383,7 +5383,7 @@ async fn proposal_sync_and_events_merge_monotonically() {
     let req = expect_kind(&mut end1, frame_type::PROPOSALS_SYNC).await;
     assert_eq!(req.header["afterSeq"], 0);
 
-    let p_open = zeron_proto::SessionProposal {
+    let p_open = cielon_proto::SessionProposal {
         seq: 1,
         rev_seq: Some(1),
         id: "prop-1".into(),
@@ -5395,7 +5395,7 @@ async fn proposal_sync_and_events_merge_monotonically() {
         base_message_id: Some("m-1".into()),
         base_head_seq: Some(10),
         base_branch: Some("main".into()),
-        changes: vec![zeron_proto::ProposalChange::Diff {
+        changes: vec![cielon_proto::ProposalChange::Diff {
             id: "c1".into(),
             file_path: "src/retry.rs".into(),
             hunk_header: Some("@@ -1,2 +1,3 @@".into()),
@@ -5403,7 +5403,7 @@ async fn proposal_sync_and_events_merge_monotonically() {
             added: Some(1),
             removed: Some(0),
         }],
-        status: zeron_proto::ProposalStatus::Open,
+        status: cielon_proto::ProposalStatus::Open,
         created_at: 100,
         updated_at: 100,
         decided_at: None,
@@ -5430,9 +5430,9 @@ async fn proposal_sync_and_events_merge_monotonically() {
     assert!(client.proposals_reconciled());
     assert_eq!(client.proposals_reconciled_seq(), 1);
 
-    let p_accepted = zeron_proto::SessionProposal {
+    let p_accepted = cielon_proto::SessionProposal {
         rev_seq: Some(3),
-        status: zeron_proto::ProposalStatus::Accepted,
+        status: cielon_proto::ProposalStatus::Accepted,
         updated_at: 300,
         decided_at: Some(300),
         decided_by_user_id: Some("u-owner".into()),
@@ -5458,7 +5458,7 @@ async fn proposal_sync_and_events_merge_monotonically() {
     assert_eq!(head, 3);
     assert_eq!(room_head, 12);
     assert_eq!(snap.len(), 1);
-    assert_eq!(snap[0].status, zeron_proto::ProposalStatus::Accepted);
+    assert_eq!(snap[0].status, cielon_proto::ProposalStatus::Accepted);
 
     client.shutdown().await;
 }
@@ -5492,7 +5492,7 @@ async fn desired_presence_is_periodically_refreshed_every_15s_and_stops_on_left(
     .await;
     let client = join.await.unwrap().unwrap();
 
-    client.send_presence_state(zeron_proto::PresenceState::Viewing);
+    client.send_presence_state(cielon_proto::PresenceState::Viewing);
     let initial = expect_kind(&mut end1, frame_type::PRESENCE).await;
     assert_eq!(initial.header["state"], "viewing");
 
@@ -5502,7 +5502,7 @@ async fn desired_presence_is_periodically_refreshed_every_15s_and_stops_on_left(
     assert_eq!(refreshed.header["state"], "viewing");
 
     // Sending Left clears desired_presence and stops periodic refreshes.
-    client.send_presence_state(zeron_proto::PresenceState::Left);
+    client.send_presence_state(cielon_proto::PresenceState::Left);
     let left = expect_kind(&mut end1, frame_type::PRESENCE).await;
     assert_eq!(left.header["state"], "left");
 
@@ -5763,22 +5763,22 @@ async fn m4_presence_coalesces_bursts_rejects_stale_seq_drops_expired_pointers_a
 
     // 3. Reconnect re-announces viewport, NEVER stale transient pointer!
     client.send_presence_update(
-        zeron_proto::PresenceState::Viewing,
-        Some(Some(zeron_proto::PresenceViewport {
-            kind: zeron_proto::PresenceViewportKind::Message,
+        cielon_proto::PresenceState::Viewing,
+        Some(Some(cielon_proto::PresenceViewport {
+            kind: cielon_proto::PresenceViewportKind::Message,
             message_id: Some("m-9".into()),
             seq: Some(2),
             updated_at: 2000,
-            ..zeron_proto::PresenceViewport::default()
+            ..cielon_proto::PresenceViewport::default()
         })),
-        Some(Some(zeron_proto::PresencePointer {
-            kind: zeron_proto::PresencePointerKind::Preview,
+        Some(Some(cielon_proto::PresencePointer {
+            kind: cielon_proto::PresencePointerKind::Preview,
             target_id: "svc_web".into(),
             x: 0.4,
             y: 0.6,
             seq: 4,
             expires_at: future_exp,
-            ..zeron_proto::PresencePointer::default()
+            ..cielon_proto::PresencePointer::default()
         })),
     );
     let out1 = expect_kind(&mut end1, frame_type::PRESENCE).await;
@@ -6133,7 +6133,7 @@ async fn presence_clear_and_left_deliver_under_rapid_typing_burst_and_explicit_o
     // Flood 20 typing updates then clear to Viewing with openDoor=false; the final clear must NOT be dropped.
     for i in 0..20 {
         client.send_presence_update_full(
-            zeron_proto::PresenceState::Typing,
+            cielon_proto::PresenceState::Typing,
             None,
             None,
             Some(true),
@@ -6141,7 +6141,7 @@ async fn presence_clear_and_left_deliver_under_rapid_typing_burst_and_explicit_o
         );
     }
     client.send_presence_update_full(
-        zeron_proto::PresenceState::Viewing,
+        cielon_proto::PresenceState::Viewing,
         None,
         None,
         Some(false),
@@ -6167,7 +6167,7 @@ async fn presence_clear_and_left_deliver_under_rapid_typing_burst_and_explicit_o
 
     // Enter Typing with a draft and openDoor=false, then reconnect: must downgrade to Viewing with explicit openDoor=false and no draft.
     client.send_presence_update_full(
-        zeron_proto::PresenceState::Typing,
+        cielon_proto::PresenceState::Typing,
         None,
         None,
         Some(false),
@@ -6200,14 +6200,14 @@ async fn presence_clear_and_left_deliver_under_rapid_typing_burst_and_explicit_o
     // Flood 20 typing frames followed by Left: Left must always win and be delivered.
     for i in 0..20 {
         client.send_presence_update_full(
-            zeron_proto::PresenceState::Typing,
+            cielon_proto::PresenceState::Typing,
             None,
             None,
             Some(true),
             Some(Some(format!("burst {i}"))),
         );
     }
-    client.send_presence_state(zeron_proto::PresenceState::Left);
+    client.send_presence_state(cielon_proto::PresenceState::Left);
     let mut saw_left = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while tokio::time::Instant::now() < deadline {

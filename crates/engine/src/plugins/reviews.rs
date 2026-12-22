@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use zeron_rpc::RpcError;
+use cielon_rpc::RpcError;
 
 pub const TTL: Duration = Duration::from_secs(10 * 60);
 const MAX: usize = 32;
@@ -19,11 +19,11 @@ pub enum Origin {
 }
 
 impl Origin {
-    pub fn of(caller: &zeron_rpc::Caller) -> Option<Origin> {
+    pub fn of(caller: &cielon_rpc::Caller) -> Option<Origin> {
         match caller {
-            zeron_rpc::Caller::Local => Some(Origin::Local),
-            zeron_rpc::Caller::Peer { device: Some(device), .. } if !device.is_empty() => Some(Origin::Peer(device.clone())),
-            zeron_rpc::Caller::Peer { .. } | zeron_rpc::Caller::Agent { .. } => None,
+            cielon_rpc::Caller::Local => Some(Origin::Local),
+            cielon_rpc::Caller::Peer { device: Some(device), .. } if !device.is_empty() => Some(Origin::Peer(device.clone())),
+            cielon_rpc::Caller::Peer { .. } | cielon_rpc::Caller::Agent { .. } => None,
         }
     }
 }
@@ -61,7 +61,7 @@ impl Reviews {
             };
             self.open.remove(&oldest);
         }
-        let token = zeron_rpc::ipc_auth::generate_token()
+        let token = cielon_rpc::ipc_auth::generate_token()
             .map_err(|e| RpcError::Failed(format!("Couldn't open a review: {e}")))?;
         self.open.insert(
             token.clone(),
@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn only_the_app_and_verified_devices_may_hold_one() {
-        use zeron_rpc::Caller;
+        use cielon_rpc::Caller;
         assert_eq!(Origin::of(&Caller::Local), Some(Origin::Local));
         assert_eq!(Origin::of(&Caller::Peer { device: Some("laptop".into()), grant: None }), Some(Origin::Peer("laptop".into())));
         assert_eq!(Origin::of(&Caller::Peer { device: None, grant: None }), None);

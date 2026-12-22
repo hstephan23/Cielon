@@ -367,12 +367,12 @@ impl Engine {
     }
 
     pub fn keeps_chats_local(&self) -> bool {
-        self.data_dir().is_some_and(|dir| zeron_proto::keeps_chats_local(&dir))
+        self.data_dir().is_some_and(|dir| cielon_proto::keeps_chats_local(&dir))
     }
 
     pub fn keep_chats_local(&self, on: bool) -> Result<(), String> {
         let dir = self.data_dir().ok_or("offline")?;
-        zeron_proto::set_keep_chats_local(&dir, on).map_err(|error| error.to_string())?;
+        cielon_proto::set_keep_chats_local(&dir, on).map_err(|error| error.to_string())?;
         if on && self.target.borrow().is_some() {
             // Leaving a secondary org daemon: drop only the client socket so the org
             // daemon keeps running until its idle exit, and reconnect primary local.
@@ -636,7 +636,7 @@ impl Engine {
         }
 
         if !descriptor::profile_held(profile_root) {
-            if zeron_launch::data_dir_held(&config.data_dir) {
+            if cielon_launch::data_dir_held(&config.data_dir) {
                 // Pre-merge fallback: a legacy single daemon still holds data_dir/engine.lock
                 // without per-profile engine.json, so switch active org on it instead of
                 // spawning a conflicting legacy lock holder.

@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use tokio::sync::watch;
-use zeron_doc::{
+use cielon_doc::{
     CommandBasedOn, MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, QueuedMessage,
     SessionCommandEntry, SessionCommandPayload, SessionCommandStatus, SessionDoc,
     SessionMessageEntry,
 };
-use zeron_sync::attachment_store::{HeldBody, HeldPayload, HeldSend, HeldUpload};
-use zeron_proto::{
+use cielon_sync::attachment_store::{HeldBody, HeldPayload, HeldSend, HeldUpload};
+use cielon_proto::{
     ChatIndicator, ContextUsage, RunRequest, SandboxLevel, UserInputAnswer, WorktreeSpec,
 };
 
@@ -131,7 +131,7 @@ pub enum QueueEditFinish {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct CommentCache {
     head_seq: u64,
-    comments: HashMap<String, zeron_proto::SessionComment>,
+    comments: HashMap<String, cielon_proto::SessionComment>,
 }
 
 impl CommentCache {
@@ -142,7 +142,7 @@ impl CommentCache {
     pub(crate) fn merge(
         &mut self,
         head_seq: u64,
-        incoming: Vec<zeron_proto::SessionComment>,
+        incoming: Vec<cielon_proto::SessionComment>,
     ) -> bool {
         let mut changed = false;
         if head_seq > self.head_seq {
@@ -156,7 +156,7 @@ impl CommentCache {
                 changed = true;
             }
             if let Some(merged) =
-                zeron_proto::merge_session_comment(self.comments.get(&comment.id), comment)
+                cielon_proto::merge_session_comment(self.comments.get(&comment.id), comment)
             {
                 let id = merged.id.clone();
                 if self.comments.get(&id) != Some(&merged) {
@@ -168,7 +168,7 @@ impl CommentCache {
         changed
     }
 
-    pub(crate) fn list(&self) -> Vec<zeron_proto::SessionComment> {
+    pub(crate) fn list(&self) -> Vec<cielon_proto::SessionComment> {
         let mut comments: Vec<_> = self.comments.values().cloned().collect();
         comments.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
         comments
@@ -182,7 +182,7 @@ struct CoreState {
     held: Vec<HeldSend>,
     kept: HashMap<String, Vec<String>>,
     context_usage: Option<ContextUsage>,
-    mission_board: Option<zeron_proto::MissionBoard>,
+    mission_board: Option<cielon_proto::MissionBoard>,
     echoes: HashMap<String, Arc<Entry>>,
     setup_placeholder: Option<Arc<Entry>>,
     pending: Vec<PendingSend>,
@@ -411,7 +411,7 @@ impl SessionCore {
         client: &Arc<ClientInner>,
         meta: &crate::client::ResolvedChatMeta,
     ) -> crate::live::room::RelayRoute {
-        use zeron_proto::relay_gen::CHAT_RELAY_CAPABILITY;
+        use cielon_proto::relay_gen::CHAT_RELAY_CAPABILITY;
         let workspace = client.workspace.snapshot();
         let device = workspace.device(&meta.device_id);
         let host_online = device.is_some_and(|d| d.online);
@@ -456,7 +456,7 @@ impl SessionCore {
 
     pub(crate) fn write<R>(
         &self,
-        f: impl FnOnce(&SessionDoc) -> std::result::Result<R, zeron_doc::DocError>,
+        f: impl FnOnce(&SessionDoc) -> std::result::Result<R, cielon_doc::DocError>,
     ) -> Result<R> {
         let result = {
             let _gate = lock(&self.write_gate);
@@ -518,7 +518,7 @@ impl SessionCore {
             });
         let machine = workspace
             .session(&self.chat_id)
-            .filter(|row| zeron_proto::is_cloud_device(&row.device_id, ""))
+            .filter(|row| cielon_proto::is_cloud_device(&row.device_id, ""))
             .map_or(MachineWait::Up, |row| {
                 if client.cloud_machine_updating(&row.device_id) {
                     MachineWait::Updating
@@ -533,13 +533,13 @@ impl SessionCore {
         let cloud_booting = machine == MachineWait::Booting;
         let restored_at_ms = workspace
             .session(&self.chat_id)
-            .filter(|row| zeron_proto::is_cloud_device(&row.device_id, ""))
+            .filter(|row| cielon_proto::is_cloud_device(&row.device_id, ""))
             .and_then(|row| client.cloud_store_restored(&row.device_id, now));
         drop(workspace);
         let meta = client.resolve_chat_meta(&self.chat_id);
         let share_role = meta
             .as_ref()
-            .map_or(zeron_proto::ShareRole::Owner, |m| m.share_role);
+            .map_or(cielon_proto::ShareRole::Owner, |m| m.share_role);
         let frozen = meta.as_ref().is_some_and(|m| m.frozen);
         let archived = meta.as_ref().is_some_and(|m| m.archived);
         let share_removal_reason = combine_removal_reasons(
@@ -552,13 +552,13 @@ impl SessionCore {
                 .is_some_and(crate::client::ResolvedChatMeta::is_read_only);
         let host_kind = meta
             .as_ref()
-            .map_or(zeron_proto::SessionHostKind::Unknown, |m| m.host_kind);
+            .map_or(cielon_proto::SessionHostKind::Unknown, |m| m.host_kind);
         enum CommentSource {
             Room {
                 head_seq: u64,
-                comments: Vec<zeron_proto::SessionComment>,
+                comments: Vec<cielon_proto::SessionComment>,
             },
-            Demo(Vec<zeron_proto::SessionComment>),
+            Demo(Vec<cielon_proto::SessionComment>),
             CachedOnly,
         }
         let (mut presence, comment_source, comments_state) = if let Some(room) = self.room() {
@@ -576,9 +576,9 @@ impl SessionCore {
                 Vec::new(),
                 CommentSource::CachedOnly,
                 if client.live().is_some() {
-                    zeron_proto::SubscriptionState::Loading
+                    cielon_proto::SubscriptionState::Loading
                 } else {
-                    zeron_proto::SubscriptionState::Ready
+                    cielon_proto::SubscriptionState::Ready
                 },
             )
         };
@@ -790,7 +790,7 @@ impl SessionCore {
         let room = self.room();
         let base_generation = row.map_or_else(|| meta.map_or(1, |m| m.room_gen), |r| r.room_gen);
         let generation = if room.as_ref().is_some_and(|room| room.relayed()) {
-            base_generation.max(zeron_proto::relay_gen::RELAY_ROOM_GEN)
+            base_generation.max(cielon_proto::relay_gen::RELAY_ROOM_GEN)
         } else {
             base_generation
         };
@@ -848,7 +848,7 @@ impl SessionCore {
         let cloud = client_ref
             .as_ref()
             .and_then(|client| client.resolve_chat_meta(&self.chat_id))
-            .is_some_and(|meta| zeron_proto::is_cloud_device(&meta.device_id, ""));
+            .is_some_and(|meta| cielon_proto::is_cloud_device(&meta.device_id, ""));
         let entry = SessionCommandEntry {
             id,
             payload,
@@ -858,7 +858,7 @@ impl SessionCore {
                 turn_id: Some(turn_id),
                 frontier: None,
             }),
-            expires_at: Some(now + zeron_doc::command_ttl_ms(cloud)),
+            expires_at: Some(now + cielon_doc::command_ttl_ms(cloud)),
             status: SessionCommandStatus::Pending,
             resolution: None,
             author_user_id: None,
@@ -866,11 +866,11 @@ impl SessionCore {
         };
         let id = entry.id.clone();
         let command_kind = match &entry.payload {
-            SessionCommandPayload::Run { .. } => zeron_proto::CommandAuthorKind::Run,
-            SessionCommandPayload::Steer { .. } => zeron_proto::CommandAuthorKind::Steer,
-            SessionCommandPayload::PostMessage { .. } => zeron_proto::CommandAuthorKind::HumanOnly,
+            SessionCommandPayload::Run { .. } => cielon_proto::CommandAuthorKind::Run,
+            SessionCommandPayload::Steer { .. } => cielon_proto::CommandAuthorKind::Steer,
+            SessionCommandPayload::PostMessage { .. } => cielon_proto::CommandAuthorKind::HumanOnly,
             SessionCommandPayload::Interrupt {} | SessionCommandPayload::RespondInput { .. } => {
-                zeron_proto::CommandAuthorKind::Other
+                cielon_proto::CommandAuthorKind::Other
             }
         };
         self.write(|doc| doc.queue_command(&entry))?;
@@ -1237,15 +1237,15 @@ struct LiveFlags {
     #[allow(dead_code)]
     cloud_booting: bool,
     restored_at_ms: Option<i64>,
-    share_role: zeron_proto::ShareRole,
+    share_role: cielon_proto::ShareRole,
     read_only: bool,
     frozen: bool,
     archived: bool,
     share_removal_reason: Option<String>,
-    host_kind: zeron_proto::SessionHostKind,
-    presence: Vec<zeron_proto::PresenceMember>,
-    comments: Vec<zeron_proto::SessionComment>,
-    comments_state: zeron_proto::SubscriptionState,
+    host_kind: cielon_proto::SessionHostKind,
+    presence: Vec<cielon_proto::PresenceMember>,
+    comments: Vec<cielon_proto::SessionComment>,
+    comments_state: cielon_proto::SubscriptionState,
 }
 
 fn refresh_setup_placeholder(st: &mut CoreState, machine: MachineWait) -> bool {
@@ -1258,7 +1258,7 @@ fn refresh_setup_placeholder(st: &mut CoreState, machine: MachineWait) -> bool {
             .find_map(|p| st.echoes.get(&p.message_id))
             .or_else(|| transcript.iter().rev().find(|e| e.role() == MessageRole::User));
         latest_user.filter(|_| machine != MachineWait::Up).and_then(|message| {
-            let setup_id = zeron_proto::cloud_setup_entry_id(&message.id);
+            let setup_id = cielon_proto::cloud_setup_entry_id(&message.id);
             let answered = transcript.iter().any(|e| e.id == setup_id)
                 || transcript
                     .iter()
@@ -1280,7 +1280,7 @@ fn refresh_setup_placeholder(st: &mut CoreState, machine: MachineWait) -> bool {
     let next = wanted.map(|(message_id, setup_id, name, created_at)| {
         if let Some(current) = &st.setup_placeholder
             && current.id == setup_id
-            && matches!(current.message.parts.first(), Some(MessagePart::Tool { call: zeron_proto::ToolCall::Unknown { name: n, .. }, .. }) if n == name)
+            && matches!(current.message.parts.first(), Some(MessagePart::Tool { call: cielon_proto::ToolCall::Unknown { name: n, .. }, .. }) if n == name)
         {
             return current.clone();
         }
@@ -1291,8 +1291,8 @@ fn refresh_setup_placeholder(st: &mut CoreState, machine: MachineWait) -> bool {
                 id: setup_id,
                 role: MessageRole::Assistant,
                 parts: vec![MessagePart::Tool {
-                    id: zeron_proto::cloud_setup_part_id(&message_id, "machine"),
-                    call: zeron_proto::ToolCall::Unknown { name: name.into(), input: None },
+                    id: cielon_proto::cloud_setup_part_id(&message_id, "machine"),
+                    call: cielon_proto::ToolCall::Unknown { name: name.into(), input: None },
                     is_error: false,
                     resolved: false,
                     output: None,
@@ -1501,7 +1501,7 @@ impl SessionHandle {
         }
     }
 
-    pub fn share_role(&self) -> zeron_proto::ShareRole {
+    pub fn share_role(&self) -> cielon_proto::ShareRole {
         self.core
             .client()
             .ok()
@@ -1580,14 +1580,14 @@ impl SessionHandle {
             })
     }
 
-    pub fn active_control_grant(&self) -> Option<zeron_proto::ControlGrant> {
+    pub fn active_control_grant(&self) -> Option<cielon_proto::ControlGrant> {
         self.core
             .client()
             .ok()
             .and_then(|c| c.active_control_grant(&self.core.chat_id))
     }
 
-    pub fn control_grants(&self) -> Vec<zeron_proto::ControlGrant> {
+    pub fn control_grants(&self) -> Vec<cielon_proto::ControlGrant> {
         self.core
             .client()
             .ok()
@@ -1595,14 +1595,14 @@ impl SessionHandle {
             .unwrap_or_default()
     }
 
-    pub fn merge_control_grants(&self, grants: Vec<zeron_proto::ControlGrant>) -> bool {
+    pub fn merge_control_grants(&self, grants: Vec<cielon_proto::ControlGrant>) -> bool {
         self.core
             .client()
             .ok()
             .is_some_and(|c| c.merge_control_grants(&self.core.chat_id, grants))
     }
 
-    pub async fn refresh_control_grants(&self) -> Result<Vec<zeron_proto::ControlGrant>> {
+    pub async fn refresh_control_grants(&self) -> Result<Vec<cielon_proto::ControlGrant>> {
         let client = self.core.client()?;
         if client.is_demo() {
             return Ok(client.control_grants(&self.core.chat_id));
@@ -1640,9 +1640,9 @@ impl SessionHandle {
         #[serde(rename_all = "camelCase")]
         struct ControlGrantsResp {
             #[serde(default)]
-            grants: Vec<zeron_proto::ControlGrant>,
+            grants: Vec<cielon_proto::ControlGrant>,
             #[serde(default)]
-            active_grant: Option<zeron_proto::ControlGrant>,
+            active_grant: Option<cielon_proto::ControlGrant>,
         }
         let mut parsed: ControlGrantsResp =
             serde_json::from_str(&text).map_err(|e| ClientError::HostError(e.to_string()))?;
@@ -1653,7 +1653,7 @@ impl SessionHandle {
         Ok(client.control_grants(&self.core.chat_id))
     }
 
-    pub fn presence(&self) -> Vec<zeron_proto::PresenceMember> {
+    pub fn presence(&self) -> Vec<cielon_proto::PresenceMember> {
         let mut members = if let Some(room) = self.core.room() {
             room.presence_snapshot()
         } else if let Ok(client) = self.core.client()
@@ -1676,7 +1676,7 @@ impl SessionHandle {
         members
     }
 
-    pub fn comments(&self) -> Vec<zeron_proto::SessionComment> {
+    pub fn comments(&self) -> Vec<cielon_proto::SessionComment> {
         if let Some(room) = self.core.room() {
             let (head_seq, comments) = room.comments_snapshot();
             let mut st = lock(&self.core.state);
@@ -1705,8 +1705,8 @@ impl SessionHandle {
     pub fn merge_comments_snapshot(
         &self,
         head_seq: u64,
-        comments: Vec<zeron_proto::SessionComment>,
-    ) -> Vec<zeron_proto::SessionComment> {
+        comments: Vec<cielon_proto::SessionComment>,
+    ) -> Vec<cielon_proto::SessionComment> {
         let list = {
             let mut st = lock(&self.core.state);
             st.comment_cache.merge(head_seq, comments);
@@ -1729,7 +1729,7 @@ impl SessionHandle {
         &self,
         body: String,
         reply_to_message_id: Option<String>,
-    ) -> Result<zeron_proto::SessionComment> {
+    ) -> Result<cielon_proto::SessionComment> {
         if body.trim().is_empty() {
             return Err(ClientError::InvalidArgument("empty comment".into()));
         }
@@ -1777,7 +1777,7 @@ impl SessionHandle {
         &self,
         comment_id: String,
         body: String,
-    ) -> Result<zeron_proto::SessionComment> {
+    ) -> Result<cielon_proto::SessionComment> {
         if body.trim().is_empty() {
             return Err(ClientError::InvalidArgument("empty comment".into()));
         }
@@ -1864,13 +1864,13 @@ impl SessionHandle {
         Ok(())
     }
 
-    pub async fn set_presence(&self, state: zeron_proto::PresenceState) -> Result<()> {
+    pub async fn set_presence(&self, state: cielon_proto::PresenceState) -> Result<()> {
         self.set_presence_update(state, None, None).await
     }
 
     pub async fn set_presence_update(
         &self,
-        state: zeron_proto::PresenceState,
+        state: cielon_proto::PresenceState,
         open_door: Option<bool>,
         typing_draft: Option<Option<String>>,
     ) -> Result<()> {
@@ -1882,7 +1882,7 @@ impl SessionHandle {
         };
         {
             let mut st = lock(&self.core.state);
-            if state == zeron_proto::PresenceState::Left {
+            if state == cielon_proto::PresenceState::Left {
                 st.local_presence_open_door = None;
                 st.local_presence_typing_draft = None;
             } else {
@@ -1891,7 +1891,7 @@ impl SessionHandle {
                     Some(false) => st.local_presence_open_door = None,
                     None => {}
                 }
-                if state != zeron_proto::PresenceState::Typing {
+                if state != cielon_proto::PresenceState::Typing {
                     st.local_presence_typing_draft = None;
                 } else {
                     st.local_presence_typing_draft = match &sanitized_draft {
@@ -1939,7 +1939,7 @@ impl SessionHandle {
         }
         let via_store = !request.attachments.is_empty()
             && client.live().is_some()
-            && zeron_proto::is_cloud_device(&meta.device_id, "")
+            && cielon_proto::is_cloud_device(&meta.device_id, "")
             && composer.host.capabilities.attachment_store;
         let refs = client.stage_attachments(
             &self.core.chat_id,
@@ -2272,7 +2272,7 @@ impl SessionHandle {
         };
         let reply = self
             .queue_rpc(
-                zeron_rpc::methods::BEGIN_QUEUED_MESSAGE_EDIT,
+                cielon_rpc::methods::BEGIN_QUEUED_MESSAGE_EDIT,
                 serde_json::json!({
                     "chatId": self.core.chat_id,
                     "id": id,
@@ -2311,7 +2311,7 @@ impl SessionHandle {
 
     pub async fn renew_queued_edit(&self, lease: &QueueEditLease) -> bool {
         self.queue_rpc(
-            zeron_rpc::methods::RENEW_QUEUED_MESSAGE_EDIT,
+            cielon_rpc::methods::RENEW_QUEUED_MESSAGE_EDIT,
             serde_json::json!({
                 "chatId": self.core.chat_id,
                 "id": lease.row_id,
@@ -2339,7 +2339,7 @@ impl SessionHandle {
             params["text"] = serde_json::Value::String(text);
         }
         match self
-            .queue_rpc(zeron_rpc::methods::FINISH_QUEUED_MESSAGE_EDIT, params)
+            .queue_rpc(cielon_rpc::methods::FINISH_QUEUED_MESSAGE_EDIT, params)
             .await
         {
             Ok(value) => match value.get("outcome").and_then(|o| o.as_str()) {
@@ -2372,9 +2372,9 @@ impl SessionHandle {
             self.core.recompute_composer(&client);
         }
         let method = match action {
-            QueueAction::SendNow => zeron_rpc::methods::SEND_QUEUED_MESSAGE_NOW,
-            QueueAction::Steer => zeron_rpc::methods::STEER_QUEUED_MESSAGE_NOW,
-            QueueAction::Remove => zeron_rpc::methods::REMOVE_QUEUED_MESSAGE,
+            QueueAction::SendNow => cielon_rpc::methods::SEND_QUEUED_MESSAGE_NOW,
+            QueueAction::Steer => cielon_rpc::methods::STEER_QUEUED_MESSAGE_NOW,
+            QueueAction::Remove => cielon_rpc::methods::REMOVE_QUEUED_MESSAGE,
         };
         let result = self
             .queue_rpc(
@@ -2581,7 +2581,7 @@ fn sanitize_typing_draft(raw: &str) -> Option<String> {
 }
 
 fn apply_local_presence_overlay(
-    members: &mut [zeron_proto::PresenceMember],
+    members: &mut [cielon_proto::PresenceMember],
     user_id: &str,
     device_id: &str,
     open_door: Option<bool>,
@@ -2590,13 +2590,13 @@ fn apply_local_presence_overlay(
     for member in members {
         if member.device_id == device_id
             && (user_id.is_empty() || member.user_id == user_id)
-            && member.state != zeron_proto::PresenceState::Left
+            && member.state != cielon_proto::PresenceState::Left
         {
             if member.open_door.is_none() {
                 member.open_door = open_door;
             }
             if member.typing_draft.is_none()
-                && member.state == zeron_proto::PresenceState::Typing
+                && member.state == cielon_proto::PresenceState::Typing
             {
                 member.typing_draft = typing_draft.map(str::to_owned);
             }
@@ -2608,7 +2608,7 @@ fn parse_comment_response(
     status: reqwest::StatusCode,
     text: &str,
     op: &str,
-) -> Result<Option<zeron_proto::SessionComment>> {
+) -> Result<Option<cielon_proto::SessionComment>> {
     if !status.is_success() {
         let detail = text.trim();
         let msg = if detail.is_empty() {
@@ -2625,12 +2625,12 @@ fn parse_comment_response(
     let value: serde_json::Value =
         serde_json::from_str(trimmed).map_err(|e| ClientError::HostError(e.to_string()))?;
     if let Some(comment) = value.get("comment") {
-        let parsed: zeron_proto::SessionComment = serde_json::from_value(comment.clone())
+        let parsed: cielon_proto::SessionComment = serde_json::from_value(comment.clone())
             .map_err(|e| ClientError::HostError(e.to_string()))?;
         return Ok(Some(parsed));
     }
     if value.get("id").is_some() && value.get("chatId").is_some() {
-        let parsed: zeron_proto::SessionComment =
+        let parsed: cielon_proto::SessionComment =
             serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))?;
         return Ok(Some(parsed));
     }
@@ -2706,11 +2706,11 @@ mod setup_placeholder_tests {
         let mut st = state_with_pending_send();
         assert!(refresh_setup_placeholder(&mut st, MachineWait::Booting));
         let placeholder = st.setup_placeholder.clone().expect("placeholder under the message");
-        assert_eq!(placeholder.id, zeron_proto::cloud_setup_entry_id("m1"));
+        assert_eq!(placeholder.id, cielon_proto::cloud_setup_entry_id("m1"));
         assert!(placeholder.is_streaming());
         assert!(matches!(
             placeholder.message.parts.first(),
-            Some(MessagePart::Tool { call: zeron_proto::ToolCall::Unknown { name, .. }, .. }) if name == "Starting a machine"
+            Some(MessagePart::Tool { call: cielon_proto::ToolCall::Unknown { name, .. }, .. }) if name == "Starting a machine"
         ));
         assert!(!refresh_setup_placeholder(&mut st, MachineWait::Booting));
         assert!(Arc::ptr_eq(&placeholder, st.setup_placeholder.as_ref().unwrap()));
@@ -2727,7 +2727,7 @@ mod setup_placeholder_tests {
 
     fn step_name(st: &CoreState) -> Option<String> {
         match st.setup_placeholder.as_ref()?.message.parts.first() {
-            Some(MessagePart::Tool { call: zeron_proto::ToolCall::Unknown { name, .. }, .. }) => {
+            Some(MessagePart::Tool { call: cielon_proto::ToolCall::Unknown { name, .. }, .. }) => {
                 Some(name.clone())
             }
             _ => None,
@@ -2740,7 +2740,7 @@ mod setup_placeholder_tests {
         assert!(refresh_setup_placeholder(&mut st, MachineWait::Booting));
         assert_eq!(step_name(&st).as_deref(), Some("Starting a machine"));
         assert!(refresh_setup_placeholder(&mut st, MachineWait::Updating));
-        assert_eq!(st.setup_placeholder.as_ref().unwrap().id, zeron_proto::cloud_setup_entry_id("m1"));
+        assert_eq!(st.setup_placeholder.as_ref().unwrap().id, cielon_proto::cloud_setup_entry_id("m1"));
         assert_eq!(step_name(&st).as_deref(), Some("Updating the machine"));
         assert!(!refresh_setup_placeholder(&mut st, MachineWait::Updating));
         assert!(refresh_setup_placeholder(&mut st, MachineWait::Up));
@@ -2764,7 +2764,7 @@ mod setup_placeholder_tests {
         let mut st = state_with_pending_send();
         st.pending.clear();
         st.echoes.clear();
-        st.commands = vec![zeron_doc::SessionCommandEntry {
+        st.commands = vec![cielon_doc::SessionCommandEntry {
             id: "cmd1".into(),
             payload: SessionCommandPayload::Steer {
                 prompt: "read the readme".into(),
@@ -2789,8 +2789,8 @@ mod setup_placeholder_tests {
         assert_eq!(st.pending[0].state, SendState::Failed);
     }
 
-    fn make_comment(id: &str, seq: u64, rev_seq: Option<u64>, body: &str, deleted_at: Option<i64>) -> zeron_proto::SessionComment {
-        zeron_proto::SessionComment {
+    fn make_comment(id: &str, seq: u64, rev_seq: Option<u64>, body: &str, deleted_at: Option<i64>) -> cielon_proto::SessionComment {
+        cielon_proto::SessionComment {
             seq,
             rev_seq,
             id: id.into(),

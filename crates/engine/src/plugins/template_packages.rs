@@ -22,9 +22,9 @@ const MAX_PACKAGE_BYTES: u64 = MAX_BYTES * 4 / 3 + 1024 * 1024;
 pub const PROTECTED: [&str; 4] = ["screens/plugins/", "screens/templates/", "account/", ".luaurc"];
 
 pub fn protected(rel: &str) -> bool {
-    let rel = zeron_plugin_guard::path::fold(rel);
+    let rel = cielon_plugin_guard::path::fold(rel);
     PROTECTED.iter().any(|p| {
-        let p = zeron_plugin_guard::path::fold(p);
+        let p = cielon_plugin_guard::path::fold(p);
         rel == p || rel.starts_with(&format!("{p}/"))
     })
 }

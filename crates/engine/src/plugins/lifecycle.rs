@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zeron_rpc::{RpcError, RpcReply, methods, parse_params};
+use cielon_rpc::{RpcError, RpcReply, methods, parse_params};
 
 use super::capability;
 use super::install::{self, Package, Source};
@@ -71,7 +71,7 @@ pub fn handles(method: &str) -> bool {
 }
 
 fn uploads_origin() -> Result<super::reviews::Origin, RpcError> {
-    super::reviews::Origin::of(&zeron_rpc::caller())
+    super::reviews::Origin::of(&cielon_rpc::caller())
         .ok_or_else(|| failed("Only Cielon on one of your devices can send a plugin file here"))
 }
 
@@ -124,7 +124,7 @@ impl Plugins {
                                     || msg == super::STATE_UNREADABLE_ERROR
                         );
                         if root_or_state_error
-                            || !zeron_update::is_real_dir(&self.inner.plugins_dir)
+                            || !cielon_update::is_real_dir(&self.inner.plugins_dir)
                             || self
                                 .inner
                                 .state_unreadable
@@ -182,7 +182,7 @@ impl Plugins {
             }
             methods::EXPORT_PLUGIN => {
                 let p: ExportParams = parse_params(params)?;
-                if !zeron_rpc::caller().is_local() && p.to.as_deref().is_some_and(|to| !to.trim().is_empty()) {
+                if !cielon_rpc::caller().is_local() && p.to.as_deref().is_some_and(|to| !to.trim().is_empty()) {
                     return Err(failed(
                         "Agents export to Cielon's plugin-exports folder: leave out `to` (the reply says where it went)",
                     ));
@@ -300,7 +300,7 @@ impl Plugins {
         }
         source.version = package.manifest.version.clone();
         source.installed_at = now_secs();
-        let local = zeron_rpc::caller().is_local();
+        let local = cielon_rpc::caller().is_local();
         let author = self.resolve_now(&package.key).await;
         if self.inner.shut_down.load(Ordering::SeqCst) {
             return Err(failed("Cielon is shutting down"));
@@ -689,7 +689,7 @@ impl Plugins {
         }
         fresh.version = package.manifest.version.clone();
         fresh.installed_at = now_secs();
-        let local = zeron_rpc::caller().is_local();
+        let local = cielon_rpc::caller().is_local();
         let author = self.resolve_now(&package.key).await;
         if self.inner.shut_down.load(Ordering::SeqCst) {
             return Err(failed("Cielon is shutting down"));

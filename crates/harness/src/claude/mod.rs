@@ -19,7 +19,7 @@ use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
-use zeron_proto::{
+use cielon_proto::{
     AccessMode, AgentEvent, DoneStatus, HarnessId, McpServer, Model, ReasoningLevel, RunRequest,
     SandboxLevel, SlashCommand, SteeringMode, UserInputAnswer, UserInputQuestion,
 };
@@ -169,7 +169,7 @@ const SESSION_LOST: &str = "The previous Claude session could not be restored, s
      continues in a new one without its earlier context.";
 
 #[cfg(test)]
-fn mcp_config_arg(mcp: &zeron_proto::McpServer) -> String {
+fn mcp_config_arg(mcp: &cielon_proto::McpServer) -> String {
     serde_json::json!({
         "mcpServers": {
             &mcp.name: {
@@ -182,7 +182,7 @@ fn mcp_config_arg(mcp: &zeron_proto::McpServer) -> String {
     .to_string()
 }
 
-fn mcp_server_entry(server: &zeron_proto::McpServer) -> Value {
+fn mcp_server_entry(server: &cielon_proto::McpServer) -> Value {
     match &server.http {
         Some(http) => serde_json::json!({
             "type": "http",
@@ -197,13 +197,13 @@ fn mcp_server_entry(server: &zeron_proto::McpServer) -> Value {
     }
 }
 
-fn carries_secret(server: &zeron_proto::McpServer) -> bool {
+fn carries_secret(server: &cielon_proto::McpServer) -> bool {
     server.http.is_some() || server.env.contains_key(McpServer::TOKEN_ENV)
 }
 
 fn mcp_servers_config(
-    mcp: Option<&zeron_proto::McpServer>,
-    extras: &[zeron_proto::McpServer],
+    mcp: Option<&cielon_proto::McpServer>,
+    extras: &[cielon_proto::McpServer],
 ) -> Option<(String, bool)> {
     if mcp.is_none() && extras.is_empty() {
         return None;
@@ -218,8 +218,8 @@ fn mcp_servers_config(
 
 #[cfg(test)]
 fn mcp_servers_config_arg(
-    mcp: Option<&zeron_proto::McpServer>,
-    extras: &[zeron_proto::McpServer],
+    mcp: Option<&cielon_proto::McpServer>,
+    extras: &[cielon_proto::McpServer],
 ) -> Option<String> {
     mcp_servers_config(mcp, extras).map(|(config, _)| config)
 }
@@ -247,8 +247,8 @@ struct McpConfigArgs {
 }
 
 fn mcp_config_args(
-    mcp: Option<&zeron_proto::McpServer>,
-    extras: &[zeron_proto::McpServer],
+    mcp: Option<&cielon_proto::McpServer>,
+    extras: &[cielon_proto::McpServer],
     write: impl FnOnce(&str) -> std::io::Result<(crate::scratch::ScratchDir, PathBuf)>,
 ) -> McpConfigArgs {
     let mut out = McpConfigArgs {
@@ -277,7 +277,7 @@ fn mcp_config_args(
                 .collect();
             out.zeron_left_out = mcp.is_some() && mcp_kept.is_none();
             tracing::warn!(
-                target: "zeron_harness::claude",
+                target: "cielon_harness::claude",
                 error = %err,
                 left_out = extras.len() - extras_kept.len() + usize::from(out.zeron_left_out),
                 "no private MCP config file: starting without the MCP servers that carry a token"
@@ -803,7 +803,7 @@ impl ClaudeHarness {
             };
             if let Err(error) = sent {
                 tracing::debug!(
-                    target: "zeron_harness::claude",
+                    target: "cielon_harness::claude",
                     %error,
                     "initialize request not delivered to the discovery probe"
                 );
@@ -1068,7 +1068,7 @@ impl Harness for ClaudeHarness {
     async fn skills(
         &self,
         cwd: &std::path::Path,
-    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+    ) -> Result<Option<Vec<cielon_proto::invocation::Skill>>, HarnessError> {
         let (skills, commands) = tokio::try_join!(
             crate::skills::discover(self.id(), cwd),
             self.workspace_commands
@@ -1080,10 +1080,10 @@ impl Harness for ClaudeHarness {
                 .filter_map(|mut skill| {
                     if crate::skills::is_shared_skill(&skill.path) {
                         Some(skill)
-                    } else if zeron_proto::invocation::valid_skill_command_name(&skill.name)
+                    } else if cielon_proto::invocation::valid_skill_command_name(&skill.name)
                         && commands.iter().any(|command| command.name == skill.name)
                     {
-                        skill.command = Some(zeron_proto::invocation::SkillCommand {
+                        skill.command = Some(cielon_proto::invocation::SkillCommand {
                             name: skill.name.clone(),
                             harness: self.id(),
                         });
@@ -1171,7 +1171,7 @@ impl Harness for ClaudeHarness {
                     }
                     Some(why) => {
                         tracing::info!(
-                            target: "zeron_harness::claude",
+                            target: "cielon_harness::claude",
                             key,
                             why,
                             "warm start not used; starting afresh"
@@ -1276,7 +1276,7 @@ impl ClaudeHarness {
                     Normalizer::for_resume(&config_root(&request.env), &session_id).await;
                 if transcript == Transcript::Empty {
                     tracing::info!(
-                        target: "zeron_harness::claude",
+                        target: "cielon_harness::claude",
                         %session_id,
                         "no conversation to resume; starting a new session"
                     );
@@ -1347,7 +1347,7 @@ impl ClaudeHarness {
 async fn read_stderr(stderr: impl tokio::io::AsyncRead + Unpin, tail: crate::StderrTail) {
     let mut lines = crate::lossy_lines::lossy_lines(stderr);
     while let Ok(Some(line)) = lines.next_line().await {
-        tracing::debug!(target: "zeron_harness::claude", "stderr: {line}");
+        tracing::debug!(target: "cielon_harness::claude", "stderr: {line}");
         tail.push(&line);
     }
     tail.close();
@@ -1460,16 +1460,16 @@ async fn load_image_blocks(paths: &[String]) -> Vec<wire::ImageBlock> {
         match read {
             Ok(Ok(Some(block))) => blocks.push(block),
             Ok(Ok(None)) => {
-                tracing::debug!(target: "zeron_harness::claude", %path, "attachment not an inline-supported image; path ref only");
+                tracing::debug!(target: "cielon_harness::claude", %path, "attachment not an inline-supported image; path ref only");
             }
             Ok(Err(err)) if err.kind() == std::io::ErrorKind::FileTooLarge => {
-                tracing::debug!(target: "zeron_harness::claude", %path, "attachment over inline cap; path ref only");
+                tracing::debug!(target: "cielon_harness::claude", %path, "attachment over inline cap; path ref only");
             }
             Ok(Err(err)) => {
-                tracing::warn!(target: "zeron_harness::claude", %path, error = %err, "attachment unreadable; path ref only");
+                tracing::warn!(target: "cielon_harness::claude", %path, error = %err, "attachment unreadable; path ref only");
             }
             Err(err) => {
-                tracing::warn!(target: "zeron_harness::claude", %path, error = %err, "attachment reader task failed; path ref only");
+                tracing::warn!(target: "cielon_harness::claude", %path, error = %err, "attachment reader task failed; path ref only");
             }
         }
     }
@@ -1490,7 +1490,7 @@ async fn stdin_writer(
                     stdin.flush().await
                 };
                 if let Err(e) = write.await {
-                    tracing::debug!(target: "zeron_harness::claude", "stdin write failed (tolerated): {e}");
+                    tracing::debug!(target: "cielon_harness::claude", "stdin write failed (tolerated): {e}");
                     return;
                 }
             }
@@ -1660,7 +1660,7 @@ async fn run_session(session: Session) {
                     let frame = match wire::parse_frame(line) {
                         Ok(frame) => frame,
                         Err(e) => {
-                            tracing::debug!(target: "zeron_harness::claude", "unparseable frame (skipped): {e}");
+                            tracing::debug!(target: "cielon_harness::claude", "unparseable frame (skipped): {e}");
                             continue;
                         }
                     };
@@ -1674,7 +1674,7 @@ async fn run_session(session: Session) {
                             .any(|e| e.as_str().is_some_and(no_conversation))
                     {
                         tracing::info!(
-                            target: "zeron_harness::claude",
+                            target: "cielon_harness::claude",
                             session = ?launched.resume,
                             "session could not be restored; relaunching fresh"
                         );
@@ -1702,7 +1702,7 @@ async fn run_session(session: Session) {
                             }
                         } else if let Some(error) = error {
                             tracing::warn!(
-                                target: "zeron_harness::claude",
+                                target: "cielon_harness::claude",
                                 request = %response.request_id,
                                 "control request failed: {error}"
                             );
@@ -1792,7 +1792,7 @@ async fn run_session(session: Session) {
                             }
                         }
                         tracing::debug!(
-                            target: "zeron_harness::claude",
+                            target: "cielon_harness::claude",
                             "late result of a stopped turn dropped"
                         );
                         continue;
@@ -2038,7 +2038,7 @@ async fn run_session(session: Session) {
                 pending_controls.retain(|id, (_, _, at)| {
                     let waiting = *at > now;
                     if !waiting {
-                        tracing::warn!(target: "zeron_harness::claude", request = %id, "control request unanswered");
+                        tracing::warn!(target: "cielon_harness::claude", request = %id, "control request unanswered");
                     }
                     waiting
                 });
@@ -2179,7 +2179,7 @@ fn handle_control_request(
 ) {
     if req.request.subtype != "can_use_tool" {
         tracing::debug!(
-            target: "zeron_harness::claude",
+            target: "cielon_harness::claude",
             "unhandled control_request subtype: {}", req.request.subtype
         );
         let line = control_error_line(
@@ -2409,7 +2409,7 @@ mod tests {
             reasoning: None,
             model_options: serde_json::Map::new(),
             cwd: String::new(),
-            sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
             auto_approve: false,
             access: Default::default(),
             plan: false,
@@ -2449,7 +2449,7 @@ mod tests {
             reasoning: None,
             model_options: serde_json::Map::new(),
             cwd: String::new(),
-            sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
             auto_approve: false,
             access: Default::default(),
             plan: false,
@@ -2494,7 +2494,7 @@ mod tests {
             reasoning: None,
             model_options: serde_json::Map::new(),
             cwd: String::new(),
-            sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
             auto_approve: false,
             access: Default::default(),
             plan: false,
@@ -2528,7 +2528,7 @@ mod tests {
                 reasoning: None,
                 model_options: serde_json::Map::new(),
                 cwd: String::new(),
-                sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
                 auto_approve: false,
                 access: Default::default(),
                 plan: false,
@@ -2572,7 +2572,7 @@ mod tests {
             reasoning: None,
             model_options: serde_json::Map::new(),
             cwd: String::new(),
-            sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
             auto_approve: true,
             access: AccessMode::FullAccess,
             plan: false,
@@ -2621,7 +2621,7 @@ mod access_tests {
             reasoning: None,
             model_options: serde_json::Map::new(),
             cwd: "/work".into(),
-            sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
             auto_approve,
             access,
             plan,
@@ -2879,8 +2879,8 @@ mod mcp_injection_tests {
         assert!(!reports_background(None));
     }
 
-    fn engine_served() -> zeron_proto::McpServer {
-        zeron_proto::McpServer {
+    fn engine_served() -> cielon_proto::McpServer {
+        cielon_proto::McpServer {
             name: "zeron".into(),
             command: "/opt/zeron/zeron-engine".into(),
             args: vec!["mcp-proxy".into()],
@@ -2890,7 +2890,7 @@ mod mcp_injection_tests {
             ]
             .into_iter()
             .collect(),
-            http: Some(zeron_proto::McpHttp {
+            http: Some(cielon_proto::McpHttp {
                 url: "http://127.0.0.1:4321/mcp".into(),
                 headers: [("Authorization".to_owned(), "Bearer secret-token".to_owned())]
                     .into_iter()
@@ -2942,13 +2942,13 @@ mod mcp_injection_tests {
 
     #[test]
     fn a_config_whose_private_file_fails_leaves_the_token_off_the_command_line() {
-        let plugin = zeron_proto::McpServer {
+        let plugin = cielon_proto::McpServer {
             name: "plugin".into(),
             command: "/opt/plugin/server".into(),
             args: vec!["--stdio".into()],
             ..Default::default()
         };
-        let tokened_plugin = zeron_proto::McpServer {
+        let tokened_plugin = cielon_proto::McpServer {
             name: "tokened".into(),
             command: "/opt/plugin/other".into(),
             env: [(McpServer::TOKEN_ENV.to_owned(), "plugin-secret".to_owned())]
@@ -2992,7 +2992,7 @@ mod mcp_injection_tests {
             reasoning: None,
             model_options: serde_json::Map::new(),
             cwd: String::new(),
-            sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
             auto_approve: false,
             access: AccessMode::FullAccess,
             plan: false,
@@ -3010,7 +3010,7 @@ mod mcp_injection_tests {
 
     #[test]
     fn mcp_config_arg_spells_the_server_the_way_the_cli_reads_it() {
-        let mcp = zeron_proto::McpServer {
+        let mcp = cielon_proto::McpServer {
             name: "zeron".into(),
             command: "/opt/zeron/zeron".into(),
             args: vec!["mcp".into()],
@@ -3032,14 +3032,14 @@ mod mcp_injection_tests {
     }
     #[test]
     fn mcp_servers_config_arg_adds_plugin_servers_beside_zeron() {
-        let zeron = zeron_proto::McpServer {
+        let zeron = cielon_proto::McpServer {
             name: "zeron".into(),
             command: "/opt/zeron/zeron".into(),
             args: vec!["mcp".into()],
             env: Default::default(),
             http: None,
         };
-        let extra = zeron_proto::McpServer {
+        let extra = cielon_proto::McpServer {
             name: "plugin-focus".into(),
             command: "/data/plugins/.loaded/focus/0123/bin/server".into(),
             args: vec!["--stdio".into()],

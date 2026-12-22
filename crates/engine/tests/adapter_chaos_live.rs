@@ -1,12 +1,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use zeron_doc::SessionCommandPayload;
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{
+use cielon_doc::SessionCommandPayload;
+use cielon_engine::{EngineCore, HarnessRegistry};
+use cielon_harness::{
     AcpHarness, ClaudeHarness, CodexHarness, CursorHarness, Harness, OpencodeHarness, PiHarness,
 };
-use zeron_proto::{
+use cielon_proto::{
     AgentEvent, ChatConfig, HarnessId, ReasoningLevel, RunRequest, SandboxLevel, SessionStatus,
 };
 
@@ -414,7 +414,7 @@ impl Chat<'_> {
                 matches!(
                     e,
                     AgentEvent::Done {
-                        status: zeron_proto::DoneStatus::Errored,
+                        status: cielon_proto::DoneStatus::Errored,
                         ..
                     }
                 )
@@ -474,7 +474,7 @@ fn descendants(root: u32) -> Vec<u32> {
     out
 }
 
-fn answer_all(questions: &[zeron_proto::UserInputQuestion]) -> Vec<zeron_proto::UserInputAnswer> {
+fn answer_all(questions: &[cielon_proto::UserInputQuestion]) -> Vec<cielon_proto::UserInputAnswer> {
     questions
         .iter()
         .map(|q| {
@@ -488,7 +488,7 @@ fn answer_all(questions: &[zeron_proto::UserInputQuestion]) -> Vec<zeron_proto::
                     && !o.contains("deny")
                     && !o.contains("reject")
             });
-            zeron_proto::UserInputAnswer {
+            cielon_proto::UserInputAnswer {
                 question_id: q.id.clone(),
                 labels: allow.or(q.options.first()).cloned().into_iter().collect(),
             }
@@ -1043,7 +1043,7 @@ fn completed_of(core: &EngineCore) -> usize {
                     matches!(
                         e.event,
                         AgentEvent::Done {
-                            status: zeron_proto::DoneStatus::Completed,
+                            status: cielon_proto::DoneStatus::Completed,
                             ..
                         }
                     )
@@ -1081,7 +1081,7 @@ fn resumed_to_end(core: &EngineCore) -> bool {
                         matches!(
                             e.event,
                             AgentEvent::Done {
-                                status: zeron_proto::DoneStatus::Completed,
+                                status: cielon_proto::DoneStatus::Completed,
                                 ..
                             }
                         )

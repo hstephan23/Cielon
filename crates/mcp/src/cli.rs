@@ -185,16 +185,16 @@ impl std::fmt::Debug for ClientEndpoint {
 
 impl ClientEndpoint {
     fn from_env() -> anyhow::Result<Self> {
-        if let Ok(path) = std::env::var(zeron_proto::McpServer::RUN_FILE_ENV)
+        if let Ok(path) = std::env::var(cielon_proto::McpServer::RUN_FILE_ENV)
             && !path.trim().is_empty()
         {
             return Self::from_run_file(path.trim());
         }
-        let url = std::env::var(zeron_proto::McpServer::URL_ENV).map_err(|_| {
+        let url = std::env::var(cielon_proto::McpServer::URL_ENV).map_err(|_| {
             anyhow::anyhow!(
                 "neither {} nor {} is set — run this from a Cielon agent session (or use `cielon mcp list` to manage configured servers)",
-                zeron_proto::McpServer::RUN_FILE_ENV,
-                zeron_proto::McpServer::URL_ENV,
+                cielon_proto::McpServer::RUN_FILE_ENV,
+                cielon_proto::McpServer::URL_ENV,
             )
         })?;
         let token = read_token_from_env()?;
@@ -205,13 +205,13 @@ impl ClientEndpoint {
         let raw = std::fs::read_to_string(path).map_err(|err| {
             anyhow::anyhow!(
                 "could not read {} ({path}): {err}",
-                zeron_proto::McpServer::RUN_FILE_ENV
+                cielon_proto::McpServer::RUN_FILE_ENV
             )
         })?;
         let val: Value = serde_json::from_str(raw.trim()).map_err(|err| {
             anyhow::anyhow!(
                 "invalid JSON in {} ({path}): {err}",
-                zeron_proto::McpServer::RUN_FILE_ENV
+                cielon_proto::McpServer::RUN_FILE_ENV
             )
         })?;
         let url = val
@@ -220,7 +220,7 @@ impl ClientEndpoint {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                anyhow::anyhow!("{} missing `url`", zeron_proto::McpServer::RUN_FILE_ENV)
+                anyhow::anyhow!("{} missing `url`", cielon_proto::McpServer::RUN_FILE_ENV)
             })?;
         let token = val
             .get("token")
@@ -228,7 +228,7 @@ impl ClientEndpoint {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                anyhow::anyhow!("{} missing `token`", zeron_proto::McpServer::RUN_FILE_ENV)
+                anyhow::anyhow!("{} missing `token`", cielon_proto::McpServer::RUN_FILE_ENV)
             })?;
         let mut ep = Self::parse(url, token.to_owned())?;
         #[cfg(unix)]
@@ -530,13 +530,13 @@ fn parse_sse_response(raw: &str, expected_id: Option<&Value>) -> anyhow::Result<
 }
 
 fn read_token_from_env() -> anyhow::Result<String> {
-    if let Ok(path) = std::env::var(zeron_proto::McpServer::TOKEN_FILE_ENV)
+    if let Ok(path) = std::env::var(cielon_proto::McpServer::TOKEN_FILE_ENV)
         && !path.trim().is_empty()
     {
         let raw = std::fs::read_to_string(path.trim()).map_err(|err| {
             anyhow::anyhow!(
                 "could not read {} ({path}): {err}",
-                zeron_proto::McpServer::TOKEN_FILE_ENV
+                cielon_proto::McpServer::TOKEN_FILE_ENV
             )
         })?;
         let token = raw.trim().to_owned();
@@ -544,7 +544,7 @@ fn read_token_from_env() -> anyhow::Result<String> {
             return Ok(token);
         }
     }
-    if let Ok(token) = std::env::var(zeron_proto::McpServer::TOKEN_ENV) {
+    if let Ok(token) = std::env::var(cielon_proto::McpServer::TOKEN_ENV) {
         let token = token.trim().to_owned();
         if !token.is_empty() {
             return Ok(token);
@@ -552,8 +552,8 @@ fn read_token_from_env() -> anyhow::Result<String> {
     }
     anyhow::bail!(
         "neither {} nor {} is set",
-        zeron_proto::McpServer::TOKEN_FILE_ENV,
-        zeron_proto::McpServer::TOKEN_ENV
+        cielon_proto::McpServer::TOKEN_FILE_ENV,
+        cielon_proto::McpServer::TOKEN_ENV
     );
 }
 
@@ -1536,7 +1536,7 @@ mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
-    use zeron_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
+    use cielon_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
 
     use crate::http::{McpHttpServer, ToolsFactory};
     use crate::pool::{ExternalMcpPool, PoolFuture};
@@ -1676,7 +1676,7 @@ mod tests {
     async fn fast_path_cli_drives_pool_and_zeron_tools_and_revokes_on_grant_drop() {
         let engine = Arc::new(FakeEngine);
         let factory: ToolsFactory = Arc::new(move |origin: &Origin| {
-            let service = zeron_rpc::agent_service(
+            let service = cielon_rpc::agent_service(
                 engine.clone(),
                 origin.chat_id.clone().unwrap_or_default(),
             );
@@ -1799,7 +1799,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_file_and_compact_bridge_expose_two_mcp_tools_while_cli_keeps_full_catalog() {
-        let env_name = zeron_proto::McpServer::RUN_FILE_ENV;
+        let env_name = cielon_proto::McpServer::RUN_FILE_ENV;
         assert!(!env_name.contains("KEY"));
         assert!(!env_name.contains("SECRET"));
         assert!(!env_name.contains("TOKEN"));
@@ -1808,7 +1808,7 @@ mod tests {
         let pool: Arc<dyn crate::pool::ExternalMcpPool> = Arc::new(FakePool);
         let factory_pool = pool.clone();
         let factory: ToolsFactory = Arc::new(move |origin: &Origin| {
-            let service = zeron_rpc::agent_service(
+            let service = cielon_rpc::agent_service(
                 engine.clone(),
                 origin.chat_id.clone().unwrap_or_default(),
             );
@@ -1962,7 +1962,7 @@ mod tests {
                 chat_id: Some("chat-restricted".into()),
                 device_id: Some("dev-1".into()),
                 compact_bridge: true,
-                access: zeron_proto::AccessMode::Supervised,
+                access: cielon_proto::AccessMode::Supervised,
                 allow_external_pool_calls: false,
                 ..Default::default()
             })
@@ -2162,7 +2162,7 @@ mod tests {
 
         let engine = Arc::new(MultiplayerCliEngine);
         let factory: ToolsFactory = Arc::new(move |origin: &Origin| {
-            let service = zeron_rpc::agent_service(
+            let service = cielon_rpc::agent_service(
                 engine.clone(),
                 origin.chat_id.clone().unwrap_or_default(),
             );

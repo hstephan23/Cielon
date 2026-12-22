@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
-use zeron_harness::{Harness, HarnessError, mock::MockHarness};
-use zeron_proto::{AccessMode, AgentEvent, DoneStatus, HarnessId, ReasoningLevel, SteeringMode};
+use cielon_harness::{Harness, HarnessError, mock::MockHarness};
+use cielon_proto::{AccessMode, AgentEvent, DoneStatus, HarnessId, ReasoningLevel, SteeringMode};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,7 +136,7 @@ pub trait RunEnvironment: Send + Sync {
         &self,
         harness: HarnessId,
         chat_id: Option<&str>,
-        request: &mut zeron_proto::RunRequest,
+        request: &mut cielon_proto::RunRequest,
     ) -> Result<(), String>;
 
     async fn credential(&self, _harness: HarnessId, _chat_id: Option<&str>) -> Option<String> {
@@ -151,7 +151,7 @@ pub trait RunEnvironment: Send + Sync {
         &self,
         _harness: HarnessId,
         _credential: &str,
-        _windows: Vec<zeron_proto::AgentUsageWindow>,
+        _windows: Vec<cielon_proto::AgentUsageWindow>,
         _plan_label: Option<String>,
     ) {
     }
@@ -182,7 +182,7 @@ pub struct HarnessRegistry {
     cloud_choices: std::sync::OnceLock<Box<CloudChoices>>,
 }
 
-type CloudChoices = dyn Fn(HarnessId) -> zeron_doc::CloudAgentChoices + Send + Sync;
+type CloudChoices = dyn Fn(HarnessId) -> cielon_doc::CloudAgentChoices + Send + Sync;
 
 pub trait CatalogPublisher: Send + Sync {
     fn prepared(&self, harness: HarnessId, env: &std::collections::BTreeMap<String, String>);
@@ -198,7 +198,7 @@ impl HarnessRegistry {
     pub async fn discover_models(
         &self,
         id: HarnessId,
-    ) -> Result<Vec<zeron_proto::Model>, HarnessError> {
+    ) -> Result<Vec<cielon_proto::Model>, HarnessError> {
         let lease = Arc::new(self.execution_lease(id).await);
         self.discover_models_with_lease(id, lease).await
     }
@@ -206,7 +206,7 @@ impl HarnessRegistry {
     pub async fn discover_catalog(
         &self,
         id: HarnessId,
-    ) -> Result<zeron_harness::ModelCatalog, HarnessError> {
+    ) -> Result<cielon_harness::ModelCatalog, HarnessError> {
         let lease = Arc::new(self.execution_lease(id).await);
         let harness = self.resolve(id)?;
         tokio::spawn(async move {
@@ -221,7 +221,7 @@ impl HarnessRegistry {
         &self,
         id: HarnessId,
         lease: Arc<tokio::sync::OwnedRwLockReadGuard<()>>,
-    ) -> Result<Vec<zeron_proto::Model>, HarnessError> {
+    ) -> Result<Vec<cielon_proto::Model>, HarnessError> {
         let harness = self.resolve(id)?;
         tokio::spawn(async move {
             let _lease = lease;
@@ -235,7 +235,7 @@ impl HarnessRegistry {
         &self,
         id: HarnessId,
         cwd: &Path,
-    ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+    ) -> Result<Vec<cielon_proto::SlashCommand>, HarnessError> {
         let cwd = cwd.to_owned();
         let lease = self.execution_lease(id).await;
         let harness = self.resolve(id)?;
@@ -253,7 +253,7 @@ impl HarnessRegistry {
         &self,
         id: HarnessId,
         cwd: &Path,
-    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+    ) -> Result<Option<Vec<cielon_proto::invocation::Skill>>, HarnessError> {
         let cwd = cwd.to_owned();
         let lease = self.execution_lease(id).await;
         let harness = self.resolve(id)?;
@@ -314,7 +314,7 @@ impl HarnessRegistry {
         &self,
         harness: HarnessId,
         chat_id: Option<&str>,
-        request: &mut zeron_proto::RunRequest,
+        request: &mut cielon_proto::RunRequest,
     ) -> Result<(), String> {
         let mut ready = self.run_environment_ready.subscribe();
         if tokio::time::timeout(RUN_ENVIRONMENT_WAIT, ready.wait_for(|ready| *ready))
@@ -336,11 +336,11 @@ impl HarnessRegistry {
         let _ = self.catalog_publisher.set(publisher);
     }
 
-    pub fn follow_cloud_choices(&self, choices: impl Fn(HarnessId) -> zeron_doc::CloudAgentChoices + Send + Sync + 'static) {
+    pub fn follow_cloud_choices(&self, choices: impl Fn(HarnessId) -> cielon_doc::CloudAgentChoices + Send + Sync + 'static) {
         let _ = self.cloud_choices.set(Box::new(choices));
     }
 
-    fn cloud_choice(&self, id: HarnessId, choice: zeron_doc::CloudAgentChoice) -> Option<Option<bool>> {
+    fn cloud_choice(&self, id: HarnessId, choice: cielon_doc::CloudAgentChoice) -> Option<Option<bool>> {
         self.cloud_choices.get().map(|choices| choices(id).get(choice))
     }
 
@@ -370,7 +370,7 @@ impl HarnessRegistry {
         &self,
         harness: HarnessId,
         credential: &str,
-        windows: Vec<zeron_proto::AgentUsageWindow>,
+        windows: Vec<cielon_proto::AgentUsageWindow>,
         plan_label: Option<String>,
     ) {
         for environment in self.environments() {
@@ -583,7 +583,7 @@ impl HarnessRegistry {
 
     pub fn set_title_settings(&self, mut settings: TitleSettings) -> Result<(), String> {
         if let Some(id) = settings.harness {
-            if !zeron_harness::supports_titles(id) || !self.enabled_set().contains(&id) {
+            if !cielon_harness::supports_titles(id) || !self.enabled_set().contains(&id) {
                 return Err("Choose an enabled harness that supports title generation".into());
             }
         } else if settings.model.is_some() {
@@ -596,11 +596,11 @@ impl HarnessRegistry {
     }
 
     pub fn native_subagents(&self, id: HarnessId) -> bool {
-        !(zeron_harness::switches_native_subagents(id) && self.native_subagents_off(id))
+        !(cielon_harness::switches_native_subagents(id) && self.native_subagents_off(id))
     }
 
     fn native_subagents_off(&self, id: HarnessId) -> bool {
-        match self.cloud_choice(id, zeron_doc::CloudAgentChoice::NativeSubagents) {
+        match self.cloud_choice(id, cielon_doc::CloudAgentChoice::NativeSubagents) {
             Some(on) => on == Some(false),
             None => self.prefs().native_subagents_off.contains(&id),
         }
@@ -611,7 +611,7 @@ impl HarnessRegistry {
         NativeSubagentSettings {
             switchable: registered
                 .into_iter()
-                .filter(|id| zeron_harness::switches_native_subagents(*id))
+                .filter(|id| cielon_harness::switches_native_subagents(*id))
                 .collect(),
             off: match self.cloud_choices.get() {
                 Some(_) => self.registered().into_iter().filter(|id| self.native_subagents_off(*id)).collect(),
@@ -621,7 +621,7 @@ impl HarnessRegistry {
     }
 
     pub fn set_native_subagents(&self, id: HarnessId, on: bool) -> Result<(), String> {
-        if !zeron_harness::switches_native_subagents(id) {
+        if !cielon_harness::switches_native_subagents(id) {
             return Err(format!("{id:?} has no native subagents to turn off"));
         }
         {
@@ -637,8 +637,8 @@ impl HarnessRegistry {
     }
 
     pub fn code_mode(&self, id: HarnessId) -> bool {
-        zeron_harness::supports_code_mode(id)
-            && match self.cloud_choice(id, zeron_doc::CloudAgentChoice::CodeMode) {
+        cielon_harness::supports_code_mode(id)
+            && match self.cloud_choice(id, cielon_doc::CloudAgentChoice::CodeMode) {
                 Some(on) => on == Some(true),
                 None => self.prefs().code_mode_on.contains(&id),
             }
@@ -649,7 +649,7 @@ impl HarnessRegistry {
         CodeModeSettings {
             supported: registered
                 .into_iter()
-                .filter(|id| zeron_harness::supports_code_mode(*id))
+                .filter(|id| cielon_harness::supports_code_mode(*id))
                 .collect(),
             enabled: self
                 .chosen_or(|prefs| prefs.code_mode_on.clone())
@@ -660,7 +660,7 @@ impl HarnessRegistry {
     }
 
     pub fn set_code_mode(&self, id: HarnessId, on: bool) -> Result<(), String> {
-        if !zeron_harness::supports_code_mode(id) {
+        if !cielon_harness::supports_code_mode(id) {
             return Err(format!("{id:?} does not support Code Mode"));
         }
         {
@@ -676,8 +676,8 @@ impl HarnessRegistry {
     }
 
     pub fn zeron_mcp_only(&self, id: HarnessId) -> bool {
-        zeron_harness::supports_zeron_mcp_only(id)
-            && match self.cloud_choice(id, zeron_doc::CloudAgentChoice::ZeronMcpOnly) {
+        cielon_harness::supports_zeron_mcp_only(id)
+            && match self.cloud_choice(id, cielon_doc::CloudAgentChoice::ZeronMcpOnly) {
                 Some(on) => on == Some(true),
                 None => self.prefs().zeron_mcp_only_on.contains(&id),
             }
@@ -688,7 +688,7 @@ impl HarnessRegistry {
             .order()
             .iter()
             .copied()
-            .filter(|id| zeron_harness::supports_zeron_mcp_only(*id))
+            .filter(|id| cielon_harness::supports_zeron_mcp_only(*id))
             .collect();
         let on = self
             .chosen_or(|prefs| prefs.zeron_mcp_only_on.clone())
@@ -699,7 +699,7 @@ impl HarnessRegistry {
     }
 
     pub fn set_zeron_mcp_only(&self, id: HarnessId, on: bool) -> Result<(), String> {
-        if !zeron_harness::supports_zeron_mcp_only(id) {
+        if !cielon_harness::supports_zeron_mcp_only(id) {
             return Err(format!("{id:?} can't hide its own MCP servers"));
         }
         {
@@ -744,12 +744,12 @@ impl HarnessRegistry {
         }
     }
 
-    pub fn register_registry_agent(&self, record: &zeron_harness::acp_registry::Record) {
-        let Some(agent) = zeron_proto::RegistryAgent::new(&record.id) else {
+    pub fn register_registry_agent(&self, record: &cielon_harness::acp_registry::Record) {
+        let Some(agent) = cielon_proto::RegistryAgent::new(&record.id) else {
             return;
         };
         let name = record.name.clone();
-        let harness = zeron_harness::AcpHarness::registry(agent, &name);
+        let harness = cielon_harness::AcpHarness::registry(agent, &name);
         let descriptor = HarnessDescriptor {
             icon: record.icon_svg.clone(),
             ..describe(&harness)
@@ -757,9 +757,9 @@ impl HarnessRegistry {
         let id = descriptor.id;
         let slot = Slot::Lazy {
             descriptor,
-            installed: Box::new(move || zeron_harness::acp_registry::installed(agent)),
+            installed: Box::new(move || cielon_harness::acp_registry::installed(agent)),
             factory: Box::new(move || {
-                Ok(Arc::new(zeron_harness::AcpHarness::registry(agent, &name)) as Arc<dyn Harness>)
+                Ok(Arc::new(cielon_harness::AcpHarness::registry(agent, &name)) as Arc<dyn Harness>)
             }),
         };
         if self.slots().insert(id, slot).is_none() {
@@ -818,7 +818,7 @@ impl HarnessRegistry {
         self.order()
             .iter()
             .filter_map(|id| {
-                let shell_ready_before = zeron_harness::shell_env::has_snapshot();
+                let shell_ready_before = cielon_harness::shell_env::has_snapshot();
                 let mut descriptor = match slots.get(id) {
                     Some(Slot::Ready(harness)) => describe(harness.as_ref()),
                     Some(Slot::Lazy {
@@ -834,10 +834,10 @@ impl HarnessRegistry {
                 let allowed = auto_enabled(*id) && !disabled.contains(id);
                 let mut probe_retry_after_ms = None;
                 if !descriptor.installed && allowed {
-                    let retry_after = zeron_harness::shell_env::retry_after_ms();
+                    let retry_after = cielon_harness::shell_env::retry_after_ms();
                     if retry_after.is_none()
                         && !shell_ready_before
-                        && zeron_harness::shell_env::has_snapshot()
+                        && cielon_harness::shell_env::has_snapshot()
                     {
                         descriptor.installed = match slots.get(id) {
                             Some(Slot::Ready(harness)) => harness.installed(),
@@ -853,11 +853,11 @@ impl HarnessRegistry {
                     !descriptor.installed && allowed && probe_retry_after_ms.is_some();
                 descriptor.probe_retry_after_ms =
                     descriptor.probe_inconclusive.then_some(probe_retry_after_ms).flatten();
-                descriptor.can_install = zeron_harness::install::can_install(*id);
+                descriptor.can_install = cielon_harness::install::can_install(*id);
                 if descriptor.icon.is_none()
                     && let Some(agent) = id.registry()
                 {
-                    descriptor.icon = zeron_harness::acp_registry::record(agent).and_then(|r| r.icon_svg);
+                    descriptor.icon = cielon_harness::acp_registry::record(agent).and_then(|r| r.icon_svg);
                 }
                 Some(descriptor)
             })
@@ -871,14 +871,14 @@ pub fn default_registry() -> HarnessRegistry {
 
 pub fn registry_for_platform(platform: &str) -> HarnessRegistry {
     let registry = full_registry();
-    if platform == zeron_proto::CLOUD_PLATFORM {
+    if platform == cielon_proto::CLOUD_PLATFORM {
         registry.retain(|id| id == HarnessId::Mock || CLOUD_HARNESS_IDS.contains(&id));
     }
     registry
 }
 
 fn full_registry() -> HarnessRegistry {
-    zeron_harness::shell_env::prewarm();
+    cielon_harness::shell_env::prewarm();
     let registry = HarnessRegistry::new();
     registry.register(Arc::new(MockHarness {
         script: vec![
@@ -890,7 +890,7 @@ fn full_registry() -> HarnessRegistry {
             },
             AgentEvent::ToolCall {
                 id: "mock-tool-1".into(),
-                call: zeron_proto::ToolCall::Exec {
+                call: cielon_proto::ToolCall::Exec {
                     command: "cargo test --workspace".into(),
                 },
             },
@@ -905,7 +905,7 @@ fn full_registry() -> HarnessRegistry {
             },
             AgentEvent::ToolCall {
                 id: "mock-tool-2".into(),
-                call: zeron_proto::ToolCall::Exec {
+                call: cielon_proto::ToolCall::Exec {
                     command: "git log -5 --oneline --decorate && git merge-base HEAD origin/main"
                         .into(),
                 },
@@ -952,8 +952,8 @@ fn full_registry() -> HarnessRegistry {
             access_modes: AccessMode::WITH_AUTO.to_vec(),
             supports_plan: true,
         },
-        Box::new(|| zeron_harness::ClaudeHarness::new().installed()),
-        Box::new(|| Ok(Arc::new(zeron_harness::ClaudeHarness::new()) as Arc<dyn Harness>)),
+        Box::new(|| cielon_harness::ClaudeHarness::new().installed()),
+        Box::new(|| Ok(Arc::new(cielon_harness::ClaudeHarness::new()) as Arc<dyn Harness>)),
     );
     registry.register_lazy(
         HarnessDescriptor {
@@ -980,8 +980,8 @@ fn full_registry() -> HarnessRegistry {
             access_modes: AccessMode::WITH_AUTO.to_vec(),
             supports_plan: true,
         },
-        Box::new(|| zeron_harness::CodexHarness::new().installed()),
-        Box::new(|| Ok(Arc::new(zeron_harness::CodexHarness::new()) as Arc<dyn Harness>)),
+        Box::new(|| cielon_harness::CodexHarness::new().installed()),
+        Box::new(|| Ok(Arc::new(cielon_harness::CodexHarness::new()) as Arc<dyn Harness>)),
     );
     registry.register_lazy(
         HarnessDescriptor {
@@ -999,8 +999,8 @@ fn full_registry() -> HarnessRegistry {
             access_modes: vec![AccessMode::FullAccess],
             supports_plan: false,
         },
-        Box::new(|| zeron_harness::CursorHarness::new().installed()),
-        Box::new(|| Ok(Arc::new(zeron_harness::CursorHarness::new()) as Arc<dyn Harness>)),
+        Box::new(|| cielon_harness::CursorHarness::new().installed()),
+        Box::new(|| Ok(Arc::new(cielon_harness::CursorHarness::new()) as Arc<dyn Harness>)),
     );
     registry.register_lazy(
         HarnessDescriptor {
@@ -1018,8 +1018,8 @@ fn full_registry() -> HarnessRegistry {
             access_modes: vec![AccessMode::FullAccess],
             supports_plan: false,
         },
-        Box::new(|| zeron_harness::AcpHarness::devin().installed()),
-        Box::new(|| Ok(Arc::new(zeron_harness::AcpHarness::devin()) as Arc<dyn Harness>)),
+        Box::new(|| cielon_harness::AcpHarness::devin().installed()),
+        Box::new(|| Ok(Arc::new(cielon_harness::AcpHarness::devin()) as Arc<dyn Harness>)),
     );
     registry.register_lazy(
         HarnessDescriptor {
@@ -1041,8 +1041,8 @@ fn full_registry() -> HarnessRegistry {
             access_modes: vec![AccessMode::Auto, AccessMode::FullAccess],
             supports_plan: false,
         },
-        Box::new(|| zeron_harness::AcpHarness::grok().installed()),
-        Box::new(|| Ok(Arc::new(zeron_harness::AcpHarness::grok()) as Arc<dyn Harness>)),
+        Box::new(|| cielon_harness::AcpHarness::grok().installed()),
+        Box::new(|| Ok(Arc::new(cielon_harness::AcpHarness::grok()) as Arc<dyn Harness>)),
     );
     registry.register_lazy(
         HarnessDescriptor {
@@ -1060,8 +1060,8 @@ fn full_registry() -> HarnessRegistry {
             access_modes: vec![AccessMode::FullAccess],
             supports_plan: false,
         },
-        Box::new(|| zeron_harness::AcpHarness::hermes().installed()),
-        Box::new(|| Ok(Arc::new(zeron_harness::AcpHarness::hermes()) as Arc<dyn Harness>)),
+        Box::new(|| cielon_harness::AcpHarness::hermes().installed()),
+        Box::new(|| Ok(Arc::new(cielon_harness::AcpHarness::hermes()) as Arc<dyn Harness>)),
     );
     registry.register_lazy(
         HarnessDescriptor {
@@ -1079,8 +1079,8 @@ fn full_registry() -> HarnessRegistry {
             access_modes: vec![AccessMode::Supervised, AccessMode::FullAccess],
             supports_plan: false,
         },
-        Box::new(|| zeron_harness::AcpHarness::fx().installed()),
-        Box::new(|| Ok(Arc::new(zeron_harness::AcpHarness::fx()) as Arc<dyn Harness>)),
+        Box::new(|| cielon_harness::AcpHarness::fx().installed()),
+        Box::new(|| Ok(Arc::new(cielon_harness::AcpHarness::fx()) as Arc<dyn Harness>)),
     );
     registry.register_lazy(
         HarnessDescriptor {
@@ -1098,8 +1098,8 @@ fn full_registry() -> HarnessRegistry {
             access_modes: vec![AccessMode::FullAccess],
             supports_plan: false,
         },
-        Box::new(|| zeron_harness::PiHarness::new().installed()),
-        Box::new(|| Ok(Arc::new(zeron_harness::PiHarness::new()) as Arc<dyn Harness>)),
+        Box::new(|| cielon_harness::PiHarness::new().installed()),
+        Box::new(|| Ok(Arc::new(cielon_harness::PiHarness::new()) as Arc<dyn Harness>)),
     );
     registry.register_lazy(
         HarnessDescriptor {
@@ -1117,8 +1117,8 @@ fn full_registry() -> HarnessRegistry {
             access_modes: vec![AccessMode::FullAccess],
             supports_plan: false,
         },
-        Box::new(|| zeron_harness::OmpHarness::new().installed()),
-        Box::new(|| Ok(Arc::new(zeron_harness::OmpHarness::new()) as Arc<dyn Harness>)),
+        Box::new(|| cielon_harness::OmpHarness::new().installed()),
+        Box::new(|| Ok(Arc::new(cielon_harness::OmpHarness::new()) as Arc<dyn Harness>)),
     );
     registry.register_lazy(
         HarnessDescriptor {
@@ -1142,8 +1142,8 @@ fn full_registry() -> HarnessRegistry {
             access_modes: AccessMode::ALL.to_vec(),
             supports_plan: true,
         },
-        Box::new(|| zeron_harness::OpencodeHarness::new().installed()),
-        Box::new(|| Ok(Arc::new(zeron_harness::OpencodeHarness::new()) as Arc<dyn Harness>)),
+        Box::new(|| cielon_harness::OpencodeHarness::new().installed()),
+        Box::new(|| Ok(Arc::new(cielon_harness::OpencodeHarness::new()) as Arc<dyn Harness>)),
     );
     registry.register_lazy(
         HarnessDescriptor {
@@ -1161,8 +1161,8 @@ fn full_registry() -> HarnessRegistry {
             access_modes: AccessMode::WITH_AUTO.to_vec(),
             supports_plan: false,
         },
-        Box::new(|| zeron_harness::AcpHarness::antigravity().installed()),
-        Box::new(|| Ok(Arc::new(zeron_harness::AcpHarness::antigravity()) as Arc<dyn Harness>)),
+        Box::new(|| cielon_harness::AcpHarness::antigravity().installed()),
+        Box::new(|| Ok(Arc::new(cielon_harness::AcpHarness::antigravity()) as Arc<dyn Harness>)),
     );
     registry.register_lazy(
         HarnessDescriptor {
@@ -1180,8 +1180,8 @@ fn full_registry() -> HarnessRegistry {
             access_modes: vec![AccessMode::Supervised, AccessMode::FullAccess],
             supports_plan: false,
         },
-        Box::new(|| zeron_harness::MuseHarness::new().installed()),
-        Box::new(|| Ok(Arc::new(zeron_harness::MuseHarness::new()) as Arc<dyn Harness>)),
+        Box::new(|| cielon_harness::MuseHarness::new().installed()),
+        Box::new(|| Ok(Arc::new(cielon_harness::MuseHarness::new()) as Arc<dyn Harness>)),
     );
     registry
 }
@@ -1536,7 +1536,7 @@ mod tests {
         let registry = HarnessRegistry::new();
         let data = tempfile::tempdir().unwrap();
         registry.load_prefs(data.path());
-        registry.register(Arc::new(zeron_harness::AcpHarness::antigravity()));
+        registry.register(Arc::new(cielon_harness::AcpHarness::antigravity()));
         let expected = expected == "true";
         assert_eq!(registry.descriptors()[0].installed, expected);
         assert_eq!(
@@ -1746,7 +1746,7 @@ mod tests {
 
     #[test]
     fn a_cloud_machine_runs_each_agent_as_chosen_for_cloud_not_as_its_prefs_say() {
-        use zeron_doc::CloudAgentChoices;
+        use cielon_doc::CloudAgentChoices;
         let dir = tempfile::tempdir().unwrap();
         let registry = HarnessRegistry::new();
         registry.load_prefs(dir.path());
@@ -1831,7 +1831,7 @@ mod title_tests {
         let registry = HarnessRegistry::new();
         registry.load_prefs(dir.path());
         registry.register(Arc::new(
-            zeron_harness::ClaudeHarness::new().with_executable(std::env::current_exe().unwrap()),
+            cielon_harness::ClaudeHarness::new().with_executable(std::env::current_exe().unwrap()),
         ));
         let settings = TitleSettings {
             harness: Some(HarnessId::ClaudeCode),
@@ -1900,20 +1900,20 @@ mod gate_tests {
         fn reasoning_levels(&self) -> &[ReasoningLevel] {
             &[]
         }
-        async fn models(&self) -> Result<Vec<zeron_proto::Model>, HarnessError> {
+        async fn models(&self) -> Result<Vec<cielon_proto::Model>, HarnessError> {
             self.started.notify_one();
             self.release.notified().await;
             Ok(vec![])
         }
-        async fn commands(&self) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+        async fn commands(&self) -> Result<Vec<cielon_proto::SlashCommand>, HarnessError> {
             self.started.notify_one();
             self.release.notified().await;
             Ok(vec![])
         }
         async fn run(
             &self,
-            _: zeron_proto::RunRequest,
-            _: zeron_harness::RunControls,
+            _: cielon_proto::RunRequest,
+            _: cielon_harness::RunControls,
         ) -> Result<
             futures::stream::BoxStream<'static, Result<AgentEvent, HarnessError>>,
             HarnessError,
@@ -2041,7 +2041,7 @@ mod gate_tests {
 
     #[test]
     fn cloud_platform_registers_the_built_in_agents_only() {
-        let registry = registry_for_platform(zeron_proto::CLOUD_PLATFORM);
+        let registry = registry_for_platform(cielon_proto::CLOUD_PLATFORM);
         let mut ids: Vec<HarnessId> = registry.descriptors().iter().map(|d| d.id).collect();
         ids.retain(|id| *id != HarnessId::Mock);
         let mut expected = CLOUD_HARNESS_IDS.to_vec();
@@ -2073,7 +2073,7 @@ mod gate_tests {
             })
             .collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let mut expected: Vec<&str> = zeron_proto::CLOUD_HARNESSES.to_vec();
+        let mut expected: Vec<&str> = cielon_proto::CLOUD_HARNESSES.to_vec();
         let mut names = names;
         names.sort_unstable();
         expected.sort_unstable();
@@ -2089,13 +2089,13 @@ mod gate_tests {
                 &self,
                 harness: HarnessId,
                 _chat_id: Option<&str>,
-                request: &mut zeron_proto::RunRequest,
+                request: &mut cielon_proto::RunRequest,
             ) -> Result<(), String> {
                 request.env.insert("HARNESS".into(), format!("{harness:?}"));
                 Ok(())
             }
         }
-        let mut request: zeron_proto::RunRequest = serde_json::from_str(
+        let mut request: cielon_proto::RunRequest = serde_json::from_str(
             r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#,
         )
         .unwrap();
@@ -2118,7 +2118,7 @@ mod gate_tests {
 
     #[tokio::test]
     async fn runs_leave_git_hooks_and_attribution_to_the_user() {
-        let mut request: zeron_proto::RunRequest = serde_json::from_str(
+        let mut request: cielon_proto::RunRequest = serde_json::from_str(
             r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#,
         )
         .unwrap();

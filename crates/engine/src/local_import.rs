@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use zeron_doc::RegistryDoc;
-use zeron_sync::DocsStore;
+use cielon_doc::RegistryDoc;
+use cielon_sync::DocsStore;
 
 use crate::EngineError;
 use crate::chat2_host::CHAT2_DOC_EPOCH;
@@ -415,7 +415,7 @@ impl LocalImporter {
     fn import_chat(
         &self,
         source_store: &DocsStore,
-        chat: &zeron_proto::Chat,
+        chat: &cielon_proto::Chat,
         source_journals: &Path,
     ) -> Result<bool, EngineError> {
         self.import_chat_as(source_store, chat, &chat.id, source_journals, false, false)
@@ -424,7 +424,7 @@ impl LocalImporter {
     fn import_chat_as(
         &self,
         source_store: &DocsStore,
-        chat: &zeron_proto::Chat,
+        chat: &cielon_proto::Chat,
         target_chat_id: &str,
         source_journals: &Path,
         forked: bool,
@@ -475,7 +475,7 @@ impl LocalImporter {
         if raw.import(snapshot_bytes).is_err() {
             return Ok(0);
         }
-        let doc = zeron_doc::SessionDoc::from_doc(raw);
+        let doc = cielon_doc::SessionDoc::from_doc(raw);
         let command_ids: std::collections::HashSet<String> = doc
             .read_commands()?
             .into_iter()
@@ -506,11 +506,11 @@ fn rewrite_forked_snapshot(bytes: &[u8], target_chat_id: &str) -> Result<Vec<u8>
         );
         return Ok(bytes.to_vec());
     }
-    let doc = zeron_doc::SessionDoc::from_doc(raw);
+    let doc = cielon_doc::SessionDoc::from_doc(raw);
     doc.doc()
         .get_map("meta")
         .insert("chatId", target_chat_id)
-        .map_err(zeron_doc::DocError::from)?;
+        .map_err(cielon_doc::DocError::from)?;
     let commands = doc.doc().get_list("commands");
     for index in (0..commands.len()).rev() {
         let is_pending = matches!(
@@ -525,7 +525,7 @@ fn rewrite_forked_snapshot(bytes: &[u8], target_chat_id: &str) -> Result<Vec<u8>
         if is_pending {
             commands
                 .delete(index, 1)
-                .map_err(zeron_doc::DocError::from)?;
+                .map_err(cielon_doc::DocError::from)?;
         }
     }
     doc.commit();
@@ -689,10 +689,10 @@ mod tests {
     #[tokio::test]
     async fn import_single_chat_migrates_processed_commands_and_rewrites_forked_snapshot() {
         use std::sync::Arc;
-        use zeron_doc::{
+        use cielon_doc::{
             SessionCommandEntry, SessionCommandPayload, SessionCommandStatus, SessionDoc,
         };
-        use zeron_sync::DocsStore;
+        use cielon_sync::DocsStore;
 
         use crate::uploads::Uploads;
         use crate::workspace_host::{

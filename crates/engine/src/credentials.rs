@@ -8,8 +8,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use zeron_proto::providers::{CloudDelivery, cloud_credentials};
-use zeron_proto::{GithubRepo, HarnessId, RunRequest, VaultProvider};
+use cielon_proto::providers::{CloudDelivery, cloud_credentials};
+use cielon_proto::{GithubRepo, HarnessId, RunRequest, VaultProvider};
 
 use crate::http_error::describe_http_error;
 use crate::runner::{EdgeErrorBody, RunnerIdentity, write_private_atomic};
@@ -189,7 +189,7 @@ impl AgentPaths {
             grok_home: env("GROK_HOME").unwrap_or(defaults.grok_home),
             pi_agent_dir: env("PI_CODING_AGENT_DIR").unwrap_or(defaults.pi_agent_dir),
             devin_dir: data.join("devin"),
-            antigravity_home: zeron_harness::acp::antigravity_home().ok(),
+            antigravity_home: cielon_harness::acp::antigravity_home().ok(),
             opencode_dir: data.join("opencode"),
             hermes_home: env("HERMES_HOME").unwrap_or(defaults.hermes_home),
             muse_auth_file: env("MUSE_AUTH_PATH")
@@ -260,7 +260,7 @@ struct FileState {
 struct Inner {
     config: BrokerConfig,
     identity: Arc<RunnerIdentity>,
-    tokens: Arc<dyn zeron_rpc::TokenSource>,
+    tokens: Arc<dyn cielon_rpc::TokenSource>,
     http: reqwest::Client,
     cache: Mutex<HashMap<VaultProvider, Cached>>,
     files: tokio::sync::Mutex<FileState>,
@@ -304,7 +304,7 @@ impl CredentialBroker {
     pub fn new(
         config: BrokerConfig,
         identity: Arc<RunnerIdentity>,
-        tokens: Arc<dyn zeron_rpc::TokenSource>,
+        tokens: Arc<dyn cielon_rpc::TokenSource>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -968,9 +968,9 @@ impl CredentialBroker {
             CodexCheck::FailedAt(at) if at.elapsed() < CODEX_REPAIR_RETRY => return,
             _ => {}
         }
-        *check = match zeron_harness::codex::npm_repair::repair().await {
-            Ok(zeron_harness::codex::npm_repair::Repair::NotNeeded) => CodexCheck::Passed,
-            Ok(zeron_harness::codex::npm_repair::Repair::Repaired { version }) => {
+        *check = match cielon_harness::codex::npm_repair::repair().await {
+            Ok(cielon_harness::codex::npm_repair::Repair::NotNeeded) => CodexCheck::Passed,
+            Ok(cielon_harness::codex::npm_repair::Repair::Repaired { version }) => {
                 tracing::info!(%version, "reinstalled Codex with its native binary");
                 CodexCheck::Passed
             }
@@ -1431,7 +1431,7 @@ impl CredentialBroker {
 
 #[derive(Default)]
 struct AgentPlan {
-    use_grants: Vec<(zeron_proto::providers::CloudCredential, Grant)>,
+    use_grants: Vec<(cielon_proto::providers::CloudCredential, Grant)>,
     cleared_files: Vec<VaultProvider>,
     native: bool,
     unavailable: bool,
@@ -1459,12 +1459,12 @@ impl CredentialBroker {
             }
             _ => {}
         }
-        let name = zeron_proto::providers::provider_name(harness);
-        if zeron_harness::install::installed(harness) {
+        let name = cielon_proto::providers::provider_name(harness);
+        if cielon_harness::install::installed(harness) {
             *check = InstallCheck::Passed;
             return Ok(());
         }
-        if !zeron_harness::install::can_install(harness) {
+        if !cielon_harness::install::can_install(harness) {
             let why = format!(
                 "{name} isn't installed on this Cloud machine, and it has no installer here."
             );
@@ -1476,9 +1476,9 @@ impl CredentialBroker {
             "credentials: installing a missing agent CLI"
         );
         let started = Instant::now();
-        match zeron_harness::install::install_harness(
+        match cielon_harness::install::install_harness(
             harness,
-            zeron_harness::CancellationToken::new(),
+            cielon_harness::CancellationToken::new(),
         )
         .await
         {
@@ -1607,7 +1607,7 @@ impl CredentialBroker {
 }
 
 pub fn not_signed_in(harness: HarnessId) -> String {
-    use zeron_proto::providers::{cloud_key_providers, cloud_login_options, provider_name};
+    use cielon_proto::providers::{cloud_key_providers, cloud_login_options, provider_name};
     let name = provider_name(harness);
     let logins: Vec<&str> = cloud_login_options(harness)
         .iter()
@@ -2062,7 +2062,7 @@ fn antigravity_settings_file(home: &Path) -> PathBuf {
 }
 
 fn antigravity_native_settings(home: &Path) -> bool {
-    zeron_harness::acp::antigravity_saved_auth_method(home)
+    cielon_harness::acp::antigravity_saved_auth_method(home)
         .is_some_and(|method| method == "agent-platform")
 }
 
@@ -2273,7 +2273,7 @@ impl crate::registry::RunEnvironment for CredentialBroker {
         &self,
         _harness: HarnessId,
         credential: &str,
-        windows: Vec<zeron_proto::AgentUsageWindow>,
+        windows: Vec<cielon_proto::AgentUsageWindow>,
         plan_label: Option<String>,
     ) {
         CredentialBroker::report_usage(self, credential, windows, plan_label).await;
@@ -2289,7 +2289,7 @@ impl CredentialBroker {
     pub async fn report_usage(
         &self,
         credential: &str,
-        windows: Vec<zeron_proto::AgentUsageWindow>,
+        windows: Vec<cielon_proto::AgentUsageWindow>,
         plan_label: Option<String>,
     ) {
         let Some(body) = usage_report(credential, &windows, plan_label.as_deref()) else {
@@ -2320,7 +2320,7 @@ impl CredentialBroker {
 
 fn usage_report(
     credential: &str,
-    windows: &[zeron_proto::AgentUsageWindow],
+    windows: &[cielon_proto::AgentUsageWindow],
     plan_label: Option<&str>,
 ) -> Option<Value> {
     let account = credential_accounts(credential).filter(|a| !a.contains(','))?;
@@ -2912,7 +2912,7 @@ mod tests {
 
     #[test]
     fn a_runs_usage_is_its_one_accounts() {
-        let windows = vec![zeron_proto::AgentUsageWindow { label: "5h".into(), used_fraction: 0.25, resets_at: None }];
+        let windows = vec![cielon_proto::AgentUsageWindow { label: "5h".into(), used_fraction: 0.25, resets_at: None }];
         let body = usage_report("codex@c1:7", &windows, Some("ChatGPT Pro")).unwrap();
         assert_eq!(body["accounts"], "codex@c1");
         assert_eq!(body["windows"][0]["usedFraction"], 0.25);
@@ -3341,8 +3341,8 @@ mod tests {
 
         struct DummyTokens;
         #[async_trait::async_trait]
-        impl zeron_rpc::TokenSource for DummyTokens {
-            async fn token(&self) -> Result<String, zeron_rpc::TokenError> {
+        impl cielon_rpc::TokenSource for DummyTokens {
+            async fn token(&self) -> Result<String, cielon_rpc::TokenError> {
                 Ok("runner-tok".into())
             }
         }
@@ -3508,8 +3508,8 @@ mod tests {
     async fn git_identity_uses_vault_grant_profile_without_calling_github_api() {
         struct DummyTokens;
         #[async_trait::async_trait]
-        impl zeron_rpc::TokenSource for DummyTokens {
-            async fn token(&self) -> Result<String, zeron_rpc::TokenError> {
+        impl cielon_rpc::TokenSource for DummyTokens {
+            async fn token(&self) -> Result<String, cielon_rpc::TokenError> {
                 Ok("runner-tok".into())
             }
         }
@@ -3558,8 +3558,8 @@ mod tests {
 
         struct DummyTokens;
         #[async_trait::async_trait]
-        impl zeron_rpc::TokenSource for DummyTokens {
-            async fn token(&self) -> Result<String, zeron_rpc::TokenError> {
+        impl cielon_rpc::TokenSource for DummyTokens {
+            async fn token(&self) -> Result<String, cielon_rpc::TokenError> {
                 Ok("runner-tok".into())
             }
         }
@@ -3817,7 +3817,7 @@ mod tests {
             CredentialBroker::new(
                 config,
                 identity,
-                Arc::new(zeron_rpc::StaticToken("tok-1".into())),
+                Arc::new(cielon_rpc::StaticToken("tok-1".into())),
             )
         };
 

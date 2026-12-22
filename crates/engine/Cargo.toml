@@ -1,35 +1,35 @@
 [package]
-name = "zeron-engine"
+name = "cielon-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [features]
-selfhost = ["zeron-update/selfhost"]
-community = ["zeron-update/community"]
+selfhost = ["cielon-update/selfhost"]
+community = ["cielon-update/community"]
 
 [dependencies]
-zeron-launch.workspace = true
+cielon-launch.workspace = true
 alacritty_terminal.workspace = true
-zeron-preview.workspace = true
-zeron-proto.workspace = true
-zeron-theme.workspace = true
-zeron-doc.workspace = true
-zeron-sync.workspace = true
-zeron-harness.workspace = true
+cielon-preview.workspace = true
+cielon-proto.workspace = true
+cielon-theme.workspace = true
+cielon-doc.workspace = true
+cielon-sync.workspace = true
+cielon-harness.workspace = true
 semver = "1"
-zeron-rpc.workspace = true
-zeron-update.workspace = true
-zeron-notify.workspace = true
-zeron-visual.workspace = true
+cielon-rpc.workspace = true
+cielon-update.workspace = true
+cielon-notify.workspace = true
+cielon-visual.workspace = true
 mlua = { version = "0.12", features = ["luau"] }
 loro.workspace = true
 tokio.workspace = true
 futures.workspace = true
-zeron-term-link.workspace = true
+cielon-term-link.workspace = true
 async-trait.workspace = true
-zeron-mcp.workspace = true
+cielon-mcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
@@ -51,7 +51,7 @@ reqwest.workspace = true
 bytes = "1"
 hyper = { version = "1", features = ["http1"] }
 http-body-util = "0.1"
-zeron-plugin-guard.workspace = true
+cielon-plugin-guard.workspace = true
 ignore.workspace = true
 fff-search.workspace = true
 
@@ -69,10 +69,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 
 [dev-dependencies]
 tracing-subscriber.workspace = true
-zeron-harness = { workspace = true, features = ["installer-fixture"] }
+cielon-harness = { workspace = true, features = ["installer-fixture"] }
 tokio = { workspace = true, features = ["test-util"] }
 zip.workspace = true
 tokio-tungstenite.workspace = true
 tar = "0.4"
 flate2 = "1"
-zeron-sync = { workspace = true, features = ["mock-server"] }
+cielon-sync = { workspace = true, features = ["mock-server"] }

@@ -16,15 +16,15 @@ use tokio_tungstenite::tungstenite::handshake::server::{
 };
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
-use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{Harness, HarnessError, RunControls};
-use zeron_mcp::{Origin, Tools, Zeron};
-use zeron_proto::{
+use cielon_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
+use cielon_engine::{EngineCore, HarnessRegistry};
+use cielon_harness::{Harness, HarnessError, RunControls};
+use cielon_mcp::{Origin, Tools, Zeron};
+use cielon_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, Session, SessionStatus,
     SteeringMode,
 };
-use zeron_rpc::{
+use cielon_rpc::{
     DeviceFrameHeader, LinkCache, LinkCacheConfig, StaticToken, decode_device_frame,
     encode_device_frame,
 };
@@ -195,7 +195,7 @@ const CHAT: &str = "whale";
 const MESSAGES: usize = 20_000;
 const MESSAGE_BYTES: usize = 2 * 1024;
 
-fn config() -> zeron_proto::ChatConfig {
+fn config() -> cielon_proto::ChatConfig {
     serde_json::from_value(
         json!({"harness": "mock", "model": null, "reasoning": null, "sandbox": "workspace-write"}),
     )
@@ -257,7 +257,7 @@ async fn agents_reach_a_huge_chat_on_another_device() {
     reader.set_links(LinkCache::new(links));
 
     let zeron = Arc::new(Zeron::with_client(
-        zeron_rpc::memory_client(reader.rpc_service()),
+        cielon_rpc::memory_client(reader.rpc_service()),
         Origin::default(),
     ));
     let tools = Tools::new(zeron.clone());

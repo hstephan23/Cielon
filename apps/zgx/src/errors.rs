@@ -70,7 +70,7 @@ thread_local! {
 }
 
 fn disabled_by_env() -> bool {
-    cfg!(test) || crate::auth::endpoint().local_only() || zeron_proto::error_reporting_disabled_by_env()
+    cfg!(test) || crate::auth::endpoint().local_only() || cielon_proto::error_reporting_disabled_by_env()
 }
 
 fn is_enabled() -> bool {
@@ -78,9 +78,9 @@ fn is_enabled() -> bool {
 }
 
 pub fn status() -> (bool, bool) {
-    let env_disabled = crate::auth::endpoint().local_only() || zeron_proto::error_reporting_disabled_by_env();
+    let env_disabled = crate::auth::endpoint().local_only() || cielon_proto::error_reporting_disabled_by_env();
     let pref = crate::engine::data_dir()
-        .is_none_or(|dir| zeron_proto::error_reporting_preference(&dir));
+        .is_none_or(|dir| cielon_proto::error_reporting_preference(&dir));
     (pref && !env_disabled, env_disabled)
 }
 
@@ -90,8 +90,8 @@ pub fn set_enabled(on: bool) -> Result<(bool, bool), String> {
 }
 
 fn set_enabled_at(data_dir: &Path, on: bool) -> Result<(bool, bool), String> {
-    zeron_proto::set_error_reporting_enabled(data_dir, on).map_err(|err| err.to_string())?;
-    let env_disabled = crate::auth::endpoint().local_only() || zeron_proto::error_reporting_disabled_by_env();
+    cielon_proto::set_error_reporting_enabled(data_dir, on).map_err(|err| err.to_string())?;
+    let env_disabled = crate::auth::endpoint().local_only() || cielon_proto::error_reporting_disabled_by_env();
     let effective = on && !env_disabled;
     ENABLED.store(effective && !cfg!(test), Ordering::Release);
     if !effective {
@@ -175,7 +175,7 @@ pub fn init() {
     let data_dir = crate::engine::data_dir();
     let enabled = data_dir
         .as_deref()
-        .is_none_or(zeron_proto::error_reporting_preference);
+        .is_none_or(cielon_proto::error_reporting_preference);
     ENABLED.store(enabled, Ordering::Release);
     let spool_dir = data_dir.as_ref().map(|d| d.join("crash-reports"));
 
@@ -682,6 +682,7 @@ fn is_cargo_hash(seg: &str) -> bool {
 #[allow(dead_code)]
 fn is_cargo_test_binary_name(proc_name: &str) -> bool {
     proc_name.starts_with("zeron_")
+        || proc_name.starts_with("cielon_")
         || proc_name
             .rsplit_once('-')
             .is_some_and(|(prefix, suffix)| !prefix.is_empty() && is_cargo_hash(suffix))
@@ -1358,14 +1359,14 @@ mod tests {
 
         let (enabled, env_disabled) = set_enabled_at(&dir, false).unwrap();
         assert!(!enabled);
-        assert_eq!(env_disabled, crate::auth::endpoint().local_only() || zeron_proto::error_reporting_disabled_by_env());
-        assert!(!zeron_proto::error_reporting_preference(&dir));
+        assert_eq!(env_disabled, crate::auth::endpoint().local_only() || cielon_proto::error_reporting_disabled_by_env());
+        assert!(!cielon_proto::error_reporting_preference(&dir));
         assert!(!spooled.exists());
         assert!(watermark.exists());
 
         let (enabled, _) = set_enabled_at(&dir, true).unwrap();
         assert_eq!(enabled, !env_disabled);
-        assert!(zeron_proto::error_reporting_preference(&dir));
+        assert!(cielon_proto::error_reporting_preference(&dir));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1385,11 +1386,14 @@ mod tests {
             "zeron-engine-2026-12-08-142310.ips",
             "CielonOther-2026-12-08-142310.ips",
             "zeron_engine-2dfe404747a0a20d-2026-12-08-142310.ips",
+            "cielon_engine-2dfe404747a0a20d-2026-12-08-142310.ips",
             "zeron_engine-f50230cf502c6356-2026-12-08-142310.ips",
             "zeron_zgx-0123456789abcdef-2026-12-08-142310.ips",
+            "cielon_zgx-0123456789abcdef-2026-12-08-142310.ips",
             "zeron-2dfe404747a0a20d-2026-12-08-142310.ips",
             "zeron-engine-2dfe404747a0a20d-2026-12-08-142310.ips",
             "zeron_engine-2026-12-08-142310.ips",
+            "cielon_engine-2026-12-08-142310.ips",
             "Safari-2026-12-08-142310.ips",
             "Zeron-2026-12-08-142310.txt",
         ] {

@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 
-use zeron_proto::{
+use cielon_proto::{
     AccessMode, AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
     UserInputQuestion,
 };
@@ -51,7 +51,7 @@ fn longthread_events(count: usize) -> Vec<AgentEvent> {
         let id = format!("toolu_long_{n:04}");
         events.push(AgentEvent::ToolCall {
             id: id.clone(),
-            call: zeron_proto::ToolCall::ReadFile {
+            call: cielon_proto::ToolCall::ReadFile {
                 path: "/private/tmp/ademark-recording/arena/src/invoices.ts".into(),
             },
         });
@@ -185,7 +185,7 @@ fn fanout_spawns(count: usize) -> Vec<AgentEvent> {
         let prompt = format!("{description} and report anything that breaks its invariants.");
         events.push(AgentEvent::ToolCall {
             id: fanout_id(i),
-            call: zeron_proto::ToolCall::Unknown {
+            call: cielon_proto::ToolCall::Unknown {
                 name: format!("Agent: {description}"),
                 input: Some(serde_json::json!({
                     "description": description,
@@ -427,7 +427,7 @@ impl Harness for MockHarness {
                     if crate::approval::approved(&question, &answers) {
                         let _ = tx.send(AgentEvent::ToolCall {
                             id: "mock-approved-tool".into(),
-                            call: zeron_proto::ToolCall::Exec {
+                            call: cielon_proto::ToolCall::Exec {
                                 command: "cargo test --workspace".into(),
                             },
                         });
@@ -633,7 +633,7 @@ impl Harness for MockHarness {
                     },
                     AgentEvent::ToolCall {
                         id: "mock-think-tool".into(),
-                        call: zeron_proto::ToolCall::Exec {
+                        call: cielon_proto::ToolCall::Exec {
                             command: "rg -n walletInsufficient apps/word/src | wc -l".into(),
                         },
                     },
@@ -661,7 +661,7 @@ impl Harness for MockHarness {
                 };
                 let spawn = |id: &str, description: &str, prompt: &str| AgentEvent::ToolCall {
                     id: id.into(),
-                    call: zeron_proto::ToolCall::Unknown {
+                    call: cielon_proto::ToolCall::Unknown {
                         name: format!("Agent: {description}"),
                         input: Some(serde_json::json!({
                             "description": description,
@@ -720,7 +720,7 @@ impl Harness for MockHarness {
                         "mock-sub-1",
                         AgentEvent::ToolCall {
                             id: "sub1-grep".into(),
-                            call: zeron_proto::ToolCall::Exec {
+                            call: cielon_proto::ToolCall::Exec {
                                 command: "grep -rn fold_event_into_parts crates".into(),
                             },
                         },
@@ -759,7 +759,7 @@ impl Harness for MockHarness {
                         "mock-sub-2",
                         AgentEvent::ToolCall {
                             id: "sub2-burst".into(),
-                            call: zeron_proto::ToolCall::Exec {
+                            call: cielon_proto::ToolCall::Exec {
                                 command: "cargo test -p zeron-doc cadence_burst -- --nocapture".into(),
                             },
                         },
@@ -788,7 +788,7 @@ impl Harness for MockHarness {
                         "mock-sub-2",
                         AgentEvent::ToolCall {
                             id: "sub2-steer-burst".into(),
-                            call: zeron_proto::ToolCall::Exec {
+                            call: cielon_proto::ToolCall::Exec {
                                 command: "cargo test -p zeron-doc cadence_steer -- --nocapture"
                                     .into(),
                             },
@@ -822,7 +822,7 @@ impl Harness for MockHarness {
                 [
                     AgentEvent::ToolCall {
                         id: "mock-code-tool".into(),
-                        call: zeron_proto::ToolCall::Exec {
+                        call: cielon_proto::ToolCall::Exec {
                             command: "set -e\nfixture_in_original=0\ngrep -rn \"veil\" crates/ui/src | wc -l".into(),
                         },
                     },
@@ -854,19 +854,19 @@ impl Harness for MockHarness {
                     "Run the unit tests",
                     "Write the design note",
                 ];
-                let list = |active: usize| zeron_proto::ToolCall::Todo {
+                let list = |active: usize| cielon_proto::ToolCall::Todo {
                     items: STEPS
                         .iter()
                         .enumerate()
                         .map(|(ix, text)| {
-                            zeron_proto::TodoItem::new(
+                            cielon_proto::TodoItem::new(
                                 *text,
                                 match ix.cmp(&active) {
-                                    std::cmp::Ordering::Less => zeron_proto::TodoStatus::Completed,
+                                    std::cmp::Ordering::Less => cielon_proto::TodoStatus::Completed,
                                     std::cmp::Ordering::Equal => {
-                                        zeron_proto::TodoStatus::InProgress
+                                        cielon_proto::TodoStatus::InProgress
                                     }
-                                    std::cmp::Ordering::Greater => zeron_proto::TodoStatus::Pending,
+                                    std::cmp::Ordering::Greater => cielon_proto::TodoStatus::Pending,
                                 },
                             )
                         })
@@ -1041,7 +1041,7 @@ fn background_run(
             tokio::time::sleep(pause).await;
             let _ = tx.send(AgentEvent::ToolCall {
                 id: format!("{id}-call"),
-                call: zeron_proto::ToolCall::Exec {
+                call: cielon_proto::ToolCall::Exec {
                     command: command.into(),
                 },
             });
@@ -1054,7 +1054,7 @@ fn background_run(
                 diff: None,
                 exit_code: None,
             });
-            listed.push(zeron_proto::BackgroundTask {
+            listed.push(cielon_proto::BackgroundTask {
                 id: id.into(),
                 command: command.into(),
                 description: Some(description.into()),
@@ -1229,7 +1229,7 @@ fn long_tool_run(
                 let id = format!("mock-long-bg-{calls}");
                 let _ = tx.send(AgentEvent::ToolCall {
                     id: id.clone(),
-                    call: zeron_proto::ToolCall::Exec {
+                    call: cielon_proto::ToolCall::Exec {
                         command: "sleep 600 &".into(),
                     },
                 });
@@ -1251,7 +1251,7 @@ fn long_tool_run(
                     image_payloads: Vec::new(),
                     exit_code: None,
                 });
-                turn.set_background_processes(vec![zeron_proto::BackgroundTask {
+                turn.set_background_processes(vec![cielon_proto::BackgroundTask {
                     id: "mock-long-bg".into(),
                     command: "sleep 600".into(),
                     description: Some("A background process that outlives the turn".into()),
@@ -1267,7 +1267,7 @@ fn long_tool_run(
             let id = format!("mock-long-fg-{calls}");
             let _ = tx.send(AgentEvent::ToolCall {
                 id: id.clone(),
-                call: zeron_proto::ToolCall::Exec {
+                call: cielon_proto::ToolCall::Exec {
                     command: format!("sleep {secs}"),
                 },
             });
@@ -1394,7 +1394,7 @@ mod tests {
                 matches!(
                     event,
                     AgentEvent::ToolCall {
-                        call: zeron_proto::ToolCall::ReadFile { .. },
+                        call: cielon_proto::ToolCall::ReadFile { .. },
                         ..
                     }
                 )

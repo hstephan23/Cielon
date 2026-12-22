@@ -2,8 +2,8 @@
 use futures::StreamExt;
 use std::{os::unix::fs::PermissionsExt, time::Duration};
 use tokio::sync::{mpsc, oneshot};
-use zeron_harness::{CancellationToken, Harness, OmpHarness, RunControls, SteerMessage};
-use zeron_proto::{AgentEvent, DoneStatus, RunRequest, SandboxLevel, UserInputAnswer};
+use cielon_harness::{CancellationToken, Harness, OmpHarness, RunControls, SteerMessage};
+use cielon_proto::{AgentEvent, DoneStatus, RunRequest, SandboxLevel, UserInputAnswer};
 
 fn isolated_omp() -> (tempfile::TempDir, OmpHarness) {
     let dir = tempfile::tempdir().unwrap();
@@ -253,7 +253,7 @@ async fn real_omp_offers_zeron_mcp_tools_to_the_model() {
     let (dir, harness) = isolated_omp();
     let cwd = dir.path();
     let mut req = request(cwd, "tools", None);
-    req.mcp = Some(zeron_proto::McpServer {
+    req.mcp = Some(cielon_proto::McpServer {
         name: "zeron".into(),
         command: "node".into(),
         args: vec![

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use zeron_proto::{
+use cielon_proto::{
     McpAuthKind, McpChange, McpRequestStatus, McpRequestView, McpTransport,
     RequestMcpChangeParams, UpsertMcpServerRequest,
 };
@@ -338,7 +338,7 @@ fn forget_answered(requests: &mut Vec<McpRequestView>) {
 
 #[cfg(test)]
 mod tests {
-    use zeron_proto::{McpChange, McpRequestStatus, RequestMcpChangeParams};
+    use cielon_proto::{McpChange, McpRequestStatus, RequestMcpChangeParams};
 
     use super::MAX_PENDING;
     use crate::mcp_servers::McpServers;
@@ -352,7 +352,7 @@ mod tests {
     }
 
     fn window(mgr: &McpServers) -> futures::stream::BoxStream<'static, serde_json::Value> {
-        mgr.watch_stream(zeron_rpc::Caller::Local)
+        mgr.watch_stream(cielon_rpc::Caller::Local)
     }
 
     fn ask(change: McpChange) -> RequestMcpChangeParams {
@@ -391,7 +391,7 @@ mod tests {
     #[tokio::test]
     async fn another_device_is_no_one_to_ask_and_reads_no_key() {
         use futures::StreamExt;
-        use zeron_proto::{McpAuthKind, McpTransport, UpsertMcpServerRequest};
+        use cielon_proto::{McpAuthKind, McpTransport, UpsertMcpServerRequest};
         let (_dir, mgr) = manager();
         mgr.upsert_server(UpsertMcpServerRequest {
             name: "Keyed".into(),
@@ -411,18 +411,18 @@ mod tests {
         })
         .await
         .unwrap();
-        let peer = zeron_rpc::Caller::Peer { device: None, grant: None };
+        let peer = cielon_rpc::Caller::Peer { device: None, grant: None };
         let mut theirs = mgr.watch_stream(peer.clone());
         theirs.next().await.unwrap();
         assert!(mgr.request_change(ask(add_preset("linear", None))).await.is_err(), "a peer isn't a window");
         let ours = window(&mgr);
         mgr.request_change(ask(add_preset("linear", None))).await.unwrap();
-        for caller in [peer, zeron_rpc::Caller::Agent { chat: None }] {
+        for caller in [peer, cielon_rpc::Caller::Agent { chat: None }] {
             let seen = crate::mcp_servers::shown_to(&caller, mgr.snapshot());
             let text = serde_json::to_string(&seen).unwrap();
             assert!(!text.contains("-key"), "{caller:?}: {text}");
             assert!(text.contains("https://tools.example"), "{text}");
-            assert_eq!(seen.requests.is_empty(), matches!(caller, zeron_rpc::Caller::Peer { .. }));
+            assert_eq!(seen.requests.is_empty(), matches!(caller, cielon_rpc::Caller::Peer { .. }));
         }
         let streamed = theirs.next().await.unwrap().to_string();
         assert!(!streamed.contains("-key") && !streamed.contains("\"requests\""), "{streamed}");
@@ -477,7 +477,7 @@ mod tests {
     async fn requests_that_cant_be_asked_are_refused() {
         let (_dir, mgr) = manager();
         let _window = window(&mgr);
-        let custom = |url: &str, auth: Option<zeron_proto::McpAuthKind>| McpChange::Add {
+        let custom = |url: &str, auth: Option<cielon_proto::McpAuthKind>| McpChange::Add {
             preset: None,
             name: Some("Acme".into()),
             url: Some(url.into()),
@@ -487,7 +487,7 @@ mod tests {
             account_label: None,
         };
         for change in [
-            custom("https://mcp.acme.test/mcp", Some(zeron_proto::McpAuthKind::Bearer)),
+            custom("https://mcp.acme.test/mcp", Some(cielon_proto::McpAuthKind::Bearer)),
             custom("http://mcp.acme.test/mcp", None),
             add_preset("no-such-preset", None),
             add_preset("linear", Some("two\nlines")),

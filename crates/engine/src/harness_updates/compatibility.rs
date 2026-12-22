@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use zeron_proto::{HarnessCompatibility, HarnessCompatibilityStatus, HarnessId};
+use cielon_proto::{HarnessCompatibility, HarnessCompatibilityStatus, HarnessId};
 
 const BUILT_IN: &str = include_str!("compatibility.json");
 

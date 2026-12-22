@@ -1,5 +1,5 @@
 use crate::discovery::{Listener, command_identity, framework};
-use zeron_preview_label::process_label;
+use cielon_preview_label::process_label;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::sync::watch;
-use zeron_proto::{PREVIEW_PROXY_PORT, PreviewService, PreviewSnapshot};
+use cielon_proto::{PREVIEW_PROXY_PORT, PreviewService, PreviewSnapshot};
 
 #[derive(Clone)]
 pub struct Catalog(Arc<Inner>);

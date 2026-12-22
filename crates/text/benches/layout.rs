@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, black_box, criterion_group, criterion_main};
-use zeron_text::*;
+use cielon_text::*;
 
 struct Fallback;
 

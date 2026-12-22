@@ -36,7 +36,7 @@ docker run --rm --platform linux/amd64 \
   -e CARGO_PROFILE_RELEASE_LTO=off \
   -e RUSTUP_TOOLCHAIN=stable \
   -w /src "$IMAGE" \
-  sh -c "cargo build --release -p zeron && cp /target/release/cielon /src/target/package-dev/cielon.linux-x86_64 && cp /target/release/cielon-engine /src/target/package-dev/cielon-engine.linux-x86_64"
+  sh -c "cargo build --release -p cielon && cp /target/release/cielon /src/target/package-dev/cielon.linux-x86_64 && cp /target/release/cielon-engine /src/target/package-dev/cielon-engine.linux-x86_64"
 
 STAGE="$OUT/cielon-$VERSION-linux-x86_64"
 rm -rf "$STAGE"

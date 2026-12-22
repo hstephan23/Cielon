@@ -30,7 +30,7 @@ $vars = @{
   APPDATA = "$home_\AppData\Roaming"; LOCALAPPDATA = "$home_\AppData\Local"
   TEMP = "$run\tmp"; TMP = "$run\tmp"
   PATH = (@($ExtraPath) + @("C:\Windows\System32", "C:\Windows", "C:\Windows\System32\Wbem", "C:\Windows\System32\WindowsPowerShell\v1.0")) -join ";"
-  RUST_LOG = "info,zeron_engine=debug"
+  RUST_LOG = "info,cielon_engine=debug"
 }
 $pins = @{ "claude-code"="CLAUDE_CODE_EXECUTABLE"; codex="CODEX_EXECUTABLE"; grok="GROK_EXECUTABLE"; devin="DEVIN_EXECUTABLE"
            fx="FX_EXECUTABLE"; hermes="HERMES_EXECUTABLE"; pi="PI_EXECUTABLE"; opencode="OPENCODE_EXECUTABLE"

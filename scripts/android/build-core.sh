@@ -14,7 +14,7 @@ if command -v cargo-ndk >/dev/null && [[ -n "${ANDROID_NDK_HOME:-}" ]]; then
   LUAU=()
   if [[ "$PROFILE" == "mobile-dist" ]]; then LUAU=(LUAU_CXXFLAGS=-DNDEBUG); fi
   env ${LUAU[@]+"${LUAU[@]}"} cargo ndk "${ABIS[@]}" --link-libcxx-shared -o "$OUT/jniLibs" \
-    build --locked -p zeron-mobile --lib --profile "$PROFILE"
+    build --locked -p cielon-mobile --lib --profile "$PROFILE"
   echo "jniLibs: $OUT/jniLibs"
   if [[ "$PROFILE" == "mobile-dist" ]]; then
     for abi in ${ZERON_ANDROID_ABIS:-arm64-v8a x86_64}; do
@@ -30,11 +30,11 @@ if command -v cargo-ndk >/dev/null && [[ -n "${ANDROID_NDK_HOME:-}" ]]; then
   LIB="$OUT/jniLibs/$first/libzeron_mobile.so"
 else
   echo "note: cargo-ndk / ANDROID_NDK_HOME not found — skipped the .so build"
-  cargo build --locked -p zeron-mobile --lib --profile mobile
+  cargo build --locked -p cielon-mobile --lib --profile mobile
   LIB="$ROOT/target/mobile/libzeron_mobile.$([[ "$(uname)" == Darwin ]] && echo dylib || echo so)"
 fi
 
-cargo build --locked -p zeron-mobile-bindgen --profile mobile
+cargo build --locked -p cielon-mobile-bindgen --profile mobile
 "$ROOT/target/mobile/uniffi-bindgen" generate --library "$LIB" --language kotlin \
   --no-format --out-dir "$OUT/kotlin"
 echo "kotlin bindings: $OUT/kotlin"

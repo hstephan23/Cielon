@@ -52,7 +52,7 @@ fn main() {
             format!("CIELON_VER_PATCH={patch}"),
             format!("CIELON_VER_STR_RAW={core}"),
         ];
-        embed_resource::compile_for("../../dist/windows/cielon.rc", &["zeron-zgx"], &macros)
+        embed_resource::compile_for("../../dist/windows/cielon.rc", &["cielon-zgx"], &macros)
             .manifest_required()
             .expect("Windows app icon resource compilation failed");
     }

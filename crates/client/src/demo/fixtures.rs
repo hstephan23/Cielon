@@ -1,6 +1,6 @@
 use chrono::Utc;
-use zeron_doc::RegistryDoc;
-use zeron_proto::{
+use cielon_doc::RegistryDoc;
+use cielon_proto::{
     ChangeRequestState, ChangeRequestSummary, Chat, ChatConfig, CheckoutChangeRequestStatus,
     ChildKind, ConversationSourceContext, Device, HarnessId, ReasoningLevel, SandboxLevel, Session,
     SessionStatus, SessionWaiting, SidebarPinChange, SidebarSectionChange, Space, WaitingKind,
@@ -493,7 +493,7 @@ pub(crate) fn seed(
     fixture: DemoFixture,
     self_id: &str,
     self_name: &str,
-) -> Result<Seeded, zeron_doc::DocError> {
+) -> Result<Seeded, cielon_doc::DocError> {
     let now = crate::now_ms();
     let all_devices = devices(self_id, self_name, now);
     let mut change_requests = Vec::new();

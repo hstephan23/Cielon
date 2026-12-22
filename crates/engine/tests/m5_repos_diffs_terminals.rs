@@ -8,16 +8,16 @@ use std::os::unix::ffi::OsStringExt;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
-use zeron_engine::{
+use cielon_engine::{
     EngineCore, HarnessRegistry, Repos, Terminals, capture_commit_diff, capture_diff,
     capture_diff_against, capture_turn_diff, discard_working_tree, merge_base, read_diff_file_text,
     snapshot_tree, working_diff_base,
 };
-use zeron_proto::{
+use cielon_proto::{
     CreateWorktreeOutcome, GitHistoryRefKind, ProjectActionDraft, ProjectActionIcon,
     ProjectActionRun, TerminalEvent,
 };
-use zeron_rpc::methods;
+use cielon_rpc::methods;
 
 async fn git(cwd: &Path, args: &[&str]) {
     let output = tokio::process::Command::new("git")
@@ -71,7 +71,7 @@ fn assemble(dir: &Path) -> EngineCore {
     EngineCore::assemble(
         dir,
         Arc::new(HarnessRegistry::new()),
-        zeron_proto::HarnessId::Mock,
+        cielon_proto::HarnessId::Mock,
         None,
     )
     .expect("engine assembles")
@@ -1008,7 +1008,7 @@ async fn discard_working_tree_removes_untracked_symlinks_without_following_them(
 
 #[tokio::test]
 async fn git_status_preserves_index_changes_even_when_head_diff_is_empty() {
-    use zeron_proto::GitFileState::*;
+    use cielon_proto::GitFileState::*;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("repo");
     init_repo(&root).await;
@@ -1118,7 +1118,7 @@ async fn git_status_for_a_project_keeps_its_checkout_scanned() {
     }
     core.diff_sync.reconcile_now().await;
     assert!(core.diff_sync.tracked_checkouts().is_empty());
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     let mut stream = client
         .subscribe_checked(
             methods::WATCH_WORKSPACE_GIT_STATUS,
@@ -1129,7 +1129,7 @@ async fn git_status_for_a_project_keeps_its_checkout_scanned() {
     let status = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let value = stream.recv().await.expect("stream alive");
-            let frame: zeron_proto::WorkspaceGitStatusFrame =
+            let frame: cielon_proto::WorkspaceGitStatusFrame =
                 serde_json::from_value(value).unwrap();
             if let Some(status) = frame.status {
                 return status;
@@ -1159,7 +1159,7 @@ async fn checkout_diff_watch_naming_a_chat_keeps_it_scanned() {
     core.workspace
         .create_chat("chat", Some("space"), None, None, None)
         .unwrap();
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     let _everything = client
         .subscribe(methods::WATCH_CHECKOUT_DIFFS, serde_json::Value::Null)
         .await
@@ -1177,7 +1177,7 @@ async fn checkout_diff_watch_naming_a_chat_keeps_it_scanned() {
     let files = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let value = named.recv().await.expect("stream alive");
-            let diffs: Vec<zeron_proto::CheckoutDiff> = serde_json::from_value(value).unwrap();
+            let diffs: Vec<cielon_proto::CheckoutDiff> = serde_json::from_value(value).unwrap();
             if let Some(diff) = diffs.first() {
                 return diff.files.clone();
             }
@@ -1190,7 +1190,7 @@ async fn checkout_diff_watch_naming_a_chat_keeps_it_scanned() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn git_status_stream_is_scoped_deduplicated_and_resets_after_commit() {
-    use zeron_proto::CheckoutGitStatus;
+    use cielon_proto::CheckoutGitStatus;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("repo");
     let other = tmp.path().join("other");
@@ -1211,19 +1211,19 @@ async fn git_status_stream_is_scoped_deduplicated_and_resets_after_commit() {
             .unwrap();
     }
     core.diff_sync.reconcile_now().await;
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     let params = serde_json::json!({"chatId": "chat"});
     let mut stream = client
         .subscribe_checked(methods::WATCH_WORKSPACE_GIT_STATUS, params.clone())
         .await
         .unwrap();
-    async fn next(stream: &mut zeron_rpc::RpcSubscription) -> CheckoutGitStatus {
+    async fn next(stream: &mut cielon_rpc::RpcSubscription) -> CheckoutGitStatus {
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 let value = stream.recv().await.expect("stream alive");
                 assert!(value.get("patch").is_none());
                 if let Some(status) =
-                    serde_json::from_value::<zeron_proto::WorkspaceGitStatusFrame>(value)
+                    serde_json::from_value::<cielon_proto::WorkspaceGitStatusFrame>(value)
                         .unwrap()
                         .status
                 {
@@ -1280,10 +1280,10 @@ async fn git_status_stream_is_scoped_deduplicated_and_resets_after_commit() {
 
     git(&root, &["add", "a.txt"]).await;
     let staged = next(&mut stream).await;
-    assert_eq!(staged.files[0].index, zeron_proto::GitFileState::Modified);
+    assert_eq!(staged.files[0].index, cielon_proto::GitFileState::Modified);
     assert_eq!(
         staged.files[0].worktree,
-        zeron_proto::GitFileState::Unchanged
+        cielon_proto::GitFileState::Unchanged
     );
     git(&root, &["commit", "-m", "done"]).await;
     let clean = next(&mut stream).await;
@@ -1395,7 +1395,7 @@ async fn diff_file_text_returns_both_checked_sources() {
     assert!(!pair.binary);
     assert!(!pair.truncated);
 
-    let escape = zeron_proto::DiffFileSummary {
+    let escape = cielon_proto::DiffFileSummary {
         path: "../outside.txt".into(),
         old_path: None,
         status: "modified".into(),
@@ -1693,7 +1693,7 @@ async fn checkout_file_diff_text_rpc_fits_the_default_worker_stack() {
     let snapshot = capture_diff(&core.repos, &repo_dir)
         .await
         .expect("diff snapshot");
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
 
     let response = client
         .call(
@@ -1708,7 +1708,7 @@ async fn checkout_file_diff_text_rpc_fits_the_default_worker_stack() {
         )
         .await
         .expect("GetCheckoutFileDiffText");
-    let response: zeron_proto::CheckoutFileDiffText =
+    let response: cielon_proto::CheckoutFileDiffText =
         serde_json::from_value(response).expect("typed response");
     assert_eq!(response.old_text.as_deref(), Some("one\ntwo\n"));
     assert_eq!(response.new_text.as_deref(), Some("one\ntwo edited\n"));
@@ -1739,7 +1739,7 @@ async fn checkout_file_diff_text_rpc_reads_pinned_commit_sources() {
     let snapshot = capture_commit_diff(&core.repos, &repo_dir, &sha)
         .await
         .expect("commit snapshot");
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
 
     let response = client
         .call(
@@ -1755,7 +1755,7 @@ async fn checkout_file_diff_text_rpc_reads_pinned_commit_sources() {
         )
         .await
         .expect("GetCheckoutFileDiffText");
-    let response: zeron_proto::CheckoutFileDiffText =
+    let response: cielon_proto::CheckoutFileDiffText =
         serde_json::from_value(response).expect("typed response");
     assert_eq!(response.old_text.as_deref(), Some("one\ntwo\n"));
     assert_eq!(
@@ -1894,7 +1894,7 @@ async fn project_actions_crud_preserves_saved_actions_with_invalid_imports() {
             true,
         )
         .unwrap();
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     let path = project.join("zeron.json");
     std::fs::create_dir(&path).unwrap();
     let listed = client
@@ -2018,7 +2018,7 @@ async fn project_actions_run_in_fresh_host_resolved_terminals() {
         )
         .expect("save Action");
     let action_id = snapshot.actions[0].id.clone();
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
 
     let run = client
         .call_as::<ProjectActionRun>(
@@ -2177,7 +2177,7 @@ async fn rpc_dispatch_for_m5_methods() {
     let tmp = tempfile::tempdir().expect("tempdir");
     unsafe { std::env::set_var("CIELON_WORKTREES_DIR", tmp.path().join("worktrees")) };
     let core = assemble(&tmp.path().join("data"));
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
 
     let created = client
         .call(methods::CREATE_REPO, serde_json::json!({ "name": "demo" }))

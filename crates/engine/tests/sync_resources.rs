@@ -39,9 +39,9 @@ fn resource_limit_child() {
 async fn stress() {
     use futures::{SinkExt, StreamExt};
     use std::{sync::Arc, time::Duration};
-    use zeron_engine::{DocHost, DocHostConfig, EdgeConfig};
-    use zeron_proto::HarnessId;
-    use zeron_sync::{
+    use cielon_engine::{DocHost, DocHostConfig, EdgeConfig};
+    use cielon_proto::HarnessId;
+    use cielon_sync::{
         DocsStore,
         chat_frames::{decode, encode, frame_type},
     };
@@ -148,7 +148,7 @@ async fn stress() {
     server.abort();
     let _ = server.await;
     tokio::time::timeout(Duration::from_secs(3), async {
-        while zeron_sync::budget::shared().stats().sockets != 0 {
+        while cielon_sync::budget::shared().stats().sockets != 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })

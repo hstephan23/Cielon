@@ -8,7 +8,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::{ChildStdin, ChildStdout, Command},
 };
-use zeron_proto::voice::VoiceRejection;
+use cielon_proto::voice::VoiceRejection;
 const MAX_FRAME: usize = 128 * 1024;
 
 pub struct NativeHost {
@@ -474,7 +474,7 @@ mod tests {
     #[tokio::test]
     async fn desktop_media_opens_default_devices_with_old_and_new_helpers() {
         use std::os::unix::fs::PermissionsExt;
-        use zeron_voice_session::VoiceMediaEndpoint;
+        use cielon_voice_session::VoiceMediaEndpoint;
 
         for version in [None, Some("0.159.0"), Some("0.160.0"), Some("0.161.0")] {
             let dir = tempfile::tempdir().unwrap();
@@ -507,7 +507,7 @@ mod tests {
             media.offer().await.unwrap();
             media
                 .apply_answer(
-                    zeron_proto::voice::remote::Sdp::new("fixture-answer".into()).unwrap(),
+                    cielon_proto::voice::remote::Sdp::new("fixture-answer".into()).unwrap(),
                 )
                 .await
                 .unwrap();
@@ -571,7 +571,7 @@ impl DesktopMedia {
     }
 }
 #[async_trait::async_trait]
-impl zeron_voice_session::VoiceMediaEndpoint for DesktopMedia {
+impl cielon_voice_session::VoiceMediaEndpoint for DesktopMedia {
     async fn prepare(&self) -> Result<(), VoiceRejection> {
         let host = NativeHost::open(&self.path, self.stop.clone()).await?;
         if self.stop.is_cancelled() {
@@ -580,14 +580,14 @@ impl zeron_voice_session::VoiceMediaEndpoint for DesktopMedia {
         *self.host.lock().await = Some(host);
         Ok(())
     }
-    async fn offer(&self) -> Result<zeron_proto::voice::remote::Sdp, VoiceRejection> {
+    async fn offer(&self) -> Result<cielon_proto::voice::remote::Sdp, VoiceRejection> {
         let mut state = self.host.lock().await;
         let host = state.as_mut().ok_or(VoiceRejection::InvalidLease)?;
         let offer = host.exchange(json!({"type":"startTransport"}), 20).await?;
         if offer["type"] != "offer" {
             return Err(VoiceRejection::Protocol);
         }
-        zeron_proto::voice::remote::Sdp::new(
+        cielon_proto::voice::remote::Sdp::new(
             offer["sdp"]
                 .as_str()
                 .ok_or(VoiceRejection::Protocol)?
@@ -596,7 +596,7 @@ impl zeron_voice_session::VoiceMediaEndpoint for DesktopMedia {
     }
     async fn apply_answer(
         &self,
-        answer: zeron_proto::voice::remote::Sdp,
+        answer: cielon_proto::voice::remote::Sdp,
     ) -> Result<(), VoiceRejection> {
         let mut state = self.host.lock().await;
         let host = state.as_mut().ok_or(VoiceRejection::InvalidLease)?;

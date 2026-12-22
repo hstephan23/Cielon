@@ -598,7 +598,7 @@ try {
       const output = execFileSync(
         "cargo",
         [
-          "test", "--locked", "-p", "zeron-update", "--features", "selfhost",
+          "test", "--locked", "-p", "cielon-update", "--features", "selfhost",
           "--lib", "selfhost::tests::packaged_upgrade", "--", "--exact", "--ignored"
         ],
         {

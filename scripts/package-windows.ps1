@@ -187,7 +187,7 @@ try {
     if ($ZgxVersion) {
         if ($selfhostMode -and -not $ZgxEngine) {
             $env:LUAU_CXXFLAGS = '-DNDEBUG'
-            cargo build --release --locked -p zeron --features selfhost
+            cargo build --release --locked -p cielon --features selfhost
             if ($LASTEXITCODE -ne 0) { throw 'Selfhost Windows engine build failed' }
             $ZgxEngine = (Resolve-Path -LiteralPath './target/release/cielon.exe').Path
         }
@@ -198,10 +198,10 @@ try {
             cargo build --release --locked --features $zgxFeature --manifest-path Cargo.toml --target-dir target
         } finally { Pop-Location }
         if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
-        $built = (Resolve-Path -LiteralPath './apps/zgx/target/release/zeron-zgx.exe').Path
+        $built = (Resolve-Path -LiteralPath './apps/zgx/target/release/cielon-zgx.exe').Path
     } else {
         $env:LUAU_CXXFLAGS = '-DNDEBUG'
-        cargo build --release --locked -p zeron
+        cargo build --release --locked -p cielon
         if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
         $built = (Resolve-Path -LiteralPath './target/release/cielon.exe').Path
     }

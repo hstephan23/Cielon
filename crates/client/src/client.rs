@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
 use tokio_util::sync::CancellationToken;
-use zeron_doc::RegistryDoc;
-use zeron_proto::{Chat, ChatConfig, SidebarPinChange, SidebarSectionChange};
+use cielon_doc::RegistryDoc;
+use cielon_proto::{Chat, ChatConfig, SidebarPinChange, SidebarSectionChange};
 
 use crate::attachments::{self, AttachmentCache};
 use crate::auth::TokenProvider;
@@ -58,16 +58,16 @@ pub(crate) struct ShareVersionState {
 
 #[derive(Debug, Clone)]
 pub(crate) struct MultiplayerState {
-    pub(crate) shares: HashMap<String, zeron_proto::ShareSummary>,
+    pub(crate) shares: HashMap<String, cielon_proto::ShareSummary>,
     pub(crate) share_versions: HashMap<String, ShareVersionState>,
     pub(crate) share_removal_reasons: HashMap<String, String>,
-    pub(crate) control_grants: HashMap<String, HashMap<String, zeron_proto::ControlGrant>>,
+    pub(crate) control_grants: HashMap<String, HashMap<String, cielon_proto::ControlGrant>>,
     pub(crate) org_id: Option<String>,
     pub(crate) revocation_epoch: Option<u64>,
-    pub(crate) shared_chats: Vec<zeron_proto::SharedChatItem>,
-    pub(crate) org_policies: zeron_proto::OrgPolicies,
-    pub(crate) org_features: zeron_proto::OrgFeatures,
-    pub(crate) shared_feed_state: zeron_proto::SubscriptionState,
+    pub(crate) shared_chats: Vec<cielon_proto::SharedChatItem>,
+    pub(crate) org_policies: cielon_proto::OrgPolicies,
+    pub(crate) org_features: cielon_proto::OrgFeatures,
+    pub(crate) shared_feed_state: cielon_proto::SubscriptionState,
     pub(crate) shared_feed_error: Option<String>,
 }
 
@@ -75,9 +75,9 @@ impl MultiplayerState {
     pub(crate) fn new(credentials: &Credentials) -> Self {
         let shared_feed_state = if credentials.is_demo() || credentials.org_id().trim().is_empty()
         {
-            zeron_proto::SubscriptionState::Ready
+            cielon_proto::SubscriptionState::Ready
         } else {
-            zeron_proto::SubscriptionState::Loading
+            cielon_proto::SubscriptionState::Loading
         };
         let org_id = Some(credentials.org_id().trim().to_owned()).filter(|s| !s.is_empty());
         Self {
@@ -88,8 +88,8 @@ impl MultiplayerState {
             org_id,
             revocation_epoch: None,
             shared_chats: Vec::new(),
-            org_policies: zeron_proto::OrgPolicies::default(),
-            org_features: zeron_proto::OrgFeatures::default(),
+            org_policies: cielon_proto::OrgPolicies::default(),
+            org_features: cielon_proto::OrgFeatures::default(),
             shared_feed_state,
             shared_feed_error: None,
         }
@@ -136,7 +136,7 @@ impl MultiplayerState {
         had
     }
 
-    pub(crate) fn upsert_share(&mut self, share: zeron_proto::ShareSummary) -> bool {
+    pub(crate) fn upsert_share(&mut self, share: cielon_proto::ShareSummary) -> bool {
         if let Some(&seen) = self.share_versions.get(&share.chat_id)
             && (share.acl_version < seen.max_acl_version
                 || (seen.removed && share.acl_version <= seen.max_acl_version))
@@ -219,7 +219,7 @@ impl MultiplayerState {
         removed || reason_changed || !child_chat_ids.is_empty()
     }
 
-    pub(crate) fn replace_shares(&mut self, shares: Vec<zeron_proto::ShareSummary>) -> bool {
+    pub(crate) fn replace_shares(&mut self, shares: Vec<cielon_proto::ShareSummary>) -> bool {
         let prev_shares = std::mem::take(&mut self.shares);
         let mut seen_in_snapshot = HashSet::with_capacity(shares.len());
         let mut next_shares = HashMap::with_capacity(shares.len());
@@ -292,13 +292,13 @@ impl MultiplayerState {
     pub(crate) fn merge_control_grants(
         &mut self,
         chat_id: &str,
-        grants: Vec<zeron_proto::ControlGrant>,
+        grants: Vec<cielon_proto::ControlGrant>,
     ) -> bool {
         let mut changed = false;
         let by_id = self.control_grants.entry(chat_id.to_owned()).or_default();
         for grant in grants {
             let id = grant.id.clone();
-            if let Some(merged) = zeron_proto::merge_control_grant(by_id.get(&id), grant) {
+            if let Some(merged) = cielon_proto::merge_control_grant(by_id.get(&id), grant) {
                 by_id.insert(id, merged);
                 changed = true;
             }
@@ -311,7 +311,7 @@ impl MultiplayerState {
         chat_id: &str,
         user_id: &str,
         now_ms: i64,
-    ) -> Option<zeron_proto::ControlGrant> {
+    ) -> Option<cielon_proto::ControlGrant> {
         if user_id.trim().is_empty() {
             return None;
         }
@@ -341,7 +341,7 @@ impl MultiplayerState {
             .is_some()
     }
 
-    pub(crate) fn control_grants_for(&self, chat_id: &str) -> Vec<zeron_proto::ControlGrant> {
+    pub(crate) fn control_grants_for(&self, chat_id: &str) -> Vec<cielon_proto::ControlGrant> {
         let mut out: Vec<_> = self
             .control_grants
             .get(chat_id)
@@ -365,19 +365,19 @@ impl MultiplayerState {
 
     pub(crate) fn rebuild_items(&mut self, user_id: &str, workspace: &WorkspaceSnapshot) {
         let current_user = (!user_id.trim().is_empty()).then_some(user_id);
-        let mut items: Vec<zeron_proto::SharedChatItem> = self
+        let mut items: Vec<cielon_proto::SharedChatItem> = self
             .shares
             .values()
             .filter(|share| {
                 let role = share.effective_role(current_user);
-                !(share.archived && role != zeron_proto::ShareRole::Owner)
+                !(share.archived && role != cielon_proto::ShareRole::Owner)
             })
             .map(|share| {
                 let device_name = workspace
                     .device(&share.host_device_id)
                     .map(|d| d.name.clone());
                 let mut item =
-                    zeron_proto::SharedChatItem::from_share(share, current_user, device_name);
+                    cielon_proto::SharedChatItem::from_share(share, current_user, device_name);
                 if let Some(row) = workspace.session(&share.chat_id) {
                     item.status = serde_json::to_value(row.indicator)
                         .ok()
@@ -404,8 +404,8 @@ pub(crate) struct ResolvedChatMeta {
     pub(crate) room_gen: u32,
     pub(crate) has_messages: bool,
     pub(crate) title: Option<String>,
-    pub(crate) share_role: zeron_proto::ShareRole,
-    pub(crate) host_kind: zeron_proto::SessionHostKind,
+    pub(crate) share_role: cielon_proto::ShareRole,
+    pub(crate) host_kind: cielon_proto::SessionHostKind,
     pub(crate) frozen: bool,
     pub(crate) archived: bool,
     pub(crate) supports_control_grants: bool,
@@ -419,7 +419,7 @@ impl ResolvedChatMeta {
         if self.frozen {
             return true;
         }
-        if self.archived && self.share_role != zeron_proto::ShareRole::Owner {
+        if self.archived && self.share_role != cielon_proto::ShareRole::Owner {
             return true;
         }
         if !self.share_role.is_read_only() {
@@ -506,7 +506,7 @@ pub(crate) struct ClientInner {
     pub(crate) harness_catalogs: Mutex<HashMap<String, Vec<HarnessInfo>>>,
     pub(crate) cloud_repos: Mutex<HashMap<String, crate::cloud::CloudRepoRef>>,
     pub(crate) cloud_stages: Mutex<crate::cloud_stage::CloudStages>,
-    pub(crate) remote_terminals: zeron_term_link::remote::RemoteTerminals,
+    pub(crate) remote_terminals: cielon_term_link::remote::RemoteTerminals,
     pub(crate) terminals_wake: Arc<tokio::sync::Notify>,
     backgrounded_at: Mutex<Option<std::time::Instant>>,
     pub(crate) multiplayer: RwLock<MultiplayerState>,
@@ -607,7 +607,7 @@ impl ClientInner {
         read(&self.multiplayer).owner_driven_reason(chat_id)
     }
 
-    pub(crate) fn active_control_grant(&self, chat_id: &str) -> Option<zeron_proto::ControlGrant> {
+    pub(crate) fn active_control_grant(&self, chat_id: &str) -> Option<cielon_proto::ControlGrant> {
         read(&self.multiplayer).active_control_grant_for(
             chat_id,
             self.credentials.user_id(),
@@ -615,14 +615,14 @@ impl ClientInner {
         )
     }
 
-    pub(crate) fn control_grants(&self, chat_id: &str) -> Vec<zeron_proto::ControlGrant> {
+    pub(crate) fn control_grants(&self, chat_id: &str) -> Vec<cielon_proto::ControlGrant> {
         read(&self.multiplayer).control_grants_for(chat_id)
     }
 
     pub(crate) fn merge_control_grants(
         self: &Arc<Self>,
         chat_id: &str,
-        grants: Vec<zeron_proto::ControlGrant>,
+        grants: Vec<cielon_proto::ControlGrant>,
     ) -> bool {
         let changed = write(&self.multiplayer).merge_control_grants(chat_id, grants);
         if changed {
@@ -634,10 +634,10 @@ impl ClientInner {
     fn resolve_fork_host(
         &self,
         meta: &ResolvedChatMeta,
-        target: &zeron_proto::ForkTarget,
+        target: &cielon_proto::ForkTarget,
     ) -> Result<String> {
         match target {
-            zeron_proto::ForkTarget::LocalSpace { space_id, .. } => {
+            cielon_proto::ForkTarget::LocalSpace { space_id, .. } => {
                 let (state, _) = self.workspace.state();
                 state
                     .spaces
@@ -646,7 +646,7 @@ impl ClientInner {
                     .map(|s| s.device_id.clone())
                     .ok_or_else(|| ClientError::NotFound(space_id.clone()))
             }
-            zeron_proto::ForkTarget::Cloud { .. } => {
+            cielon_proto::ForkTarget::Cloud { .. } => {
                 let ws = self.workspace.snapshot();
                 if ws
                     .device(&meta.device_id)
@@ -657,7 +657,7 @@ impl ClientInner {
                 if let Some(dev) = ws.devices.iter().find(|d| {
                     d.online
                         && d.is_execution_host
-                        && !zeron_proto::is_cloud_device(&d.id, "")
+                        && !cielon_proto::is_cloud_device(&d.id, "")
                 }) {
                     return Ok(dev.id.clone());
                 }
@@ -678,9 +678,9 @@ impl ClientInner {
         }
     }
 
-    pub(crate) fn handle_org_event(self: &Arc<Self>, event: zeron_sync::OrgRoomEvent) {
-        use zeron_proto::SubscriptionState;
-        use zeron_sync::OrgRoomEvent;
+    pub(crate) fn handle_org_event(self: &Arc<Self>, event: cielon_sync::OrgRoomEvent) {
+        use cielon_proto::SubscriptionState;
+        use cielon_sync::OrgRoomEvent;
         // Read live.org before acquiring self.multiplayer to match sync_org_from_client lock order.
         let removed_acl_version = match &event {
             OrgRoomEvent::ShareRemove { chat_id, .. } => self
@@ -733,7 +733,7 @@ impl ClientInner {
                     let self_uid = self.credentials.user_id();
                     if user_id == self_uid || user_id.is_empty() {
                         mp.clear_shares();
-                        mp.org_features = zeron_proto::OrgFeatures::default();
+                        mp.org_features = cielon_proto::OrgFeatures::default();
                         mp.shared_feed_state = SubscriptionState::Failed;
                         mp.shared_feed_error = Some("membership_revoked".into());
                         changed = true;
@@ -756,7 +756,7 @@ impl ClientInner {
                 }
                 OrgRoomEvent::AuthRejected => {
                     mp.clear_shares();
-                    mp.org_features = zeron_proto::OrgFeatures::default();
+                    mp.org_features = cielon_proto::OrgFeatures::default();
                     mp.shared_feed_state = SubscriptionState::Failed;
                     mp.shared_feed_error = Some("auth_rejected".into());
                     changed = true;
@@ -764,8 +764,8 @@ impl ClientInner {
                 OrgRoomEvent::StateChanged { state, error } => {
                     let cleared = if state == SubscriptionState::Failed {
                         let had = mp.clear_shares();
-                        let reset_features = mp.org_features != zeron_proto::OrgFeatures::default();
-                        mp.org_features = zeron_proto::OrgFeatures::default();
+                        let reset_features = mp.org_features != cielon_proto::OrgFeatures::default();
+                        mp.org_features = cielon_proto::OrgFeatures::default();
                         had || reset_features
                     } else {
                         false
@@ -797,11 +797,11 @@ impl ClientInner {
         }
     }
 
-    pub(crate) fn sync_org_from_client(self: &Arc<Self>, org: &zeron_sync::OrgClient) {
+    pub(crate) fn sync_org_from_client(self: &Arc<Self>, org: &cielon_sync::OrgClient) {
         let (state, error) = org.state();
         let org_id = org.org_id();
         let epoch = org.revocation_epoch();
-        let shares = if state == zeron_proto::SubscriptionState::Failed {
+        let shares = if state == cielon_proto::SubscriptionState::Failed {
             Vec::new()
         } else {
             org.shares()
@@ -811,9 +811,9 @@ impl ClientInner {
         {
             let mut mp = write(&self.multiplayer);
             mp.reset_for_org_or_epoch(&org_id, epoch);
-            if state == zeron_proto::SubscriptionState::Failed {
+            if state == cielon_proto::SubscriptionState::Failed {
                 mp.clear_shares();
-                mp.org_features = zeron_proto::OrgFeatures::default();
+                mp.org_features = cielon_proto::OrgFeatures::default();
             } else {
                 mp.replace_shares(shares);
                 mp.org_features = features;
@@ -870,12 +870,12 @@ impl ClientInner {
                     .and_then(|parent| mp.shares.get(parent));
                 let host_kind = if let Some(parent_share) = parent_share {
                     parent_share.host_kind
-                } else if zeron_proto::is_org_cloud_device(&chat.device_id) {
-                    zeron_proto::SessionHostKind::OrgCloud
-                } else if zeron_proto::is_cloud_device(&chat.device_id, "") {
-                    zeron_proto::SessionHostKind::PersonalCloud
+                } else if cielon_proto::is_org_cloud_device(&chat.device_id) {
+                    cielon_proto::SessionHostKind::OrgCloud
+                } else if cielon_proto::is_cloud_device(&chat.device_id, "") {
+                    cielon_proto::SessionHostKind::PersonalCloud
                 } else {
-                    zeron_proto::SessionHostKind::Local
+                    cielon_proto::SessionHostKind::Local
                 };
                 let (
                     share_role,
@@ -893,7 +893,7 @@ impl ClientInner {
                         parent_share.owner_driven_reason.clone(),
                         has_active_grant(&parent_share.chat_id),
                     ),
-                    None => (zeron_proto::ShareRole::Owner, false, false, false, None, false),
+                    None => (cielon_proto::ShareRole::Owner, false, false, false, None, false),
                 };
                 Some(ResolvedChatMeta {
                     device_id: chat.device_id,
@@ -1043,7 +1043,7 @@ impl ClientInner {
 
     pub(crate) fn registry_write<R>(
         self: &Arc<Self>,
-        f: impl FnOnce(&mut RegistryDoc) -> std::result::Result<R, zeron_doc::DocError>,
+        f: impl FnOnce(&mut RegistryDoc) -> std::result::Result<R, cielon_doc::DocError>,
     ) -> Result<R> {
         let result = self.workspace.mutate(f)?;
         self.after_registry_write();
@@ -1170,7 +1170,7 @@ impl ClientInner {
             queued_attachments: device
                 .version
                 .as_deref()
-                .and_then(zeron_proto::version_triple)
+                .and_then(cielon_proto::version_triple)
                 .is_some_and(|v| v >= QUEUED_ATTACHMENTS_MIN),
             mid_turn_steering,
             provider_switch: has(capability::PROVIDER_SWITCH_V1),
@@ -1408,7 +1408,7 @@ impl ClientInner {
             .filter_map(|core| {
                 let sent_at_ms = core.oldest_pending_send_ms()?;
                 let row = workspace.session(&core.chat_id)?;
-                zeron_proto::is_cloud_device(&row.device_id, "").then(|| {
+                cielon_proto::is_cloud_device(&row.device_id, "").then(|| {
                     crate::cloud_stage::MachineWait {
                         chat_id: core.chat_id.clone(),
                         device_id: row.device_id.clone(),
@@ -1434,7 +1434,7 @@ impl ClientInner {
         });
     }
 
-    pub(crate) fn note_cloud_sessions(&self, sessions: &zeron_proto::CloudSessions) {
+    pub(crate) fn note_cloud_sessions(&self, sessions: &cielon_proto::CloudSessions) {
         if !lock(&self.cloud_stages).record(Some(sessions)) {
             return;
         }
@@ -1442,7 +1442,7 @@ impl ClientInner {
         for core in self.cores() {
             let on_cloud = workspace
                 .session(&core.chat_id)
-                .is_some_and(|row| zeron_proto::is_cloud_device(&row.device_id, ""));
+                .is_some_and(|row| cielon_proto::is_cloud_device(&row.device_id, ""));
             if on_cloud {
                 core.schedule_refresh();
             }
@@ -1468,7 +1468,7 @@ impl Client {
     pub async fn voice_transport(
         &self,
         device_id: &str,
-    ) -> Result<Arc<zeron_voice_session::RpcTransport>> {
+    ) -> Result<Arc<cielon_voice_session::RpcTransport>> {
         let live = self.inner.live().ok_or_else(|| {
             ClientError::Unsupported("remote voice requires a connected account".into())
         })?;
@@ -1572,7 +1572,7 @@ impl Client {
             }
         }
         if !inner.is_demo() {
-            zeron_sync::wake::set_resting(false);
+            cielon_sync::wake::set_resting(false);
         }
         let ticker = Arc::downgrade(&inner);
         let cancel = inner.cancel.clone();
@@ -1644,7 +1644,7 @@ impl Client {
         self.inner.workspace.snapshot()
     }
 
-    pub fn shared_chats(&self) -> Vec<zeron_proto::SharedChatItem> {
+    pub fn shared_chats(&self) -> Vec<cielon_proto::SharedChatItem> {
         read(&self.inner.multiplayer).shared_chats.clone()
     }
 
@@ -1656,40 +1656,40 @@ impl Client {
         self.inner.share_owner_driven_reason(chat_id)
     }
 
-    pub fn active_control_grant(&self, chat_id: &str) -> Option<zeron_proto::ControlGrant> {
+    pub fn active_control_grant(&self, chat_id: &str) -> Option<cielon_proto::ControlGrant> {
         self.inner.active_control_grant(chat_id)
     }
 
-    pub fn control_grants(&self, chat_id: &str) -> Vec<zeron_proto::ControlGrant> {
+    pub fn control_grants(&self, chat_id: &str) -> Vec<cielon_proto::ControlGrant> {
         self.inner.control_grants(chat_id)
     }
 
     pub fn merge_control_grants(
         &self,
         chat_id: &str,
-        grants: Vec<zeron_proto::ControlGrant>,
+        grants: Vec<cielon_proto::ControlGrant>,
     ) -> bool {
         self.inner.merge_control_grants(chat_id, grants)
     }
 
-    pub fn shared_feed_state(&self) -> zeron_proto::SubscriptionState {
+    pub fn shared_feed_state(&self) -> cielon_proto::SubscriptionState {
         read(&self.inner.multiplayer).shared_feed_state
     }
 
-    pub fn org_policies(&self) -> zeron_proto::OrgPolicies {
+    pub fn org_policies(&self) -> cielon_proto::OrgPolicies {
         read(&self.inner.multiplayer).org_policies.clone()
     }
 
-    pub fn org_features(&self) -> zeron_proto::OrgFeatures {
+    pub fn org_features(&self) -> cielon_proto::OrgFeatures {
         read(&self.inner.multiplayer).org_features.clone()
     }
 
     pub async fn fork_chat(
         &self,
         source_chat_id: &str,
-        target: zeron_proto::ForkTarget,
+        target: cielon_proto::ForkTarget,
         at_message_id: Option<String>,
-    ) -> Result<zeron_proto::ForkChatResult> {
+    ) -> Result<cielon_proto::ForkChatResult> {
         let source_chat_id = source_chat_id.trim();
         if source_chat_id.is_empty() {
             return Err(ClientError::InvalidArgument(
@@ -1704,7 +1704,7 @@ impl Client {
             .resolve_chat_meta(source_chat_id)
             .ok_or_else(|| ClientError::NotFound(source_chat_id.to_owned()))?;
         let host_device_id = self.inner.resolve_fork_host(&meta, &target)?;
-        let params = zeron_proto::ForkChatParams {
+        let params = cielon_proto::ForkChatParams {
             source_chat_id: source_chat_id.to_owned(),
             at_message_id,
             target,
@@ -1714,9 +1714,9 @@ impl Client {
             serde_json::to_value(params).map_err(|e| ClientError::Internal(e.to_string()))?;
         let reply = self
             .inner
-            .host_rpc(&host_device_id, zeron_rpc::methods::FORK_CHAT, params_json)
+            .host_rpc(&host_device_id, cielon_rpc::methods::FORK_CHAT, params_json)
             .await?;
-        let result: zeron_proto::ForkChatResult =
+        let result: cielon_proto::ForkChatResult =
             serde_json::from_value(reply).map_err(|e| ClientError::HostError(e.to_string()))?;
         if self.inner.workspace.chat(&result.chat_id).is_none() {
             let _ = self
@@ -1771,7 +1771,7 @@ impl Client {
                     .iter()
                     .any(|c| c == crate::rpc::capability::PROJECTLESS_SCRATCH_V1)
                 {
-                    zeron_proto::projectless::scratch_cwd(&id, now)
+                    cielon_proto::projectless::scratch_cwd(&id, now)
                 } else {
                     "~".to_owned()
                 };
@@ -1846,7 +1846,7 @@ impl Client {
             .inner
             .host_rpc(
                 &source.device_id,
-                zeron_rpc::methods::FORK_SIDE_CHAT,
+                cielon_rpc::methods::FORK_SIDE_CHAT,
                 serde_json::json!({
                     "chatId": chat_id,
                     "sourceChatId": source.id,
@@ -1868,7 +1868,7 @@ impl Client {
     fn chat_write(
         &self,
         chat_id: &str,
-        f: impl FnOnce(&mut RegistryDoc) -> std::result::Result<bool, zeron_doc::DocError>,
+        f: impl FnOnce(&mut RegistryDoc) -> std::result::Result<bool, cielon_doc::DocError>,
     ) -> Result<()> {
         if self.inner.registry_write(f)? {
             Ok(())
@@ -1886,7 +1886,7 @@ impl Client {
         read(&self.inner.multiplayer)
             .shares
             .get(chat_id)
-            .is_some_and(|s| s.effective_role(current_user) != zeron_proto::ShareRole::Owner)
+            .is_some_and(|s| s.effective_role(current_user) != cielon_proto::ShareRole::Owner)
     }
 
     fn is_owned_direct_share(&self, chat_id: &str) -> bool {
@@ -1895,7 +1895,7 @@ impl Client {
         read(&self.inner.multiplayer)
             .shares
             .get(chat_id)
-            .is_some_and(|s| s.effective_role(current_user) == zeron_proto::ShareRole::Owner)
+            .is_some_and(|s| s.effective_role(current_user) == cielon_proto::ShareRole::Owner)
     }
 
     fn has_owned_ancestor_share(&self, chat_id: &str, chats: &[Chat]) -> bool {
@@ -2098,7 +2098,7 @@ impl Client {
             .inner
             .host_rpc(
                 &chat.device_id,
-                zeron_rpc::methods::STOP_WAITING,
+                cielon_rpc::methods::STOP_WAITING,
                 serde_json::json!({ "chatId": chat_id }),
             )
             .await?;
@@ -2144,7 +2144,7 @@ impl Client {
             .find(|c| c.id == chat_id)
             .and_then(|c| client_chat_cloud_scope(&c.device_id));
         let descendants = client_chat_descendants(&state.chats, chat_id);
-        let mut cloud_targets: Vec<(String, zeron_proto::CloudScope)> = Vec::new();
+        let mut cloud_targets: Vec<(String, cielon_proto::CloudScope)> = Vec::new();
         if let Some(scope) = root_scope {
             cloud_targets.push((chat_id.to_owned(), scope));
         }
@@ -2354,7 +2354,7 @@ impl Client {
         {
             return Ok(existing.id.clone());
         }
-        let space = zeron_proto::Space {
+        let space = cielon_proto::Space {
             id: crate::new_id(),
             device_id: device_id.to_owned(),
             path: path.to_owned(),
@@ -2373,7 +2373,7 @@ impl Client {
                 .relay
                 .call(
                     device_id,
-                    zeron_rpc::methods::MUTATE,
+                    cielon_rpc::methods::MUTATE,
                     serde_json::json!({
                         "op": "createSpace",
                         "spaceId": id,
@@ -2429,7 +2429,7 @@ impl Client {
                 .then_some(self.inner.credentials.user_id());
             let is_non_owner_shared_space = read(&self.inner.multiplayer).shares.values().any(|s| {
                 s.space_id.as_deref() == Some(space_id)
-                    && s.effective_role(current_user) != zeron_proto::ShareRole::Owner
+                    && s.effective_role(current_user) != cielon_proto::ShareRole::Owner
             });
             if is_non_owner_shared_space {
                 return Err(ClientError::PermissionDenied(
@@ -2443,7 +2443,7 @@ impl Client {
             .filter(|chat| chat.space_id.as_deref() == Some(space_id))
             .cloned()
             .collect();
-        let mut cloud_chats: Vec<(String, zeron_proto::CloudScope)> = Vec::new();
+        let mut cloud_chats: Vec<(String, cielon_proto::CloudScope)> = Vec::new();
         let mut seen_cloud: HashSet<String> = HashSet::new();
         let mut extra_descendants: Vec<String> = Vec::new();
         let mut seen_all: HashSet<String> = root_chats.iter().map(|c| c.id.clone()).collect();
@@ -2543,7 +2543,7 @@ impl Client {
         core.ensure_room(&self.inner);
         core.touch();
         core.refresh();
-        let on_cloud = zeron_proto::is_cloud_device(&meta.device_id, "");
+        let on_cloud = cielon_proto::is_cloud_device(&meta.device_id, "");
         if on_cloud {
             self.inner.glance_cloud_sessions();
         }
@@ -2591,7 +2591,7 @@ impl Client {
                     .relay
                     .call(
                         device_id,
-                        zeron_rpc::methods::LIST_HARNESSES,
+                        cielon_rpc::methods::LIST_HARNESSES,
                         serde_json::json!({}),
                     )
                     .await
@@ -2626,7 +2626,7 @@ impl Client {
     pub async fn list_models(&self, device_id: &str, harness: &str) -> Vec<ModelInfo> {
         match self.inner.backend() {
             Backend::Demo(demo) => demo.list_models(harness).await,
-            Backend::Live(_) if zeron_proto::is_cloud_device(device_id, "") => {
+            Backend::Live(_) if cielon_proto::is_cloud_device(device_id, "") => {
                 self.cloud_models(harness).await
             }
             Backend::Live(live) => {
@@ -2635,7 +2635,7 @@ impl Client {
                     .relay
                     .call(
                         device_id,
-                        zeron_rpc::methods::LIST_MODELS,
+                        cielon_rpc::methods::LIST_MODELS,
                         serde_json::json!({ "harness": harness }),
                     )
                     .await
@@ -2731,7 +2731,7 @@ impl Client {
                     .relay
                     .call(
                         device_id,
-                        zeron_rpc::methods::LIST_REFS,
+                        cielon_rpc::methods::LIST_REFS,
                         serde_json::json!({ "repoPath": repo_path }),
                     )
                     .await?;
@@ -2746,7 +2746,7 @@ impl Client {
         chat_id: Option<String>,
         space_id: Option<String>,
         query: &str,
-    ) -> Result<Vec<zeron_proto::FileSearchMatch>> {
+    ) -> Result<Vec<cielon_proto::FileSearchMatch>> {
         match self.inner.backend() {
             Backend::Demo(_) => {
                 const FILES: &[&str] = &[
@@ -2765,7 +2765,7 @@ impl Client {
                 Ok(FILES
                     .iter()
                     .filter(|p| q.is_empty() || p.to_lowercase().contains(&q))
-                    .map(|p| zeron_proto::FileSearchMatch {
+                    .map(|p| cielon_proto::FileSearchMatch {
                         path: (*p).to_owned(),
                         is_dir: false,
                     })
@@ -2776,7 +2776,7 @@ impl Client {
                     .relay
                     .call(
                         device_id,
-                        zeron_rpc::methods::SEARCH_FILES,
+                        cielon_rpc::methods::SEARCH_FILES,
                         serde_json::json!({ "query": query, "chatId": chat_id, "spaceId": space_id }),
                     )
                     .await?;
@@ -2799,7 +2799,7 @@ impl Client {
                 };
                 let value = live
                     .relay
-                    .call(device_id, zeron_rpc::methods::LIST_FOLDERS, params)
+                    .call(device_id, cielon_rpc::methods::LIST_FOLDERS, params)
                     .await?;
                 serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
             }
@@ -2813,7 +2813,7 @@ impl Client {
                 .relay
                 .call(
                     device_id,
-                    zeron_rpc::methods::SWITCH_REF,
+                    cielon_rpc::methods::SWITCH_REF,
                     serde_json::json!({ "repoPath": repo_path, "refName": ref_name }),
                 )
                 .await
@@ -2837,7 +2837,7 @@ impl Client {
                 }
                 let value = live
                     .relay
-                    .call(device_id, zeron_rpc::methods::CREATE_WORKTREE, params)
+                    .call(device_id, cielon_rpc::methods::CREATE_WORKTREE, params)
                     .await?;
                 value
                     .get("path")
@@ -2902,7 +2902,7 @@ impl Client {
             changed
         });
         if !self.inner.is_demo() {
-            zeron_sync::wake::set_path_online(online);
+            cielon_sync::wake::set_path_online(online);
         }
         if was != online {
             self.inner.recompute_connectivity();
@@ -2939,7 +2939,7 @@ impl Client {
     pub fn on_foreground(&self) {
         self.inner.foreground.store(true, Ordering::Release);
         if !self.inner.is_demo() {
-            zeron_sync::wake::set_resting(false);
+            cielon_sync::wake::set_resting(false);
         }
         if let Some(direct) = self.inner.live().and_then(|live| live.direct()) {
             direct.rest(false);
@@ -2988,7 +2988,7 @@ impl Client {
         if self.inner.is_demo() || self.inner.foreground.load(Ordering::Acquire) {
             return;
         }
-        zeron_sync::wake::set_resting(true);
+        cielon_sync::wake::set_resting(true);
         if let Some(live) = self.inner.live() {
             live.relay.release();
             if let Some(direct) = live.direct() {
@@ -3050,12 +3050,12 @@ fn newly_fresh(before: &HashMap<String, i64>, after: &HashMap<String, i64>, now:
         .collect()
 }
 
-fn client_chat_cloud_scope(device_id: &str) -> Option<zeron_proto::CloudScope> {
-    zeron_proto::is_cloud_device(device_id, "").then(|| {
-        if zeron_proto::is_org_cloud_device(device_id) {
-            zeron_proto::CloudScope::Org
+fn client_chat_cloud_scope(device_id: &str) -> Option<cielon_proto::CloudScope> {
+    cielon_proto::is_cloud_device(device_id, "").then(|| {
+        if cielon_proto::is_org_cloud_device(device_id) {
+            cielon_proto::CloudScope::Org
         } else {
-            zeron_proto::CloudScope::Personal
+            cielon_proto::CloudScope::Personal
         }
     })
 }
@@ -3063,7 +3063,7 @@ fn client_chat_cloud_scope(device_id: &str) -> Option<zeron_proto::CloudScope> {
 fn client_chat_descendants(
     chats: &[Chat],
     root: &str,
-) -> Vec<(String, Option<zeron_proto::CloudScope>)> {
+) -> Vec<(String, Option<cielon_proto::CloudScope>)> {
     let mut out = Vec::new();
     let mut seen: HashSet<&str> = HashSet::from([root]);
     let mut frontier: Vec<&str> = vec![root];
@@ -3139,7 +3139,7 @@ mod tests {
 
     #[test]
     fn legacy_docs_and_entities_load_without_multiplayer_fields() {
-        use zeron_doc::{SessionCommandEntry, SessionDoc, SessionMessageEntry};
+        use cielon_doc::{SessionCommandEntry, SessionDoc, SessionMessageEntry};
 
         let legacy_chat: Chat = serde_json::from_value(serde_json::json!({
             "id": "chat-legacy-1",
@@ -3252,19 +3252,19 @@ mod tests {
         assert_eq!(old_msg.role, "user");
         assert_eq!(old_msg.created_at, 2000);
 
-        let current_share = zeron_proto::ShareSummary {
+        let current_share = cielon_proto::ShareSummary {
             chat_id: "s1".into(),
             root_chat_id: "s1".into(),
             org_id: "org-1".into(),
             owner_user_id: "user-1".into(),
             host_device_id: "org-cloud-1".into(),
-            host_kind: zeron_proto::SessionHostKind::OrgCloud,
+            host_kind: cielon_proto::SessionHostKind::OrgCloud,
             space_id: None,
             repo_id: None,
             github_repo: Some("acme/repo".into()),
             branch: Some("main".into()),
             title: "Team rollout".into(),
-            org_role: zeron_proto::OrgShareRole::Driver,
+            org_role: cielon_proto::OrgShareRole::Driver,
             local_terminal_opt_in: false,
             local_write_opt_in: true,
             owner_only_approvals: false,
@@ -3272,7 +3272,7 @@ mod tests {
             archived: false,
             acl_version: 3,
             updated_at: 99,
-            role: zeron_proto::ShareRole::Driver,
+            role: cielon_proto::ShareRole::Driver,
             members: Vec::new(),
             supports_control_grants: true,
             owner_driven_reason: None,
@@ -3288,7 +3288,7 @@ mod tests {
     #[tokio::test]
     async fn demo_multiplayer_shared_sessions_viewer_guard_comments_presence_and_fork() {
         use crate::session::{BusyPolicy, SendOutcome, SendRequest};
-        use zeron_proto::{
+        use cielon_proto::{
             CloudScope, ForkTarget, PresenceState, SessionHostKind, ShareRole, SubscriptionState,
         };
 
@@ -3306,7 +3306,7 @@ mod tests {
         let policies = client.org_policies();
         assert!(policies.org_cloud_enabled);
         assert!(policies.allow_whole_org_share);
-        assert_eq!(client.org_features(), zeron_proto::OrgFeatures::default());
+        assert_eq!(client.org_features(), cielon_proto::OrgFeatures::default());
 
         let shared = client.shared_chats();
         assert_eq!(shared.len(), 2);
@@ -3441,7 +3441,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(forked_cloud.copied_messages, 2);
-        assert!(zeron_proto::is_cloud_device(&forked_cloud.chat.device_id, ""));
+        assert!(cielon_proto::is_cloud_device(&forked_cloud.chat.device_id, ""));
 
         // Driver CAN drive Cloud shared chat.
         let driver_session = client.open_session("demo-shared-cloud-driver").unwrap();
@@ -3453,20 +3453,20 @@ mod tests {
         assert!(matches!(send_outcome, SendOutcome::Started { .. }));
     }
 
-    fn make_test_share(chat_id: &str, acl_version: u64, frozen: bool) -> zeron_proto::ShareSummary {
-        zeron_proto::ShareSummary {
+    fn make_test_share(chat_id: &str, acl_version: u64, frozen: bool) -> cielon_proto::ShareSummary {
+        cielon_proto::ShareSummary {
             chat_id: chat_id.into(),
             root_chat_id: chat_id.into(),
             org_id: "org-1".into(),
             owner_user_id: "owner-1".into(),
             host_device_id: "dev-1".into(),
-            host_kind: zeron_proto::SessionHostKind::Local,
+            host_kind: cielon_proto::SessionHostKind::Local,
             space_id: None,
             repo_id: None,
             github_repo: None,
             branch: None,
             title: format!("Share {chat_id} v{acl_version}"),
-            org_role: zeron_proto::OrgShareRole::Viewer,
+            org_role: cielon_proto::OrgShareRole::Viewer,
             local_terminal_opt_in: false,
             local_write_opt_in: false,
             owner_only_approvals: false,
@@ -3474,7 +3474,7 @@ mod tests {
             archived: false,
             acl_version,
             updated_at: 200,
-            role: zeron_proto::ShareRole::Viewer,
+            role: cielon_proto::ShareRole::Viewer,
             members: Vec::new(),
             supports_control_grants: false,
             owner_driven_reason: None,
@@ -3529,7 +3529,7 @@ mod tests {
     #[tokio::test]
     async fn viewer_control_grant_unlocks_write_and_presence_preserves_open_door_and_draft() {
         use crate::session::{SendOutcome, SendRequest};
-        use zeron_proto::{ControlGrant, ControlGrantScope, ControlGrantStatus, PresenceState};
+        use cielon_proto::{ControlGrant, ControlGrantScope, ControlGrantStatus, PresenceState};
 
         let dir = tempfile::tempdir().unwrap();
         let mut config = ClientConfig::new("https://edge.invalid", dir.path());
@@ -3795,13 +3795,13 @@ mod tests {
 
         let mut guest_archived = make_test_share("guest-arch", 1, false);
         guest_archived.archived = true;
-        guest_archived.role = zeron_proto::ShareRole::Driver;
+        guest_archived.role = cielon_proto::ShareRole::Driver;
         guest_archived.supports_control_grants = true;
         guest_archived.space_id = Some("foreign-space".into());
 
         let mut owned_archived = make_test_share("owned-arch", 1, false);
         owned_archived.owner_user_id = client.user_id().to_owned();
-        owned_archived.role = zeron_proto::ShareRole::Owner;
+        owned_archived.role = cielon_proto::ShareRole::Owner;
         owned_archived.archived = true;
 
         {
@@ -3810,13 +3810,13 @@ mod tests {
             mp.upsert_share(owned_archived.clone());
             mp.merge_control_grants(
                 "guest-arch",
-                vec![zeron_proto::ControlGrant {
+                vec![cielon_proto::ControlGrant {
                     seq: 1,
                     id: "g1".into(),
                     chat_id: "guest-arch".into(),
                     requester_user_id: client.user_id().to_owned(),
-                    scope: zeron_proto::ControlGrantScope::Session,
-                    status: zeron_proto::ControlGrantStatus::Approved,
+                    scope: cielon_proto::ControlGrantScope::Session,
+                    status: cielon_proto::ControlGrantStatus::Approved,
                     created_at: 1,
                     updated_at: 1,
                     ..Default::default()
@@ -3870,7 +3870,7 @@ mod tests {
         );
 
         // ShareRemove with reason=chat_deleted and child_chat_ids records removal reason on root & child.
-        client.inner.handle_org_event(zeron_sync::OrgRoomEvent::ShareRemove {
+        client.inner.handle_org_event(cielon_sync::OrgRoomEvent::ShareRemove {
             chat_id: "guest-arch".into(),
             reason: Some("chat_deleted".into()),
             child_chat_ids: vec!["guest-child-1".into()],
@@ -3927,9 +3927,9 @@ mod tests {
         assert_eq!(
             desc,
             vec![
-                ("child-personal".into(), Some(zeron_proto::CloudScope::Personal)),
+                ("child-personal".into(), Some(cielon_proto::CloudScope::Personal)),
                 ("grandchild-local".into(), None),
-                ("great-org".into(), Some(zeron_proto::CloudScope::Org)),
+                ("great-org".into(), Some(cielon_proto::CloudScope::Org)),
             ]
         );
     }
@@ -3948,14 +3948,14 @@ mod tests {
 
         mp.merge_control_grants(
             "chat-agy",
-            vec![zeron_proto::ControlGrant {
+            vec![cielon_proto::ControlGrant {
                 seq: 1,
                 rev_seq: Some(1),
                 id: "cg-1".into(),
                 chat_id: "chat-agy".into(),
                 requester_user_id: "user-viewer".into(),
-                scope: zeron_proto::ControlGrantScope::FifteenMinutes,
-                status: zeron_proto::ControlGrantStatus::Approved,
+                scope: cielon_proto::ControlGrantScope::FifteenMinutes,
+                status: cielon_proto::ControlGrantStatus::Approved,
                 created_at: 100,
                 updated_at: 100,
                 decided_at: Some(100),
@@ -3982,8 +3982,8 @@ mod tests {
             room_gen: 2,
             has_messages: true,
             title: Some("Agy".into()),
-            share_role: zeron_proto::ShareRole::Viewer,
-            host_kind: zeron_proto::SessionHostKind::Local,
+            share_role: cielon_proto::ShareRole::Viewer,
+            host_kind: cielon_proto::SessionHostKind::Local,
             frozen: false,
             archived: false,
             supports_control_grants: true,

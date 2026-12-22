@@ -11,7 +11,7 @@ pub mod plugin_cli;
 pub mod team_cli;
 
 pub use engine_commands::run_engine_command;
-pub use zeron_cli::{
+pub use cielon_cli::{
     DEFAULT_EDGE_URL, DEFAULT_WORKOS_CLIENT_ID, auth_mode_from_env, edge_url_from_env,
     init_logging, long_running_setup, open_log_file, paths, workos_client_id_from_env,
 };
@@ -20,11 +20,11 @@ pub use zeron_cli::{
 #[global_allocator]
 static ALLOC: allocator::Allocator = allocator::Allocator;
 
-pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
+pub fn engine_config_from_env() -> cielon_engine::EngineConfig {
     #[cfg(target_os = "macos")]
-    zeron_engine::heap::set_trim(allocator::trim);
+    cielon_engine::heap::set_trim(allocator::trim);
     let edge_token = if cfg!(feature = "community") { None } else { std::env::var("CIELON_EDGE_TOKEN").ok().filter(|t| !t.is_empty()) };
-    let org_id = zeron_cli::selected_org()
+    let org_id = cielon_cli::selected_org()
         .map(str::to_owned)
         .or_else(|| {
             std::env::var("CIELON_ORG_ID")
@@ -37,11 +37,11 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
         .and_then(|s| s.trim().parse::<u64>().ok());
     let auth_mode = auth_mode_from_env(&edge_token)
         .as_deref()
-        .and_then(zeron_engine::AuthMode::parse);
-    zeron_engine::EngineConfig {
+        .and_then(cielon_engine::AuthMode::parse);
+    cielon_engine::EngineConfig {
         data_dir: paths::data_dir(),
         edge_url: edge_url_from_env(),
-        ipc_port: zeron_cli::ipc_port_from_env(),
+        ipc_port: cielon_cli::ipc_port_from_env(),
         default_harness: harness_from_env(),
         org_id,
         workos_client_id: workos_client_id_from_env(&edge_token),
@@ -55,14 +55,14 @@ pub fn resolve_ipc_target(
     ipc_port: u16,
     data_dir: &std::path::Path,
 ) -> anyhow::Result<(u16, Option<std::path::PathBuf>, std::path::PathBuf)> {
-    let explicit_org = zeron_cli::selected_org().map(str::to_owned).or_else(|| {
+    let explicit_org = cielon_cli::selected_org().map(str::to_owned).or_else(|| {
         std::env::var("CIELON_ORG_ID")
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
     });
     if let Some(org_id) = explicit_org {
-        if let Some(desc) = zeron_cli::find_org_descriptor(data_dir, &org_id) {
+        if let Some(desc) = cielon_cli::find_org_descriptor(data_dir, &org_id) {
             let token_dir = desc
                 .ipc_token_file
                 .parent()
@@ -70,11 +70,11 @@ pub fn resolve_ipc_target(
                 .unwrap_or_else(|| data_dir.to_path_buf());
             return Ok((desc.port, Some(desc.ipc_token_file), token_dir));
         }
-        if zeron_cli::selected_org().is_some() {
+        if cielon_cli::selected_org().is_some() {
             anyhow::bail!("no active Cielon engine found for organization '{org_id}'");
         }
     }
-    if let Some(active) = zeron_cli::list_active_descriptors(data_dir)
+    if let Some(active) = cielon_cli::list_active_descriptors(data_dir)
         .into_iter()
         .find(|d| d.port == ipc_port)
     {
@@ -91,26 +91,26 @@ pub fn resolve_ipc_target(
 pub(crate) async fn connect_configured_ipc(
     ipc_port: u16,
     data_dir: &std::path::Path,
-) -> anyhow::Result<zeron_rpc::RpcClient> {
+) -> anyhow::Result<cielon_rpc::RpcClient> {
     let (port, token_file, token_dir) = resolve_ipc_target(ipc_port, data_dir)?;
-    zeron_rpc::connect_ipc_with_token_file(port, token_file.as_deref(), Some(&token_dir))
+    cielon_rpc::connect_ipc_with_token_file(port, token_file.as_deref(), Some(&token_dir))
         .await
         .map_err(|e| anyhow::anyhow!("no engine listening on 127.0.0.1:{port} ({e})"))
 }
 
-pub fn harness_from_env() -> zeron_engine::HarnessId {
+pub fn harness_from_env() -> cielon_engine::HarnessId {
     match std::env::var("ZERON_HARNESS").as_deref().map(str::trim) {
-        Ok("mock") => zeron_engine::HarnessId::Mock,
-        Ok("codex") => zeron_engine::HarnessId::Codex,
-        Ok("cursor") => zeron_engine::HarnessId::Cursor,
-        Ok("devin") => zeron_engine::HarnessId::Devin,
-        Ok("grok") => zeron_engine::HarnessId::Grok,
-        Ok("hermes") => zeron_engine::HarnessId::Hermes,
-        Ok("pi") => zeron_engine::HarnessId::Pi,
-        Ok("omp") => zeron_engine::HarnessId::Omp,
-        Ok("antigravity") => zeron_engine::HarnessId::Antigravity,
-        Ok("muse") => zeron_engine::HarnessId::Muse,
-        _ => zeron_engine::HarnessId::ClaudeCode,
+        Ok("mock") => cielon_engine::HarnessId::Mock,
+        Ok("codex") => cielon_engine::HarnessId::Codex,
+        Ok("cursor") => cielon_engine::HarnessId::Cursor,
+        Ok("devin") => cielon_engine::HarnessId::Devin,
+        Ok("grok") => cielon_engine::HarnessId::Grok,
+        Ok("hermes") => cielon_engine::HarnessId::Hermes,
+        Ok("pi") => cielon_engine::HarnessId::Pi,
+        Ok("omp") => cielon_engine::HarnessId::Omp,
+        Ok("antigravity") => cielon_engine::HarnessId::Antigravity,
+        Ok("muse") => cielon_engine::HarnessId::Muse,
+        _ => cielon_engine::HarnessId::ClaudeCode,
     }
 }
 
@@ -119,7 +119,7 @@ pub fn run_mcp() -> anyhow::Result<()> {
         .worker_threads(2)
         .enable_all()
         .build()?;
-    let mut config = zeron_mcp::McpConfig::from_env();
+    let mut config = cielon_mcp::McpConfig::from_env();
     let base_dir = config.data_dir.clone().unwrap_or_else(paths::data_dir);
     let (port, token_file, token_dir) = resolve_ipc_target(config.ipc_port, &base_dir)?;
     config.ipc_port = port;
@@ -128,5 +128,5 @@ pub fn run_mcp() -> anyhow::Result<()> {
     } else {
         Some(base_dir)
     };
-    runtime.block_on(zeron_mcp::run(config))
+    runtime.block_on(cielon_mcp::run(config))
 }

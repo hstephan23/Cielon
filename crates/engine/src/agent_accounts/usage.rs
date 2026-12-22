@@ -574,12 +574,12 @@ fn day_start(value: Option<&serde_json::Value>) -> Option<DateTime<Utc>> {
     Some(day.and_hms_opt(0, 0, 0)?.and_utc())
 }
 
-pub(super) fn classify_antigravity_usage_error(err: &zeron_harness::HarnessError) -> ProbeError {
+pub(super) fn classify_antigravity_usage_error(err: &cielon_harness::HarnessError) -> ProbeError {
     match err {
-        zeron_harness::HarnessError::NotInstalled(_) => ProbeError::NoCredentials {
+        cielon_harness::HarnessError::NotInstalled(_) => ProbeError::NoCredentials {
             why: NoCredentials::Missing,
         },
-        zeron_harness::HarnessError::NotSignedIn(detail) => {
+        cielon_harness::HarnessError::NotSignedIn(detail) => {
             let lower = detail.to_ascii_lowercase();
             let signed_out = [
                 "not signed in",
@@ -603,7 +603,7 @@ pub(super) fn classify_antigravity_usage_error(err: &zeron_harness::HarnessError
                 }
             }
         }
-        zeron_harness::HarnessError::Protocol(msg) => {
+        cielon_harness::HarnessError::Protocol(msg) => {
             if msg.contains("does not support `usage --json`") {
                 return ProbeError::NoCredentials {
                     why: NoCredentials::Unsupported,
@@ -627,26 +627,26 @@ pub(super) fn classify_antigravity_usage_error(err: &zeron_harness::HarnessError
             {
                 return ProbeError::Network { timeout: true };
             }
-            match zeron_harness::CatalogFailure::classify(err) {
-                zeron_harness::CatalogFailureCode::AuthRequired => {
+            match cielon_harness::CatalogFailure::classify(err) {
+                cielon_harness::CatalogFailureCode::AuthRequired => {
                     ProbeError::Unauthorized { status: 401 }
                 }
-                zeron_harness::CatalogFailureCode::Timeout => ProbeError::Network { timeout: true },
-                zeron_harness::CatalogFailureCode::MissingExecutable => ProbeError::NoCredentials {
+                cielon_harness::CatalogFailureCode::Timeout => ProbeError::Network { timeout: true },
+                cielon_harness::CatalogFailureCode::MissingExecutable => ProbeError::NoCredentials {
                     why: NoCredentials::Missing,
                 },
-                zeron_harness::CatalogFailureCode::Failed => ProbeError::Network { timeout: false },
+                cielon_harness::CatalogFailureCode::Failed => ProbeError::Network { timeout: false },
             }
         }
-        other => match zeron_harness::CatalogFailure::classify(other) {
-            zeron_harness::CatalogFailureCode::AuthRequired => {
+        other => match cielon_harness::CatalogFailure::classify(other) {
+            cielon_harness::CatalogFailureCode::AuthRequired => {
                 ProbeError::Unauthorized { status: 401 }
             }
-            zeron_harness::CatalogFailureCode::Timeout => ProbeError::Network { timeout: true },
-            zeron_harness::CatalogFailureCode::MissingExecutable => ProbeError::NoCredentials {
+            cielon_harness::CatalogFailureCode::Timeout => ProbeError::Network { timeout: true },
+            cielon_harness::CatalogFailureCode::MissingExecutable => ProbeError::NoCredentials {
                 why: NoCredentials::Missing,
             },
-            zeron_harness::CatalogFailureCode::Failed => ProbeError::Network { timeout: false },
+            cielon_harness::CatalogFailureCode::Failed => ProbeError::Network { timeout: false },
         },
     }
 }
@@ -744,9 +744,9 @@ fn antigravity_plan_label(body: &serde_json::Value) -> Option<String> {
 fn antigravity_cli_group(name: &str) -> (u8, String) {
     let lower = name.to_ascii_lowercase();
     if lower.contains("gemini") {
-        (0, zeron_proto::ANTIGRAVITY_USAGE_GEMINI.to_owned())
+        (0, cielon_proto::ANTIGRAVITY_USAGE_GEMINI.to_owned())
     } else if lower.contains("claude") || lower.contains("gpt") {
-        (1, zeron_proto::ANTIGRAVITY_USAGE_OTHER.to_owned())
+        (1, cielon_proto::ANTIGRAVITY_USAGE_OTHER.to_owned())
     } else {
         let short = name
             .trim()
@@ -905,7 +905,7 @@ fn antigravity_reset_when(item: &serde_json::Value) -> Option<DateTime<Utc>> {
 
 pub(super) fn antigravity_cli_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnapshot> {
     let plan_label = antigravity_plan_label(body);
-    if let Some((windows, tier_plan)) = zeron_proto::plan_usage::antigravity(body) {
+    if let Some((windows, tier_plan)) = cielon_proto::plan_usage::antigravity(body) {
         return Some(UsageSnapshot {
             windows,
             plan_label: tier_plan.or(plan_label),
@@ -914,7 +914,7 @@ pub(super) fn antigravity_cli_usage_snapshot(body: &serde_json::Value) -> Option
     }
     for container_key in ["quota", "data", "usage", "account"] {
         if let Some(nested) = body.get(container_key)
-            && let Some((windows, tier_plan)) = zeron_proto::plan_usage::antigravity(nested)
+            && let Some((windows, tier_plan)) = cielon_proto::plan_usage::antigravity(nested)
         {
             return Some(UsageSnapshot {
                 windows,
@@ -1080,7 +1080,7 @@ mod antigravity_tests {
 
     #[test]
     fn antigravity_cli_usage_errors_classify_cleanly() {
-        use zeron_harness::HarnessError;
+        use cielon_harness::HarnessError;
         assert_eq!(
             classify_antigravity_usage_error(&HarnessError::NotInstalled("missing".into())),
             ProbeError::NoCredentials {

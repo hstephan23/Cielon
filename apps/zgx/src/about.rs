@@ -6,7 +6,7 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
-use zeron_update::{Channel, InstallKind, UpdateBlocker, UpdateStatus, Updater};
+use cielon_update::{Channel, InstallKind, UpdateBlocker, UpdateStatus, Updater};
 use zgx_desktop::{WindowContext, WindowFactory};
 use zgx_script::{ScriptHost, Shared, Value};
 
@@ -85,21 +85,21 @@ struct Desktop {
 
 impl Desktop {
     fn start() -> Option<Rc<Self>> {
-        let install = zeron_update::detect_install();
+        let install = cielon_update::detect_install();
         if !install.supports_desktop_update() {
             return None;
         }
         let data_dir = engine::data_dir()?;
-        zeron_update::set_app_version(APP_VERSION);
-        zeron_update::channel::set_data_dir(&data_dir);
-        if zeron_update::Channel::of_version(APP_VERSION) == Channel::Beta {
-            match zeron_update::channel::claim_for_beta_build(&data_dir, APP_VERSION) {
+        cielon_update::set_app_version(APP_VERSION);
+        cielon_update::channel::set_data_dir(&data_dir);
+        if cielon_update::Channel::of_version(APP_VERSION) == Channel::Beta {
+            match cielon_update::channel::claim_for_beta_build(&data_dir, APP_VERSION) {
                 Ok(true) => eprintln!("zeron-zgx: updates: this computer now gets beta updates"),
                 Ok(false) => {}
                 Err(error) => eprintln!("zeron-zgx: updates: couldn't claim the beta channel: {error}"),
             }
         } else if !PRIVATE_SELFHOST {
-            match zeron_update::channel::release_claim_for_stable_build(&data_dir) {
+            match cielon_update::channel::release_claim_for_stable_build(&data_dir) {
                 Ok(true) => eprintln!("zeron-zgx: updates: this computer now gets stable updates"),
                 Ok(false) => {}
                 Err(error) => eprintln!("zeron-zgx: updates: couldn't leave the beta channel: {error}"),
@@ -114,7 +114,7 @@ impl Desktop {
         Some(Rc::new(Self {
             install,
             blocker,
-            automatic: zeron_update::desktop_auto_update_enabled(),
+            automatic: cielon_update::desktop_auto_update_enabled(),
             edge,
             data_dir,
             checker,
@@ -133,7 +133,7 @@ impl Desktop {
         let status = status.as_ref()?;
         let latest = status.update_available.then(|| status.latest_version.clone()).flatten()?;
         if let InstallKind::MacApp { bundle } = &self.install
-            && let Some(on_disk) = zeron_update::bundle_app_version(bundle)
+            && let Some(on_disk) = cielon_update::bundle_app_version(bundle)
             && already_there(&on_disk, &latest, APP_VERSION)
         {
             return None;
@@ -235,13 +235,13 @@ impl Desktop {
         let channel = if PRIVATE_SELFHOST {
             Channel::Stable
         } else {
-            zeron_update::channel::read(&self.data_dir).channel
+            cielon_update::channel::read(&self.data_dir).channel
         };
         fields.push(("self_updating", Value::Bool(self.self_updating())));
         fields.push(("channels", Value::Bool(!PRIVATE_SELFHOST && self.install.follows_channels())));
         fields.push(("channel", Value::from(channel.as_str())));
         if matches!(self.install, InstallKind::MacApp { .. }) {
-            fields.push(("beta_minimum", Value::from(zeron_update::channel::BETA_MINIMUM_MACOS)));
+            fields.push(("beta_minimum", Value::from(cielon_update::channel::BETA_MINIMUM_MACOS)));
         }
         if let Some(note) = self.note.borrow().as_deref() {
             fields.push(("channel_note", Value::from(note)));
@@ -284,11 +284,11 @@ async fn stage_update(edge: String, data_dir: PathBuf, install: InstallKind) -> 
     on_tokio(async move {
         #[cfg(all(feature = "selfhost", any(target_os = "macos", windows)))]
         if let Some(token) = bearer {
-            return zeron_update::selfhost::stage_offer(&data_dir, &install, &token)
+            return cielon_update::selfhost::stage_offer(&data_dir, &install, &token)
                 .await
                 .map_err(|err| format!("{err:#}"));
         }
-        zeron_update::desktop::stage_offer(&edge, &data_dir, &install)
+        cielon_update::desktop::stage_offer(&edge, &data_dir, &install)
             .await
             .map_err(|err| format!("{err:#}"))
     })
@@ -340,7 +340,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 desktop.status_heard(status);
                 return Ok(Value::record([("latest", Value::from(latest.as_str())), ("available", Value::Bool(available))]));
             }
-            let manifest = on_tokio(async { zeron_update::fetch_latest_on(zeron_cli::DEFAULT_EDGE_URL, Channel::Stable).await })
+            let manifest = on_tokio(async { cielon_update::fetch_latest_on(cielon_cli::DEFAULT_EDGE_URL, Channel::Stable).await })
                 .await
                 .ok_or("failed")?
                 .map_err(|err| feed_outcome(&format!("{err:#}")))?;
@@ -362,7 +362,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 }
                 let moved_on = moved_on_to(&a.status.borrow(), APP_VERSION);
                 if let (Some(version), InstallKind::MacApp { bundle }) = (moved_on, &desktop.install) {
-                    zeron_update::relaunch_after_exit(std::path::Path::new("/usr/bin/open"), bundle);
+                    cielon_update::relaunch_after_exit(std::path::Path::new("/usr/bin/open"), bundle);
                     if let Some(windows) = a.windows.borrow().as_ref() {
                         windows.quit();
                     }
@@ -415,7 +415,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         }
         let Some(desktop) = a.desktop.borrow().clone() else { return };
         *desktop.note.borrow_mut() = None;
-        match zeron_update::desktop::choose_channel(&desktop.data_dir, beta.truthy()) {
+        match cielon_update::desktop::choose_channel(&desktop.data_dir, beta.truthy()) {
             Ok(_) => {
                 if matches!(*desktop.flow.borrow(), Flow::Ready { .. } | Flow::Failed { .. }) {
                     *desktop.flow.borrow_mut() = Flow::Idle;
@@ -477,13 +477,13 @@ fn start(about: &Rc<About>) {
 }
 
 fn already_there(on_disk: &str, offered: &str, open: &str) -> bool {
-    on_disk != open && !zeron_update::version_newer(offered, on_disk)
+    on_disk != open && !cielon_update::version_newer(offered, on_disk)
 }
 
 fn moved_on_to(status: &Json, app_version: &str) -> Option<String> {
     let update = &status["update"];
     let target = update["targetVersion"].as_str()?;
-    (update["state"].as_str() == Some("updated") && zeron_update::version_newer(target, app_version))
+    (update["state"].as_str() == Some("updated") && cielon_update::version_newer(target, app_version))
         .then(|| target.to_owned())
 }
 
@@ -499,7 +499,7 @@ impl About {
         let theirs = self.status.borrow()["latestVersion"].as_str().map(String::from);
         let ours = self.checked.borrow().as_ref().map(|(v, _)| v.clone());
         match (theirs, ours) {
-            (Some(a), Some(b)) => Some(if zeron_update::version_newer(&b, &a) { b } else { a }),
+            (Some(a), Some(b)) => Some(if cielon_update::version_newer(&b, &a) { b } else { a }),
             (a, b) => a.or(b),
         }
     }
@@ -509,7 +509,7 @@ impl About {
             return desktop.available().is_some();
         }
         match (self.latest(), self.engine_version()) {
-            (Some(latest), Some(current)) => zeron_update::version_newer(&latest, &current),
+            (Some(latest), Some(current)) => cielon_update::version_newer(&latest, &current),
             _ => self.status.borrow()["updateAvailable"].as_bool().unwrap_or(false),
         }
     }

@@ -302,7 +302,7 @@ fn the_staging_list_on_the_edge_is_valid() {
     let list = validate(include_bytes!("../../../edge/src/models/staging-v1.json")).unwrap();
     let claude = &list.harnesses["claude-code"];
     assert!(!claude.models.is_empty());
-    let builtin = zeron_harness::claude::catalog::static_models();
+    let builtin = cielon_harness::claude::catalog::static_models();
     let models = apply(builtin.clone(), claude, Some("2.1.322"), Source::BuiltIn);
     for model in &builtin {
         assert!(models.iter().any(|m| m.id == model.id), "{}", model.id);

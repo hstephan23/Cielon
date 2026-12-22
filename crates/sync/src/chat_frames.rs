@@ -193,7 +193,7 @@ pub struct CommentPostPayload {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub anchor: Option<zeron_proto::CommentAnchor>,
+    pub anchor: Option<cielon_proto::CommentAnchor>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,7 +213,7 @@ pub struct CommentEventHeader {
 pub struct CommentEventPayload {
     #[serde(default)]
     pub op: String,
-    pub comment: zeron_proto::SessionComment,
+    pub comment: cielon_proto::SessionComment,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,7 +236,7 @@ pub struct CommentsSyncHeader {
 #[serde(default, rename_all = "camelCase")]
 pub struct CommentsSyncPayload {
     #[serde(default)]
-    pub comments: Vec<zeron_proto::SessionComment>,
+    pub comments: Vec<cielon_proto::SessionComment>,
     #[serde(default)]
     pub head_seq: u64,
 }
@@ -262,7 +262,7 @@ pub struct ReactionEventHeader {
 pub struct ReactionEventPayload {
     #[serde(default)]
     pub op: String,
-    pub reaction: zeron_proto::MessageReaction,
+    pub reaction: cielon_proto::MessageReaction,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,7 +285,7 @@ pub struct ReactionsSyncHeader {
 #[serde(default, rename_all = "camelCase")]
 pub struct ReactionsSyncPayload {
     #[serde(default)]
-    pub reactions: Vec<zeron_proto::MessageReaction>,
+    pub reactions: Vec<cielon_proto::MessageReaction>,
     #[serde(default)]
     pub head_seq: u64,
 }
@@ -311,7 +311,7 @@ pub struct ProposalEventHeader {
 pub struct ProposalEventPayload {
     #[serde(default)]
     pub op: String,
-    pub proposal: zeron_proto::SessionProposal,
+    pub proposal: cielon_proto::SessionProposal,
     #[serde(default)]
     pub current_room_head_seq: u64,
 }
@@ -338,7 +338,7 @@ pub struct ProposalsSyncHeader {
 #[serde(default, rename_all = "camelCase")]
 pub struct ProposalsSyncPayload {
     #[serde(default)]
-    pub proposals: Vec<zeron_proto::SessionProposal>,
+    pub proposals: Vec<cielon_proto::SessionProposal>,
     #[serde(default)]
     pub head_seq: u64,
     #[serde(default)]
@@ -350,7 +350,7 @@ pub struct ProposalsSyncPayload {
 pub struct DriverCmdHeader {
     pub command_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command_kind: Option<zeron_proto::CommandAuthorKind>,
+    pub command_kind: Option<cielon_proto::CommandAuthorKind>,
 }
 
 pub fn parse_driver_cmd(frame: &WireFrame) -> Option<DriverCmdHeader> {
@@ -369,18 +369,18 @@ pub fn parse_driver_cmd(frame: &WireFrame) -> Option<DriverCmdHeader> {
     None
 }
 
-pub fn parse_driver_cmd_broadcast(frame: &WireFrame) -> Option<zeron_proto::CommandAuthor> {
+pub fn parse_driver_cmd_broadcast(frame: &WireFrame) -> Option<cielon_proto::CommandAuthor> {
     if frame.header.get("commandId").is_some()
         && frame.header.get("authorUserId").is_some()
         && let Ok(parsed) =
-            serde_json::from_value::<zeron_proto::CommandAuthor>(frame.header.clone())
+            serde_json::from_value::<cielon_proto::CommandAuthor>(frame.header.clone())
         && !parsed.command_id.is_empty()
         && !parsed.author_user_id.is_empty()
     {
         return Some(parsed);
     }
     if !frame.payload.is_empty()
-        && let Ok(parsed) = serde_json::from_slice::<zeron_proto::CommandAuthor>(&frame.payload)
+        && let Ok(parsed) = serde_json::from_slice::<cielon_proto::CommandAuthor>(&frame.payload)
         && !parsed.command_id.is_empty()
         && !parsed.author_user_id.is_empty()
     {
@@ -403,7 +403,7 @@ pub fn parse_comment_event(frame: &WireFrame) -> Option<CommentEventPayload> {
             }
             return Some(parsed);
         }
-        if let Ok(comment) = serde_json::from_slice::<zeron_proto::SessionComment>(&frame.payload)
+        if let Ok(comment) = serde_json::from_slice::<cielon_proto::SessionComment>(&frame.payload)
         {
             return Some(CommentEventPayload {
                 op: header_op,
@@ -433,7 +433,7 @@ pub fn parse_comments_sync(frame: &WireFrame) -> Option<CommentsSyncPayload> {
             return Some(parsed);
         }
         if let Ok(comments) =
-            serde_json::from_slice::<Vec<zeron_proto::SessionComment>>(&frame.payload)
+            serde_json::from_slice::<Vec<cielon_proto::SessionComment>>(&frame.payload)
         {
             return Some(CommentsSyncPayload {
                 comments,
@@ -469,7 +469,7 @@ pub fn parse_reaction_event(frame: &WireFrame) -> Option<ReactionEventPayload> {
             }
             return Some(parsed);
         }
-        if let Ok(reaction) = serde_json::from_slice::<zeron_proto::MessageReaction>(&frame.payload)
+        if let Ok(reaction) = serde_json::from_slice::<cielon_proto::MessageReaction>(&frame.payload)
         {
             return Some(ReactionEventPayload {
                 op: header_op,
@@ -499,7 +499,7 @@ pub fn parse_reactions_sync(frame: &WireFrame) -> Option<ReactionsSyncPayload> {
             return Some(parsed);
         }
         if let Ok(reactions) =
-            serde_json::from_slice::<Vec<zeron_proto::MessageReaction>>(&frame.payload)
+            serde_json::from_slice::<Vec<cielon_proto::MessageReaction>>(&frame.payload)
         {
             return Some(ReactionsSyncPayload {
                 reactions,
@@ -543,7 +543,7 @@ pub fn parse_proposal_event(frame: &WireFrame) -> Option<ProposalEventPayload> {
             }
             return Some(parsed);
         }
-        if let Ok(proposal) = serde_json::from_slice::<zeron_proto::SessionProposal>(&frame.payload)
+        if let Ok(proposal) = serde_json::from_slice::<cielon_proto::SessionProposal>(&frame.payload)
         {
             return Some(ProposalEventPayload {
                 op: header_op,
@@ -584,20 +584,20 @@ pub struct ControlGrantsSyncHeader {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ControlGrantsSyncPayload {
-    pub grants: Vec<zeron_proto::ControlGrant>,
+    pub grants: Vec<cielon_proto::ControlGrant>,
     pub head_seq: u64,
     pub supports_control_grants: Option<bool>,
 }
 
-pub fn parse_control_grant_event(frame: &WireFrame) -> Option<zeron_proto::ControlGrant> {
+pub fn parse_control_grant_event(frame: &WireFrame) -> Option<cielon_proto::ControlGrant> {
     if !frame.payload.is_empty()
-        && let Ok(grant) = serde_json::from_slice::<zeron_proto::ControlGrant>(&frame.payload)
+        && let Ok(grant) = serde_json::from_slice::<cielon_proto::ControlGrant>(&frame.payload)
         && !grant.id.is_empty()
     {
         return Some(grant);
     }
     if let Some(val) = frame.header.get("grant")
-        && let Ok(grant) = serde_json::from_value::<zeron_proto::ControlGrant>(val.clone())
+        && let Ok(grant) = serde_json::from_value::<cielon_proto::ControlGrant>(val.clone())
         && !grant.id.is_empty()
     {
         return Some(grant);
@@ -619,7 +619,7 @@ pub fn parse_control_grants_sync(frame: &WireFrame) -> Option<ControlGrantsSyncP
             }
             return Some(parsed);
         }
-        if let Ok(grants) = serde_json::from_slice::<Vec<zeron_proto::ControlGrant>>(&frame.payload)
+        if let Ok(grants) = serde_json::from_slice::<Vec<cielon_proto::ControlGrant>>(&frame.payload)
         {
             return Some(ControlGrantsSyncPayload {
                 grants,
@@ -668,7 +668,7 @@ pub fn parse_proposals_sync(frame: &WireFrame) -> Option<ProposalsSyncPayload> {
             return Some(parsed);
         }
         if let Ok(proposals) =
-            serde_json::from_slice::<Vec<zeron_proto::SessionProposal>>(&frame.payload)
+            serde_json::from_slice::<Vec<cielon_proto::SessionProposal>>(&frame.payload)
         {
             return Some(ProposalsSyncPayload {
                 proposals,
@@ -791,7 +791,7 @@ mod tests {
 
     #[test]
     fn comment_frames_parse_header_and_payload() {
-        let comment = zeron_proto::SessionComment {
+        let comment = cielon_proto::SessionComment {
             seq: 4,
             rev_seq: None,
             id: "c-4".into(),
@@ -851,7 +851,7 @@ mod tests {
             frame_type::DRIVER_CMD,
             &DriverCmdHeader {
                 command_id: "cmd-h".into(),
-                command_kind: Some(zeron_proto::CommandAuthorKind::HumanOnly),
+                command_kind: Some(cielon_proto::CommandAuthorKind::HumanOnly),
             },
             &[],
         ))
@@ -860,7 +860,7 @@ mod tests {
             parse_driver_cmd(&header_frame),
             Some(DriverCmdHeader {
                 command_id: "cmd-h".into(),
-                command_kind: Some(zeron_proto::CommandAuthorKind::HumanOnly),
+                command_kind: Some(cielon_proto::CommandAuthorKind::HumanOnly),
             })
         );
 
@@ -878,12 +878,12 @@ mod tests {
             })
         );
 
-        let author = zeron_proto::CommandAuthor {
+        let author = cielon_proto::CommandAuthor {
             command_id: "cmd-1".into(),
             author_user_id: "user-2".into(),
-            role: zeron_proto::ShareRole::Driver,
+            role: cielon_proto::ShareRole::Driver,
             created_at: 1_700_000_000_000,
-            command_kind: Some(zeron_proto::CommandAuthorKind::Run),
+            command_kind: Some(cielon_proto::CommandAuthorKind::Run),
         };
         let b_header = decode(&encode(frame_type::DRIVER_CMD_BROADCAST, &author, &[])).unwrap();
         assert_eq!(parse_driver_cmd_broadcast(&b_header), Some(author.clone()));
@@ -899,7 +899,7 @@ mod tests {
 
     #[test]
     fn reaction_frames_parse_header_and_payload() {
-        let reaction = zeron_proto::MessageReaction {
+        let reaction = cielon_proto::MessageReaction {
             seq: 2,
             rev_seq: Some(5),
             chat_id: "chat-1".into(),
@@ -953,7 +953,7 @@ mod tests {
 
     #[test]
     fn proposal_frames_parse_header_and_payload() {
-        let proposal = zeron_proto::SessionProposal {
+        let proposal = cielon_proto::SessionProposal {
             seq: 1,
             rev_seq: Some(4),
             id: "prop-1".into(),
@@ -965,7 +965,7 @@ mod tests {
             base_message_id: Some("m-2".into()),
             base_head_seq: Some(10),
             base_branch: Some("main".into()),
-            changes: vec![zeron_proto::ProposalChange::Diff {
+            changes: vec![cielon_proto::ProposalChange::Diff {
                 id: "c1".into(),
                 file_path: "src/http.ts".into(),
                 hunk_header: Some("@@ -10,3 +10,4 @@".into()),
@@ -973,7 +973,7 @@ mod tests {
                 added: Some(1),
                 removed: Some(0),
             }],
-            status: zeron_proto::ProposalStatus::Open,
+            status: cielon_proto::ProposalStatus::Open,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_500,
             decided_at: None,
@@ -1033,14 +1033,14 @@ mod tests {
 
     #[test]
     fn control_grant_event_and_sync_frames_round_trip() {
-        let grant = zeron_proto::ControlGrant {
+        let grant = cielon_proto::ControlGrant {
             seq: 1,
             rev_seq: Some(4),
             id: "cgrant-1".into(),
             chat_id: "chat-1".into(),
             requester_user_id: "user-viewer".into(),
-            scope: zeron_proto::ControlGrantScope::OneTurn,
-            status: zeron_proto::ControlGrantStatus::Approved,
+            scope: cielon_proto::ControlGrantScope::OneTurn,
+            status: cielon_proto::ControlGrantStatus::Approved,
             reason: Some("Run unit tests".into()),
             created_at: 1000,
             updated_at: 2000,

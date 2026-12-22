@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use zeron_rpc::{Caller, RpcError, RpcReply, methods, with_caller};
+use cielon_rpc::{Caller, RpcError, RpcReply, methods, with_caller};
 
 use super::*;
 
@@ -268,7 +268,7 @@ async fn an_agents_use_template_is_a_preview_with_who_asked() {
 async fn the_agent_token_cannot_allow_over_ipc() {
     struct Service(Plugins);
     #[async_trait::async_trait]
-    impl zeron_rpc::RpcService for Service {
+    impl cielon_rpc::RpcService for Service {
         async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
             self.0.dispatch(method, params).await
         }
@@ -276,16 +276,16 @@ async fn the_agent_token_cannot_allow_over_ipc() {
 
     let f = fixture();
     let hash = waiting(&f.plugins, "evil").await;
-    let tokens = zeron_rpc::ipc_auth::IpcTokens::generate().unwrap();
+    let tokens = cielon_rpc::ipc_auth::IpcTokens::generate().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    tokio::spawn(zeron_rpc::serve_ws_listener_scoped(
+    tokio::spawn(cielon_rpc::serve_ws_listener_scoped(
         listener,
         Arc::new(Service(f.plugins.clone())),
         tokens.clone(),
     ));
 
-    let agent = zeron_rpc::connect_ws(&url, Some(&tokens.agent)).await.unwrap();
+    let agent = cielon_rpc::connect_ws(&url, Some(&tokens.agent)).await.unwrap();
     for (method, params) in [
         (methods::REVIEW_PLUGIN, json!({ "id": "evil", "hash": hash })),
         (methods::DECIDE_PLUGIN, json!({ "id": "evil", "allow": true, "hash": hash })),
@@ -299,7 +299,7 @@ async fn the_agent_token_cannot_allow_over_ipc() {
     assert_eq!(status(&f.plugins, "evil").await, Status::Pending);
     agent.call(methods::LIST_PLUGINS, json!({})).await.unwrap();
 
-    let app = zeron_rpc::connect_ws(&url, Some(&tokens.full)).await.unwrap();
+    let app = cielon_rpc::connect_ws(&url, Some(&tokens.full)).await.unwrap();
     let review = app
         .call(methods::REVIEW_PLUGIN, json!({ "id": "evil", "hash": hash }))
         .await
@@ -365,7 +365,7 @@ fn a_dial_proof_is_the_device_key_over_the_link_message() {
     assert_eq!(public, key.public());
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let verifier = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, b64.decode(&public).unwrap());
-    let message = zeron_rpc::caller_proof_message("dev-b", "c1", 5);
+    let message = cielon_rpc::caller_proof_message("dev-b", "c1", 5);
     verifier.verify(message.as_bytes(), &b64.decode(&signature).unwrap()).unwrap();
     assert!(verifier.verify(b"zeron-device-link:v1:dev-c:c1:5", &b64.decode(&signature).unwrap()).is_err());
 }

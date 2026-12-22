@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use zeron_proto::Device;
-use zeron_rpc::{RpcError, RpcReply};
+use cielon_proto::Device;
+use cielon_rpc::{RpcError, RpcReply};
 
 use super::EngineRpc;
 use crate::device_stats::{self, Places};
@@ -37,7 +37,7 @@ impl EngineRpc {
         }
         let asked = tokio::time::timeout(
             REMOTE_DEADLINE,
-            self.forward(target, zeron_rpc::methods::DEVICE_STATS, params.clone()),
+            self.forward(target, cielon_rpc::methods::DEVICE_STATS, params.clone()),
         )
         .await;
         match asked {

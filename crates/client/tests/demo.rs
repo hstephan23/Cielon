@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use zeron_client::events::NullListener;
-use zeron_client::{
+use cielon_client::events::NullListener;
+use cielon_client::{
     ChatIndicator, Client, ClientConfig, Credentials, DemoFixture, DemoOptions, MessageRole,
     MessageStatus, SendOutcome, SendRequest, StreamSpeed, TranscriptScale,
 };
@@ -31,7 +31,7 @@ fn wait_for(what: &str, timeout: Duration, mut f: impl FnMut() -> bool) {
     }
 }
 
-fn ids(rows: &[Arc<zeron_client::SessionRow>]) -> Vec<&str> {
+fn ids(rows: &[Arc<cielon_client::SessionRow>]) -> Vec<&str> {
     rows.iter().map(|r| r.id.as_str()).collect()
 }
 
@@ -315,8 +315,8 @@ fn questions_answer_through_respond_input() {
     assert!(format!("{:?}", last.message.parts).contains("iOS only"));
 }
 
-fn zeron_proto_answer(question_id: &str, label: &str) -> zeron_client::UserInputAnswer {
-    zeron_client::UserInputAnswer {
+fn zeron_proto_answer(question_id: &str, label: &str) -> cielon_client::UserInputAnswer {
+    cielon_client::UserInputAnswer {
         question_id: question_id.into(),
         labels: vec![label.into()],
     }
@@ -381,8 +381,8 @@ fn empty_fixtures() {
 fn new_sessions_are_born_on_chat2() {
     let (client, _dir) = demo(fast());
     let id = client
-        .create_session(zeron_client::NewSession {
-            target: zeron_client::SessionTarget::Project {
+        .create_session(cielon_client::NewSession {
+            target: cielon_client::SessionTarget::Project {
                 space_id: "space-edge".into(),
             },
             config: None,
@@ -412,7 +412,7 @@ fn warm_sessions_are_capped_and_preload_follows_the_front_page() {
     let (client, _dir) = demo(fast());
     client.preload_sessions();
     let open = client.open_session_ids();
-    assert_eq!(open.len(), zeron_client::PRELOAD_CAP);
+    assert_eq!(open.len(), cielon_client::PRELOAD_CAP);
     for id in ["chat-veil", "chat-picker", "chat-tabs", "chat-errored"] {
         assert!(open.iter().any(|o| o == id), "{id} preloaded");
     }
@@ -429,7 +429,7 @@ fn warm_sessions_are_capped_and_preload_follows_the_front_page() {
         client.close_session(id);
     }
     let open = client.open_session_ids();
-    assert!(open.len() <= zeron_client::WARM_SESSION_CAP + 2, "{open:?}");
+    assert!(open.len() <= cielon_client::WARM_SESSION_CAP + 2, "{open:?}");
     assert!(
         open.iter().any(|o| o == "chat-home"),
         "attached sessions stay"
@@ -446,7 +446,7 @@ fn offline_sends_queue_durably_and_deliver_on_recovery() {
     let session = client.open_session("chat-deploy").unwrap();
     client.set_network_online(false);
     wait_for("graced offline", Duration::from_secs(8), || {
-        client.connectivity().state == zeron_client::ConnectivityState::Offline
+        client.connectivity().state == cielon_client::ConnectivityState::Offline
     });
     let SendOutcome::Started { message_id } =
         session.send(SendRequest::text("while offline")).unwrap()
@@ -455,7 +455,7 @@ fn offline_sends_queue_durably_and_deliver_on_recovery() {
     };
     std::thread::sleep(Duration::from_millis(400));
     let composer = session.composer();
-    assert_eq!(composer.send_state, Some(zeron_client::SendState::Queued));
+    assert_eq!(composer.send_state, Some(cielon_client::SendState::Queued));
     assert!(composer.delivery_degraded);
     assert_eq!(
         client
@@ -463,7 +463,7 @@ fn offline_sends_queue_durably_and_deliver_on_recovery() {
             .session("chat-deploy")
             .unwrap()
             .send_state,
-        Some(zeron_client::SendState::Queued)
+        Some(cielon_client::SendState::Queued)
     );
     assert!(
         session
@@ -522,7 +522,7 @@ fn steering_while_busy_sends_a_steer_not_a_queue_row() {
     let (client, _dir) = demo(DemoOptions::default());
     let session = client.open_session("chat-home").unwrap();
     let host = session.composer().host.device_id.clone();
-    zeron_client::runtime::shared().block_on(client.list_harnesses(&host));
+    cielon_client::runtime::shared().block_on(client.list_harnesses(&host));
     session.send(SendRequest::text("first")).unwrap();
     wait_for("turn running and steerable", Duration::from_secs(5), || {
         let composer = session.composer();
@@ -530,7 +530,7 @@ fn steering_while_busy_sends_a_steer_not_a_queue_row() {
     });
     let outcome = session
         .send(SendRequest {
-            busy: zeron_client::BusyPolicy::Steer,
+            busy: cielon_client::BusyPolicy::Steer,
             ..SendRequest::text("also this")
         })
         .unwrap();
@@ -576,12 +576,12 @@ fn sends_to_an_offline_host_park_as_queued_not_working() {
     let snap = session.snapshot();
     let composer = session.composer();
     assert_eq!(snap.pending[0].message_id, message_id);
-    assert_eq!(snap.pending[0].state, zeron_client::SendState::Queued);
+    assert_eq!(snap.pending[0].state, cielon_client::SendState::Queued);
     assert!(!snap.working, "a parked send is not a running turn");
     assert!(!composer.live.turn_running && !composer.live.can_interrupt);
     assert!(composer.delivery_degraded);
     let row = client.workspace().session("chat-blog").unwrap().clone();
-    assert_eq!(row.send_state, Some(zeron_client::SendState::Queued));
+    assert_eq!(row.send_state, Some(cielon_client::SendState::Queued));
     assert_eq!(row.host_indicator, ChatIndicator::Idle);
 }
 
@@ -592,7 +592,7 @@ fn provider_switch_needs_a_host_that_switches() {
         let mut config = client
             .session_config(chat)
             .expect("demo chats have a config");
-        use zeron_proto::HarnessId;
+        use cielon_proto::HarnessId;
         config.harness = if config.harness == HarnessId::Codex {
             HarnessId::ClaudeCode
         } else {
@@ -646,13 +646,13 @@ fn activity_sleep_wake_and_stop_waiting() {
         client.workspace().session("chat-ios-scroll").unwrap().woke_at_ms.is_none()
     });
 
-    let stopped = zeron_client::runtime::shared().block_on(client.stop_waiting("chat-ios-keyboard")).unwrap();
+    let stopped = cielon_client::runtime::shared().block_on(client.stop_waiting("chat-ios-keyboard")).unwrap();
     assert!(stopped);
     wait_for("the wait ends", Duration::from_secs(5), || {
         let row = client.workspace().session("chat-ios-keyboard").unwrap().clone();
         row.indicator != ChatIndicator::Waiting && !row.waits_on_process
     });
-    let again = zeron_client::runtime::shared().block_on(client.stop_waiting("chat-ios-keyboard")).unwrap();
+    let again = cielon_client::runtime::shared().block_on(client.stop_waiting("chat-ios-keyboard")).unwrap();
     assert!(!again, "nothing left to stop");
 }
 
@@ -677,8 +677,8 @@ fn delegation_lists_its_children_as_subagents_and_answers_them_in_their_own_chat
     let listed: Vec<(&str, bool)> = subagents
         .iter()
         .filter_map(|s| match &s.origin {
-            zeron_client::SubagentOrigin::Delegated { chat_id, asks, .. } => Some((chat_id.as_str(), *asks)),
-            zeron_client::SubagentOrigin::Native => None,
+            cielon_client::SubagentOrigin::Delegated { chat_id, asks, .. } => Some((chat_id.as_str(), *asks)),
+            cielon_client::SubagentOrigin::Native => None,
         })
         .collect();
     assert_eq!(
@@ -690,13 +690,13 @@ fn delegation_lists_its_children_as_subagents_and_answers_them_in_their_own_chat
             ("chat-release-bench", false),
         ]
     );
-    assert!(matches!(&subagents[0].origin, zeron_client::SubagentOrigin::Delegated { device_name: Some(_), .. }));
-    assert_eq!(subagents[3].state, zeron_client::SubagentState::Done);
+    assert!(matches!(&subagents[0].origin, cielon_client::SubagentOrigin::Delegated { device_name: Some(_), .. }));
+    assert_eq!(subagents[3].state, cielon_client::SubagentState::Done);
 
     let child = client.open_session("chat-release-audit").unwrap();
     wait_for("the child's ask", Duration::from_secs(10), || child.composer().open_input.is_some());
     let input = child.composer().open_input.clone().unwrap();
-    assert!(zeron_proto::is_approval(&input.questions));
+    assert!(cielon_proto::is_approval(&input.questions));
     child
         .respond_input(&input.request_id, vec![zeron_proto_answer(&input.questions[0].id, "Yes")])
         .unwrap();
@@ -704,7 +704,7 @@ fn delegation_lists_its_children_as_subagents_and_answers_them_in_their_own_chat
     let child = client.open_session("chat-release-branch").unwrap();
     wait_for("the question", Duration::from_secs(10), || child.composer().open_input.is_some());
     let input = child.composer().open_input.clone().unwrap();
-    assert!(!zeron_proto::is_approval(&input.questions));
+    assert!(!cielon_proto::is_approval(&input.questions));
     assert_eq!(input.questions[0].options, ["main", "release/0.3", "next"]);
 
     assert!(session.composer().live.can_interrupt);

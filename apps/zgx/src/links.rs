@@ -34,11 +34,11 @@ pub fn parse(url: &str) -> Option<(Target, Option<String>)> {
     if trimmed.starts_with("cielon://pair") || trimmed.starts_with("zeron://pair") {
         return Some((Target::PairDevice { input: trimmed.to_string() }, None));
     }
-    if let Some(target) = zeron_notify::link_target(trimmed) {
-        if target == zeron_notify::AGENT_UPDATES_TARGET {
+    if let Some(target) = cielon_notify::link_target(trimmed) {
+        if target == cielon_notify::AGENT_UPDATES_TARGET {
             return Some((Target::Settings("providers"), None));
         }
-        let parsed = zeron_notify::parse_notification_target(target)?;
+        let parsed = cielon_notify::parse_notification_target(target)?;
         return Some((
             Target::Chat {
                 id: parsed.chat_id,
@@ -49,7 +49,7 @@ pub fn parse(url: &str) -> Option<(Target, Option<String>)> {
             None,
         ));
     }
-    let link = zeron_notify::links::parse_conversation_link(trimmed).ok()?;
+    let link = cielon_notify::links::parse_conversation_link(trimmed).ok()?;
     Some((
         Target::Chat {
             id: link.chat_id,
@@ -226,14 +226,14 @@ fn open_with_access(url: &str, access: &crate::auth::OrgAccess) {
 
 pub fn take_banner_clicks() {
     register_ui_thread();
-    zeron_notify::on_click(|target| {
+    cielon_notify::on_click(|target| {
         activate();
         clicked(&target);
     });
 }
 
 fn clicked(target: &str) {
-    open(&zeron_notify::link(target));
+    open(&cielon_notify::link(target));
 }
 
 #[cfg(target_os = "macos")]
@@ -367,7 +367,7 @@ mod tests {
         reset_test_state();
         clicked("chat-42");
         assert_eq!(last(), (Some("chat-42".into()), None, None, None, None));
-        clicked(zeron_notify::AGENT_UPDATES_TARGET);
+        clicked(cielon_notify::AGENT_UPDATES_TARGET);
         assert_eq!(last(), (None, None, None, None, Some("providers".into())));
         reset_test_state();
     }
@@ -376,14 +376,14 @@ mod tests {
     fn mention_banner_threads_comment_message_and_org() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         reset_test_state();
-        let encoded = zeron_notify::encode_notification_target(&zeron_notify::NotificationTarget {
+        let encoded = cielon_notify::encode_notification_target(&cielon_notify::NotificationTarget {
             chat_id: "sh_1".into(),
             comment_id: Some("c_99".into()),
             message_id: Some("m_12".into()),
             org_id: Some("org_1".into()),
         });
         open_with_access(
-            &zeron_notify::link(&encoded),
+            &cielon_notify::link(&encoded),
             &crate::auth::OrgAccess::SignedIn(Some("org_1".into())),
         );
         assert_eq!(
@@ -398,33 +398,33 @@ mod tests {
         );
 
         // Wrong org, signed-in without org, and confirmed signed-out all fail closed.
-        let other = zeron_notify::encode_notification_target(&zeron_notify::NotificationTarget {
+        let other = cielon_notify::encode_notification_target(&cielon_notify::NotificationTarget {
             chat_id: "sh_secret".into(),
             comment_id: Some("c_secret".into()),
             message_id: None,
             org_id: Some("org_2".into()),
         });
         open_with_access(
-            &zeron_notify::link(&other),
+            &cielon_notify::link(&other),
             &crate::auth::OrgAccess::SignedIn(Some("org_1".into())),
         );
         assert_eq!(last().0.as_deref(), Some("sh_1"));
 
         open_with_access(
-            &zeron_notify::link(&other),
+            &cielon_notify::link(&other),
             &crate::auth::OrgAccess::SignedIn(None),
         );
         assert_eq!(last().0.as_deref(), Some("sh_1"));
 
         open_with_access(
-            &zeron_notify::link(&other),
+            &cielon_notify::link(&other),
             &crate::auth::OrgAccess::SignedOut,
         );
         assert_eq!(last().0.as_deref(), Some("sh_1"));
 
         // Cold-start while auth is restoring forwards with org intact so UI route gates it.
         open_with_access(
-            &zeron_notify::link(&other),
+            &cielon_notify::link(&other),
             &crate::auth::OrgAccess::Restoring,
         );
         assert_eq!(
@@ -464,16 +464,16 @@ mod tests {
         });
         assert!(WINDOWS.with(|w| !w.borrow().is_empty()));
 
-        let url = zeron_notify::link(&zeron_notify::encode_notification_target(
-            &zeron_notify::NotificationTarget {
+        let url = cielon_notify::link(&cielon_notify::encode_notification_target(
+            &cielon_notify::NotificationTarget {
                 chat_id: "sh_cold".into(),
                 comment_id: Some("c_cold".into()),
                 message_id: Some("m_cold".into()),
                 org_id: Some("org_cold".into()),
             },
         ));
-        let other_url = zeron_notify::link(&zeron_notify::encode_notification_target(
-            &zeron_notify::NotificationTarget {
+        let other_url = cielon_notify::link(&cielon_notify::encode_notification_target(
+            &cielon_notify::NotificationTarget {
                 chat_id: "sh_blocked".into(),
                 comment_id: Some("c_blocked".into()),
                 message_id: None,
@@ -558,13 +558,13 @@ mod tests {
         let wakes_before = wakes.load(Ordering::Relaxed);
 
         // Simulate a Windows WinRT MTA threadpool callback invoking `clicked` off the UI thread.
-        let allowed_target = zeron_notify::encode_notification_target(&zeron_notify::NotificationTarget {
+        let allowed_target = cielon_notify::encode_notification_target(&cielon_notify::NotificationTarget {
             chat_id: "sh_mta".into(),
             comment_id: Some("c_mta".into()),
             message_id: Some("m_mta".into()),
             org_id: Some("org_win".into()),
         });
-        let blocked_target = zeron_notify::encode_notification_target(&zeron_notify::NotificationTarget {
+        let blocked_target = cielon_notify::encode_notification_target(&cielon_notify::NotificationTarget {
             chat_id: "sh_wrong_org".into(),
             comment_id: Some("c_wrong".into()),
             message_id: None,
@@ -623,7 +623,7 @@ mod tests {
     #[test]
     fn banners_and_chat_links_open_where_zeron_s_do() {
         assert_eq!(
-            parse(&zeron_notify::link("chat-1")),
+            parse(&cielon_notify::link("chat-1")),
             Some((
                 Target::Chat {
                     id: "chat-1".into(),
@@ -659,10 +659,10 @@ mod tests {
             ))
         );
         assert_eq!(
-            parse(&zeron_notify::link(zeron_notify::AGENT_UPDATES_TARGET)),
+            parse(&cielon_notify::link(cielon_notify::AGENT_UPDATES_TARGET)),
             Some((Target::Settings("providers"), None))
         );
-        let link = zeron_notify::links::conversation_link("c 1", "abc");
+        let link = cielon_notify::links::conversation_link("c 1", "abc");
         assert_eq!(
             parse(&link),
             Some((

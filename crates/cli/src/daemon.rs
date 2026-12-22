@@ -3,7 +3,7 @@ use std::process::Command;
 
 use anyhow::{Context, bail};
 
-use zeron_update::LAUNCHD_LABEL;
+use cielon_update::LAUNCHD_LABEL;
 const SYSTEMD_UNIT: &str = "cielon.service";
 
 const CAPTURED_ENV: &[&str] = &[
@@ -552,7 +552,7 @@ mod tests {
         .unwrap();
         assert!(plist.contains(&format!(
             "<key>Label</key><string>{}</string>",
-            zeron_update::LAUNCHD_LABEL
+            cielon_update::LAUNCHD_LABEL
         )));
         assert!(plist.contains("<string>/Users/x/cielon &amp; co/cielon</string>"));
         assert!(plist.contains("<string>https://e?a=1&amp;b=2</string>"));

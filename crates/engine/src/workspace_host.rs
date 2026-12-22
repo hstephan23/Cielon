@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use chrono::Utc;
 use tokio::sync::watch;
 
-use zeron_doc::{DeletedSpace, REGISTRY_DOC_ID, RegistryDoc, WorkspaceDoc};
-use zeron_proto::projectless;
-use zeron_proto::{Chat, ChatConfig, Device, HarnessId, Session, SidebarPreferencesState, Space};
-use zeron_sync::{DocsStore, RegistryClient, RegistryTuning};
+use cielon_doc::{DeletedSpace, REGISTRY_DOC_ID, RegistryDoc, WorkspaceDoc};
+use cielon_proto::projectless;
+use cielon_proto::{Chat, ChatConfig, Device, HarnessId, Session, SidebarPreferencesState, Space};
+use cielon_sync::{DocsStore, RegistryClient, RegistryTuning};
 
 use crate::doc_host::EdgeConfig;
 use crate::http_error::describe_http_error;
@@ -50,9 +50,9 @@ pub(crate) async fn token_changed(changes: &mut Option<tokio::sync::watch::Recei
     }
 }
 
-async fn token_revoked(token: &Option<Arc<dyn zeron_rpc::TokenSource>>) -> bool {
+async fn token_revoked(token: &Option<Arc<dyn cielon_rpc::TokenSource>>) -> bool {
     match token {
-        Some(token) => matches!(token.token().await, Err(zeron_rpc::TokenError::SignedOut)),
+        Some(token) => matches!(token.token().await, Err(cielon_rpc::TokenError::SignedOut)),
         None => false,
     }
 }
@@ -87,12 +87,12 @@ fn new_projectless_cwd(
 }
 
 fn device_capabilities() -> Vec<String> {
-    let mut capabilities = zeron_proto::capabilities::current();
+    let mut capabilities = cielon_proto::capabilities::current();
     if crate::runner::session().is_some() {
-        capabilities.push(zeron_proto::CLOUD_SESSION_CAPABILITY.to_string());
+        capabilities.push(cielon_proto::CLOUD_SESSION_CAPABILITY.to_string());
     }
     if crate::doc_host::relay_layer_enabled() {
-        capabilities.push(zeron_proto::relay_gen::CHAT_RELAY_CAPABILITY.to_string());
+        capabilities.push(cielon_proto::relay_gen::CHAT_RELAY_CAPABILITY.to_string());
     }
     capabilities
 }
@@ -260,7 +260,7 @@ impl WorkspaceHost {
             last_seen_at: Some(now),
             created_at: existing.and_then(|d| d.created_at).or(Some(now)),
             version: Some(env!("CARGO_PKG_VERSION").to_string()),
-            cursor_sdk_version: Some(zeron_harness::CursorHarness::sdk_version().into()),
+            cursor_sdk_version: Some(cielon_harness::CursorHarness::sdk_version().into()),
             capabilities: device_capabilities(),
         })?;
 
@@ -336,14 +336,14 @@ impl WorkspaceHost {
 
     #[doc(hidden)]
     pub fn connect_registry_url(&self, url: &str) {
-        self.spawn_join(Arc::new(zeron_sync::StaticUrl(url.to_string())), None, None);
+        self.spawn_join(Arc::new(cielon_sync::StaticUrl(url.to_string())), None, None);
     }
 
     fn spawn_join(
         &self,
-        url: Arc<dyn zeron_sync::UrlProvider>,
+        url: Arc<dyn cielon_sync::UrlProvider>,
         mut token_changes: Option<tokio::sync::watch::Receiver<u64>>,
-        token: Option<Arc<dyn zeron_rpc::TokenSource>>,
+        token: Option<Arc<dyn cielon_rpc::TokenSource>>,
     ) {
         self.mutate(|doc| doc.set_local_only(false));
         let org_id = self.inner.config.org_id.clone();
@@ -351,8 +351,8 @@ impl WorkspaceHost {
         let device_id = self.inner.config.device_id.clone();
         let weak = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
-            let mut wake = zeron_sync::wake::subscribe();
-            let mut online = zeron_sync::wake::subscribe_online();
+            let mut wake = cielon_sync::wake::subscribe();
+            let mut online = cielon_sync::wake::subscribe_online();
             let mut backoff = JOIN_RETRY_BASE;
             loop {
                 if weak.upgrade().is_none() {
@@ -456,8 +456,8 @@ impl WorkspaceHost {
         }
     }
 
-    pub fn peer_liveness(&self, device_id: &str) -> zeron_rpc::PeerLiveness {
-        use zeron_rpc::PeerLiveness::{Dark, Live, Unknown};
+    pub fn peer_liveness(&self, device_id: &str) -> cielon_rpc::PeerLiveness {
+        use cielon_rpc::PeerLiveness::{Dark, Live, Unknown};
         if device_id == self.inner.config.device_id {
             return Live;
         }
@@ -536,11 +536,11 @@ impl WorkspaceHost {
         }
     }
 
-    pub fn sync_status(&self) -> Option<zeron_sync::RoomStatsSnapshot> {
+    pub fn sync_status(&self) -> Option<cielon_sync::RoomStatsSnapshot> {
         lock(&self.inner.room).as_ref().map(|room| room.stats())
     }
 
-    pub fn reconnect_state(&self) -> Option<zeron_sync::ReconnectState> {
+    pub fn reconnect_state(&self) -> Option<cielon_sync::ReconnectState> {
         lock(&self.inner.room)
             .as_ref()
             .map(|room| room.reconnect_state())
@@ -597,17 +597,17 @@ impl WorkspaceHost {
         Ok(self.read(|doc| doc.read_sessions())?)
     }
 
-    pub fn cloud_agent_choices(&self, harness: HarnessId) -> zeron_doc::CloudAgentChoices {
+    pub fn cloud_agent_choices(&self, harness: HarnessId) -> cielon_doc::CloudAgentChoices {
         self.read(|doc| doc.cloud_agent_choices(harness.as_str()))
     }
 
-    pub fn set_cloud_agent_choice(&self, harness: HarnessId, choice: zeron_doc::CloudAgentChoice, on: bool) {
+    pub fn set_cloud_agent_choice(&self, harness: HarnessId, choice: cielon_doc::CloudAgentChoice, on: bool) {
         self.mutate(|doc| doc.set_cloud_agent_choice(harness.as_str(), choice, on));
     }
 
     pub fn change_sidebar_pin(
         &self,
-        change: &zeron_proto::SidebarPinChange,
+        change: &cielon_proto::SidebarPinChange,
     ) -> Result<(), EngineError> {
         let synced = self.sync_status().is_some_and(|status| status.synced);
         self.mutate(|doc| {
@@ -618,8 +618,8 @@ impl WorkspaceHost {
         })?;
         if matches!(
             change,
-            zeron_proto::SidebarPinChange::Section {
-                change: zeron_proto::SidebarSectionChange::Import { .. }
+            cielon_proto::SidebarPinChange::Section {
+                change: cielon_proto::SidebarSectionChange::Import { .. }
             }
         ) {
             self.inner.persist(true)?;
@@ -770,7 +770,7 @@ impl WorkspaceHost {
     }
 
     pub fn note_message(&self, chat_id: &str, text: &str) {
-        let text = zeron_proto::annotation::annotation_display(text);
+        let text = cielon_proto::annotation::annotation_display(text);
         let preview: String = text.chars().take(120).collect();
         let now = Utc::now();
         let result = self.claim_chat(chat_id, None).and_then(|_| {
@@ -877,7 +877,7 @@ impl WorkspaceHost {
         config: Option<ChatConfig>,
         cwd: Option<String>,
         parent_chat_id: Option<String>,
-        child_kind: Option<zeron_proto::ChildKind>,
+        child_kind: Option<cielon_proto::ChildKind>,
     ) -> Result<(), EngineError> {
         self.create_chat_hosted_with_kind(
             chat_id,
@@ -888,7 +888,7 @@ impl WorkspaceHost {
             cwd,
             parent_chat_id,
             child_kind,
-            zeron_proto::ChatKind::Standard,
+            cielon_proto::ChatKind::Standard,
             None,
         )
     }
@@ -903,9 +903,9 @@ impl WorkspaceHost {
         config: Option<ChatConfig>,
         cwd: Option<String>,
         parent_chat_id: Option<String>,
-        child_kind: Option<zeron_proto::ChildKind>,
-        kind: zeron_proto::ChatKind,
-        navigator: Option<zeron_proto::NavigatorConfig>,
+        child_kind: Option<cielon_proto::ChildKind>,
+        kind: cielon_proto::ChatKind,
+        navigator: Option<cielon_proto::NavigatorConfig>,
     ) -> Result<(), EngineError> {
         if self.read(|doc| doc.chat(chat_id))?.is_some() {
             return Ok(());
@@ -980,7 +980,7 @@ impl WorkspaceHost {
                 && device
                     .capabilities
                     .iter()
-                    .any(|c| c == zeron_proto::capabilities::PROJECTLESS_SCRATCH_V1)
+                    .any(|c| c == cielon_proto::capabilities::PROJECTLESS_SCRATCH_V1)
         }))
     }
 
@@ -1025,7 +1025,7 @@ impl WorkspaceHost {
         name: Option<String>,
         github_repo: &str,
     ) -> Result<(), EngineError> {
-        if !zeron_proto::is_cloud_device(device_id, "") {
+        if !cielon_proto::is_cloud_device(device_id, "") {
             return Err(EngineError::Other(
                 "Only Cloud projects name their repository.".into(),
             ));
@@ -1050,7 +1050,7 @@ impl WorkspaceHost {
                 git_detected: true,
                 git_checked_at: Some(Utc::now()),
                 checkout_id: None,
-                repository_id: Some(zeron_proto::view::cloud_repository_id(&spaces, github_repo)),
+                repository_id: Some(cielon_proto::view::cloud_repository_id(&spaces, github_repo)),
                 github_repo: Some(github_repo.to_string()),
                 icon: None,
                 created_at: Utc::now(),
@@ -1063,7 +1063,7 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.rename_space(space_id, name))?)
     }
 
-    pub fn set_space_icon(&self, space_id: &str, icon: Option<&zeron_proto::SpaceIcon>) -> Result<bool, EngineError> {
+    pub fn set_space_icon(&self, space_id: &str, icon: Option<&cielon_proto::SpaceIcon>) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_space_icon(space_id, icon))?)
     }
 
@@ -1134,7 +1134,7 @@ impl WorkspaceHost {
         let stale: Vec<Space> = self
             .read(|doc| doc.read_spaces())?
             .into_iter()
-            .filter(|s| zeron_proto::is_cloud_device(&s.device_id, ""))
+            .filter(|s| cielon_proto::is_cloud_device(&s.device_id, ""))
             .filter(|s| {
                 s.github_repo
                     .as_deref()
@@ -1162,7 +1162,7 @@ impl WorkspaceHost {
                     space.git_checked_at.unwrap_or_else(Utc::now),
                 )?;
             }
-            Ok::<_, zeron_doc::DocError>(true)
+            Ok::<_, cielon_doc::DocError>(true)
         })?;
         Ok(stale.len())
     }
@@ -1179,7 +1179,7 @@ impl WorkspaceHost {
         &self,
         chat_id: &str,
         model: &str,
-        delta: zeron_proto::ApiUsage,
+        delta: cielon_proto::ApiUsage,
     ) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.record_api_usage(chat_id, model, delta, Utc::now()))?)
     }
@@ -1188,7 +1188,7 @@ impl WorkspaceHost {
         &self,
         chat_id: &str,
         model: &str,
-        delta: zeron_proto::ApiUsage,
+        delta: cielon_proto::ApiUsage,
     ) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.record_subagent_api_usage(chat_id, model, delta, Utc::now()))?)
     }
@@ -1229,8 +1229,8 @@ impl WorkspaceHost {
     pub fn set_chat_navigator(
         &self,
         chat_id: &str,
-        kind: zeron_proto::ChatKind,
-        navigator: Option<&zeron_proto::NavigatorConfig>,
+        kind: cielon_proto::ChatKind,
+        navigator: Option<&cielon_proto::NavigatorConfig>,
     ) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_chat_navigator(chat_id, kind, navigator))?)
     }
@@ -1254,7 +1254,7 @@ impl WorkspaceHost {
     pub fn set_chat_source_context(
         &self,
         chat_id: &str,
-        context: &zeron_proto::ConversationSourceContext,
+        context: &cielon_proto::ConversationSourceContext,
     ) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_chat_source_context(chat_id, context))?)
     }
@@ -1292,18 +1292,18 @@ impl WorkspaceHostInner {
 
     fn on_registry_event(
         &self,
-        event: Result<zeron_sync::RegistryEvent, tokio::sync::broadcast::error::RecvError>,
+        event: Result<cielon_sync::RegistryEvent, tokio::sync::broadcast::error::RecvError>,
     ) -> bool {
         use tokio::sync::broadcast::error::RecvError;
         match event {
-            Ok(zeron_sync::RegistryEvent::Connected) => {
+            Ok(cielon_sync::RegistryEvent::Connected) => {
                 self.room_joined_at
                     .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
                 self.bump_changed();
             }
-            Ok(zeron_sync::RegistryEvent::Applied) => self.bump_changed(),
-            Ok(zeron_sync::RegistryEvent::Presence) => self.publish_presence(),
-            Ok(zeron_sync::RegistryEvent::Disconnected) => {}
+            Ok(cielon_sync::RegistryEvent::Applied) => self.bump_changed(),
+            Ok(cielon_sync::RegistryEvent::Presence) => self.publish_presence(),
+            Ok(cielon_sync::RegistryEvent::Disconnected) => {}
             Err(RecvError::Lagged(_)) => self.bump_changed(),
             Err(RecvError::Closed) => return false,
         }
@@ -1328,15 +1328,15 @@ impl WorkspaceHostInner {
         if registry_synced {
             self.registry_synced_tx.send_if_modified(|synced| !std::mem::replace(synced, true));
         }
-        let owns_sidebar = self.config.platform != zeron_proto::CLOUD_PLATFORM;
+        let owns_sidebar = self.config.platform != cielon_proto::CLOUD_PLATFORM;
         let mut published = lock(&self.published);
         let mut doc = lock(&self.reg);
         let now = PublishedVersions {
-            chats: doc.kind_version(zeron_doc::KIND_CHATS),
-            sessions: doc.kind_version(zeron_doc::KIND_SESSIONS),
-            devices: doc.kind_version(zeron_doc::KIND_DEVICES),
-            spaces: doc.kind_version(zeron_doc::KIND_SPACES)
-                .wrapping_add(doc.kind_version(zeron_doc::KIND_REPOSITORY_LOOKS)),
+            chats: doc.kind_version(cielon_doc::KIND_CHATS),
+            sessions: doc.kind_version(cielon_doc::KIND_SESSIONS),
+            devices: doc.kind_version(cielon_doc::KIND_DEVICES),
+            spaces: doc.kind_version(cielon_doc::KIND_SPACES)
+                .wrapping_add(doc.kind_version(cielon_doc::KIND_REPOSITORY_LOOKS)),
         };
         let last = *published;
         let changed = |pick: fn(&PublishedVersions) -> u64| last.is_none_or(|last| pick(&last) != pick(&now));
@@ -1548,7 +1548,7 @@ impl WorkspaceHostInner {
         let mut doc = lock(&self.reg);
         let had_local = self.local_unsaved.swap(false, Ordering::AcqRel);
         let mut base = lock(&self.registry_base);
-        let failed = |error: zeron_sync::StoreError| {
+        let failed = |error: cielon_sync::StoreError| {
             EngineError::Other(format!("registry snapshot save failed: {error}"))
         };
         let saved = (|| -> Result<usize, EngineError> {
@@ -1640,7 +1640,7 @@ fn merge_sessions(device_id: &str, rows: &[Session], local: &[Session]) -> Vec<S
 
 async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
     let mut tick =
-        zeron_sync::wake::beat_interval(std::time::Duration::from_millis(RELAY_PROBE_INTERVAL_MS));
+        cielon_sync::wake::beat_interval(std::time::Duration::from_millis(RELAY_PROBE_INTERVAL_MS));
     let client = reqwest::Client::new();
     let mut probed: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     loop {
@@ -1732,7 +1732,7 @@ async fn workspace_task(weak: Weak<WorkspaceHostInner>, mut changed_rx: watch::R
         .upgrade()
         .is_some_and(|inner| inner.config.edge.is_some());
     let mut presence =
-        zeron_sync::wake::beat_interval(std::time::Duration::from_millis(PRESENCE_INTERVAL_MS));
+        cielon_sync::wake::beat_interval(std::time::Duration::from_millis(PRESENCE_INTERVAL_MS));
     let mut save_deadline: Option<tokio::time::Instant> = None;
     let mut last_change = tokio::time::Instant::now();
     let mut oldest_delta: Option<tokio::time::Instant> = None;
@@ -1809,12 +1809,12 @@ fn device_name_on_boot(existing_name: Option<&str>, detected_name: &str) -> Stri
 }
 
 struct WsDerivedRegistryTransport {
-    url: Arc<dyn zeron_sync::UrlProvider>,
+    url: Arc<dyn cielon_sync::UrlProvider>,
     client: reqwest::Client,
 }
 
 impl WsDerivedRegistryTransport {
-    fn new(url: Arc<dyn zeron_sync::UrlProvider>) -> Self {
+    fn new(url: Arc<dyn cielon_sync::UrlProvider>) -> Self {
         Self {
             url,
             client: reqwest::Client::new(),
@@ -1822,17 +1822,17 @@ impl WsDerivedRegistryTransport {
     }
 
     async fn leaf_url(
-        provider: &Arc<dyn zeron_sync::UrlProvider>,
+        provider: &Arc<dyn cielon_sync::UrlProvider>,
         leaf: &str,
-    ) -> Result<(reqwest::Url, Option<String>), zeron_sync::SyncError> {
+    ) -> Result<(reqwest::Url, Option<String>), cielon_sync::SyncError> {
         let ws = provider.url().await?;
         let mut u = reqwest::Url::parse(&ws)
-            .map_err(|e| zeron_sync::SyncError::Protocol(format!("bad ws url: {e}")))?;
+            .map_err(|e| cielon_sync::SyncError::Protocol(format!("bad ws url: {e}")))?;
         let scheme = if u.scheme() == "wss" { "https" } else { "http" };
         let _ = u.set_scheme(scheme);
         let path = u.path().to_string();
         let Some(base) = path.strip_suffix("/ws") else {
-            return Err(zeron_sync::SyncError::Protocol(
+            return Err(cielon_sync::SyncError::Protocol(
                 "ws url without /ws leaf".into(),
             ));
         };
@@ -1855,11 +1855,11 @@ impl WsDerivedRegistryTransport {
     }
 }
 
-impl zeron_sync::RegistryTransport for WsDerivedRegistryTransport {
+impl cielon_sync::RegistryTransport for WsDerivedRegistryTransport {
     fn fetch(
         &self,
         since: u64,
-    ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+    ) -> futures::future::BoxFuture<'static, Result<String, cielon_sync::SyncError>> {
         let provider = self.url.clone();
         let client = self.client.clone();
         Box::pin(async move {
@@ -1874,23 +1874,23 @@ impl zeron_sync::RegistryTransport for WsDerivedRegistryTransport {
             let resp = req
                 .send()
                 .await
-                .map_err(|e| zeron_sync::SyncError::WebSocket(describe_http_error(e)))?;
+                .map_err(|e| cielon_sync::SyncError::WebSocket(describe_http_error(e)))?;
             if !resp.status().is_success() {
-                return Err(zeron_sync::SyncError::Protocol(format!(
+                return Err(cielon_sync::SyncError::Protocol(format!(
                     "registry pull http {}",
                     resp.status()
                 )));
             }
             resp.text()
                 .await
-                .map_err(|e| zeron_sync::SyncError::WebSocket(describe_http_error(e)))
+                .map_err(|e| cielon_sync::SyncError::WebSocket(describe_http_error(e)))
         })
     }
 
     fn push(
         &self,
         body: String,
-    ) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+    ) -> futures::future::BoxFuture<'static, Result<String, cielon_sync::SyncError>> {
         let provider = self.url.clone();
         let client = self.client.clone();
         Box::pin(async move {
@@ -1905,25 +1905,25 @@ impl zeron_sync::RegistryTransport for WsDerivedRegistryTransport {
             let resp = req
                 .send()
                 .await
-                .map_err(|e| zeron_sync::SyncError::WebSocket(describe_http_error(e)))?;
+                .map_err(|e| cielon_sync::SyncError::WebSocket(describe_http_error(e)))?;
             let status = resp.status();
             if matches!(status.as_u16(), 400 | 413) {
                 // The room refused this batch; the body says why.
                 let body = resp.text().await.unwrap_or_default();
-                return Err(zeron_sync::SyncError::Refused(if body.is_empty() {
+                return Err(cielon_sync::SyncError::Refused(if body.is_empty() {
                     format!("registry push http {status}")
                 } else {
                     body
                 }));
             }
             if !status.is_success() {
-                return Err(zeron_sync::SyncError::Protocol(format!(
+                return Err(cielon_sync::SyncError::Protocol(format!(
                     "registry push http {status}"
                 )));
             }
             resp.text()
                 .await
-                .map_err(|e| zeron_sync::SyncError::WebSocket(describe_http_error(e)))
+                .map_err(|e| cielon_sync::SyncError::WebSocket(describe_http_error(e)))
         })
     }
 }
@@ -1951,11 +1951,11 @@ mod tests {
     async fn registry_http_sync_retains_dns_cause() {
         use super::*;
         use crate::http_error::test_support::FailingDns;
-        use zeron_sync::RegistryTransport;
+        use cielon_sync::RegistryTransport;
 
         let dns = Arc::new(FailingDns::default());
         let transport = WsDerivedRegistryTransport {
-            url: Arc::new(zeron_sync::StaticUrl(
+            url: Arc::new(cielon_sync::StaticUrl(
                 "wss://edge.invalid/registry/org/ws?token=token-secret".into(),
             )),
             client: dns.client(),
@@ -1988,7 +1988,7 @@ mod tests {
         .unwrap();
         let (tx, mut rx) = tokio::sync::broadcast::channel(2);
         for _ in 0..5 {
-            tx.send(zeron_sync::RegistryEvent::Applied).unwrap();
+            tx.send(cielon_sync::RegistryEvent::Applied).unwrap();
         }
         let lagged = rx.recv().await;
         assert!(matches!(lagged, Err(tokio::sync::broadcast::error::RecvError::Lagged(_))));
@@ -2086,7 +2086,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_status_stream_saves_and_publishes_only_what_changed() {
         use super::*;
-        use zeron_proto::SessionStatus;
+        use cielon_proto::SessionStatus;
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(DocsStore::open(dir.path()).unwrap());
         let host = WorkspaceHost::open(
@@ -2275,12 +2275,12 @@ mod tests {
         .unwrap();
         assert_eq!(
             host.peer_liveness("cloud-1"),
-            zeron_rpc::PeerLiveness::Unknown
+            cielon_rpc::PeerLiveness::Unknown
         );
         let _ = lock(&host.inner.reg).apply_rows(
             1,
-            vec![zeron_doc::RegistryRow {
-                kind: zeron_doc::KIND_DEVICES.into(),
+            vec![cielon_doc::RegistryRow {
+                kind: cielon_doc::KIND_DEVICES.into(),
                 id: "cloud-1".into(),
                 seq: 1,
                 deleted: true,
@@ -2289,8 +2289,8 @@ mod tests {
                 clocks: Default::default(),
             }],
         );
-        assert_eq!(host.peer_liveness("cloud-1"), zeron_rpc::PeerLiveness::Dark);
-        assert_eq!(host.peer_liveness("laptop"), zeron_rpc::PeerLiveness::Live);
+        assert_eq!(host.peer_liveness("cloud-1"), cielon_rpc::PeerLiveness::Dark);
+        assert_eq!(host.peer_liveness("laptop"), cielon_rpc::PeerLiveness::Live);
     }
 
     #[tokio::test]
@@ -2344,7 +2344,7 @@ mod tests {
         let mut preferences = host.watch_sidebar_preferences();
         assert!(!preferences.borrow().initialized);
 
-        host.change_sidebar_pin(&zeron_proto::SidebarPinChange::Unpin {
+        host.change_sidebar_pin(&cielon_proto::SidebarPinChange::Unpin {
             session_id: "absent".into(),
         })
         .unwrap();
@@ -2364,7 +2364,7 @@ mod tests {
         );
         host.create_chat("cached", None, Some("test-device"), None, None)
             .unwrap();
-        host.change_sidebar_pin(&zeron_proto::SidebarPinChange::Pin {
+        host.change_sidebar_pin(&cielon_proto::SidebarPinChange::Pin {
             session_id: "cached".into(),
             after: None,
             before: None,
@@ -2373,8 +2373,8 @@ mod tests {
         let acknowledgement = host.sidebar_preferences_snapshot();
         assert!(acknowledgement.revision > first_revision);
         assert_eq!(*preferences.borrow(), acknowledgement);
-        host.change_sidebar_pin(&zeron_proto::SidebarPinChange::Section {
-            change: zeron_proto::SidebarSectionChange::Create {
+        host.change_sidebar_pin(&cielon_proto::SidebarPinChange::Section {
+            change: cielon_proto::SidebarSectionChange::Create {
                 id: "focus".into(),
                 name: "Focus".into(),
             },
@@ -2384,8 +2384,8 @@ mod tests {
         assert!(sections.revision > acknowledgement.revision);
         assert_eq!(sections.sections[0].name, "Focus");
         assert_eq!(*preferences.borrow(), sections);
-        host.change_sidebar_pin(&zeron_proto::SidebarPinChange::Section {
-            change: zeron_proto::SidebarSectionChange::Collapse {
+        host.change_sidebar_pin(&cielon_proto::SidebarPinChange::Section {
+            change: cielon_proto::SidebarSectionChange::Collapse {
                 id: "focus".into(),
                 collapsed: true,
             },
@@ -2397,7 +2397,7 @@ mod tests {
         assert_eq!(*preferences.borrow(), collapsed);
     }
 
-    fn save_bloated_registry(store: &zeron_sync::DocsStore, touches: usize) -> usize {
+    fn save_bloated_registry(store: &cielon_sync::DocsStore, touches: usize) -> usize {
         use super::*;
 
         let mut doc = RegistryDoc::new("test-device");
@@ -2414,11 +2414,11 @@ mod tests {
         bytes.len()
     }
 
-    fn running_session(at: chrono::DateTime<chrono::Utc>) -> zeron_proto::Session {
-        zeron_proto::Session {
+    fn running_session(at: chrono::DateTime<chrono::Utc>) -> cielon_proto::Session {
+        cielon_proto::Session {
             chat_id: "chat-1".into(),
             device_id: "test-device".into(),
-            status: zeron_proto::SessionStatus::Working,
+            status: cielon_proto::SessionStatus::Working,
             last_completed_turn: None,
             started_at: None,
             updated_at: at,

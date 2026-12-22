@@ -21,7 +21,7 @@ pub(crate) fn is_cloud_device_id(device_id: &str) -> bool {
 }
 
 pub(crate) fn is_cloud_device(device_id: &str, platform: &str) -> bool {
-    zeron_proto::is_cloud_device(device_id, platform) || is_org_cloud_device(device_id)
+    cielon_proto::is_cloud_device(device_id, platform) || is_org_cloud_device(device_id)
 }
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {

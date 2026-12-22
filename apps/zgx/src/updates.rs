@@ -6,7 +6,7 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
-use zeron_proto::{HarnessId, HarnessUpdateFailureKind, HarnessUpdatePhase as Phase, HarnessUpdateStatus};
+use cielon_proto::{HarnessId, HarnessUpdateFailureKind, HarnessUpdatePhase as Phase, HarnessUpdateStatus};
 use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::auth::text;
@@ -158,7 +158,7 @@ impl Updates {
                 device.platform = d["platform"].as_str().unwrap_or_default().to_owned();
                 device.reports_agents = here.as_deref() == Some(id)
                     || d["capabilities"].as_array().is_some_and(|c| {
-                        c.iter().any(|c| c.as_str() == Some(zeron_proto::capabilities::HARNESS_UPDATES_V1))
+                        c.iter().any(|c| c.as_str() == Some(cielon_proto::capabilities::HARNESS_UPDATES_V1))
                     });
                 let seen = d["lastSeenAt"].as_str().and_then(crate::sessions::unix_seconds);
                 device.online = here.as_deref() == Some(id)

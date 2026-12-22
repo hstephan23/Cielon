@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use zeron_proto::providers::{cloud_credentials, cloud_login_options};
-use zeron_proto::{HarnessId, Model};
+use cielon_proto::providers::{cloud_credentials, cloud_login_options};
+use cielon_proto::{HarnessId, Model};
 
 const DISCOVERY_LIMIT: Duration = Duration::from_secs(120);
 

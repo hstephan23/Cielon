@@ -1,11 +1,11 @@
 use std::{sync::Arc, time::Duration};
 
-use zeron_doc::SessionCommandPayload;
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{
+use cielon_doc::SessionCommandPayload;
+use cielon_engine::{EngineCore, HarnessRegistry};
+use cielon_harness::{
     AcpHarness, ClaudeHarness, CodexHarness, CursorHarness, Harness, OpencodeHarness,
 };
-use zeron_proto::{AgentEvent, ChatConfig, RunRequest, SandboxLevel, SessionStatus};
+use cielon_proto::{AgentEvent, ChatConfig, RunRequest, SandboxLevel, SessionStatus};
 
 const CHAT: &str = "survival";
 
@@ -31,7 +31,7 @@ fn completed_turns(core: &EngineCore) -> usize {
                     matches!(
                         e.event,
                         AgentEvent::Done {
-                            status: zeron_proto::DoneStatus::Completed,
+                            status: cielon_proto::DoneStatus::Completed,
                             ..
                         }
                     )
@@ -81,7 +81,7 @@ async fn wait(core: &EngineCore, secs: u64, mut predicate: impl FnMut() -> bool,
 fn run(
     prompt: &str,
     model: &Option<String>,
-    harness: zeron_proto::HarnessId,
+    harness: cielon_proto::HarnessId,
     cwd: &str,
 ) -> RunRequest {
     RunRequest {
@@ -121,7 +121,7 @@ async fn agent_process_survives_sends_and_cancel() {
         "grok" => Arc::new(AcpHarness::grok()),
         "devin" => Arc::new(AcpHarness::devin()),
         "hermes" => Arc::new(AcpHarness::hermes()),
-        "pi" => Arc::new(zeron_harness::PiHarness::new()),
+        "pi" => Arc::new(cielon_harness::PiHarness::new()),
         "antigravity" => Arc::new(AcpHarness::antigravity()),
         _ => panic!("unknown harness"),
     };
@@ -389,8 +389,8 @@ async fn resume_after_killed_background_work_is_not_done_early() {
     let name = std::env::var("ZERON_TEST_HARNESS").unwrap_or_else(|_| "claude".into());
     let model = std::env::var("ZERON_TEST_MODEL").ok();
     let id = match name.as_str() {
-        "claude" => zeron_proto::HarnessId::ClaudeCode,
-        "codex" => zeron_proto::HarnessId::Codex,
+        "claude" => cielon_proto::HarnessId::ClaudeCode,
+        "codex" => cielon_proto::HarnessId::Codex,
         _ => panic!("claude or codex"),
     };
     let dir = tempfile::tempdir().unwrap();
@@ -398,7 +398,7 @@ async fn resume_after_killed_background_work_is_not_done_early() {
     let engine_dir = dir.path().join("engine");
     let assemble = || {
         let registry = HarnessRegistry::new();
-        let harness: Arc<dyn Harness> = if id == zeron_proto::HarnessId::Codex {
+        let harness: Arc<dyn Harness> = if id == cielon_proto::HarnessId::Codex {
             Arc::new(CodexHarness::new())
         } else {
             Arc::new(ClaudeHarness::new())
@@ -418,7 +418,7 @@ async fn resume_after_killed_background_work_is_not_done_early() {
             CHAT,
             SessionCommandPayload::Run {
                 request: run(
-                    if id == zeron_proto::HarnessId::Codex {
+                    if id == cielon_proto::HarnessId::Codex {
                         "This is an automated test in a disposable directory. Spawn one subagent (spawn_agent) whose task is: \
                          'Run this exact shell command and nothing else: python3 -c \"import time; time.sleep(170)\" . Then reply DONE.' \
                          Do not wait for it and do not run the command yourself. Reply only LAUNCHED once it is spawned."
@@ -539,12 +539,12 @@ async fn resume_after_killed_background_work_is_not_done_early() {
 async fn stop_tears_down_all_agent_work() {
     let name = std::env::var("ZERON_TEST_HARNESS").unwrap_or_else(|_| "claude".into());
     let model = std::env::var("ZERON_TEST_MODEL").ok();
-    let (id, harness): (zeron_proto::HarnessId, Arc<dyn Harness>) = match name.as_str() {
+    let (id, harness): (cielon_proto::HarnessId, Arc<dyn Harness>) = match name.as_str() {
         "claude" => (
-            zeron_proto::HarnessId::ClaudeCode,
+            cielon_proto::HarnessId::ClaudeCode,
             Arc::new(ClaudeHarness::new()),
         ),
-        "codex" => (zeron_proto::HarnessId::Codex, Arc::new(CodexHarness::new())),
+        "codex" => (cielon_proto::HarnessId::Codex, Arc::new(CodexHarness::new())),
         _ => panic!("claude or codex"),
     };
     let alive = || {
@@ -571,7 +571,7 @@ async fn stop_tears_down_all_agent_work() {
     core.workspace
         .create_chat(CHAT, Some("space"), None, None, None)
         .unwrap();
-    let opening = if id == zeron_proto::HarnessId::Codex {
+    let opening = if id == cielon_proto::HarnessId::Codex {
         "This is an automated test in a disposable directory. Do exactly two things, then end your turn without waiting: \
          (1) spawn one subagent (spawn_agent) whose task is: 'Run this exact shell command in the foreground and nothing else: python3 -c \"import time; time.sleep(191)\" . Then reply DONE.' \
          (2) start this exact command as a long-running background terminal session (do not wait for it): python3 -c 'import time; time.sleep(192)' . \
@@ -599,7 +599,7 @@ async fn stop_tears_down_all_agent_work() {
         "the opening turn",
     )
     .await;
-    let per_job = if id == zeron_proto::HarnessId::Codex {
+    let per_job = if id == cielon_proto::HarnessId::Codex {
         1
     } else {
         2
@@ -684,7 +684,7 @@ async fn idle_reaper_spares_a_background_shell_until_it_wakes_the_agent() {
         std::env::set_var("ZERON_SESSION_IDLE_MS", "15000");
     }
     let model = std::env::var("ZERON_TEST_MODEL").ok();
-    let id = zeron_proto::HarnessId::ClaudeCode;
+    let id = cielon_proto::HarnessId::ClaudeCode;
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().to_str().unwrap().to_owned();
     let registry = HarnessRegistry::new();

@@ -5,17 +5,17 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 
-use zeron_doc::{
+use cielon_doc::{
     MessagePart, MessageRole, MessageStatus, SessionCommandEntry, SessionCommandPayload,
     SessionCommandStatus, SessionDoc, SessionMessageEntry,
 };
-use zeron_engine::{EngineCore, HarnessRegistry, RunJournal};
-use zeron_harness::{Harness, HarnessError, RunControls};
-use zeron_proto::{
+use cielon_engine::{EngineCore, HarnessRegistry, RunJournal};
+use cielon_harness::{Harness, HarnessError, RunControls};
+use cielon_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SteeringMode,
 };
-use zeron_sync::DocsStore;
+use cielon_sync::DocsStore;
 
 const CHAT: &str = "chat-killed";
 const DEVICE: &str = "dev-cloud";
@@ -326,7 +326,7 @@ async fn settle() {
 }
 
 fn on_a_cloud_machine() {
-    zeron_engine::runner::set_session(Some(zeron_engine::runner::CloudSession {
+    cielon_engine::runner::set_session(Some(cielon_engine::runner::CloudSession {
         account: "cloud-acct".into(),
         chat_id: CHAT.into(),
         repo: None,
@@ -338,7 +338,7 @@ fn on_a_cloud_machine() {
 struct Logins;
 
 #[async_trait]
-impl zeron_engine::registry::RunEnvironment for Logins {
+impl cielon_engine::registry::RunEnvironment for Logins {
     async fn prepare(
         &self,
         _harness: HarnessId,

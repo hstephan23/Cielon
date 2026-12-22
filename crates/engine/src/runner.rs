@@ -726,7 +726,7 @@ pub fn mark_setup_shown() {
 pub fn setup_snapshot(
     scope: &str,
     waited: Option<Duration>,
-) -> (Vec<zeron_doc::MessagePart>, bool) {
+) -> (Vec<cielon_doc::MessagePart>, bool) {
     let setup = SETUP.lock().unwrap_or_else(PoisonError::into_inner);
     (setup_parts(scope, &setup.steps, waited), setup.done)
 }
@@ -735,11 +735,11 @@ fn setup_parts(
     scope: &str,
     steps: &[SetupStep],
     waited: Option<Duration>,
-) -> Vec<zeron_doc::MessagePart> {
+) -> Vec<cielon_doc::MessagePart> {
     steps
         .iter()
         .map(|step| {
-            let mut input = serde_json::json!({ zeron_proto::CLOUD_SETUP_KEY: step.step });
+            let mut input = serde_json::json!({ cielon_proto::CLOUD_SETUP_KEY: step.step });
             if let Some(command) = &step.command {
                 input["command"] = serde_json::Value::String(command.clone());
             }
@@ -753,9 +753,9 @@ fn setup_parts(
                 "start" | "wake" => "machine",
                 other => other,
             };
-            zeron_doc::MessagePart::Tool {
-                id: zeron_proto::cloud_setup_part_id(scope, slot),
-                call: zeron_proto::ToolCall::Unknown {
+            cielon_doc::MessagePart::Tool {
+                id: cielon_proto::cloud_setup_part_id(scope, slot),
+                call: cielon_proto::ToolCall::Unknown {
                     name: step.name.clone(),
                     input: Some(input),
                 },
@@ -819,7 +819,7 @@ fn platform_from(value: Option<String>) -> String {
 }
 
 pub fn is_cloud_platform() -> bool {
-    device_platform() == zeron_proto::CLOUD_PLATFORM
+    device_platform() == cielon_proto::CLOUD_PLATFORM
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -983,7 +983,7 @@ impl RunnerIdentity {
     }
 
     pub fn is_org_cloud(&self) -> bool {
-        zeron_proto::is_org_cloud_device(self.device_id())
+        cielon_proto::is_org_cloud_device(self.device_id())
     }
 
     pub fn vault_principal(&self) -> &str {
@@ -1447,7 +1447,7 @@ pub struct RelayActivity {
 }
 
 impl RelayActivity {
-    pub fn wrap(&self, inner: Arc<dyn zeron_rpc::RpcService>) -> Arc<dyn zeron_rpc::RpcService> {
+    pub fn wrap(&self, inner: Arc<dyn cielon_rpc::RpcService>) -> Arc<dyn cielon_rpc::RpcService> {
         Arc::new(CountingService {
             inner,
             activity: self.clone(),
@@ -1470,18 +1470,18 @@ impl RelayActivity {
 }
 
 struct CountingService {
-    inner: Arc<dyn zeron_rpc::RpcService>,
+    inner: Arc<dyn cielon_rpc::RpcService>,
     activity: RelayActivity,
 }
 
 #[async_trait::async_trait]
-impl zeron_rpc::RpcService for CountingService {
+impl cielon_rpc::RpcService for CountingService {
     async fn handle(
         &self,
         method: &str,
         params: serde_json::Value,
-    ) -> Result<zeron_rpc::RpcReply, zeron_rpc::RpcError> {
-        if !zeron_rpc::is_liveness_probe(method, &params) && !passive(method) {
+    ) -> Result<cielon_rpc::RpcReply, cielon_rpc::RpcError> {
+        if !cielon_rpc::is_liveness_probe(method, &params) && !passive(method) {
             self.activity.note();
         }
         self.inner.handle(method, params).await
@@ -1510,12 +1510,12 @@ pub fn passive(method: &str) -> bool {
         "UpdateStatus",
     ];
     LOOKS.iter().any(|prefix| method.starts_with(prefix))
-        || method == zeron_rpc::methods::SET_VIEWPORT_FOCUS
+        || method == cielon_rpc::methods::SET_VIEWPORT_FOCUS
 }
 
 pub fn spawn_heartbeat(
     edge_url: &str,
-    tokens: Arc<dyn zeron_rpc::TokenSource>,
+    tokens: Arc<dyn cielon_rpc::TokenSource>,
     active_runs: ActiveRuns,
     disk: DiskReader,
     activity: RelayActivity,
@@ -1526,7 +1526,7 @@ pub fn spawn_heartbeat(
     let look = HEARTBEAT_LOOK.min(busy_every).min(every);
     tokio::spawn(async move {
         let http = http_client();
-        let mut wake_rx = zeron_sync::wake::subscribe();
+        let mut wake_rx = cielon_sync::wake::subscribe();
         let mut last: Option<(tokio::time::Instant, bool)> = None;
         let mut post_wake_retry = false;
         loop {
@@ -1775,7 +1775,7 @@ mod tests {
         let summary: Vec<(String, String, Option<String>, bool, bool, Option<String>)> = parts
             .iter()
             .map(|part| match part {
-                zeron_doc::MessagePart::Tool {
+                cielon_doc::MessagePart::Tool {
                     id,
                     call,
                     output,
@@ -1783,13 +1783,13 @@ mod tests {
                     resolved,
                     ..
                 } => {
-                    let zeron_proto::ToolCall::Unknown { name, .. } = call else {
+                    let cielon_proto::ToolCall::Unknown { name, .. } = call else {
                         panic!("{call:?}")
                     };
                     (
                         id.clone(),
                         name.clone(),
-                        zeron_proto::cloud_setup_step(call).map(str::to_string),
+                        cielon_proto::cloud_setup_step(call).map(str::to_string),
                         *is_error,
                         *resolved,
                         output.clone(),
@@ -1960,8 +1960,8 @@ mod tests {
         let steps: Vec<(String, bool, bool)> = parts
             .iter()
             .map(|part| match part {
-                zeron_doc::MessagePart::Tool {
-                    call: zeron_proto::ToolCall::Unknown { name, .. },
+                cielon_doc::MessagePart::Tool {
+                    call: cielon_proto::ToolCall::Unknown { name, .. },
                     is_error,
                     resolved,
                     ..
@@ -2170,7 +2170,7 @@ mod tests {
 
     #[test]
     fn only_doing_something_keeps_a_cloud_machine_awake() {
-        use zeron_rpc::methods;
+        use cielon_rpc::methods;
         for method in [
             methods::LIST_REFS,
             methods::WATCH_DOC_MESSAGES,

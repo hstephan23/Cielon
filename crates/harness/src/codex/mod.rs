@@ -17,7 +17,7 @@ use futures::stream::BoxStream;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use zeron_proto::{
+use cielon_proto::{
     AccessMode, AgentEvent, DoneStatus, HarnessId, Model, ModelOption, ModelOptionChoice,
     ReasoningLevel, RunRequest, SandboxLevel, SlashCommand, SteeringMode, UserInputAnswer,
     UserInputQuestion,
@@ -70,7 +70,7 @@ fn agent_tools_off() -> [(String, Value); 3] {
     AGENT_TOOLS.map(|key| (key.to_owned(), Value::Bool(false)))
 }
 
-fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
+fn codex_mcp_overrides(mcp: &cielon_proto::McpServer) -> Vec<(String, Value)> {
     let key = |field: &str| format!("mcp_servers.{}.{field}", mcp.name);
     let transport = match &mcp.http {
         Some(http) => vec![
@@ -91,7 +91,7 @@ fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
     .collect()
 }
 
-fn codex_extra_mcp_overrides(extras: &[zeron_proto::McpServer]) -> Vec<(String, Value)> {
+fn codex_extra_mcp_overrides(extras: &[cielon_proto::McpServer]) -> Vec<(String, Value)> {
     extras
         .iter()
         .flat_map(|mcp| {
@@ -663,7 +663,7 @@ fn parse_model_list_page(result: &Value) -> (Vec<(Model, bool)>, Option<String>)
     (models, next_cursor)
 }
 
-fn parse_skills(result: &Value) -> Vec<zeron_proto::invocation::Skill> {
+fn parse_skills(result: &Value) -> Vec<cielon_proto::invocation::Skill> {
     let mut seen = HashSet::new();
     result
         .get("data")
@@ -680,13 +680,13 @@ fn parse_skills(result: &Value) -> Vec<zeron_proto::invocation::Skill> {
         .filter_map(|skill| {
             let name = skill.get("name")?.as_str()?;
             let path = skill.get("path")?.as_str()?;
-            if !zeron_proto::invocation::valid_invocation_name(name)
-                || !zeron_proto::invocation::valid_skill_path(path)
+            if !cielon_proto::invocation::valid_invocation_name(name)
+                || !cielon_proto::invocation::valid_skill_path(path)
                 || !seen.insert((name.to_owned(), path.to_owned()))
             {
                 return None;
             }
-            Some(zeron_proto::invocation::Skill {
+            Some(cielon_proto::invocation::Skill {
                 command: None,
                 name: name.to_owned(),
                 path: path.to_owned(),
@@ -754,8 +754,8 @@ impl Harness for CodexHarness {
             && live.disable_native_subagents == next.disable_native_subagents
     }
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
-        let same_transport = (live.effective_access() == zeron_proto::AccessMode::FullAccess)
-            == (next.effective_access() == zeron_proto::AccessMode::FullAccess);
+        let same_transport = (live.effective_access() == cielon_proto::AccessMode::FullAccess)
+            == (next.effective_access() == cielon_proto::AccessMode::FullAccess);
         live.cwd == next.cwd
             && same_transport
             && live.sandbox == next.sandbox
@@ -798,7 +798,7 @@ impl Harness for CodexHarness {
     async fn skills(
         &self,
         cwd: &std::path::Path,
-    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+    ) -> Result<Option<Vec<cielon_proto::invocation::Skill>>, HarnessError> {
         self.discover_skills(Some(cwd))
             .await
             .map(|value| Some(parse_skills(&value)))
@@ -889,7 +889,7 @@ impl Harness for CodexHarness {
                 Some(w.server)
             }
             Some(w) => {
-                tracing::info!(target: "zeron_harness::codex", key, "warm start not used; starting afresh");
+                tracing::info!(target: "cielon_harness::codex", key, "warm start not used; starting afresh");
                 spawn_retire(w, self.kill_grace);
                 None
             }
@@ -1068,7 +1068,7 @@ fn spawn_app_server(exe: &Path, request: &RunRequest) -> Result<AppServer, Harne
             let mut lines = crate::lossy_lines::lossy_lines(stderr);
             while let Ok(Some(line)) = lines.next_line().await {
                 if !private {
-                    tracing::debug!(target: "zeron_harness::codex", "stderr: {line}");
+                    tracing::debug!(target: "cielon_harness::codex", "stderr: {line}");
                 }
                 tail.push(&line);
             }
@@ -1195,7 +1195,7 @@ async fn resume_thread(client: &RpcClient, params: Value) -> Result<Value, Harne
     match client.request("thread/resume", params.clone()).await {
         Err(HarnessError::Protocol(message)) if message.contains("is archived") => {
             tracing::info!(
-                target: "zeron_harness::codex",
+                target: "cielon_harness::codex",
                 "thread/resume: thread archived; unarchiving it"
             );
             client
@@ -1297,12 +1297,12 @@ async fn send(tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>, ev: AgentEven
 }
 
 fn prompt_input(text: &str) -> Value {
-    use zeron_proto::invocation::{Invocation, invocation_links, invocation_prompt};
+    use cielon_proto::invocation::{Invocation, invocation_links, invocation_prompt};
     let mut input = vec![json!({"type": "text", "text": invocation_prompt(text)})];
     let mut seen = std::collections::HashSet::new();
     for (_, invocation) in invocation_links(text) {
         if let Invocation::Skill { name, path, .. } = invocation {
-            if !zeron_proto::invocation::native_skill_identity(&path)
+            if !cielon_proto::invocation::native_skill_identity(&path)
                 && seen.insert((name.clone(), path.clone()))
             {
                 input.push(json!({"type": "skill", "name": name, "path": path}));
@@ -1316,17 +1316,17 @@ fn command_request(
     text: &str,
     thread_id: &str,
 ) -> Result<Option<(&'static str, Value)>, HarnessError> {
-    let decoded = zeron_proto::invocation::invocation_prompt(text);
-    let Some((name, args)) = zeron_proto::invocation::leading_command(&decoded) else {
+    let decoded = cielon_proto::invocation::invocation_prompt(text);
+    let Some((name, args)) = cielon_proto::invocation::leading_command(&decoded) else {
         return Ok(None);
     };
     if matches!(name, "compact" | "review")
-        && zeron_proto::invocation::invocation_links(text)
+        && cielon_proto::invocation::invocation_links(text)
             .iter()
             .any(|(_, invocation)| {
                 matches!(
                     invocation,
-                    zeron_proto::invocation::Invocation::Skill { .. }
+                    cielon_proto::invocation::Invocation::Skill { .. }
                 )
             })
     {
@@ -1499,7 +1499,7 @@ async fn run_session(session: Session) {
                 || request
                     .mcp
                     .as_ref()
-                    .is_some_and(zeron_proto::McpServer::side_chats_only))
+                    .is_some_and(cielon_proto::McpServer::side_chats_only))
         {
             p.entry("config")
                 .or_insert_with(|| json!({}))
@@ -1571,7 +1571,7 @@ async fn run_session(session: Session) {
         let exited = client.is_closed();
         if !exited && std::mem::take(&mut opt_out) {
             tracing::debug!(
-                target: "zeron_harness::codex",
+                target: "cielon_harness::codex",
                 "initialize refused ({failed}); retrying without notification opt-outs"
             );
             continue;
@@ -1579,7 +1579,7 @@ async fn run_session(session: Session) {
         if exited && attempt < STARTUP_RETRY_DELAYS.len() {
             let status = child.try_wait().ok().flatten();
             tracing::warn!(
-                target: "zeron_harness::codex",
+                target: "cielon_harness::codex",
                 attempt = attempt + 1,
                 error = %crate::crash_message("codex app-server", status, &stderr_tail),
                 "app-server died before initialize; relaunching"
@@ -1707,7 +1707,7 @@ async fn run_session(session: Session) {
                         return Err(e);
                     }
                     tracing::warn!(
-                        target: "zeron_harness::codex",
+                        target: "cielon_harness::codex",
                         "thread/resume failed (starting fresh): {e}"
                     );
                     restore_notice = Some(format!(
@@ -1814,7 +1814,7 @@ async fn run_session(session: Session) {
             let effort = to_effort(live.reasoning).or(thread_mode.effort.as_deref());
             if model.is_empty() {
                 tracing::warn!(
-                    target: "zeron_harness::codex",
+                    target: "cielon_harness::codex",
                     "no model to name the collaboration mode with; leaving it unchanged"
                 );
             } else {
@@ -2209,7 +2209,7 @@ async fn run_session(session: Session) {
                         let id = turn_id(&params);
                         if !router.settles(&id) {
                             tracing::debug!(
-                                target: "zeron_harness::codex",
+                                target: "cielon_harness::codex",
                                 turn = %id,
                                 "stale turn/completed ignored (not the turn in flight)"
                             );
@@ -2419,7 +2419,7 @@ async fn run_session(session: Session) {
                         let notice = normalize::error_notice(&params, rate_limits.as_ref());
                         if notice.will_retry {
                             tracing::info!(
-                                target: "zeron_harness::codex",
+                                target: "cielon_harness::codex",
                                 "codex retrying: {}", notice.message
                             );
                         } else if !done_current {
@@ -2485,7 +2485,7 @@ async fn run_session(session: Session) {
                     }
                     (PendingTurnRpc::Steer { expected, text, .. }, Err(e)) => {
                         tracing::debug!(
-                            target: "zeron_harness::codex",
+                            target: "cielon_harness::codex",
                             "turn/steer rejected (queued as next turn): {e}"
                         );
                         if interrupted || stopping {
@@ -2601,7 +2601,7 @@ async fn run_session(session: Session) {
                     let response = client.request_now("turn/steer", params);
                     tokio::spawn(async move {
                         if let Err(e) = response.await {
-                            tracing::debug!(target: "zeron_harness::codex", "wake steer rejected: {e}");
+                            tracing::debug!(target: "cielon_harness::codex", "wake steer rejected: {e}");
                         }
                     });
                 }
@@ -2711,7 +2711,7 @@ async fn run_session(session: Session) {
             item = turn.background_stop_requested(), if !interrupted => {
                 if let Some(open) = open_commands.get(&item) {
                     let Some(process) = open.process.clone() else {
-                        tracing::debug!(target: "zeron_harness::codex", item = %item, "no process id to terminate");
+                        tracing::debug!(target: "cielon_harness::codex", item = %item, "no process id to terminate");
                         continue 'main;
                     };
                     let client = client.clone();
@@ -2719,7 +2719,7 @@ async fn run_session(session: Session) {
                     tokio::spawn(async move {
                         let params = json!({ "threadId": thread, "processId": process });
                         if let Err(e) = client.request("thread/backgroundTerminals/terminate", params).await {
-                            tracing::debug!(target: "zeron_harness::codex", "terminate failed: {e}");
+                            tracing::debug!(target: "cielon_harness::codex", "terminate failed: {e}");
                         }
                     });
                     if prune_at.is_none() && prune_query.is_none()
@@ -2747,7 +2747,7 @@ async fn run_session(session: Session) {
                             .await
                         {
                             tracing::debug!(
-                                target: "zeron_harness::codex",
+                                target: "cielon_harness::codex",
                                 "turn/interrupt failed (escalation will reap): {e}"
                             );
                         }
@@ -2863,7 +2863,7 @@ fn publish_background(
                 .as_deref()
                 .is_none_or(|t| Some(t) != active && Some(t) != pruning)
         })
-        .map(|(id, c)| zeron_proto::BackgroundTask {
+        .map(|(id, c)| cielon_proto::BackgroundTask {
             id: id.clone(),
             command: c.command.clone(),
             description: None,
@@ -2919,7 +2919,7 @@ async fn background_terminals(client: &RpcClient, thread: &str) -> Option<HashSe
         {
             Ok(Ok(page)) => page,
             Ok(Err(e)) => {
-                tracing::debug!(target: "zeron_harness::codex", "background terminals unavailable: {e}");
+                tracing::debug!(target: "cielon_harness::codex", "background terminals unavailable: {e}");
                 return None;
             }
             Err(_) => return None,
@@ -2986,7 +2986,7 @@ fn send_turn_interrupt(client: &RpcClient, thread_id: &str, turn: String) {
             )
             .await
         {
-            tracing::warn!(target: "zeron_harness::codex", "turn/interrupt failed: {e}");
+            tracing::warn!(target: "cielon_harness::codex", "turn/interrupt failed: {e}");
         }
     });
 }
@@ -3018,7 +3018,7 @@ fn handle_server_request(
         let permit = Arc::clone(slots).try_acquire_owned().ok();
         if permit.is_none() {
             tracing::warn!(
-                target: "zeron_harness::codex",
+                target: "cielon_harness::codex",
                 "too many pending server requests; refusing {method}"
             );
             client.respond_error(&id, -32000, "client overloaded: too many pending requests");
@@ -3055,7 +3055,7 @@ fn handle_server_request(
         let Some(form) = elicitation::form(params) else {
             let mode = params["mode"].as_str().unwrap_or_default();
             tracing::info!(
-                target: "zeron_harness::codex",
+                target: "cielon_harness::codex",
                 mode, "declining an MCP elicitation Zeron can't ask"
             );
             client.respond(&id, elicitation::decline());
@@ -3085,7 +3085,7 @@ fn handle_server_request(
         },
         _ => {
             tracing::debug!(
-                target: "zeron_harness::codex",
+                target: "cielon_harness::codex",
                 "unhandled server request: {method}"
             );
             client.respond_error(&id, -32601, &format!("unsupported method: {method}"));
@@ -3621,12 +3621,12 @@ mod mcp_injection_tests {
 
     #[test]
     fn an_engine_served_zeron_server_is_codex_http() {
-        let mcp = zeron_proto::McpServer {
+        let mcp = cielon_proto::McpServer {
             name: "zeron".into(),
             command: "/opt/zeron/zeron-engine".into(),
             args: vec!["mcp-proxy".into()],
             env: Default::default(),
-            http: Some(zeron_proto::McpHttp {
+            http: Some(cielon_proto::McpHttp {
                 url: "http://127.0.0.1:4321/mcp".into(),
                 headers: [("Authorization".to_owned(), "Bearer t".to_owned())]
                     .into_iter()
@@ -3645,7 +3645,7 @@ mod mcp_injection_tests {
 
     #[test]
     fn codex_mcp_overrides_use_the_dotted_mcp_servers_keys() {
-        let mcp = zeron_proto::McpServer {
+        let mcp = cielon_proto::McpServer {
             name: "zeron".into(),
             command: "/opt/zeron/zeron".into(),
             args: vec!["mcp".into()],
@@ -3671,7 +3671,7 @@ mod mcp_injection_tests {
     }
     #[test]
     fn codex_extra_mcp_overrides_leave_approval_to_the_access_mode() {
-        let extra = zeron_proto::McpServer {
+        let extra = cielon_proto::McpServer {
             name: "plugin-focus".into(),
             command: "/data/plugins/.loaded/focus/0123/bin/server".into(),
             args: vec!["--stdio".into()],
@@ -3704,12 +3704,12 @@ mod mcp_injection_tests {
 
     #[test]
     fn codex_extra_mcp_overrides_emit_http_url_headers_and_startup_timeout_without_auto_approve() {
-        let http_extra = zeron_proto::McpServer {
+        let http_extra = cielon_proto::McpServer {
             name: "linear".into(),
             command: "/opt/zeron/zeron".into(),
             args: vec!["mcp-proxy".into()],
             env: Default::default(),
-            http: Some(zeron_proto::McpHttp {
+            http: Some(cielon_proto::McpHttp {
                 url: "http://127.0.0.1:43210/mcp/server/linear".into(),
                 headers: [("Authorization".into(), "Bearer run-token".into())].into(),
             }),
@@ -3737,7 +3737,7 @@ mod skill_discovery_tests {
     use super::*;
     #[test]
     fn selected_skills_use_native_identity_for_initial_and_steered_inputs() {
-        use zeron_proto::invocation::Invocation;
+        use cielon_proto::invocation::Invocation;
         let a = Invocation::Skill {
             command: None,
             name: "review".into(),
@@ -3783,13 +3783,13 @@ mod skill_discovery_tests {
 
     #[test]
     fn backtick_labels_keep_native_skill_identity_with_repeated_selections() {
-        use zeron_proto::invocation::{Invocation, harness_prompt};
+        use cielon_proto::invocation::{Invocation, harness_prompt};
         let skill = Invocation::Skill {
             command: None,
             name: "review`ui".into(),
             path: "/repo/é skill/SKILL.md".into(),
         };
-        let file = zeron_proto::file_mentions::local_file_link("src/a`b.rs", false);
+        let file = cielon_proto::file_mentions::local_file_link("src/a`b.rs", false);
         let raw = format!("{} on {file} and {}", skill.link(), skill.link());
         let input = prompt_input(&harness_prompt(&raw, HarnessId::Codex));
         assert_eq!(input.as_array().unwrap().len(), 2);
@@ -3837,7 +3837,7 @@ mod skill_discovery_tests {
 
     #[test]
     fn catalog_rejects_invalid_identities_without_changing_valid_names() {
-        use zeron_proto::invocation::{Invocation, invocation_links};
+        use cielon_proto::invocation::{Invocation, invocation_links};
         let mut entries = vec![];
         for name in [
             "",

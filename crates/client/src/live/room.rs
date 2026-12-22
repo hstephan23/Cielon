@@ -8,12 +8,12 @@ use futures::future::BoxFuture;
 use loro::VersionVector;
 use tokio::sync::{Notify, broadcast};
 use tokio_util::sync::CancellationToken;
-use zeron_doc::SessionDoc;
-use zeron_proto::relay_gen::RELAY_ROOM_GEN;
-use zeron_sync::chat_client::{ChatTransport, EnqueueReplayResult, RowImportOutcome};
-use zeron_sync::chat_export::{CappedExport, OwnOpsOrder};
-use zeron_sync::chat_relay::{RelayHandle, RelayImport, RelayPolicy};
-use zeron_sync::{
+use cielon_doc::SessionDoc;
+use cielon_proto::relay_gen::RELAY_ROOM_GEN;
+use cielon_sync::chat_client::{ChatTransport, EnqueueReplayResult, RowImportOutcome};
+use cielon_sync::chat_export::{CappedExport, OwnOpsOrder};
+use cielon_sync::chat_relay::{RelayHandle, RelayImport, RelayPolicy};
+use cielon_sync::{
     ChatClient, ChatDocSink, ChatEvent, CheckpointFetcher, DocsStore, SyncError, UrlProvider,
 };
 
@@ -397,7 +397,7 @@ impl ViewerSink {
         let mut updates = Vec::new();
         let mut promoted = false;
         for (id, bytes) in pending {
-            if bytes.len() > zeron_sync::chat_client::MAX_PUSH_BYTES {
+            if bytes.len() > cielon_sync::chat_client::MAX_PUSH_BYTES {
                 self.store
                     .reject_chat_update(&self.chat_id, &id)
                     .map_err(|e| e.to_string())?;
@@ -665,7 +665,7 @@ impl ViewerSink {
         shortcut: Option<&(RelayHandle, Arc<AtomicBool>)>,
     ) {
         self.wake_checkpoint_if_parked_for_size();
-        if bytes.len() > zeron_sync::chat_client::MAX_PUSH_BYTES {
+        if bytes.len() > cielon_sync::chat_client::MAX_PUSH_BYTES {
             self.handle_oversized_update(batch_id, bytes, shortcut);
         } else {
             self.handle_local_batches(vec![(batch_id, bytes.to_vec())], shortcut);
@@ -1219,8 +1219,8 @@ where
     let mut seen_etag: Option<String> = None;
     let mut last_failure = None;
     for _attempt in 0..4 {
-        let _permit = zeron_sync::budget::shared()
-            .http(zeron_sync::budget::Priority::Interactive)
+        let _permit = cielon_sync::budget::shared()
+            .http(cielon_sync::budget::Priority::Interactive)
             .await?;
         let token = get_token().await?;
         let mut request = crate::auth::http()
@@ -1305,8 +1305,8 @@ impl ChatHttp {
         let bearer = self.bearer.clone();
         let url = urls::chat_rows(&self.edge, &self.chat_id, after, &self.device_id, reader);
         Box::pin(async move {
-            let _permit = zeron_sync::budget::shared()
-                .http(zeron_sync::budget::Priority::Interactive)
+            let _permit = cielon_sync::budget::shared()
+                .http(cielon_sync::budget::Priority::Interactive)
                 .await?;
             let token = bearer.get().await?;
             let response = crate::auth::http()
@@ -1317,7 +1317,7 @@ impl ChatHttp {
                 .await
                 .map_err(http_err)?;
             if !response.status().is_success() {
-                return Err(zeron_sync::http_status_error(
+                return Err(cielon_sync::http_status_error(
                     "chat pull",
                     response.status(),
                     response.headers(),
@@ -1333,8 +1333,8 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<String, SyncError>>,
 {
-    let _permit = zeron_sync::budget::shared()
-        .http(zeron_sync::budget::Priority::Interactive)
+    let _permit = cielon_sync::budget::shared()
+        .http(cielon_sync::budget::Priority::Interactive)
         .await?;
     let token = get_token().await?;
     let response = crate::auth::http()
@@ -1345,7 +1345,7 @@ where
         .await
         .map_err(http_err)?;
     if !response.status().is_success() {
-        return Err(zeron_sync::http_status_error(
+        return Err(cielon_sync::http_status_error(
             "chat push",
             response.status(),
             response.headers(),
@@ -1409,8 +1409,8 @@ where
     let frontier_b64 = base64::engine::general_purpose::STANDARD.encode(&frontier);
     let len = snapshot.len();
     if len <= single_max {
-        let _permit = zeron_sync::budget::shared()
-            .http(zeron_sync::budget::Priority::Interactive)
+        let _permit = cielon_sync::budget::shared()
+            .http(cielon_sync::budget::Priority::Interactive)
             .await
             .map_err(|_| ViewerCheckpointError::Transient)?;
         let token = get_token()
@@ -1435,8 +1435,8 @@ where
     }
     let upload = crate::new_id();
     for offset in (0..len).step_by(part_bytes) {
-        let _permit = zeron_sync::budget::shared()
-            .http(zeron_sync::budget::Priority::Interactive)
+        let _permit = cielon_sync::budget::shared()
+            .http(cielon_sync::budget::Priority::Interactive)
             .await
             .map_err(|_| ViewerCheckpointError::Transient)?;
         let token = get_token()
@@ -1463,8 +1463,8 @@ where
             _ => return Err(ViewerCheckpointError::Transient),
         }
     }
-    let _permit = zeron_sync::budget::shared()
-        .http(zeron_sync::budget::Priority::Interactive)
+    let _permit = cielon_sync::budget::shared()
+        .http(cielon_sync::budget::Priority::Interactive)
         .await
         .map_err(|_| ViewerCheckpointError::Transient)?;
     let token = get_token()
@@ -1638,7 +1638,7 @@ struct Slot {
     client: Option<ChatClient>,
     has_unsent_durable: bool,
     tearing_down: bool,
-    desired_presence: Option<zeron_proto::PresenceState>,
+    desired_presence: Option<cielon_proto::PresenceState>,
 }
 
 pub(crate) struct RoomDeps {
@@ -1726,7 +1726,7 @@ impl Room {
             .subscribe_local_update(Box::new(move |bytes: &Vec<u8>| {
                 let exported = match publish_doc.upgrade() {
                     Some(doc) => lock(&own_order).order(doc.doc(), bytes),
-                    None if bytes.len() > zeron_sync::chat_client::MAX_PUSH_BYTES => {
+                    None if bytes.len() > cielon_sync::chat_client::MAX_PUSH_BYTES => {
                         CappedExport::NeedsCheckpoint {
                             blob: bytes.clone(),
                         }
@@ -1949,7 +1949,7 @@ impl Room {
         self.persister.flush();
     }
 
-    pub(crate) fn presence_snapshot(&self) -> Vec<zeron_proto::PresenceMember> {
+    pub(crate) fn presence_snapshot(&self) -> Vec<cielon_proto::PresenceMember> {
         lock(&self.slot)
             .client
             .as_ref()
@@ -1957,7 +1957,7 @@ impl Room {
             .unwrap_or_default()
     }
 
-    pub(crate) fn comments_snapshot(&self) -> (u64, Vec<zeron_proto::SessionComment>) {
+    pub(crate) fn comments_snapshot(&self) -> (u64, Vec<cielon_proto::SessionComment>) {
         lock(&self.slot)
             .client
             .as_ref()
@@ -1965,7 +1965,7 @@ impl Room {
             .unwrap_or_default()
     }
 
-    pub(crate) fn merge_comments(&self, head_seq: u64, comments: Vec<zeron_proto::SessionComment>) {
+    pub(crate) fn merge_comments(&self, head_seq: u64, comments: Vec<cielon_proto::SessionComment>) {
         if let Some(client) = &lock(&self.slot).client {
             client.merge_comments(head_seq, comments);
         }
@@ -1973,7 +1973,7 @@ impl Room {
 
     pub(crate) fn send_presence_update(
         &self,
-        state: zeron_proto::PresenceState,
+        state: cielon_proto::PresenceState,
         open_door: Option<bool>,
         typing_draft: Option<Option<String>>,
     ) {
@@ -1987,21 +1987,21 @@ impl Room {
     pub(crate) fn send_driver_cmd(
         &self,
         command_id: &str,
-        command_kind: Option<zeron_proto::CommandAuthorKind>,
+        command_kind: Option<cielon_proto::CommandAuthorKind>,
     ) {
         if let Some(client) = &lock(&self.slot).client {
             let _ = client.send_driver_cmd_with_kind(command_id, command_kind);
         }
     }
 
-    pub(crate) fn comments_state(&self) -> zeron_proto::SubscriptionState {
+    pub(crate) fn comments_state(&self) -> cielon_proto::SubscriptionState {
         let guard = lock(&self.slot);
         if let Some(client) = guard.client.as_ref() {
             client.connection_state().0
         } else if lock(&self.status.last_failure).is_some() {
-            zeron_proto::SubscriptionState::Disconnected
+            cielon_proto::SubscriptionState::Disconnected
         } else {
-            zeron_proto::SubscriptionState::Loading
+            cielon_proto::SubscriptionState::Loading
         }
     }
 }
@@ -2288,13 +2288,13 @@ async fn run_room_event_loop_with_relay(
                         on_multiplayer();
                     }
                     Ok(ChatEvent::StateChanged { state, error }) => {
-                        if state == zeron_proto::SubscriptionState::Failed {
+                        if state == cielon_proto::SubscriptionState::Failed {
                             if let Some(reason) =
                                 error.as_deref().and_then(parse_room_removal_reason)
                             {
                                 *lock(&status.removal_reason) = Some(reason);
                             }
-                        } else if state == zeron_proto::SubscriptionState::Ready {
+                        } else if state == cielon_proto::SubscriptionState::Ready {
                             *lock(&status.removal_reason) = None;
                         }
                         observe_relay(&sink, relay.as_ref());
@@ -2535,7 +2535,7 @@ mod tests {
     #[tokio::test]
     async fn teammate_share_observes_room_relay_offer_and_directs_sync_req() {
         use tokio::sync::mpsc;
-        use zeron_sync::chat_frames::{decode, frame_type};
+        use cielon_sync::chat_frames::{decode, frame_type};
 
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(DocsStore::open(dir.path()).unwrap());
@@ -2651,7 +2651,7 @@ mod tests {
             .unwrap();
 
         let oversized_doc = loro::LoroDoc::new();
-        let mut big = String::with_capacity(zeron_sync::chat_client::MAX_PUSH_BYTES + 200_000);
+        let mut big = String::with_capacity(cielon_sync::chat_client::MAX_PUSH_BYTES + 200_000);
         for i in 0..70_000u32 {
             use std::fmt::Write;
             let _ = write!(&mut big, "{i:08x}-{}", i.wrapping_mul(2654435761));
@@ -2661,7 +2661,7 @@ mod tests {
         let oversized_bytes = oversized_doc
             .export(loro::ExportMode::all_updates())
             .unwrap();
-        assert!(oversized_bytes.len() > zeron_sync::chat_client::MAX_PUSH_BYTES);
+        assert!(oversized_bytes.len() > cielon_sync::chat_client::MAX_PUSH_BYTES);
 
         sink.handle_local_update("oversized-o".into(), &oversized_bytes, None);
         assert!(sink.barrier.blocked.load(Ordering::Acquire));
@@ -2727,7 +2727,7 @@ mod tests {
             .unwrap();
 
         let oversized_doc = loro::LoroDoc::new();
-        let mut big = String::with_capacity(zeron_sync::chat_client::MAX_PUSH_BYTES + 200_000);
+        let mut big = String::with_capacity(cielon_sync::chat_client::MAX_PUSH_BYTES + 200_000);
         for i in 0..70_000u32 {
             use std::fmt::Write;
             let _ = write!(&mut big, "{i:08x}-{}", i.wrapping_mul(2654435761));
@@ -2737,7 +2737,7 @@ mod tests {
         let oversized_bytes = oversized_doc
             .export(loro::ExportMode::all_updates())
             .unwrap();
-        assert!(oversized_bytes.len() > zeron_sync::chat_client::MAX_PUSH_BYTES);
+        assert!(oversized_bytes.len() > cielon_sync::chat_client::MAX_PUSH_BYTES);
 
         let (_, small_bytes) = update("still-failing");
         sink.handle_local_update("oversized-o".into(), &oversized_bytes, None);
@@ -2809,7 +2809,7 @@ mod tests {
     async fn spawn_mock_chat_ws() -> (String, tokio::task::JoinHandle<Vec<String>>) {
         use futures::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message as WsMessage;
-        use zeron_sync::chat_frames::{decode, encode, frame_type};
+        use cielon_sync::chat_frames::{decode, encode, frame_type};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2875,7 +2875,7 @@ mod tests {
 
     fn oversized_update() -> (loro::LoroDoc, Vec<u8>) {
         let doc = loro::LoroDoc::new();
-        let mut big = String::with_capacity(zeron_sync::chat_client::MAX_PUSH_BYTES + 200_000);
+        let mut big = String::with_capacity(cielon_sync::chat_client::MAX_PUSH_BYTES + 200_000);
         for i in 0..70_000u32 {
             use std::fmt::Write;
             let _ = write!(&mut big, "{i:08x}-{}", i.wrapping_mul(2654435761));
@@ -2883,7 +2883,7 @@ mod tests {
         doc.get_text("t").insert(0, &big).unwrap();
         doc.commit();
         let bytes = doc.export(loro::ExportMode::all_updates()).unwrap();
-        assert!(bytes.len() > zeron_sync::chat_client::MAX_PUSH_BYTES);
+        assert!(bytes.len() > cielon_sync::chat_client::MAX_PUSH_BYTES);
         (doc, bytes)
     }
 
@@ -3023,7 +3023,7 @@ mod tests {
     async fn viewer_teardown_waits_for_rejection_handoff_before_flushing_outbox() {
         use futures::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message as WsMessage;
-        use zeron_sync::chat_frames::{decode, encode, frame_type};
+        use cielon_sync::chat_frames::{decode, encode, frame_type};
 
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(DocsStore::open(dir.path()).unwrap());
@@ -3228,7 +3228,7 @@ mod tests {
         map.insert("c", third_val.as_str()).unwrap();
         doc.doc().commit();
         let raw = doc.doc().export(loro::ExportMode::all_updates()).unwrap();
-        assert!(raw.len() > zeron_sync::chat_client::MAX_PUSH_BYTES);
+        assert!(raw.len() > cielon_sync::chat_client::MAX_PUSH_BYTES);
 
         let exported = own_order.order(doc.doc(), &raw);
         assert!(matches!(exported, CappedExport::Chunks(ref c) if c.len() >= 2));
@@ -3242,7 +3242,7 @@ mod tests {
         assert!(uploadable.len() >= 2);
         let restored = loro::LoroDoc::new();
         for (_, chunk) in uploadable {
-            assert!(chunk.len() <= zeron_sync::chat_client::MAX_PUSH_BYTES);
+            assert!(chunk.len() <= cielon_sync::chat_client::MAX_PUSH_BYTES);
             restored.import(&chunk).unwrap();
         }
         assert_eq!(
@@ -3312,7 +3312,7 @@ mod tests {
             Arc::new(|| {}),
         ));
 
-        let mut big = String::with_capacity(zeron_sync::chat_client::MAX_PUSH_BYTES + 200_000);
+        let mut big = String::with_capacity(cielon_sync::chat_client::MAX_PUSH_BYTES + 200_000);
         for i in 0..70_000u32 {
             use std::fmt::Write;
             let _ = write!(&mut big, "{i:08x}-{}", i.wrapping_mul(2654435761));
@@ -3320,7 +3320,7 @@ mod tests {
         doc.doc().get_text("t").insert(0, &big).unwrap();
         doc.doc().commit();
         let oversized_bytes = doc.doc().export(loro::ExportMode::all_updates()).unwrap();
-        assert!(oversized_bytes.len() > zeron_sync::chat_client::MAX_PUSH_BYTES);
+        assert!(oversized_bytes.len() > cielon_sync::chat_client::MAX_PUSH_BYTES);
 
         let (_, small_bytes) = update("followup-after-oversized");
         sink.handle_local_update("oversized-o".into(), &oversized_bytes, None);
@@ -3358,7 +3358,7 @@ mod tests {
     async fn viewer_drains_retry_queue_when_outbox_writes_recover_on_same_connection() {
         use futures::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message as WsMessage;
-        use zeron_sync::chat_frames::{decode, encode, frame_type};
+        use cielon_sync::chat_frames::{decode, encode, frame_type};
 
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(DocsStore::open(dir.path()).unwrap());
@@ -3530,7 +3530,7 @@ mod tests {
     async fn viewer_rechecks_doc_version_after_checkpoint_413() {
         use futures::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message as WsMessage;
-        use zeron_sync::chat_frames::{decode, encode, frame_type};
+        use cielon_sync::chat_frames::{decode, encode, frame_type};
 
         struct Gated413Poster {
             started_first: Arc<Notify>,
@@ -3699,10 +3699,10 @@ mod tests {
     async fn viewer_conflict_refreshes_checkpoint_merges_peer_edit_and_retries() {
         use futures::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message as WsMessage;
-        use zeron_sync::chat_frames::{decode, encode, frame_type};
+        use cielon_sync::chat_frames::{decode, encode, frame_type};
 
         struct SnapshotFetcher(Arc<Mutex<Option<Vec<u8>>>>);
-        impl zeron_sync::chat_client::CheckpointFetcher for SnapshotFetcher {
+        impl cielon_sync::chat_client::CheckpointFetcher for SnapshotFetcher {
             fn fetch(&self) -> BoxFuture<'static, Result<Vec<u8>, SyncError>> {
                 let bytes = self.0.lock().unwrap().clone().unwrap_or_default();
                 Box::pin(async move { Ok(bytes) })
@@ -3958,7 +3958,7 @@ mod tests {
     async fn viewer_posts_checkpoint_in_gen2_stored_room_on_relay_capable_edge_with_host_offline() {
         use futures::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message as WsMessage;
-        use zeron_sync::chat_frames::{decode, encode, frame_type};
+        use cielon_sync::chat_frames::{decode, encode, frame_type};
 
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(DocsStore::open(dir.path()).unwrap());
@@ -4045,7 +4045,7 @@ mod tests {
             Arc::new(|| {}),
         ));
 
-        let mut big = String::with_capacity(zeron_sync::chat_client::MAX_PUSH_BYTES + 200_000);
+        let mut big = String::with_capacity(cielon_sync::chat_client::MAX_PUSH_BYTES + 200_000);
         for i in 0..70_000u32 {
             use std::fmt::Write;
             let _ = write!(&mut big, "{i:08x}-{}", i.wrapping_mul(2654435761));
@@ -4053,7 +4053,7 @@ mod tests {
         doc.doc().get_text("t").insert(0, &big).unwrap();
         doc.doc().commit();
         let oversized_bytes = doc.doc().export(loro::ExportMode::all_updates()).unwrap();
-        assert!(oversized_bytes.len() > zeron_sync::chat_client::MAX_PUSH_BYTES);
+        assert!(oversized_bytes.len() > cielon_sync::chat_client::MAX_PUSH_BYTES);
 
         let (_, small_bytes) = update("followup-in-gen2");
         sink.handle_local_update("oversized-gen2".into(), &oversized_bytes, None);

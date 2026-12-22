@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use chrono::Utc;
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_mcp::{Origin, Tools, Zeron};
-use zeron_proto::{ChatIndicator, HarnessId, Session, SessionStatus, TerminalEvent};
-use zeron_rpc::memory_client;
+use cielon_engine::{EngineCore, HarnessRegistry};
+use cielon_mcp::{Origin, Tools, Zeron};
+use cielon_proto::{ChatIndicator, HarnessId, Session, SessionStatus, TerminalEvent};
+use cielon_rpc::memory_client;
 
 fn assemble(path: &std::path::Path) -> EngineCore {
     EngineCore::assemble(
@@ -30,7 +30,7 @@ async fn state(
             let snapshot = rows.borrow_and_update().clone();
             let chat = core.workspace.chat("chat").unwrap().unwrap();
             if let Some(row) = snapshot.into_iter().find(|row| row.chat_id == "chat")
-                && zeron_proto::view::display_status(&chat, Some(&row), Utc::now()) == expected
+                && cielon_proto::view::display_status(&chat, Some(&row), Utc::now()) == expected
             {
                 return row;
             }

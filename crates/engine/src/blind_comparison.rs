@@ -14,8 +14,8 @@ use std::{
 };
 use tempfile::TempDir;
 use uuid::Uuid;
-use zeron_harness::{CancellationToken, RunControls};
-use zeron_proto::{
+use cielon_harness::{CancellationToken, RunControls};
+use cielon_proto::{
     AccessMode, AgentEvent, ApiUsage, DoneStatus, HarnessId, Model, RunRequest, SandboxLevel,
     ToolCall,
 };
@@ -498,7 +498,7 @@ async fn execute(
         mcp: None,
         extra_mcp: vec![],
         env: Default::default(),
-        system_instructions: Some(zeron_harness::codex::BLIND_INSTRUCTIONS.into()),
+        system_instructions: Some(cielon_harness::codex::BLIND_INSTRUCTIONS.into()),
         disable_native_subagents: true,
     };
     registry
@@ -516,7 +516,7 @@ async fn execute(
             && request.zeron_mcp_only
             && request.disable_native_subagents
             && request.system_instructions.as_deref()
-                == Some(zeron_harness::codex::BLIND_INSTRUCTIONS),
+                == Some(cielon_harness::codex::BLIND_INSTRUCTIONS),
         "unavailable"
     );
     let interrupt = stop.child_token();
@@ -592,8 +592,8 @@ async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zeron_harness::{Harness, HarnessError};
-    use zeron_proto::{ReasoningLevel, SteeringMode};
+    use cielon_harness::{Harness, HarnessError};
+    use cielon_proto::{ReasoningLevel, SteeringMode};
     fn model(name: &str) -> Model {
         serde_json::from_value(json!({"id":name,"label":name})).unwrap()
     }
@@ -663,9 +663,9 @@ mod tests {
         assert!(is_test_command("/bin/zsh -lc 'cargo test --lib'"));
         assert!(is_test_command("python -m pytest -q"));
         assert!(!is_test_command("ls tests && cat test/api.test.ts"));
-        assert!(zeron_rpc::local_only(zeron_rpc::methods::BLIND_COMPARISON));
-        assert!(!zeron_rpc::agent_allowed(
-            zeron_rpc::methods::BLIND_COMPARISON
+        assert!(cielon_rpc::local_only(cielon_rpc::methods::BLIND_COMPARISON));
+        assert!(!cielon_rpc::agent_allowed(
+            cielon_rpc::methods::BLIND_COMPARISON
         ));
     }
 

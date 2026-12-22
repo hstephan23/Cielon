@@ -167,7 +167,7 @@ fn migrate_profile(old: &Path, dir: &Path) -> std::io::Result<()> {
     not(any(target_os = "macos", target_os = "linux"))
 ))]
 fn migrate_profile(old: &Path, dir: &Path) -> std::io::Result<()> {
-    if zeron_launch::data_dir_held(old) || zeron_launch::any_profile_held(old).is_some() {
+    if cielon_launch::data_dir_held(old) || cielon_launch::any_profile_held(old).is_some() {
         return Err(std::io::Error::other(
             "the previous engine is still running",
         ));
@@ -290,8 +290,8 @@ mod tests {
         assert_eq!(resolve_data_dir(vars), dir);
         assert_eq!(dir.metadata().unwrap().ino(), inode);
         assert_eq!(old.read_link().unwrap(), Path::new(DATA_FOLDER));
-        assert!(zeron_launch::data_dir_held(&dir));
-        assert!(zeron_launch::data_dir_held(&old));
+        assert!(cielon_launch::data_dir_held(&dir));
+        assert!(cielon_launch::data_dir_held(&old));
         assert_eq!(std::fs::read(dir.join("session.json")).unwrap(), b"fixture");
     }
 

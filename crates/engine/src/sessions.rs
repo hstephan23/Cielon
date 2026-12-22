@@ -5,12 +5,12 @@ use chrono::Utc;
 use futures::StreamExt;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-use zeron_doc::{
+use cielon_doc::{
     DocError, MessagePart, MessageRole, MessageStatus, STREAM_COMMIT_MS, SegmentWriter, SessionDoc,
     SessionMessageEntry, fold_event_into_parts, sanitize_tool_call,
 };
-use zeron_harness::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
-use zeron_proto::{
+use cielon_harness::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
+use cielon_proto::{
     AgentEvent, DoneStatus, HarnessId, RunRequest, Session, SessionStatus, UserInputAnswer,
     UserInputQuestion,
 };
@@ -215,7 +215,7 @@ struct RoutedSteerLedger {
 }
 
 struct RunHandle {
-    voice: Option<zeron_harness::codex::realtime::RealtimeHandle>,
+    voice: Option<cielon_harness::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
     run_id: String,
     steerable: bool,
@@ -241,7 +241,7 @@ struct RunHandle {
     side_chats_only: bool,
     code_mode: bool,
     zeron_mcp_only: bool,
-    delegation: zeron_mcp::Delegation,
+    delegation: cielon_mcp::Delegation,
     extra_mcp_key: [u8; 32],
     tools_mode: ZeronToolsMode,
 }
@@ -256,17 +256,17 @@ pub(super) enum ZeronToolsMode {
 
 pub(super) struct ZeronToolsSetup {
     pub(super) mode: ZeronToolsMode,
-    pub(super) mcp: Option<zeron_proto::McpServer>,
-    pub(super) grant: Option<zeron_mcp::http::Grant>,
+    pub(super) mcp: Option<cielon_proto::McpServer>,
+    pub(super) grant: Option<cielon_mcp::http::Grant>,
     pub(super) run_file: Option<std::path::PathBuf>,
     pub(super) include_managed_external_mcp: bool,
     pub(super) system_instructions: Option<String>,
     pub(super) disable_native_subagents: bool,
 }
 
-pub(super) fn extra_mcp_digest(servers: &[zeron_proto::McpServer]) -> [u8; 32] {
+pub(super) fn extra_mcp_digest(servers: &[cielon_proto::McpServer]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
-    let mut ordered: Vec<&zeron_proto::McpServer> = servers.iter().collect();
+    let mut ordered: Vec<&cielon_proto::McpServer> = servers.iter().collect();
     ordered.sort_by(|a, b| a.name.cmp(&b.name));
     let mut h = Sha256::new();
     let feed_str = |h: &mut Sha256, s: &str| {
@@ -302,9 +302,9 @@ pub(super) fn extra_mcp_digest(servers: &[zeron_proto::McpServer]) -> [u8; 32] {
             .env
             .iter()
             .filter(|(k, _)| {
-                k.as_str() != zeron_proto::McpServer::TOKEN_ENV
-                    && k.as_str() != zeron_proto::McpServer::TOKEN_FILE_ENV
-                    && k.as_str() != zeron_proto::McpServer::RUN_FILE_ENV
+                k.as_str() != cielon_proto::McpServer::TOKEN_ENV
+                    && k.as_str() != cielon_proto::McpServer::TOKEN_FILE_ENV
+                    && k.as_str() != cielon_proto::McpServer::RUN_FILE_ENV
             })
             .collect();
         h.update((env_filtered.len() as u64).to_le_bytes());
@@ -358,7 +358,7 @@ struct Revival {
 struct Inner {
     voice: crate::voice::VoiceManager,
     device_id: String,
-    runtime_tasks: Mutex<HashMap<String, Vec<zeron_proto::BackgroundTask>>>,
+    runtime_tasks: Mutex<HashMap<String, Vec<cielon_proto::BackgroundTask>>>,
     command_tasks: Mutex<HashMap<String, Vec<crate::commands::CommandTask>>>,
     shutting_down: std::sync::atomic::AtomicBool,
     revive_after_shutdown: std::sync::atomic::AtomicBool,
@@ -371,7 +371,7 @@ struct Inner {
     ipc_expected: std::sync::atomic::AtomicBool,
     ipc_none: std::sync::atomic::AtomicBool,
     ipc_token_file: Mutex<Option<std::path::PathBuf>>,
-    mcp_endpoint: Mutex<Option<Arc<zeron_mcp::http::McpHttpServer>>>,
+    mcp_endpoint: Mutex<Option<Arc<cielon_mcp::http::McpHttpServer>>>,
     viewers: Arc<Viewers>,
     journal: Arc<RunJournal>,
     registry: Arc<HarnessRegistry>,
@@ -401,7 +401,7 @@ struct Inner {
     agent_accounts: OnceLock<crate::agent_accounts::AgentAccounts>,
     held_ends: Mutex<HashMap<String, HeldEnd>>,
     resuming: Mutex<std::collections::HashSet<String>>,
-    runtime_waits: Mutex<HashMap<String, zeron_proto::SessionWaiting>>,
+    runtime_waits: Mutex<HashMap<String, cielon_proto::SessionWaiting>>,
     cli_shim_ready: std::sync::atomic::AtomicBool,
     wait_state: Mutex<HashMap<String, ChatWaitState>>,
     auth_dispatches: Mutex<HashMap<String, HashMap<Option<u64>, GrantDispatchBuffer>>>,
@@ -411,7 +411,7 @@ struct Inner {
 #[derive(Debug, Clone)]
 struct ObservedCliDispatch {
     #[allow(dead_code)]
-    dispatch: zeron_mcp::AuthenticatedToolDispatch,
+    dispatch: cielon_mcp::AuthenticatedToolDispatch,
 }
 
 #[derive(Debug, Default)]
@@ -600,7 +600,7 @@ impl SessionsEngine {
                 resuming: Mutex::default(),
                 runtime_waits: Mutex::new(HashMap::new()),
                 cli_shim_ready: std::sync::atomic::AtomicBool::new(
-                    zeron_harness::zeron_cli_bin_dir().is_some(),
+                    cielon_harness::zeron_cli_bin_dir().is_some(),
                 ),
                 wait_state: Mutex::new(HashMap::new()),
                 auth_dispatches: Mutex::new(HashMap::new()),
@@ -705,7 +705,7 @@ impl SessionsEngine {
 
     pub async fn serve_mcp_endpoint(
         &self,
-        service: Arc<dyn zeron_rpc::RpcService>,
+        service: Arc<dyn cielon_rpc::RpcService>,
     ) -> std::io::Result<()> {
         let external = self
             .inner
@@ -723,8 +723,8 @@ impl SessionsEngine {
 
     pub async fn serve_mcp_endpoint_with_external(
         &self,
-        service: Arc<dyn zeron_rpc::RpcService>,
-        external: Option<Arc<dyn zeron_mcp::http::ExternalMcpProxy>>,
+        service: Arc<dyn cielon_rpc::RpcService>,
+        external: Option<Arc<dyn cielon_mcp::http::ExternalMcpProxy>>,
     ) -> std::io::Result<()> {
         let pool = self
             .inner
@@ -737,31 +737,31 @@ impl SessionsEngine {
 
     pub async fn serve_mcp_endpoint_with_backends(
         &self,
-        service: Arc<dyn zeron_rpc::RpcService>,
-        external: Option<Arc<dyn zeron_mcp::http::ExternalMcpProxy>>,
-        pool: Option<Arc<dyn zeron_mcp::ExternalMcpPool>>,
+        service: Arc<dyn cielon_rpc::RpcService>,
+        external: Option<Arc<dyn cielon_mcp::http::ExternalMcpProxy>>,
+        pool: Option<Arc<dyn cielon_mcp::ExternalMcpPool>>,
     ) -> std::io::Result<()> {
         let tools_pool = pool.clone();
         let inner_weak = Arc::downgrade(&self.inner);
-        let wait_observer: zeron_mcp::BlockingWaitObserver =
+        let wait_observer: cielon_mcp::BlockingWaitObserver =
             Arc::new(move |chat_id: &str, wait_id: u64, active: bool| {
                 if let Some(inner) = inner_weak.upgrade() {
                     inner.note_auth_blocking_wait(chat_id, wait_id, active);
                 }
             });
         let inner_weak_dispatch = Arc::downgrade(&self.inner);
-        let dispatch_observer: zeron_mcp::ToolDispatchObserver =
-            Arc::new(move |chat_id: &str, dispatch: zeron_mcp::AuthenticatedToolDispatch| {
+        let dispatch_observer: cielon_mcp::ToolDispatchObserver =
+            Arc::new(move |chat_id: &str, dispatch: cielon_mcp::AuthenticatedToolDispatch| {
                 if let Some(inner) = inner_weak_dispatch.upgrade() {
                     inner.note_auth_tool_dispatch(chat_id, dispatch);
                 }
             });
-        let factory: zeron_mcp::http::ToolsFactory = Arc::new(move |origin: &zeron_mcp::Origin| {
+        let factory: cielon_mcp::http::ToolsFactory = Arc::new(move |origin: &cielon_mcp::Origin| {
             let chat = origin.chat_id.clone().unwrap_or_default();
             Arc::new(
-                zeron_mcp::Tools::with_pool(
-                    Arc::new(zeron_mcp::Zeron::with_client(
-                        zeron_rpc::memory_client(zeron_rpc::agent_service(service.clone(), chat)),
+                cielon_mcp::Tools::with_pool(
+                    Arc::new(cielon_mcp::Zeron::with_client(
+                        cielon_rpc::memory_client(cielon_rpc::agent_service(service.clone(), chat)),
                         origin.clone(),
                     )),
                     tools_pool.clone(),
@@ -771,19 +771,19 @@ impl SessionsEngine {
             )
         });
         let endpoint =
-            zeron_mcp::http::McpHttpServer::bind_with_backends(factory, external, pool).await?;
+            cielon_mcp::http::McpHttpServer::bind_with_backends(factory, external, pool).await?;
         #[cfg(unix)]
-        endpoint.set_peer_authorizer(Arc::new(|peer_pid: u32, origin: &zeron_mcp::Origin| {
+        endpoint.set_peer_authorizer(Arc::new(|peer_pid: u32, origin: &cielon_mcp::Origin| {
             let Some(chat_id) = origin.chat_id.as_deref().filter(|s| !s.is_empty()) else {
                 return false;
             };
-            zeron_harness::process::registry::authorize_peer_pid_for_chat(peer_pid, chat_id)
+            cielon_harness::process::registry::authorize_peer_pid_for_chat(peer_pid, chat_id)
         }));
         *lock(&self.inner.mcp_endpoint) = Some(Arc::new(endpoint));
         Ok(())
     }
 
-    pub fn set_mcp_peer_authorizer(&self, auth: zeron_mcp::http::PeerAuthorizer) {
+    pub fn set_mcp_peer_authorizer(&self, auth: cielon_mcp::http::PeerAuthorizer) {
         if let Some(ep) = lock(&self.inner.mcp_endpoint).as_ref() {
             ep.set_peer_authorizer(auth);
         }
@@ -841,7 +841,7 @@ impl SessionsEngine {
         let _ = self.inner.titles.set(titles);
     }
 
-    pub fn follow_chat_deletions(&self, mut chats: watch::Receiver<Vec<zeron_proto::Chat>>) {
+    pub fn follow_chat_deletions(&self, mut chats: watch::Receiver<Vec<cielon_proto::Chat>>) {
         let weak = Arc::downgrade(&self.inner);
         let mut known: std::collections::HashSet<String> =
             chats.borrow_and_update().iter().map(|c| c.id.clone()).collect();
@@ -953,13 +953,13 @@ impl SessionsEngine {
         chat_id: &str,
         task_ids: &[String],
         waiting: bool,
-    ) -> Result<zeron_harness::MarkOutcome, AwaitRefused> {
+    ) -> Result<cielon_harness::MarkOutcome, AwaitRefused> {
         let turn = lock(&self.inner.runs)
             .get(chat_id)
             .map(|h| h.turn.clone())
             .ok_or(AwaitRefused::NoRun)?;
         turn.mark_awaited(task_ids, waiting).map_err(|refused| match refused {
-            zeron_harness::MarkRefused::NoWake => AwaitRefused::NoWake,
+            cielon_harness::MarkRefused::NoWake => AwaitRefused::NoWake,
         })
     }
 
@@ -1049,7 +1049,7 @@ impl SessionsEngine {
         &self,
         chat_id: &str,
         task_id: &str,
-    ) -> Option<zeron_proto::BackgroundTaskOutput> {
+    ) -> Option<cielon_proto::BackgroundTaskOutput> {
         let turn = lock(&self.inner.runs).get(chat_id)?.turn.clone();
         let task_id = task_id.to_owned();
         tokio::task::spawn_blocking(move || turn.background_output(&task_id))
@@ -1064,7 +1064,7 @@ impl SessionsEngine {
         tool_id: &str,
         requested_execution_key: Option<&str>,
         offset: u64,
-    ) -> Result<zeron_proto::ToolOutputChunk, crate::tool_output::ToolOutputError> {
+    ) -> Result<cielon_proto::ToolOutputChunk, crate::tool_output::ToolOutputError> {
         if let Some(req) = requested_execution_key
             && req.is_empty()
         {
@@ -1077,7 +1077,7 @@ impl SessionsEngine {
             .doc()
             .read_entries()
             .map_err(|_| crate::tool_output::ToolOutputError::NotAvailable)?;
-        let matching_parts: Vec<(&zeron_proto::ToolCall, bool, bool, Option<String>)> = entries
+        let matching_parts: Vec<(&cielon_proto::ToolCall, bool, bool, Option<String>)> = entries
             .iter()
             .flat_map(|entry| entry.parts.iter())
             .filter_map(|part| match part {
@@ -1109,7 +1109,7 @@ impl SessionsEngine {
         let execution_key = match selected {
             None => return Err(crate::tool_output::ToolOutputError::NotAvailable),
             Some((_, _, true, _)) => return Err(crate::tool_output::ToolOutputError::NotACommand),
-            Some((call, _, false, _)) if !matches!(call, zeron_proto::ToolCall::Exec { .. }) => {
+            Some((call, _, false, _)) if !matches!(call, cielon_proto::ToolCall::Exec { .. }) => {
                 return Err(crate::tool_output::ToolOutputError::NotACommand);
             }
             Some((_, false, false, _)) => {
@@ -1225,7 +1225,7 @@ impl SessionsEngine {
     pub fn live_run_matches_config(
         &self,
         chat_id: &str,
-        config: &zeron_proto::ChatConfig,
+        config: &cielon_proto::ChatConfig,
     ) -> bool {
         if !self.turn_in_flight(chat_id) {
             return true;
@@ -1348,8 +1348,8 @@ impl SessionsEngine {
         &self,
         chat_id: &str,
     ) -> Option<(
-        zeron_harness::codex::realtime::RealtimeHandle,
-        tokio::sync::broadcast::Receiver<zeron_proto::voice::VoiceEvent>,
+        cielon_harness::codex::realtime::RealtimeHandle,
+        tokio::sync::broadcast::Receiver<cielon_proto::voice::VoiceEvent>,
         Arc<VoiceActivity>,
     )> {
         let mut runs = lock(&self.inner.runs);
@@ -1415,7 +1415,7 @@ impl SessionsEngine {
             .unwrap_or_else(|| crate::repos::home_dir().join(".cielon-app").join("scratch"));
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
-        zeron_proto::invocation::validate_harness_invocations(&request.prompt, harness_id)
+        cielon_proto::invocation::validate_harness_invocations(&request.prompt, harness_id)
             .map_err(EngineError::Other)?;
         if let Some(id) = &message_id
             && self.inner.reviving(chat_id, id)
@@ -1434,13 +1434,13 @@ impl SessionsEngine {
         if let Some((_, _, phase)) = self.inner.navigator_turn_context(chat_id) {
             request.disable_native_subagents = true;
             if phase == crate::navigator::NavigatorWritePhase::ReadOnlyDelegated {
-                request.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+                request.sandbox = cielon_proto::SandboxLevel::ReadOnly;
             }
         }
         // A restricted harness may only write inside its checkout. Never
         // widen its sandbox or direct Cargo to an inaccessible directory.
-        let allow_builds = request.sandbox != zeron_proto::SandboxLevel::ReadOnly
-            && (request.auto_approve || request.access == zeron_proto::AccessMode::FullAccess);
+        let allow_builds = request.sandbox != cielon_proto::SandboxLevel::ReadOnly
+            && (request.auto_approve || request.access == cielon_proto::AccessMode::FullAccess);
         let storage = match self.inner.storage.get() {
             Some(s) => {
                 s.for_path(std::path::Path::new(&request.cwd), allow_builds)
@@ -1527,7 +1527,7 @@ impl SessionsEngine {
                     prompt: if harness_id == HarnessId::Opencode {
                         delivered.to_owned()
                     } else {
-                        zeron_proto::invocation::harness_prompt(delivered, harness_id)
+                        cielon_proto::invocation::harness_prompt(delivered, harness_id)
                     },
                     message_id: Some(user_id.clone()),
                     attachments: request.attachments.clone(),
@@ -1679,8 +1679,8 @@ impl SessionsEngine {
         #[cfg(target_os = "macos")]
         let turn = if harness_id == HarnessId::Codex {
             // Local-only profiles don't start the sync path monitor at boot.
-            zeron_sync::net_path::spawn_path_monitor();
-            turn.with_resume_path(zeron_sync::wake::subscribe_resume_path())
+            cielon_sync::net_path::spawn_path_monitor();
+            turn.with_resume_path(cielon_sync::wake::subscribe_resume_path())
         } else {
             turn
         };
@@ -1737,7 +1737,7 @@ impl SessionsEngine {
         let interrupt_token = CancellationToken::new();
         let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let fork_history_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (voice_handle, realtime, _voice_events) = zeron_harness::codex::realtime::channel();
+        let (voice_handle, realtime, _voice_events) = cielon_harness::codex::realtime::channel();
         let voice_active = Arc::new(VoiceActivity::default());
         let controls = RunControls {
             realtime: (harness_id == HarnessId::Codex).then_some(realtime),
@@ -1944,7 +1944,7 @@ impl SessionsEngine {
         true
     }
 
-    fn delegation_changed(&self, chat_id: &str, started: zeron_mcp::Delegation) -> bool {
+    fn delegation_changed(&self, chat_id: &str, started: cielon_mcp::Delegation) -> bool {
         if started == self.inner.delegation(chat_id)
             || self.turn_in_flight(chat_id)
             || self.holds_background_work(chat_id)
@@ -2048,7 +2048,7 @@ impl SessionsEngine {
         &self,
         chat_id: &str,
         harness_id: HarnessId,
-        access: zeron_proto::AccessMode,
+        access: cielon_proto::AccessMode,
     ) -> bool {
         let wanted = self.inner.zeron_tools_mode_for_access(harness_id, access);
         lock(&self.inner.runs)
@@ -2143,7 +2143,7 @@ impl SessionsEngine {
         else {
             return Ok(SteerOutcome::NotSteerable);
         };
-        zeron_proto::invocation::validate_harness_invocations(prompt, harness_id)
+        cielon_proto::invocation::validate_harness_invocations(prompt, harness_id)
             .map_err(EngineError::Other)?;
         let user_id = message_id.unwrap_or_else(new_id);
         let bootstrap = self.warm_fork_history(chat_id, harness_id, prompt, &history_sent);
@@ -2157,7 +2157,7 @@ impl SessionsEngine {
             prompt: if harness_id == HarnessId::Opencode {
                 delivered.to_owned()
             } else {
-                zeron_proto::invocation::harness_prompt(delivered, harness_id)
+                cielon_proto::invocation::harness_prompt(delivered, harness_id)
             },
             message_id: Some(user_id.clone()),
             attachments,
@@ -2245,7 +2245,7 @@ impl SessionsEngine {
         message_id: Option<String>,
         issued_at: i64,
     ) -> Result<SteerOutcome, EngineError> {
-        let from_another_chat = zeron_proto::agent_messages::agent_message_sender(prompt).is_some();
+        let from_another_chat = cielon_proto::agent_messages::agent_message_sender(prompt).is_some();
         if !from_another_chat
             && self.steer_stops_tool(chat_id)
             && self.stop_turn_keeping_runtime(chat_id).await
@@ -2756,7 +2756,7 @@ impl SessionsEngine {
                     reasoning: None,
                     model_options: Default::default(),
                     cwd,
-                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
                     auto_approve: false,
                     access: Default::default(),
                     plan: false,
@@ -2847,7 +2847,7 @@ impl Inner {
         &self,
         chat_id: &str,
         tool_id: &str,
-        payloads: Vec<zeron_proto::ToolResultImage>,
+        payloads: Vec<cielon_proto::ToolResultImage>,
     ) -> Vec<String> {
         let Some((uploads, _)) = self.generated_images.get() else {
             tracing::warn!(
@@ -3111,7 +3111,7 @@ impl Inner {
                 let Some(entry) = statuses.get_mut(chat_id) else {
                     continue;
                 };
-                if !zeron_proto::view::session_expires(entry) {
+                if !cielon_proto::view::session_expires(entry) {
                     continue;
                 }
                 if touch_due(entry, now) {
@@ -3123,7 +3123,7 @@ impl Inner {
                     .num_milliseconds()
                     .max(0);
                 let remaining_ms =
-                    (zeron_proto::view::SESSION_HEARTBEAT_MS - elapsed_ms).max(1);
+                    (cielon_proto::view::SESSION_HEARTBEAT_MS - elapsed_ms).max(1);
                 next_ms = Some(next_ms.map_or(remaining_ms, |m| m.min(remaining_ms)));
             }
             if !touched.is_empty() {
@@ -3173,7 +3173,7 @@ impl Inner {
         }
     }
 
-    fn set_background_tasks(&self, chat_id: &str, tasks: Vec<zeron_proto::BackgroundTask>) {
+    fn set_background_tasks(&self, chat_id: &str, tasks: Vec<cielon_proto::BackgroundTask>) {
         {
             let mut runtime = lock(&self.runtime_tasks);
             if tasks.is_empty() {
@@ -3294,13 +3294,13 @@ impl Inner {
             }
             entry.status = status;
             if let Some(outcome) = outcome {
-                entry.last_turn_outcome = Some(zeron_proto::NativeTurnOutcome {
+                entry.last_turn_outcome = Some(cielon_proto::NativeTurnOutcome {
                     status: outcome,
                     finished_at: now,
                     resumes: resumes && outcome == DoneStatus::Interrupted,
                 });
             } else if status == SessionStatus::Errored {
-                entry.last_turn_outcome = Some(zeron_proto::NativeTurnOutcome {
+                entry.last_turn_outcome = Some(cielon_proto::NativeTurnOutcome {
                     status: DoneStatus::Errored,
                     finished_at: now,
                     resumes: false,
@@ -3339,7 +3339,7 @@ impl Inner {
         }
     }
 
-    fn set_runtime_wait(&self, chat_id: &str, waiting: Option<zeron_proto::SessionWaiting>) {
+    fn set_runtime_wait(&self, chat_id: &str, waiting: Option<cielon_proto::SessionWaiting>) {
         let mut waits = lock(&self.runtime_waits);
         match waiting {
             Some(waiting) => waits.insert(chat_id.to_owned(), waiting),
@@ -3347,25 +3347,25 @@ impl Inner {
         };
     }
 
-    fn set_waiting(&self, chat_id: &str, waiting: Option<zeron_proto::SessionWaiting>) {
+    fn set_waiting(&self, chat_id: &str, waiting: Option<cielon_proto::SessionWaiting>) {
         self.set_runtime_wait(chat_id, waiting);
         self.publish_waiting(chat_id);
     }
 
-    fn delegated_waits(&self, chat_id: &str) -> Option<Vec<zeron_proto::WaitingOn>> {
+    fn delegated_waits(&self, chat_id: &str) -> Option<Vec<cielon_proto::WaitingOn>> {
         self.delegations.get()?.waiting_on(chat_id)
     }
 
     fn compose_waiting(
         &self,
         chat_id: &str,
-        delegated: Option<Vec<zeron_proto::WaitingOn>>,
-    ) -> Option<zeron_proto::SessionWaiting> {
+        delegated: Option<Vec<cielon_proto::WaitingOn>>,
+    ) -> Option<cielon_proto::SessionWaiting> {
         let runtime = lock(&self.runtime_waits).get(chat_id).cloned();
         let Some(delegated) = delegated else {
             return runtime;
         };
-        let mut waiting = runtime.unwrap_or_else(|| zeron_proto::SessionWaiting {
+        let mut waiting = runtime.unwrap_or_else(|| cielon_proto::SessionWaiting {
             since: lock(&self.held_ends).get(chat_id).map_or_else(Utc::now, |end| end.since),
             on: Vec::new(),
         });
@@ -3456,7 +3456,7 @@ impl Inner {
     fn note_auth_tool_dispatch(
         &self,
         chat_id: &str,
-        dispatch: zeron_mcp::AuthenticatedToolDispatch,
+        dispatch: cielon_mcp::AuthenticatedToolDispatch,
     ) {
         if !dispatch.from_cli {
             return;
@@ -3587,12 +3587,12 @@ impl Inner {
             })
     }
 
-    pub(super) fn delegation(&self, chat_id: &str) -> zeron_mcp::Delegation {
-        if zeron_proto::voice::is_orchestrator_chat(chat_id) {
-            return zeron_mcp::Delegation::Off;
+    pub(super) fn delegation(&self, chat_id: &str) -> cielon_mcp::Delegation {
+        if cielon_proto::voice::is_orchestrator_chat(chat_id) {
+            return cielon_mcp::Delegation::Off;
         }
         let Some(ws) = self.workspace() else {
-            return zeron_mcp::Delegation::Parent;
+            return cielon_mcp::Delegation::Parent;
         };
         let chat = ws.chat(chat_id).ok().flatten();
         match chat {
@@ -3606,16 +3606,16 @@ impl Inner {
                         .and_then(|c| c.navigator.as_deref());
                     let eff = nav_store.effective(root_cfg);
                     if crate::navigator::chat_depth(&all, chat_id) < eff.max_depth {
-                        return zeron_mcp::Delegation::Parent;
+                        return cielon_mcp::Delegation::Parent;
                     }
                 }
-                if chat.child_kind == Some(zeron_proto::ChildKind::Subagent) {
-                    zeron_mcp::Delegation::Child
+                if chat.child_kind == Some(cielon_proto::ChildKind::Subagent) {
+                    cielon_mcp::Delegation::Child
                 } else {
-                    zeron_mcp::Delegation::Off
+                    cielon_mcp::Delegation::Off
                 }
             }
-            _ => zeron_mcp::Delegation::Parent,
+            _ => cielon_mcp::Delegation::Parent,
         }
     }
 
@@ -3652,13 +3652,13 @@ impl Inner {
     pub(super) fn zeron_tools_mode_for_access(
         &self,
         harness_id: HarnessId,
-        access: zeron_proto::AccessMode,
+        access: cielon_proto::AccessMode,
     ) -> ZeronToolsMode {
         if let Some(endpoint) = lock(&self.mcp_endpoint).as_ref() {
             if legacy_mcp_enabled() {
                 return ZeronToolsMode::LegacyMcp;
             }
-            if harness_id == HarnessId::Codex && access != zeron_proto::AccessMode::FullAccess {
+            if harness_id == HarnessId::Codex && access != cielon_proto::AccessMode::FullAccess {
                 return ZeronToolsMode::CompactBridge;
             }
             if !self.cli_shim_ready.load(std::sync::atomic::Ordering::Acquire)
@@ -3681,15 +3681,15 @@ impl Inner {
 
     fn allows_external_pool_calls_for(
         mode: ZeronToolsMode,
-        access: zeron_proto::AccessMode,
+        access: cielon_proto::AccessMode,
     ) -> bool {
-        mode == ZeronToolsMode::CliOnly || access == zeron_proto::AccessMode::FullAccess
+        mode == ZeronToolsMode::CliOnly || access == cielon_proto::AccessMode::FullAccess
     }
 
     fn include_managed_external_mcp_for(
         &self,
         mode: ZeronToolsMode,
-        access: zeron_proto::AccessMode,
+        access: cielon_proto::AccessMode,
     ) -> bool {
         direct_mcp_enabled()
             || !Self::allows_external_pool_calls_for(mode, access)
@@ -3700,7 +3700,7 @@ impl Inner {
         &self,
         chat_id: &str,
         mode: ZeronToolsMode,
-        access: zeron_proto::AccessMode,
+        access: cielon_proto::AccessMode,
         side_chats_only: bool,
         waits: bool,
     ) -> Option<String> {
@@ -3712,7 +3712,7 @@ impl Inner {
         let allow_external_pool_calls = Self::allows_external_pool_calls_for(mode, access);
         let delegation = self.delegation(chat_id);
         let external_servers = self.external_server_names();
-        Some(zeron_mcp::cli_instructions(
+        Some(cielon_mcp::cli_instructions(
             waits,
             side_chats_only,
             delegation,
@@ -3743,7 +3743,7 @@ impl Inner {
                     },
                     access,
                 );
-            match self.zeron_mcp(
+            match self.cielon_mcp(
                 chat_id,
                 side_chats_only,
                 waits,
@@ -3804,7 +3804,7 @@ impl Inner {
                     return fallback_mcp(false);
                 };
                 let delegation = self.delegation(chat_id);
-                let origin = zeron_mcp::Origin {
+                let origin = cielon_mcp::Origin {
                     chat_id: Some(chat_id.to_owned()),
                     device_id: Some(self.device_id.clone()),
                     side_chats_only,
@@ -3865,32 +3865,32 @@ impl Inner {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn zeron_mcp(
+    fn cielon_mcp(
         &self,
         chat_id: &str,
         side_chats_only: bool,
         waits: bool,
         compact_bridge: bool,
-        access: zeron_proto::AccessMode,
+        access: cielon_proto::AccessMode,
         cwd: Option<String>,
         allow_external_pool_calls: bool,
-    ) -> Option<(zeron_proto::McpServer, Option<zeron_mcp::http::Grant>)> {
+    ) -> Option<(cielon_proto::McpServer, Option<cielon_mcp::http::Grant>)> {
         let command = crate::managed::mcp_executable()?.to_str()?.to_owned();
         let mut env: std::collections::BTreeMap<String, String> = [
-            (zeron_proto::McpServer::CHAT_ID_ENV.to_owned(), chat_id.to_owned()),
+            (cielon_proto::McpServer::CHAT_ID_ENV.to_owned(), chat_id.to_owned()),
             ("ZERON_DEVICE_ID".to_owned(), self.device_id.clone()),
         ]
         .into_iter()
         .collect();
         if side_chats_only {
             env.insert(
-                zeron_proto::McpServer::SIDE_CHATS_ONLY_ENV.to_owned(),
+                cielon_proto::McpServer::SIDE_CHATS_ONLY_ENV.to_owned(),
                 "1".to_owned(),
             );
         }
         if waits {
             env.insert(
-                zeron_proto::McpServer::WAITS_ON_BACKGROUND_ENV.to_owned(),
+                cielon_proto::McpServer::WAITS_ON_BACKGROUND_ENV.to_owned(),
                 "1".to_owned(),
             );
         }
@@ -3900,13 +3900,13 @@ impl Inner {
         let delegation = self.delegation(chat_id);
         if let Some(value) = delegation.env_value() {
             env.insert(
-                zeron_proto::McpServer::ASYNC_DELEGATION_ENV.to_owned(),
+                cielon_proto::McpServer::ASYNC_DELEGATION_ENV.to_owned(),
                 value.to_owned(),
             );
         }
         let endpoint = lock(&self.mcp_endpoint).clone();
         if let Some(endpoint) = endpoint {
-            let origin = zeron_mcp::Origin {
+            let origin = cielon_mcp::Origin {
                 chat_id: Some(chat_id.to_owned()),
                 device_id: Some(self.device_id.clone()),
                 side_chats_only,
@@ -3920,9 +3920,9 @@ impl Inner {
             match endpoint.grant(origin) {
                 Ok(grant) => {
                     let url = endpoint.url();
-                    env.insert(zeron_proto::McpServer::URL_ENV.to_owned(), url.clone());
+                    env.insert(cielon_proto::McpServer::URL_ENV.to_owned(), url.clone());
                     env.insert(
-                        zeron_proto::McpServer::TOKEN_ENV.to_owned(),
+                        cielon_proto::McpServer::TOKEN_ENV.to_owned(),
                         grant.token().to_owned(),
                     );
                     let headers = [(
@@ -3932,12 +3932,12 @@ impl Inner {
                     .into_iter()
                     .collect();
                     return Some((
-                        zeron_proto::McpServer {
+                        cielon_proto::McpServer {
                             name: "zeron".into(),
                             command,
                             args: vec![MCP_PROXY_SUBCOMMAND.into()],
                             env,
-                            http: Some(zeron_proto::McpHttp { url, headers }),
+                            http: Some(cielon_proto::McpHttp { url, headers }),
                         },
                         Some(grant),
                     ));
@@ -3957,12 +3957,12 @@ impl Inner {
             .and_then(|path| path.to_str())
         {
             env.insert(
-                zeron_rpc::ipc_auth::TOKEN_FILE_ENV.to_owned(),
+                cielon_rpc::ipc_auth::TOKEN_FILE_ENV.to_owned(),
                 path.to_owned(),
             );
         }
         Some((
-            zeron_proto::McpServer {
+            cielon_proto::McpServer {
                 name: "zeron".into(),
                 command,
                 args: vec!["mcp".into()],
@@ -3983,7 +3983,7 @@ impl Inner {
     pub(super) fn inject_mcp_cli_env(
         &self,
         env: &mut std::collections::BTreeMap<String, String>,
-        grant: Option<&zeron_mcp::http::Grant>,
+        grant: Option<&cielon_mcp::http::Grant>,
     ) {
         let Some(grant) = grant else {
             return;
@@ -3994,7 +3994,7 @@ impl Inner {
         match grant.run_file() {
             Ok(path) => {
                 env.insert(
-                    zeron_proto::McpServer::RUN_FILE_ENV.into(),
+                    cielon_proto::McpServer::RUN_FILE_ENV.into(),
                     path.to_string_lossy().into_owned(),
                 );
             }
@@ -4006,9 +4006,9 @@ impl Inner {
 
     pub(super) fn extra_mcp_servers(
         &self,
-        origin: Option<&zeron_mcp::Origin>,
+        origin: Option<&cielon_mcp::Origin>,
         include_managed_external: bool,
-    ) -> (Vec<zeron_proto::McpServer>, Vec<zeron_mcp::http::Grant>) {
+    ) -> (Vec<cielon_proto::McpServer>, Vec<cielon_mcp::http::Grant>) {
         let mut out = self
             .plugins
             .get()
@@ -4075,7 +4075,7 @@ impl Inner {
         chat_id: &str,
     ) -> Option<(
         crate::navigator::EffectiveNavigatorConfig,
-        Option<zeron_proto::MissionBoard>,
+        Option<cielon_proto::MissionBoard>,
         crate::navigator::NavigatorWritePhase,
     )> {
         let ws = self.workspace()?;
@@ -4119,7 +4119,7 @@ impl Inner {
     }
 
     fn note_message(&self, chat_id: &str, text: &str) {
-        if zeron_proto::delegation::wake_notice(text).is_some() {
+        if cielon_proto::delegation::wake_notice(text).is_some() {
             return;
         }
         if let Some(ws) = self.workspace() {
@@ -4252,7 +4252,7 @@ impl Inner {
             (Some(old), Some(new)) if position(&old) > position(&new) => Some(old),
             (old, new) => new.or(old),
         };
-        let mark = zeron_doc::ProviderSessionMark {
+        let mark = cielon_doc::ProviderSessionMark {
             session_id: session_id.to_owned(),
             cwd: cwd.to_owned(),
             seen,
@@ -4485,12 +4485,12 @@ impl Inner {
             && !known.session_id.is_empty()
             && let Err(err) = doc.doc().set_provider_session(
                 previous.as_str(),
-                &zeron_doc::ProviderSessionMark {
+                &cielon_doc::ProviderSessionMark {
                     session_id: known.session_id,
                     cwd: known.cwd,
                     seen: entries
                         .iter()
-                        .rposition(|entry| entry.role != zeron_doc::MessageRole::User)
+                        .rposition(|entry| entry.role != cielon_doc::MessageRole::User)
                         .map(|ix| entries[ix].id.clone()),
                 },
             )
@@ -4568,8 +4568,8 @@ impl Inner {
                     entry.parts.iter().any(|part| {
                         matches!(
                             part,
-                            zeron_doc::MessagePart::Fork { .. }
-                                | zeron_doc::MessagePart::Switch { .. }
+                            cielon_doc::MessagePart::Fork { .. }
+                                | cielon_doc::MessagePart::Switch { .. }
                         )
                     })
                 })?
@@ -4618,13 +4618,13 @@ fn legacy_mcp_migration_notice(mode: ZeronToolsMode) -> Option<&'static str> {
 }
 
 fn history_used_legacy_zeron_mcp(
-    entries: &[zeron_doc::SessionMessageEntry],
+    entries: &[cielon_doc::SessionMessageEntry],
     journal: Option<(&RunJournal, &str)>,
 ) -> bool {
     let mut saw_legacy_mcp = false;
     for entry in entries.iter().rev() {
         for part in entry.parts.iter().rev() {
-            let zeron_doc::MessagePart::Tool {
+            let cielon_doc::MessagePart::Tool {
                 id,
                 call,
                 execution_key,
@@ -4634,12 +4634,12 @@ fn history_used_legacy_zeron_mcp(
                 continue;
             };
             match call {
-                zeron_proto::ToolCall::Exec { command }
-                    if zeron_proto::delegation::contains_zeron_cli_invocation(command) =>
+                cielon_proto::ToolCall::Exec { command }
+                    if cielon_proto::delegation::contains_zeron_cli_invocation(command) =>
                 {
                     return false;
                 }
-                zeron_proto::ToolCall::Mcp { server, tool, .. }
+                cielon_proto::ToolCall::Mcp { server, tool, .. }
                     if server.eq_ignore_ascii_case("zeron") =>
                 {
                     if matches!(tool.as_str(), "zeron_discover" | "zeron_call") {
@@ -4651,14 +4651,14 @@ fn history_used_legacy_zeron_mcp(
                             journal.tool_exchange_for_key(chat_id, id, exec_key)
                     {
                         match &exchange.call {
-                            zeron_proto::ToolCall::Exec { command }
-                                if zeron_proto::delegation::contains_zeron_cli_invocation(
+                            cielon_proto::ToolCall::Exec { command }
+                                if cielon_proto::delegation::contains_zeron_cli_invocation(
                                     command,
                                 ) =>
                             {
                                 return false;
                             }
-                            zeron_proto::ToolCall::Mcp { .. } => {
+                            cielon_proto::ToolCall::Mcp { .. } => {
                                 saw_legacy_mcp = true;
                                 continue;
                             }
@@ -4667,7 +4667,7 @@ fn history_used_legacy_zeron_mcp(
                     }
                     saw_legacy_mcp = true;
                 }
-                zeron_proto::ToolCall::Unknown { name, .. }
+                cielon_proto::ToolCall::Unknown { name, .. }
                     if ["mcp__zeron__", "zeron__", "zeron.", "zeron/"]
                         .iter()
                         .any(|prefix| name.starts_with(prefix)) =>
@@ -4682,7 +4682,7 @@ fn history_used_legacy_zeron_mcp(
 }
 
 fn format_history_prompt(
-    entries: &[zeron_doc::SessionMessageEntry],
+    entries: &[cielon_doc::SessionMessageEntry],
     prompt: &str,
     intro: &str,
 ) -> Option<String> {
@@ -4693,8 +4693,8 @@ fn format_history_prompt(
                 .parts
                 .iter()
                 .filter_map(|part| match part {
-                    zeron_doc::MessagePart::Text { text, .. } => Some(text.clone()),
-                    zeron_doc::MessagePart::Tool {
+                    cielon_doc::MessagePart::Text { text, .. } => Some(text.clone()),
+                    cielon_doc::MessagePart::Tool {
                         call,
                         output,
                         privacy_suppressed,
@@ -4703,8 +4703,8 @@ fn format_history_prompt(
                         let suppress = *privacy_suppressed;
                         let sanitized = sanitize_tool_call(call);
                         let suppress_output = suppress
-                            || zeron_proto::delegation::is_delegating_command(call)
-                            || !matches!(sanitized, zeron_proto::ToolCall::Exec { .. });
+                            || cielon_proto::delegation::is_delegating_command(call)
+                            || !matches!(sanitized, cielon_proto::ToolCall::Exec { .. });
                         let shown_output = if suppress_output {
                             ""
                         } else {
@@ -4773,7 +4773,7 @@ fn format_history_prompt(
 }
 
 fn native_command(prompt: &str, harness: HarnessId) -> bool {
-    use zeron_proto::invocation::{self, Invocation};
+    use cielon_proto::invocation::{self, Invocation};
     let selected = invocation::invocation_links(prompt)
         .into_iter()
         .next()
@@ -4889,9 +4889,9 @@ const SPAWN_RETRY_DELAYS: [std::time::Duration; 3] = [
     std::time::Duration::from_secs(3),
 ];
 
-fn transient_start_failure(err: &zeron_harness::HarnessError, cli_just_replaced: bool) -> bool {
+fn transient_start_failure(err: &cielon_harness::HarnessError, cli_just_replaced: bool) -> bool {
     use std::io::ErrorKind;
-    let zeron_harness::HarnessError::Io(err) = err else {
+    let cielon_harness::HarnessError::Io(err) = err else {
         return false;
     };
     match err.kind() {
@@ -4942,9 +4942,9 @@ fn is_active(session: &Session) -> bool {
 const HEARTBEAT_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn touch_due(session: &Session, now: chrono::DateTime<Utc>) -> bool {
-    zeron_proto::view::session_expires(session)
+    cielon_proto::view::session_expires(session)
         && now.signed_duration_since(session.updated_at).num_milliseconds()
-            >= zeron_proto::view::SESSION_HEARTBEAT_MS
+            >= cielon_proto::view::SESSION_HEARTBEAT_MS
 }
 
 pub(crate) fn subagent_doc_id(chat_id: &str, tool_use_id: &str) -> String {
@@ -4986,13 +4986,13 @@ thread_local! {
 }
 
 struct WithheldSegment {
-    target: zeron_doc::SegmentHandle,
+    target: cielon_doc::SegmentHandle,
     written: Vec<MessagePart>,
     folded: Vec<MessagePart>,
 }
 
 struct PriorOpenSegment {
-    target: zeron_doc::SegmentHandle,
+    target: cielon_doc::SegmentHandle,
     written: Vec<MessagePart>,
     folded: Vec<MessagePart>,
     withhold_unresolved_execs: bool,
@@ -5054,7 +5054,7 @@ fn parts_have_unresolved_execs(parts: &[MessagePart]) -> bool {
         matches!(
             p,
             MessagePart::Tool {
-                call: zeron_proto::ToolCall::Exec { .. },
+                call: cielon_proto::ToolCall::Exec { .. },
                 privacy_suppressed: false,
                 ..
             }
@@ -5067,7 +5067,7 @@ struct SubagentSink {
     doc: crate::doc_host::DocWriter,
     entry_id: String,
     started_at: i64,
-    target: Option<zeron_doc::SegmentHandle>,
+    target: Option<cielon_doc::SegmentHandle>,
     written: Vec<MessagePart>,
     folded: Vec<MessagePart>,
     withheld_segments: Vec<WithheldSegment>,
@@ -5189,7 +5189,7 @@ impl SubagentSink {
     fn flush_withheld_snapshot(&mut self, device_id: &str, status: MessageStatus) -> Option<String> {
         self.dirty = true;
         self.flush(device_id, true);
-        let mut entries = zeron_doc::join_continuation_entries(self.doc.read_entries().ok()?);
+        let mut entries = cielon_doc::join_continuation_entries(self.doc.read_entries().ok()?);
         for entry in &mut entries {
             entry.parts = render_parts_with_policy(&entry.parts, true);
         }
@@ -5238,7 +5238,7 @@ impl SubagentSink {
         if let Err(err) = finished {
             tracing::warn!(doc = %self.doc_id, error = %err, "subagent sink finish failed");
         }
-        let mut entries = zeron_doc::join_continuation_entries(self.doc.read_entries().ok()?);
+        let mut entries = cielon_doc::join_continuation_entries(self.doc.read_entries().ok()?);
         if withhold_unresolved_execs {
             for entry in &mut entries {
                 entry.parts = render_parts_with_policy(&entry.parts, true);
@@ -5266,10 +5266,10 @@ fn subagent_chip_update(event: &AgentEvent) -> Option<&'static str> {
 
 fn auto_unavailable(
     request: &RunRequest,
-    offered: &[zeron_proto::AccessMode],
-) -> Option<zeron_harness::HarnessError> {
+    offered: &[cielon_proto::AccessMode],
+) -> Option<cielon_harness::HarnessError> {
     (!request.auto_approve && request.access.honored_by(offered).is_none()).then(|| {
-        zeron_harness::HarnessError::Protocol(
+        cielon_harness::HarnessError::Protocol(
             "This agent can't run in Auto. Choose another access mode or agent.".into(),
         )
     })
@@ -5313,9 +5313,9 @@ struct OpenExec {
     suppress_output: bool,
 }
 
-fn is_delegation_dispatch(d: &zeron_mcp::AuthenticatedToolDispatch) -> bool {
+fn is_delegation_dispatch(d: &cielon_mcp::AuthenticatedToolDispatch) -> bool {
     d.server.eq_ignore_ascii_case("zeron")
-        && zeron_proto::delegation::is_delegation_tool_name(&d.tool)
+        && cielon_proto::delegation::is_delegation_tool_name(&d.tool)
 }
 
 #[derive(Debug, Default)]
@@ -5429,7 +5429,7 @@ impl ExecCliCorrelator {
             inner = child;
         }
         match inner {
-            AgentEvent::ToolCall { id, .. } if id != zeron_proto::LIVE_PLAN_TOOL_ID => {
+            AgentEvent::ToolCall { id, .. } if id != cielon_proto::LIVE_PLAN_TOOL_ID => {
                 let pair = (scope_doc, id.clone());
                 if let Some(existing) = self.active_keys.get(&pair) {
                     return Some(existing.clone());
@@ -5439,7 +5439,7 @@ impl ExecCliCorrelator {
                 self.last_keys.insert(pair, key.clone());
                 Some(key)
             }
-            AgentEvent::ToolResult { id, .. } if id != zeron_proto::LIVE_PLAN_TOOL_ID => {
+            AgentEvent::ToolResult { id, .. } if id != cielon_proto::LIVE_PLAN_TOOL_ID => {
                 let pair = (scope_doc, id.clone());
                 self.active_keys
                     .remove(&pair)
@@ -5556,7 +5556,7 @@ impl ExecCliCorrelator {
     ) -> DispatchObservation {
         self.mark_delegation_dispatches(&dispatches);
         let suppress_output = self.suppressed_keys.contains(execution_key)
-            || zeron_proto::delegation::is_delegating_command(&zeron_proto::ToolCall::Exec {
+            || cielon_proto::delegation::is_delegating_command(&cielon_proto::ToolCall::Exec {
                 command: command.to_owned(),
             });
         if suppress_output {
@@ -5630,14 +5630,14 @@ impl ExecCliCorrelator {
         }
         match inner_ev {
             AgentEvent::ToolCall { id, call }
-                if matches!(call, zeron_proto::ToolCall::Exec { .. })
-                    && id != zeron_proto::LIVE_PLAN_TOOL_ID =>
+                if matches!(call, cielon_proto::ToolCall::Exec { .. })
+                    && id != cielon_proto::LIVE_PLAN_TOOL_ID =>
             {
                 let Some(exec_key) = execution_key else {
                     return false;
                 };
                 let suppress_output = self.suppressed_keys.contains(exec_key)
-                    || zeron_proto::delegation::is_delegating_command(call);
+                    || cielon_proto::delegation::is_delegating_command(call);
                 if suppress_output {
                     self.suppressed_keys.insert(exec_key.to_owned());
                 }
@@ -5744,11 +5744,11 @@ fn redact_committed_docs(
             match handle.doc().suppress_tool_parts_by_execution_keys(&keys) {
                 Ok(true) if frozen_subagent_docs.contains(doc_id) => {
                     if let Ok(entries) = handle.doc().read_entries() {
-                        let joined = zeron_doc::join_continuation_entries(entries);
+                        let joined = cielon_doc::join_continuation_entries(entries);
                         if let Ok(json) = serde_json::to_string(&joined) {
                             host.upload_tool_sidecar_durable(
                                 chat_id,
-                                zeron_doc::SidecarPayload {
+                                cielon_doc::SidecarPayload {
                                     part_id: doc_id.to_owned(),
                                     output: Some(json),
                                     diff: None,
@@ -5784,7 +5784,7 @@ fn flush_dirty_pending_subagents(
         {
             host.upload_tool_sidecar_durable(
                 chat_id,
-                zeron_doc::SidecarPayload {
+                cielon_doc::SidecarPayload {
                     part_id: doc_id,
                     output: Some(json),
                     diff: None,
@@ -5830,7 +5830,7 @@ fn redact_carried_over_live_event(
         });
     let suppressed = correlator.is_suppressed_key(event_exec_key)
         || matched.is_some_and(|(call, privacy_suppressed)| {
-            privacy_suppressed || zeron_proto::delegation::is_delegating_command(call)
+            privacy_suppressed || cielon_proto::delegation::is_delegating_command(call)
         });
     if suppressed {
         return suppress_tool_result_event(event);
@@ -5845,7 +5845,7 @@ fn redact_carried_over_live_event(
             image_payloads,
             exit_code,
         },
-        Some((zeron_proto::ToolCall::Exec { command }, _)),
+        Some((cielon_proto::ToolCall::Exec { command }, _)),
     ) = (event, matched)
     {
         return AgentEvent::ToolResult {
@@ -5853,7 +5853,7 @@ fn redact_carried_over_live_event(
             is_error: *is_error,
             output: output
                 .as_deref()
-                .and_then(|raw| zeron_doc::redact_exec_output(command, raw)),
+                .and_then(|raw| cielon_doc::redact_exec_output(command, raw)),
             diff: diff.clone(),
             preview_paths: preview_paths.clone(),
             image_payloads: image_payloads.clone(),
@@ -5902,12 +5902,12 @@ fn render_parts_with_policy(
                 let is_display_error = *is_error
                     && matches!(
                         &sanitized,
-                        zeron_proto::ToolCall::Mcp { server, tool, .. }
+                        cielon_proto::ToolCall::Mcp { server, tool, .. }
                             if server == "zeron" && matches!(tool.as_str(), "show_visual" | "show_image")
                     );
                 let suppress_exec_tail = suppress
-                    || zeron_proto::delegation::is_delegating_command(call)
-                    || (!matches!(sanitized, zeron_proto::ToolCall::Exec { .. }) && !is_display_error);
+                    || cielon_proto::delegation::is_delegating_command(call)
+                    || (!matches!(sanitized, cielon_proto::ToolCall::Exec { .. }) && !is_display_error);
                 MessagePart::Tool {
                     id: id.clone(),
                     call: sanitized,
@@ -5930,7 +5930,7 @@ fn render_parts_with_policy(
                     exit_code: if suppress_exec_tail { None } else { *exit_code },
                     output_truncated: if suppress_exec_tail { false } else { *output_truncated },
                     output_lines: if suppress_exec_tail { None } else { *output_lines },
-                    review: review.as_ref().map(|r| zeron_proto::ToolReview {
+                    review: review.as_ref().map(|r| cielon_proto::ToolReview {
                         risk: r.risk.as_deref().map(|risk| cap_review_text(risk, 32)),
                         reason: r.reason.as_deref().map(|why| cap_review_text(why, 600)),
                         ..r.clone()
@@ -5988,7 +5988,7 @@ fn finish_segment_returning_state<'a>(
     folded: &[MessagePart],
     status: MessageStatus,
     withhold_unresolved_execs: bool,
-) -> Result<(Option<(zeron_doc::SegmentHandle, Vec<MessagePart>)>, Option<WithheldSegment>), DocError> {
+) -> Result<(Option<(cielon_doc::SegmentHandle, Vec<MessagePart>)>, Option<WithheldSegment>), DocError> {
     let rendered = render_parts_with_policy(folded, withhold_unresolved_execs);
     let state = match writer {
         Some(w) => Some(w.finish_returning_handle_state(&rendered, status)?),
@@ -6056,7 +6056,7 @@ fn cursor_unstarted_history(
     prompt: &str,
     has_session: bool,
 ) -> Result<String, DocError> {
-    let prompt = zeron_proto::invocation::harness_prompt(prompt, HarnessId::Cursor);
+    let prompt = cielon_proto::invocation::harness_prompt(prompt, HarnessId::Cursor);
     let entries = doc.read_entries()?;
     let preceding: Vec<_> = entries
         .iter()
@@ -6095,7 +6095,7 @@ fn cursor_unstarted_history(
                 .join("\n")
         })
         .filter(|text| !text.is_empty())
-        .map(|text| zeron_proto::invocation::harness_prompt(&text, HarnessId::Cursor))
+        .map(|text| cielon_proto::invocation::harness_prompt(&text, HarnessId::Cursor))
         .collect();
     if previous.is_empty() {
         return Ok(prompt);
@@ -6166,7 +6166,7 @@ async fn drive_run(
         ..request.clone()
     });
     let mut _mcp_grant = None;
-    let mut _extra_mcp_grants: Vec<zeron_mcp::http::Grant> = Vec::new();
+    let mut _extra_mcp_grants: Vec<cielon_mcp::http::Grant> = Vec::new();
     let mut warm = if resume_state.idle {
         None
     } else {
@@ -6257,7 +6257,7 @@ async fn drive_run(
         if let Some((eff, board, phase)) = nav_turn_ctx {
             request.disable_native_subagents = true;
             if phase == crate::navigator::NavigatorWritePhase::ReadOnlyDelegated {
-                request.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+                request.sandbox = cielon_proto::SandboxLevel::ReadOnly;
             }
             let accounts = match inner.agent_accounts.get() {
                 Some(agent_accounts) => match agent_accounts.list(false).await {
@@ -6297,7 +6297,7 @@ async fn drive_run(
         let extra_origin = _mcp_grant
             .as_ref()
             .map(|g| g.origin().clone())
-            .unwrap_or_else(|| zeron_mcp::Origin {
+            .unwrap_or_else(|| cielon_mcp::Origin {
                 chat_id: Some(chat_id.clone()),
                 device_id: Some(inner.device_id.clone()),
                 access: expected_access,
@@ -6318,7 +6318,7 @@ async fn drive_run(
     }
     request.code_mode = code_mode;
     request.zeron_mcp_only = zeron_mcp_only;
-    let mut known_servers: Vec<zeron_harness::process::KnownServer> = request
+    let mut known_servers: Vec<cielon_harness::process::KnownServer> = request
         .mcp
         .iter()
         .chain(&request.extra_mcp)
@@ -6483,7 +6483,7 @@ async fn drive_run(
     let mut writer: Option<SegmentWriter<'_>> = None;
     if crate::runner::setup_pending() {
         let user_id = resume_state.user_message_id.clone();
-        entry_id = zeron_proto::cloud_setup_entry_id(&user_id);
+        entry_id = cielon_proto::cloud_setup_entry_id(&user_id);
         let sent_at = doc_ref.read_entries().ok().and_then(|entries| {
             entries
                 .iter()
@@ -6531,7 +6531,7 @@ async fn drive_run(
             request.resume.is_some(),
         )
         .map(|prompt| request.prompt = prompt)
-        .map_err(|e| zeron_harness::HarnessError::Protocol(e.to_string()))
+        .map_err(|e| cielon_harness::HarnessError::Protocol(e.to_string()))
     } else {
         Ok(())
     };
@@ -6566,15 +6566,15 @@ async fn drive_run(
                 }
                 if !matches!(harness_id, HarnessId::Cursor | HarnessId::Opencode) {
                     wire_request.prompt =
-                        zeron_proto::invocation::harness_prompt(&wire_request.prompt, harness_id);
+                        cielon_proto::invocation::harness_prompt(&wire_request.prompt, harness_id);
                 }
                 wire_request.env.insert(
-                    zeron_proto::ORIGIN_ENV.into(),
-                    zeron_proto::chat_origin(&chat_id),
+                    cielon_proto::ORIGIN_ENV.into(),
+                    cielon_proto::chat_origin(&chat_id),
                 );
                 if let Some(path) = verified_run_file.as_ref() {
                     wire_request.env.insert(
-                        zeron_proto::McpServer::RUN_FILE_ENV.into(),
+                        cielon_proto::McpServer::RUN_FILE_ENV.into(),
                         path.to_string_lossy().into_owned(),
                     );
                 }
@@ -6627,7 +6627,7 @@ async fn drive_run(
                         }
                         res
                     }
-                    Err(message) => Err(zeron_harness::HarnessError::NotSignedIn(message)),
+                    Err(message) => Err(cielon_harness::HarnessError::NotSignedIn(message)),
                 }
             } else {
                 Ok(futures::stream::once(async {
@@ -6649,7 +6649,7 @@ async fn drive_run(
             .await;
     }
     let cli_just_replaced = match &started {
-        Err(zeron_harness::HarnessError::Io(err))
+        Err(cielon_harness::HarnessError::Io(err))
             if err.kind() == std::io::ErrorKind::PermissionDenied =>
         {
             let harness = harness.clone();
@@ -6840,7 +6840,7 @@ async fn drive_run(
         .and_then(|v| v.parse::<u64>().ok())
         .map(std::time::Duration::from_millis);
     let session_idle = idle_override.unwrap_or(
-        if zeron_proto::voice::is_orchestrator_chat(&chat_id) {
+        if cielon_proto::voice::is_orchestrator_chat(&chat_id) {
             std::time::Duration::from_secs(5 * 60)
         } else if stops_when_idle {
             AGENT_IDLE_STOP
@@ -6850,7 +6850,7 @@ async fn drive_run(
     );
     let short_window = idle_override.is_none()
         && stops_when_idle
-        && !zeron_proto::voice::is_orchestrator_chat(&chat_id);
+        && !cielon_proto::voice::is_orchestrator_chat(&chat_id);
     let unwatched_idle = if short_window { UNWATCHED_IDLE_STOP } else { session_idle };
     let mut viewers_changed = inner.viewers.sender().subscribe();
     let subagent_silence = idle_override.map_or(SUBAGENT_SILENCE, |idle| idle * 8);
@@ -6939,7 +6939,7 @@ async fn drive_run(
                             };
                             inner.set_waiting(
                                 &chat_id,
-                                Some(zeron_proto::SessionWaiting { since: parked.since, on: on.clone() }),
+                                Some(cielon_proto::SessionWaiting { since: parked.since, on: on.clone() }),
                             );
                         } else if !on.is_empty() && !interrupted && !inner.awaiting_input(&chat_id) {
                             let since = Utc::now();
@@ -6951,7 +6951,7 @@ async fn drive_run(
                             });
                             inner.set_waiting(
                                 &chat_id,
-                                Some(zeron_proto::SessionWaiting { since, on: on.clone() }),
+                                Some(cielon_proto::SessionWaiting { since, on: on.clone() }),
                             );
                         }
                     } else if last_waiting
@@ -7092,7 +7092,7 @@ async fn drive_run(
                         }
                         let known = known_servers.clone();
                         let lingering = tokio::task::spawn_blocking(move || {
-                            zeron_harness::process::unexpected_descendants(pid, &known)
+                            cielon_harness::process::unexpected_descendants(pid, &known)
                         })
                         .await
                         .unwrap_or_else(|_| vec!["(the check failed)".to_owned()]);
@@ -7286,7 +7286,7 @@ async fn drive_run(
                     && steerable
                     && !folded.iter().any(|p| match p {
                         MessagePart::Tool { id, resolved: false, .. } => {
-                            id != zeron_proto::LIVE_PLAN_TOOL_ID
+                            id != cielon_proto::LIVE_PLAN_TOOL_ID
                         }
                         MessagePart::Input { resolved: false, .. } => true,
                         _ => false,
@@ -7436,9 +7436,9 @@ async fn drive_run(
                                     .and_then(|r| r.model.clone())
                             })
                             .unwrap_or_else(|| harness_id.as_str().to_owned());
-                        let usage = zeron_harness::api_usage::estimate(
+                        let usage = cielon_harness::api_usage::estimate(
                             &model,
-                            zeron_proto::ApiUsage {
+                            cielon_proto::ApiUsage {
                                 input: *input_tokens,
                                 output: *output_tokens,
                                 ..Default::default()
@@ -7533,7 +7533,7 @@ async fn drive_run(
                         }
                     }
                 }
-                zeron_doc::fold_event_into_parts(&mut folded, &event);
+                cielon_doc::fold_event_into_parts(&mut folded, &event);
                 if !dirty {
                     dirty = true;
                     flush_at = next_commit(last_flush);
@@ -7599,7 +7599,7 @@ async fn drive_run(
                     continue;
                 }
                 let was_clean = !sink.dirty;
-                zeron_doc::fold_event_into_parts(&mut sink.folded, sub_event);
+                cielon_doc::fold_event_into_parts(&mut sink.folded, sub_event);
                 if let Some(ref key) = sub_exec_key {
                     let mut inner_ev = sub_event.as_ref();
                     while let AgentEvent::Subagent { event: child, .. } = inner_ev {
@@ -7686,7 +7686,7 @@ async fn drive_run(
                         frozen_subagent_docs.insert(doc_id.clone());
                         host.upload_tool_sidecar(
                             &chat_id,
-                            zeron_doc::SidecarPayload {
+                            cielon_doc::SidecarPayload {
                                 part_id: doc_id,
                                 output: Some(json),
                                 diff: None,
@@ -7706,7 +7706,7 @@ async fn drive_run(
                         frozen_subagent_docs.insert(doc_id.clone());
                         host.upload_tool_sidecar(
                             &chat_id,
-                            zeron_doc::SidecarPayload {
+                            cielon_doc::SidecarPayload {
                                 part_id: doc_id,
                                 output: Some(json),
                                 diff: None,
@@ -7771,9 +7771,9 @@ async fn drive_run(
                     .get(&chat_id)
                     .and_then(|r| r.model.clone())
                     .unwrap_or_else(|| harness_id.as_str().to_owned());
-                let usage = zeron_harness::api_usage::estimate(
+                let usage = cielon_harness::api_usage::estimate(
                     &model,
-                    zeron_proto::ApiUsage {
+                    cielon_proto::ApiUsage {
                         input: *input_tokens,
                         output: *output_tokens,
                         ..Default::default()
@@ -7831,7 +7831,7 @@ async fn drive_run(
                 ) || matches!(
                     &event,
                     AgentEvent::ToolCall { id, .. }
-                        if id == zeron_proto::LIVE_PLAN_TOOL_ID || !seen_tools.contains(id)
+                        if id == cielon_proto::LIVE_PLAN_TOOL_ID || !seen_tools.contains(id)
                 ));
             if self_continued {
                 tracing::info!(
@@ -7902,7 +7902,7 @@ async fn drive_run(
                     }
                     AgentEvent::InputResolved { .. } => continue,
                     AgentEvent::ToolCall { id, .. } | AgentEvent::ToolResult { id, .. }
-                        if id != zeron_proto::LIVE_PLAN_TOOL_ID
+                        if id != cielon_proto::LIVE_PLAN_TOOL_ID
                             && prior_open.contains_tool(id) => {}
                     _ => continue,
                 }
@@ -7918,8 +7918,8 @@ async fn drive_run(
                 .any(|p| matches!(p, MessagePart::Tool { id: pid, .. } if pid == id))
         };
         match &event {
-            AgentEvent::ToolCall { id, .. } if id == zeron_proto::LIVE_PLAN_TOOL_ID => {}
-            AgentEvent::ToolResult { id, .. } if id == zeron_proto::LIVE_PLAN_TOOL_ID => {}
+            AgentEvent::ToolCall { id, .. } if id == cielon_proto::LIVE_PLAN_TOOL_ID => {}
+            AgentEvent::ToolResult { id, .. } if id == cielon_proto::LIVE_PLAN_TOOL_ID => {}
             AgentEvent::ToolCall { id, .. } | AgentEvent::ToolResult { id, .. }
                 if !in_segment(&folded, id) && prior_open.contains_tool(id) =>
             {
@@ -8064,7 +8064,7 @@ async fn drive_run(
         }
         match &event {
             AgentEvent::ToolCall { id, .. }
-                if id != zeron_proto::LIVE_PLAN_TOOL_ID && !closed_tools.contains(id) =>
+                if id != cielon_proto::LIVE_PLAN_TOOL_ID && !closed_tools.contains(id) =>
             {
                 if open_tools.insert(id.clone()) {
                     publish_open(&open_tools);
@@ -8383,8 +8383,8 @@ async fn drive_run(
             let obs = match &event {
                 AgentEvent::ToolCall {
                     id,
-                    call: zeron_proto::ToolCall::Exec { command },
-                } if id != zeron_proto::LIVE_PLAN_TOOL_ID
+                    call: cielon_proto::ToolCall::Exec { command },
+                } if id != cielon_proto::LIVE_PLAN_TOOL_ID
                     && !exec_correlator.is_open_exec(&chat_id, id) =>
                 {
                     if let Some(ref key) = event_exec_key {
@@ -8735,7 +8735,7 @@ async fn drive_run(
                         });
                         since
                     };
-                    inner.set_runtime_wait(&chat_id, Some(zeron_proto::SessionWaiting { since, on }));
+                    inner.set_runtime_wait(&chat_id, Some(cielon_proto::SessionWaiting { since, on }));
                     inner.set_status_with_completion(&chat_id, SessionStatus::Idle, false, None, None);
                     continue;
                 }
@@ -8833,7 +8833,7 @@ async fn drive_run(
             frozen_subagent_docs.insert(doc_id.clone());
             host.upload_tool_sidecar_durable(
                 &chat_id,
-                zeron_doc::SidecarPayload {
+                cielon_doc::SidecarPayload {
                     part_id: doc_id,
                     output: Some(json),
                     diff: None,
@@ -8854,7 +8854,7 @@ async fn drive_run(
             frozen_subagent_docs.insert(doc_id.clone());
             host.upload_tool_sidecar_durable(
                 &chat_id,
-                zeron_doc::SidecarPayload {
+                cielon_doc::SidecarPayload {
                     part_id: doc_id,
                     output: Some(json),
                     diff: None,
@@ -9065,14 +9065,14 @@ impl PendingDecisionTracker {
         }
     }
 
-    fn on_requested(&mut self, request_id: &str, questions: &[zeron_proto::UserInputQuestion]) {
+    fn on_requested(&mut self, request_id: &str, questions: &[cielon_proto::UserInputQuestion]) {
         let (Some(state), Some(tx)) = (self.state.as_ref(), self.tx.as_ref()) else {
             return;
         };
         if request_id.trim().is_empty() {
             return;
         }
-        let decision_kind = if zeron_proto::is_approval(questions) {
+        let decision_kind = if cielon_proto::is_approval(questions) {
             "approval"
         } else {
             "question"
@@ -9343,14 +9343,14 @@ mod tests {
     fn liveness_touches_only_rows_that_expire_once_a_heartbeat_old() {
         let now = Utc::now();
         let ms = chrono::Duration::milliseconds;
-        let beat = zeron_proto::view::SESSION_HEARTBEAT_MS;
+        let beat = cielon_proto::view::SESSION_HEARTBEAT_MS;
         for status in [SessionStatus::Working, SessionStatus::AwaitingInput] {
             assert!(!touch_due(&session_at(status, now - ms(beat - 1)), now));
             assert!(touch_due(&session_at(status, now - ms(beat)), now));
         }
         let check = HEARTBEAT_CHECK.as_millis() as i64;
         assert!(beat + check <= 30_000);
-        assert!(beat + check + 15_000 <= zeron_proto::view::SESSION_STALE_MS);
+        assert!(beat + check + 15_000 <= cielon_proto::view::SESSION_STALE_MS);
 
         let long_ago = now - chrono::Duration::minutes(20);
         assert!(!touch_due(&session_at(SessionStatus::Idle, long_ago), now));
@@ -9359,7 +9359,7 @@ mod tests {
         subagents.running_subagents = 1;
         assert!(touch_due(&subagents, now));
         let mut waiting = session_at(SessionStatus::Idle, long_ago);
-        waiting.waiting = Some(zeron_proto::SessionWaiting {
+        waiting.waiting = Some(cielon_proto::SessionWaiting {
             on: Vec::new(),
             since: long_ago,
         });
@@ -9381,18 +9381,18 @@ mod tests {
 
     #[test]
     fn cursor_recovery_converts_rich_messages_before_json_encoding() {
-        let doc = zeron_doc::SessionDoc::init("cursor-rich-recovery").unwrap();
-        let skill = zeron_proto::invocation::Invocation::Skill {
+        let doc = cielon_doc::SessionDoc::init("cursor-rich-recovery").unwrap();
+        let skill = cielon_proto::invocation::Invocation::Skill {
             name: "review \"quoted\"".into(),
             path: "/repo/quoted \"path\"/SKILL.md".into(),
             command: None,
         }
         .link();
         let previous = format!("Previous {skill}\nSecond line with \\ and \"quotes\"");
-        doc.push_message(&zeron_doc::SessionMessageEntry {
+        doc.push_message(&cielon_doc::SessionMessageEntry {
             id: "u1".into(),
-            role: zeron_doc::MessageRole::User,
-            parts: vec![zeron_doc::MessagePart::Text {
+            role: cielon_doc::MessageRole::User,
+            parts: vec![cielon_doc::MessagePart::Text {
                 id: "u1-text".into(),
                 text: previous.clone(),
             }],
@@ -9412,31 +9412,31 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(json).unwrap();
         assert_eq!(
             parsed["currentUserMessage"],
-            zeron_proto::invocation::harness_prompt(&current, zeron_proto::HarnessId::Cursor)
+            cielon_proto::invocation::harness_prompt(&current, cielon_proto::HarnessId::Cursor)
         );
         assert_eq!(
             parsed["previousUserMessages"][0],
-            zeron_proto::invocation::harness_prompt(&previous, zeron_proto::HarnessId::Cursor)
+            cielon_proto::invocation::harness_prompt(&previous, cielon_proto::HarnessId::Cursor)
         );
     }
 
     #[test]
     fn cursor_without_a_session_id_retains_only_preceding_user_messages() {
-        let doc = zeron_doc::SessionDoc::init("cursor-unstarted").unwrap();
+        let doc = cielon_doc::SessionDoc::init("cursor-unstarted").unwrap();
         for (id, role, text) in [
             (
                 "u1",
-                zeron_doc::MessageRole::User,
+                cielon_doc::MessageRole::User,
                 "first interrupted request",
             ),
-            ("a1", zeron_doc::MessageRole::Assistant, "partial output"),
-            ("u2", zeron_doc::MessageRole::User, "current request"),
-            ("u3", zeron_doc::MessageRole::User, "future pending request"),
+            ("a1", cielon_doc::MessageRole::Assistant, "partial output"),
+            ("u2", cielon_doc::MessageRole::User, "current request"),
+            ("u3", cielon_doc::MessageRole::User, "future pending request"),
         ] {
-            doc.push_message(&zeron_doc::SessionMessageEntry {
+            doc.push_message(&cielon_doc::SessionMessageEntry {
                 id: id.into(),
                 role,
-                parts: vec![zeron_doc::MessagePart::Text {
+                parts: vec![cielon_doc::MessagePart::Text {
                     id: format!("{id}-text"),
                     text: text.into(),
                 }],
@@ -9476,7 +9476,7 @@ mod tests {
         assert_eq!(doc.read_entries().unwrap().len(), 4);
     }
 
-    use zeron_proto::{HarnessId, RunRequest, SandboxLevel};
+    use cielon_proto::{HarnessId, RunRequest, SandboxLevel};
 
     #[tokio::test]
     async fn generated_image_failure_is_sanitized_even_inside_subagents() {
@@ -9507,7 +9507,7 @@ mod tests {
             &mut parts,
             &AgentEvent::ToolCall {
                 id: "i".into(),
-                call: zeron_proto::ToolCall::Unknown {
+                call: cielon_proto::ToolCall::Unknown {
                     name: "Generate image".into(),
                     input: None,
                 },
@@ -9580,7 +9580,7 @@ mod tests {
                 output: None,
                 diff: None,
                 preview_paths: Vec::new(),
-                image_payloads: vec![zeron_proto::ToolResultImage {
+                image_payloads: vec![cielon_proto::ToolResultImage {
                     name: "1.png".into(),
                     data_base64: png_b64.into(),
                 }],
@@ -9658,7 +9658,7 @@ mod tests {
             output: None,
             diff: None,
             preview_paths: Vec::new(),
-            image_payloads: vec![zeron_proto::ToolResultImage {
+            image_payloads: vec![cielon_proto::ToolResultImage {
                 name: "note.txt".into(),
                 data_base64: base64::engine::general_purpose::STANDARD
                     .encode(b"not an image")
@@ -9681,7 +9681,7 @@ mod tests {
 
         for payloads in [
             Vec::new(),
-            vec![zeron_proto::ToolResultImage {
+            vec![cielon_proto::ToolResultImage {
                 name: "1.png".into(),
                 data_base64: png_b64.into(),
             }],
@@ -9742,7 +9742,7 @@ mod tests {
     async fn journal_harness_session_matches_forward_scan() {
         fn started(id: &str, cwd: &str) -> AgentEvent {
             AgentEvent::SessionStarted {
-                harness: zeron_proto::HarnessId::ClaudeCode,
+                harness: cielon_proto::HarnessId::ClaudeCode,
                 model: "m".into(),
                 tools: Vec::new(),
                 cwd: cwd.into(),
@@ -9875,13 +9875,13 @@ mod tests {
         std::io::Write::write_all(&mut f, b"{\"seq\":3,\"event\":{\"type\":\"done\"").unwrap();
         assert_eq!(
             sessions.inner.journal_harness_session("started-only"),
-            Some(("s1".into(), "/a".into(), Some(zeron_proto::HarnessId::ClaudeCode)))
+            Some(("s1".into(), "/a".into(), Some(cielon_proto::HarnessId::ClaudeCode)))
         );
     }
 
     #[test]
     fn auto_is_refused_where_it_would_become_full_access() {
-        use zeron_proto::AccessMode::{self, *};
+        use cielon_proto::AccessMode::{self, *};
         let asking = |access: AccessMode, auto_approve: bool| RunRequest {
             access,
             auto_approve,
@@ -9900,7 +9900,7 @@ mod tests {
             prompt: "first".into(),
             harness: None,
             model: Some("grok-4.6".into()),
-            reasoning: Some(zeron_proto::ReasoningLevel::High),
+            reasoning: Some(cielon_proto::ReasoningLevel::High),
             model_options: serde_json::Map::new(),
             cwd: "/tmp".into(),
             sandbox: SandboxLevel::WorkspaceWrite,
@@ -9925,7 +9925,7 @@ mod tests {
         fail: bool,
     }
     #[async_trait::async_trait]
-    impl zeron_harness::Harness for IdleStartupFixture {
+    impl cielon_harness::Harness for IdleStartupFixture {
         fn id(&self) -> HarnessId {
             HarnessId::Codex
         }
@@ -9935,22 +9935,22 @@ mod tests {
         fn supports_steering(&self) -> bool {
             false
         }
-        fn steering_mode(&self) -> zeron_proto::SteeringMode {
-            zeron_proto::SteeringMode::TurnBoundary
+        fn steering_mode(&self) -> cielon_proto::SteeringMode {
+            cielon_proto::SteeringMode::TurnBoundary
         }
-        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
+        fn reasoning_levels(&self) -> &[cielon_proto::ReasoningLevel] {
             &[]
         }
-        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+        async fn models(&self) -> Result<Vec<cielon_proto::Model>, cielon_harness::HarnessError> {
             Ok(vec![])
         }
         async fn start_idle(
             &self,
             request: RunRequest,
-            _controls: zeron_harness::RunControls,
+            _controls: cielon_harness::RunControls,
         ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
-            zeron_harness::HarnessError,
+            futures::stream::BoxStream<'static, Result<AgentEvent, cielon_harness::HarnessError>>,
+            cielon_harness::HarnessError,
         > {
             use futures::StreamExt;
             self.idle_calls
@@ -9959,7 +9959,7 @@ mod tests {
             assert_eq!(request.resume.as_deref(), Some("old-native-thread"));
             let event = if self.fail {
                 AgentEvent::Done {
-                    status: zeron_proto::DoneStatus::Errored,
+                    status: cielon_proto::DoneStatus::Errored,
                     result: None,
                     error: Some("offline startup failed".into()),
                     session_id: None,
@@ -9981,14 +9981,14 @@ mod tests {
         async fn run(
             &self,
             _request: RunRequest,
-            _controls: zeron_harness::RunControls,
+            _controls: cielon_harness::RunControls,
         ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
-            zeron_harness::HarnessError,
+            futures::stream::BoxStream<'static, Result<AgentEvent, cielon_harness::HarnessError>>,
+            cielon_harness::HarnessError,
         > {
             self.inference_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err(zeron_harness::HarnessError::Protocol(
+            Err(cielon_harness::HarnessError::Protocol(
                 "fixture forbids inference".into(),
             ))
         }
@@ -10054,7 +10054,7 @@ mod tests {
         assert!(
             !entries
                 .iter()
-                .any(|entry| entry.role == zeron_doc::MessageRole::User)
+                .any(|entry| entry.role == cielon_doc::MessageRole::User)
         );
         if !fail {
             assert!(entries.is_empty());
@@ -10086,7 +10086,7 @@ mod tests {
         let config = RuntimeConfig::new(
             HarnessId::Grok,
             &initial,
-            Arc::new(zeron_harness::AcpHarness::grok()),
+            Arc::new(cielon_harness::AcpHarness::grok()),
         );
 
         let mut follow_up = initial.clone();
@@ -10105,7 +10105,7 @@ mod tests {
         let config = RuntimeConfig::new(
             HarnessId::Grok,
             &spelled,
-            Arc::new(zeron_harness::AcpHarness::grok()),
+            Arc::new(cielon_harness::AcpHarness::grok()),
         );
         follow_up
             .model_options
@@ -10116,13 +10116,13 @@ mod tests {
         assert!(!config.can_route(HarnessId::Grok, &follow_up));
         follow_up.model = initial.model.clone();
 
-        follow_up.reasoning = Some(zeron_proto::ReasoningLevel::Medium);
+        follow_up.reasoning = Some(cielon_proto::ReasoningLevel::Medium);
         assert!(!config.can_route(HarnessId::Grok, &follow_up));
     }
 
     #[test]
     fn claude_routing_compares_what_the_cli_launches_with() {
-        let claude = || -> Arc<dyn Harness> { Arc::new(zeron_harness::ClaudeHarness::new()) };
+        let claude = || -> Arc<dyn Harness> { Arc::new(cielon_harness::ClaudeHarness::new()) };
         let mut initial = request();
         initial.model = Some("claude-opus-5-5".into());
         initial
@@ -10180,7 +10180,7 @@ mod tests {
     async fn subagent_sink_flush_clears_dirty_when_nothing_folded() {
         use super::*;
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(zeron_sync::DocsStore::open(dir.path()).unwrap());
+        let store = Arc::new(cielon_sync::DocsStore::open(dir.path()).unwrap());
         let host = DocHost::new(
             store,
             crate::doc_host::DocHostConfig {
@@ -10220,13 +10220,13 @@ mod tests {
         fn supports_steering(&self) -> bool {
             true
         }
-        fn steering_mode(&self) -> zeron_proto::SteeringMode {
-            zeron_proto::SteeringMode::StepBoundary
+        fn steering_mode(&self) -> cielon_proto::SteeringMode {
+            cielon_proto::SteeringMode::StepBoundary
         }
-        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
-            &[zeron_proto::ReasoningLevel::Medium]
+        fn reasoning_levels(&self) -> &[cielon_proto::ReasoningLevel] {
+            &[cielon_proto::ReasoningLevel::Medium]
         }
-        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+        async fn models(&self) -> Result<Vec<cielon_proto::Model>, cielon_harness::HarnessError> {
             Ok(vec![])
         }
         async fn run(
@@ -10234,8 +10234,8 @@ mod tests {
             _request: RunRequest,
             _controls: RunControls,
         ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
-            zeron_harness::HarnessError,
+            futures::stream::BoxStream<'static, Result<AgentEvent, cielon_harness::HarnessError>>,
+            cielon_harness::HarnessError,
         > {
             let mut feed = self
                 .feed
@@ -10276,7 +10276,7 @@ mod tests {
         .unwrap();
         feed.send(AgentEvent::ToolCall {
             id: "tool-1".into(),
-            call: zeron_proto::ToolCall::Unknown {
+            call: cielon_proto::ToolCall::Unknown {
                 name: "Agent: probe".into(),
                 input: None,
             },
@@ -10329,7 +10329,7 @@ mod tests {
             .unwrap();
         let call = |id: &str, name: &str| AgentEvent::ToolCall {
             id: id.into(),
-            call: zeron_proto::ToolCall::Unknown {
+            call: cielon_proto::ToolCall::Unknown {
                 name: name.into(),
                 input: None,
             },
@@ -10540,7 +10540,7 @@ mod tests {
     #[test]
     fn only_transient_start_failures_retry() {
         use std::io::{Error, ErrorKind};
-        use zeron_harness::HarnessError;
+        use cielon_harness::HarnessError;
         for kind in [
             ErrorKind::ResourceBusy,
             ErrorKind::ExecutableFileBusy,
@@ -10607,7 +10607,7 @@ mod tests {
                 "{harness:?}"
             );
         }
-        let selected = zeron_proto::invocation::Invocation::Command {
+        let selected = cielon_proto::invocation::Invocation::Command {
             name: "review".into(),
         }
         .link();
@@ -10642,13 +10642,13 @@ mod tests {
         fn supports_steering(&self) -> bool {
             true
         }
-        fn steering_mode(&self) -> zeron_proto::SteeringMode {
-            zeron_proto::SteeringMode::StepBoundary
+        fn steering_mode(&self) -> cielon_proto::SteeringMode {
+            cielon_proto::SteeringMode::StepBoundary
         }
-        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
-            &[zeron_proto::ReasoningLevel::Medium]
+        fn reasoning_levels(&self) -> &[cielon_proto::ReasoningLevel] {
+            &[cielon_proto::ReasoningLevel::Medium]
         }
-        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+        async fn models(&self) -> Result<Vec<cielon_proto::Model>, cielon_harness::HarnessError> {
             Ok(vec![])
         }
         async fn run(
@@ -10656,8 +10656,8 @@ mod tests {
             _request: RunRequest,
             controls: RunControls,
         ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
-            zeron_harness::HarnessError,
+            futures::stream::BoxStream<'static, Result<AgentEvent, cielon_harness::HarnessError>>,
+            cielon_harness::HarnessError,
         > {
             *self.turn.lock().unwrap() = Some(controls.turn.clone());
             let mut feed = self
@@ -10686,13 +10686,13 @@ mod tests {
         fn stops_turn_in_place(&self) -> bool {
             true
         }
-        fn steering_mode(&self) -> zeron_proto::SteeringMode {
+        fn steering_mode(&self) -> cielon_proto::SteeringMode {
             self.0.steering_mode()
         }
-        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
+        fn reasoning_levels(&self) -> &[cielon_proto::ReasoningLevel] {
             self.0.reasoning_levels()
         }
-        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+        async fn models(&self) -> Result<Vec<cielon_proto::Model>, cielon_harness::HarnessError> {
             Ok(vec![])
         }
         async fn run(
@@ -10700,8 +10700,8 @@ mod tests {
             request: RunRequest,
             controls: RunControls,
         ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
-            zeron_harness::HarnessError,
+            futures::stream::BoxStream<'static, Result<AgentEvent, cielon_harness::HarnessError>>,
+            cielon_harness::HarnessError,
         > {
             self.0.run(request, controls).await
         }
@@ -10810,12 +10810,12 @@ mod tests {
         WakeRig { core, feed, turn, chat, _dir: dir }
     }
 
-    fn waiting_agent(id: &str) -> zeron_proto::WaitingOn {
-        zeron_proto::WaitingOn::runtime(id, zeron_proto::WaitingKind::Agent, format!("agent {id}"))
+    fn waiting_agent(id: &str) -> cielon_proto::WaitingOn {
+        cielon_proto::WaitingOn::runtime(id, cielon_proto::WaitingKind::Agent, format!("agent {id}"))
     }
 
-    fn bg_process(id: &str) -> zeron_proto::BackgroundTask {
-        zeron_proto::BackgroundTask {
+    fn bg_process(id: &str) -> cielon_proto::BackgroundTask {
+        cielon_proto::BackgroundTask {
             id: id.into(),
             command: format!("run {id}"),
             description: None,
@@ -11164,12 +11164,12 @@ mod tests {
             .expect("expiring session schedules a deadline");
         assert!(
             next > std::time::Duration::from_secs(20)
-                && next <= std::time::Duration::from_millis(zeron_proto::view::SESSION_HEARTBEAT_MS as u64),
+                && next <= std::time::Duration::from_millis(cielon_proto::view::SESSION_HEARTBEAT_MS as u64),
             "unexpected next deadline: {next:?}"
         );
 
         let stale = Utc::now()
-            - chrono::Duration::milliseconds(zeron_proto::view::SESSION_HEARTBEAT_MS + 5_000);
+            - chrono::Duration::milliseconds(cielon_proto::view::SESSION_HEARTBEAT_MS + 5_000);
         sessions.set_updated_at_for_tests("busy-chat", stale);
         let after = sessions
             .heartbeat_and_next_in(["busy-chat"])
@@ -11248,13 +11248,13 @@ mod tests {
 
         struct NoopService;
         #[async_trait::async_trait]
-        impl zeron_rpc::RpcService for NoopService {
+        impl cielon_rpc::RpcService for NoopService {
             async fn handle(
                 &self,
                 _method: &str,
                 _params: serde_json::Value,
-            ) -> Result<zeron_rpc::RpcReply, zeron_rpc::RpcError> {
-                Ok(zeron_rpc::RpcReply::Value(serde_json::Value::Null))
+            ) -> Result<cielon_rpc::RpcReply, cielon_rpc::RpcError> {
+                Ok(cielon_rpc::RpcReply::Value(serde_json::Value::Null))
             }
         }
 
@@ -11262,12 +11262,12 @@ mod tests {
         let profile = crate::profile::EngineProfile::local(dir.path()).unwrap();
         let manager = crate::mcp_servers::McpServers::new(&profile, dir.path(), "host", None);
         manager
-            .upsert_server(zeron_proto::UpsertMcpServerRequest {
+            .upsert_server(cielon_proto::UpsertMcpServerRequest {
                 id: Some("docs".into()),
                 name: "Docs".into(),
-                transport: zeron_proto::McpTransport::Http,
+                transport: cielon_proto::McpTransport::Http,
                 url: Some("https://docs.example/mcp".into()),
-                auth_kind: zeron_proto::McpAuthKind::None,
+                auth_kind: cielon_proto::McpAuthKind::None,
                 enabled: Some(true),
                 ..Default::default()
             })
@@ -11288,7 +11288,7 @@ mod tests {
 
         let endpoint = lock(&sessions.inner.mcp_endpoint).clone().unwrap();
         let grant = endpoint
-            .grant(zeron_mcp::Origin {
+            .grant(cielon_mcp::Origin {
                 chat_id: Some("chat-1".into()),
                 ..Default::default()
             })
@@ -11301,7 +11301,7 @@ mod tests {
         assert_eq!(warm_env, run_env);
         let run_file = std::path::PathBuf::from(
             run_env
-                .get(zeron_proto::McpServer::RUN_FILE_ENV)
+                .get(cielon_proto::McpServer::RUN_FILE_ENV)
                 .expect("ZERON_RUN_FILE must be set"),
         );
         let run_json: serde_json::Value =
@@ -11317,9 +11317,9 @@ mod tests {
                 reasoning: None,
                 model_options: Default::default(),
                 cwd: "/tmp".into(),
-                sandbox: zeron_proto::SandboxLevel::DangerFullAccess,
+                sandbox: cielon_proto::SandboxLevel::DangerFullAccess,
                 auto_approve: true,
-                access: zeron_proto::AccessMode::FullAccess,
+                access: cielon_proto::AccessMode::FullAccess,
                 plan: false,
                 code_mode: false,
                 zeron_mcp_only: false,
@@ -11360,7 +11360,7 @@ mod tests {
 
             let mut sandboxed_req = full_req.clone();
             sandboxed_req.auto_approve = false;
-            sandboxed_req.access = zeron_proto::AccessMode::Auto;
+            sandboxed_req.access = cielon_proto::AccessMode::Auto;
             let codex_auto = sessions.inner.build_zeron_tools(
                 "chat-1",
                 HarnessId::Codex,
@@ -11394,7 +11394,7 @@ mod tests {
             sessions.set_cli_shim_ready(true);
 
             let mut claude_sup = sandboxed_req.clone();
-            claude_sup.access = zeron_proto::AccessMode::Supervised;
+            claude_sup.access = cielon_proto::AccessMode::Supervised;
             let claude_setup = sessions.inner.build_zeron_tools(
                 "chat-1",
                 HarnessId::ClaudeCode,
@@ -11454,9 +11454,9 @@ mod tests {
                         reasoning: None,
                         model_options: Default::default(),
                         cwd: "/tmp".into(),
-                        sandbox: zeron_proto::SandboxLevel::DangerFullAccess,
+                        sandbox: cielon_proto::SandboxLevel::DangerFullAccess,
                         auto_approve: true,
-                        access: zeron_proto::AccessMode::FullAccess,
+                        access: cielon_proto::AccessMode::FullAccess,
                         plan: false,
                         code_mode: false,
                         zeron_mcp_only: false,
@@ -11487,7 +11487,7 @@ mod tests {
             journal.clone(),
             Arc::new(HarnessRegistry::new()),
         );
-        let store = Arc::new(zeron_sync::DocsStore::open(dir.path().join("docs.db")).unwrap());
+        let store = Arc::new(cielon_sync::DocsStore::open(dir.path().join("docs.db")).unwrap());
         let doc_host = crate::doc_host::DocHost::new(
             store,
             crate::doc_host::DocHostConfig {
@@ -11508,7 +11508,7 @@ mod tests {
         // 1. Ordinary command followed by an authenticated CLI dispatch with no exec_target.
         let ev_git_call = AgentEvent::ToolCall {
             id: "t-git".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: cielon_proto::ToolCall::Exec {
                 command: "git status --short".into(),
             },
         };
@@ -11554,7 +11554,7 @@ mod tests {
         // 2. Zeron CLI/MCP command with real output (and a secret token that must still be redacted).
         let ev_cli_call = AgentEvent::ToolCall {
             id: "t-cli".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: cielon_proto::ToolCall::Exec {
                 command: r#"zeron mcp call linear list_issues '{"team":"ENG"}'"#.into(),
             },
         };
@@ -11563,7 +11563,7 @@ mod tests {
         fold_event_into_parts(&mut folded, &ev_cli_call);
         stamp_execution_key(&mut folded, "t-cli", &k_cli);
         let dispatch = ObservedCliDispatch {
-            dispatch: zeron_mcp::AuthenticatedToolDispatch {
+            dispatch: cielon_mcp::AuthenticatedToolDispatch {
                 server: "linear".into(),
                 tool: "list_issues".into(),
                 badge: None,
@@ -11701,7 +11701,7 @@ mod tests {
         // may send on the permit or write an orphaned user message into the closed run.
         let dir = tempfile::tempdir().unwrap();
         let journal = Arc::new(RunJournal::open(dir.path().join("journals")).unwrap());
-        let store = Arc::new(zeron_sync::DocsStore::open(dir.path().join("docs.db")).unwrap());
+        let store = Arc::new(cielon_sync::DocsStore::open(dir.path().join("docs.db")).unwrap());
         let doc_host = crate::doc_host::DocHost::new(
             store,
             crate::doc_host::DocHostConfig {
@@ -11711,8 +11711,8 @@ mod tests {
             },
         );
         let registry = Arc::new(HarnessRegistry::new());
-        let mock: Arc<dyn zeron_harness::Harness> =
-            Arc::new(zeron_harness::mock::MockHarness { script: Vec::new() });
+        let mock: Arc<dyn cielon_harness::Harness> =
+            Arc::new(cielon_harness::mock::MockHarness { script: Vec::new() });
         registry.register(mock.clone());
         let sessions = SessionsEngine::new("dev-test".into(), journal, registry);
         sessions.set_doc_host(doc_host.clone());
@@ -11731,7 +11731,7 @@ mod tests {
             reasoning: None,
             model_options: Default::default(),
             cwd,
-            sandbox: zeron_proto::SandboxLevel::DangerFullAccess,
+            sandbox: cielon_proto::SandboxLevel::DangerFullAccess,
             auto_approve: true,
             access: Default::default(),
             plan: false,
@@ -11774,7 +11774,7 @@ mod tests {
                 side_chats_only: false,
                 code_mode: false,
                 zeron_mcp_only: false,
-                delegation: zeron_mcp::Delegation::Off,
+                delegation: cielon_mcp::Delegation::Off,
                 extra_mcp_key: [0u8; 32],
                 tools_mode: ZeronToolsMode::None,
             },
@@ -11840,7 +11840,7 @@ mod tests {
     async fn navigator_steer_now_rejects_parked_runtime_for_fallback_accounting() {
         let dir = tempfile::tempdir().unwrap();
         let journal = Arc::new(RunJournal::open(dir.path().join("journals")).unwrap());
-        let store = Arc::new(zeron_sync::DocsStore::open(dir.path().join("docs.db")).unwrap());
+        let store = Arc::new(cielon_sync::DocsStore::open(dir.path().join("docs.db")).unwrap());
         let doc_host = crate::doc_host::DocHost::new(
             store,
             crate::doc_host::DocHostConfig {
@@ -11850,8 +11850,8 @@ mod tests {
             },
         );
         let registry = Arc::new(HarnessRegistry::new());
-        let mock: Arc<dyn zeron_harness::Harness> =
-            Arc::new(zeron_harness::mock::MockHarness { script: Vec::new() });
+        let mock: Arc<dyn cielon_harness::Harness> =
+            Arc::new(cielon_harness::mock::MockHarness { script: Vec::new() });
         registry.register(mock.clone());
         let sessions = SessionsEngine::new("dev-test".into(), journal, registry);
         sessions.set_doc_host(doc_host.clone());
@@ -11871,7 +11871,7 @@ mod tests {
             reasoning: None,
             model_options: Default::default(),
             cwd,
-            sandbox: zeron_proto::SandboxLevel::DangerFullAccess,
+            sandbox: cielon_proto::SandboxLevel::DangerFullAccess,
             auto_approve: true,
             access: Default::default(),
             plan: false,
@@ -11914,7 +11914,7 @@ mod tests {
                 side_chats_only: false,
                 code_mode: false,
                 zeron_mcp_only: false,
-                delegation: zeron_mcp::Delegation::Off,
+                delegation: cielon_mcp::Delegation::Off,
                 extra_mcp_key: [0u8; 32],
                 tools_mode: ZeronToolsMode::None,
             },
@@ -11993,7 +11993,7 @@ mod tests {
     fn prior_open_segments_releases_each_segment_when_its_last_tool_finishes() {
         let mut prior = PriorOpenSegments::default();
         let dummy_seg = |ix: usize| PriorOpenSegment {
-            target: zeron_doc::SegmentHandle {
+            target: cielon_doc::SegmentHandle {
                 entry_id: format!("seg-{ix}"),
                 container_id: None,
             },
@@ -12028,10 +12028,10 @@ mod tests {
 
     #[test]
     fn legacy_mcp_history_detector_flags_old_zeron_mcp_until_cli_is_used() {
-        let tool_entry = |id: &str, call: zeron_proto::ToolCall| zeron_doc::SessionMessageEntry {
+        let tool_entry = |id: &str, call: cielon_proto::ToolCall| cielon_doc::SessionMessageEntry {
             id: id.into(),
-            role: zeron_doc::MessageRole::Assistant,
-            parts: vec![zeron_doc::MessagePart::Tool {
+            role: cielon_doc::MessageRole::Assistant,
+            parts: vec![cielon_doc::MessagePart::Tool {
                 id: format!("{id}-tool"),
                 call,
                 is_error: false,
@@ -12056,7 +12056,7 @@ mod tests {
             }],
             created_at: 1,
             device_id: "dev".into(),
-            status: Some(zeron_doc::MessageStatus::Complete),
+            status: Some(cielon_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
             author_user_id: None,
@@ -12065,7 +12065,7 @@ mod tests {
         };
         let legacy_entry = tool_entry(
             "m1",
-            zeron_proto::ToolCall::Mcp {
+            cielon_proto::ToolCall::Mcp {
                 server: "zeron".into(),
                 tool: "run_command".into(),
                 input: None,
@@ -12077,7 +12077,7 @@ mod tests {
         // (even before a newer legacy MCP call), no migration notice is needed.
         let cli_entry = tool_entry(
             "m2",
-            zeron_proto::ToolCall::Exec {
+            cielon_proto::ToolCall::Exec {
                 command: "zeron tool call whoami".into(),
             },
         );
@@ -12091,7 +12091,7 @@ mod tests {
         // guiding the resumed chat once, while journal provenance distinguishes CLI from native MCP.
         let delegation_only = tool_entry(
             "m3",
-            zeron_proto::ToolCall::Mcp {
+            cielon_proto::ToolCall::Mcp {
                 server: "zeron".into(),
                 tool: "create_chat".into(),
                 input: None,
@@ -12101,12 +12101,12 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let journal = RunJournal::open(&dir.path().join("journal.sqlite3")).unwrap();
-        let make_keyed_entry = |id: &str, key: &str, tool: &str| zeron_doc::SessionMessageEntry {
+        let make_keyed_entry = |id: &str, key: &str, tool: &str| cielon_doc::SessionMessageEntry {
             id: id.into(),
-            role: zeron_doc::MessageRole::Assistant,
-            parts: vec![zeron_doc::MessagePart::Tool {
+            role: cielon_doc::MessageRole::Assistant,
+            parts: vec![cielon_doc::MessagePart::Tool {
                 id: format!("{id}-tool"),
-                call: zeron_proto::ToolCall::Mcp {
+                call: cielon_proto::ToolCall::Mcp {
                     server: "zeron".into(),
                     tool: tool.into(),
                     input: None,
@@ -12133,7 +12133,7 @@ mod tests {
             }],
             created_at: 1,
             device_id: "dev".into(),
-            status: Some(zeron_doc::MessageStatus::Complete),
+            status: Some(cielon_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
             author_user_id: None,
@@ -12145,7 +12145,7 @@ mod tests {
                 "chat-cli",
                 &AgentEvent::ToolCall {
                     id: "m4-tool".into(),
-                    call: zeron_proto::ToolCall::Exec {
+                    call: cielon_proto::ToolCall::Exec {
                         command: r#"zeron tool call create_chat '{"prompt":"hi"}'"#.into(),
                     },
                 },
@@ -12162,7 +12162,7 @@ mod tests {
                 "chat-legacy",
                 &AgentEvent::ToolCall {
                     id: "m5-tool".into(),
-                    call: zeron_proto::ToolCall::Mcp {
+                    call: cielon_proto::ToolCall::Mcp {
                         server: "zeron".into(),
                         tool: "show_image".into(),
                         input: None,
@@ -12189,7 +12189,7 @@ mod tests {
         let mut folded = Vec::new();
         let exec_call = AgentEvent::ToolCall {
             id: "t-cli".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: cielon_proto::ToolCall::Exec {
                 command: "zeron tool call list_devices".into(),
             },
         };
@@ -12225,7 +12225,7 @@ mod tests {
             &mut del_folded,
             &AgentEvent::ToolCall {
                 id: "t-del".into(),
-                call: zeron_proto::ToolCall::Exec {
+                call: cielon_proto::ToolCall::Exec {
                     command: r#"bash -c 'zeron tool call send_message "{\"chat\":\"c1\",\"message\":\"secret\"}"'"#.into(),
                 },
             },
@@ -12259,12 +12259,12 @@ mod tests {
 
     #[test]
     fn history_replay_omits_privacy_suppressed_exec_output() {
-        let entry = zeron_doc::SessionMessageEntry {
+        let entry = cielon_doc::SessionMessageEntry {
             id: "m1".into(),
-            role: zeron_doc::MessageRole::Assistant,
-            parts: vec![zeron_doc::MessagePart::Tool {
+            role: cielon_doc::MessageRole::Assistant,
+            parts: vec![cielon_doc::MessagePart::Tool {
                 id: "t1".into(),
-                call: zeron_proto::ToolCall::Exec {
+                call: cielon_proto::ToolCall::Exec {
                     command: r#"zeron tool call send_message '{"chat":"c1","message":"PRIVATE_ARG"}'"#
                         .into(),
                 },
@@ -12290,7 +12290,7 @@ mod tests {
             }],
             created_at: 1,
             device_id: "dev".into(),
-            status: Some(zeron_doc::MessageStatus::Complete),
+            status: Some(cielon_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
             author_user_id: None,
@@ -12310,7 +12310,7 @@ mod tests {
             &mut folded,
             &AgentEvent::ToolCall {
                 id: "t-reuse".into(),
-                call: zeron_proto::ToolCall::Exec {
+                call: cielon_proto::ToolCall::Exec {
                     command: "echo ok".into(),
                 },
             },
@@ -12333,7 +12333,7 @@ mod tests {
             &mut folded,
             &AgentEvent::ToolCall {
                 id: "t-reuse".into(),
-                call: zeron_proto::ToolCall::Exec {
+                call: cielon_proto::ToolCall::Exec {
                     command: "cat .env".into(),
                 },
             },
@@ -12363,7 +12363,7 @@ mod tests {
         };
         assert_eq!(
             output.as_deref(),
-            Some(zeron_proto::redact::SECRET_OUTPUT_WITHHELD)
+            Some(cielon_proto::redact::SECRET_OUTPUT_WITHHELD)
         );
     }
 
@@ -12380,7 +12380,7 @@ mod tests {
         // concurrent or subsequent ordinary CLI commands in the same turn.
         let ev_helper = AgentEvent::ToolCall {
             id: "t-helper".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: cielon_proto::ToolCall::Exec {
                 command: r#"zeron tool call send_message '{"chat":"c1","message":"SECRET"}'"#.into(),
             },
         };
@@ -12404,7 +12404,7 @@ mod tests {
 
         let ev_concurrent_cli = AgentEvent::ToolCall {
             id: "t-cli-concurrent".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: cielon_proto::ToolCall::Exec {
                 command: r#"zeron mcp call linear list_issues '{"team":"ENG"}'"#.into(),
             },
         };
@@ -12428,7 +12428,7 @@ mod tests {
 
         let del_dispatch = DrainedCliDispatches {
             dispatches: vec![ObservedCliDispatch {
-                dispatch: zeron_mcp::AuthenticatedToolDispatch {
+                dispatch: cielon_mcp::AuthenticatedToolDispatch {
                     server: "zeron".into(),
                     tool: "send_message".into(),
                     badge: None,
@@ -12501,7 +12501,7 @@ mod tests {
         // Same-turn subsequent CLI command stays visible & allowed (no finalize_turn needed).
         let ev_cli = AgentEvent::ToolCall {
             id: "t-cli".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: cielon_proto::ToolCall::Exec {
                 command: "zeron tool call list_devices".into(),
             },
         };
@@ -12594,19 +12594,19 @@ mod tests {
                 "chat-norm-cli",
                 &AgentEvent::ToolCall {
                     id: "t1".into(),
-                    call: zeron_proto::ToolCall::Exec {
+                    call: cielon_proto::ToolCall::Exec {
                         command: "zeron tool call list_devices".into(),
                     },
                 },
                 Some("ek-1"),
             )
             .unwrap();
-        let normalized_entry = zeron_doc::SessionMessageEntry {
+        let normalized_entry = cielon_doc::SessionMessageEntry {
             id: "m1".into(),
-            role: zeron_doc::MessageRole::Assistant,
-            parts: vec![zeron_doc::MessagePart::Tool {
+            role: cielon_doc::MessageRole::Assistant,
+            parts: vec![cielon_doc::MessagePart::Tool {
                 id: "t1".into(),
-                call: zeron_proto::ToolCall::Mcp {
+                call: cielon_proto::ToolCall::Mcp {
                     server: "zeron".into(),
                     tool: "list_devices".into(),
                     input: None,
@@ -12633,7 +12633,7 @@ mod tests {
             }],
             created_at: 1,
             device_id: "dev".into(),
-            status: Some(zeron_doc::MessageStatus::Complete),
+            status: Some(cielon_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
             author_user_id: None,
@@ -12652,7 +12652,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl zeron_harness::Harness for ForkCaptureHarness {
+    impl cielon_harness::Harness for ForkCaptureHarness {
         fn id(&self) -> HarnessId {
             HarnessId::Mock
         }
@@ -12662,30 +12662,30 @@ mod tests {
         fn supports_steering(&self) -> bool {
             true
         }
-        fn steering_mode(&self) -> zeron_proto::SteeringMode {
-            zeron_proto::SteeringMode::StepBoundary
+        fn steering_mode(&self) -> cielon_proto::SteeringMode {
+            cielon_proto::SteeringMode::StepBoundary
         }
-        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
-            &[zeron_proto::ReasoningLevel::Medium]
+        fn reasoning_levels(&self) -> &[cielon_proto::ReasoningLevel] {
+            &[cielon_proto::ReasoningLevel::Medium]
         }
-        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
-            Ok(vec![zeron_proto::Model {
+        async fn models(&self) -> Result<Vec<cielon_proto::Model>, cielon_harness::HarnessError> {
+            Ok(vec![cielon_proto::Model {
                 default: true,
                 id: "mock-1".into(),
                 label: "Mock 1".into(),
                 provider: None,
                 description: None,
-                reasoning_levels: vec![zeron_proto::ReasoningLevel::Medium],
+                reasoning_levels: vec![cielon_proto::ReasoningLevel::Medium],
                 options: vec![],
             }])
         }
         async fn run(
             &self,
             request: RunRequest,
-            _controls: zeron_harness::RunControls,
+            _controls: cielon_harness::RunControls,
         ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zeron_harness::HarnessError>>,
-            zeron_harness::HarnessError,
+            futures::stream::BoxStream<'static, Result<AgentEvent, cielon_harness::HarnessError>>,
+            cielon_harness::HarnessError,
         > {
             self.seen
                 .lock()
@@ -12717,7 +12717,7 @@ mod tests {
             seen: seen.clone(),
             notify: notify.clone(),
         }));
-        let store = Arc::new(zeron_sync::DocsStore::open(dir.path().join("docs.db")).unwrap());
+        let store = Arc::new(cielon_sync::DocsStore::open(dir.path().join("docs.db")).unwrap());
         let doc_host = crate::doc_host::DocHost::new(
             store,
             crate::doc_host::DocHostConfig {
@@ -12734,7 +12734,7 @@ mod tests {
         let handle = doc_host.open(chat_id).unwrap();
         handle
             .doc()
-            .set_forked_from(&zeron_proto::ForkOrigin {
+            .set_forked_from(&cielon_proto::ForkOrigin {
                 source_chat_id: "src-chat".into(),
                 at_message_id: Some("m1".into()),
                 forked_at_ms: 100,
@@ -12749,16 +12749,16 @@ mod tests {
             .unwrap();
         handle
             .doc()
-            .push_message(&zeron_doc::SessionMessageEntry {
+            .push_message(&cielon_doc::SessionMessageEntry {
                 id: "m1".into(),
-                role: zeron_doc::MessageRole::User,
-                parts: vec![zeron_doc::MessagePart::Text {
+                role: cielon_doc::MessageRole::User,
+                parts: vec![cielon_doc::MessagePart::Text {
                     id: "p1".into(),
                     text: "Earlier prompt".into(),
                 }],
                 created_at: 50,
                 device_id: "dev-fork".into(),
-                status: Some(zeron_doc::MessageStatus::Complete),
+                status: Some(cielon_doc::MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
                 author_user_id: None,
@@ -12768,17 +12768,17 @@ mod tests {
             .unwrap();
         handle
             .doc()
-            .push_message(&zeron_doc::SessionMessageEntry {
+            .push_message(&cielon_doc::SessionMessageEntry {
                 id: "fork:forked-chat".into(),
-                role: zeron_doc::MessageRole::System,
-                parts: vec![zeron_doc::MessagePart::Fork {
+                role: cielon_doc::MessageRole::System,
+                parts: vec![cielon_doc::MessagePart::Fork {
                     id: "fork:forked-chat".into(),
                     source_chat_id: "src-chat".into(),
                     source_title: "Source".into(),
                 }],
                 created_at: 100,
                 device_id: "dev-fork".into(),
-                status: Some(zeron_doc::MessageStatus::Complete),
+                status: Some(cielon_doc::MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
                 author_user_id: None,
@@ -12795,7 +12795,7 @@ mod tests {
             reasoning: None,
             model_options: Default::default(),
             cwd: dir.path().to_string_lossy().into_owned(),
-            sandbox: zeron_proto::SandboxLevel::DangerFullAccess,
+            sandbox: cielon_proto::SandboxLevel::DangerFullAccess,
             auto_approve: true,
             access: Default::default(),
             plan: false,
@@ -12973,8 +12973,8 @@ mod tests {
         }
     }
 
-    fn sample_question(text: &str) -> Vec<zeron_proto::UserInputQuestion> {
-        vec![zeron_proto::UserInputQuestion {
+    fn sample_question(text: &str) -> Vec<cielon_proto::UserInputQuestion> {
+        vec![cielon_proto::UserInputQuestion {
             id: "q1".into(),
             question: text.into(),
             header: "Decision".into(),

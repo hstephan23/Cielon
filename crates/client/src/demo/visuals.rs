@@ -1,6 +1,6 @@
 use std::sync::OnceLock;
 
-use zeron_doc::parts::MessagePart;
+use cielon_doc::parts::MessagePart;
 
 #[derive(serde::Deserialize)]
 pub(crate) struct Local {
@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn demo_visuals_pass_the_engine_check() {
         for (id, _, script) in super::DEMO_VISUALS {
-            zeron_visual::check(script, zeron_visual::seed_for(id))
+            cielon_visual::check(script, cielon_visual::seed_for(id))
                 .unwrap_or_else(|e| panic!("{id}: {e}"));
         }
     }

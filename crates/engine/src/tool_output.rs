@@ -1,4 +1,4 @@
-use zeron_proto::{TOOL_OUTPUT_CHUNK_BYTES, TOOL_OUTPUT_MAX_BYTES, ToolCall, ToolOutputChunk};
+use cielon_proto::{TOOL_OUTPUT_CHUNK_BYTES, TOOL_OUTPUT_MAX_BYTES, ToolCall, ToolOutputChunk};
 
 use crate::run_journal::{JournalError, RunJournal, ToolOutputDecision};
 
@@ -39,7 +39,7 @@ pub fn read(
     let ToolCall::Exec { command } = &exchange.call else {
         return Err(ToolOutputError::NotACommand);
     };
-    if zeron_proto::delegation::is_delegating_command(&exchange.call) {
+    if cielon_proto::delegation::is_delegating_command(&exchange.call) {
         return Err(ToolOutputError::NotACommand);
     }
     let result = exchange.result.ok_or(ToolOutputError::NotFinished)?;
@@ -49,7 +49,7 @@ pub fn read(
         None => return Err(ToolOutputError::NotAvailable),
     }
     let whole = result.output.as_deref().and_then(|output| {
-        zeron_doc::command_output_end(command, output, usize::MAX, TOOL_OUTPUT_MAX_BYTES)
+        cielon_doc::command_output_end(command, output, usize::MAX, TOOL_OUTPUT_MAX_BYTES)
     });
     let (text, lines, trimmed) = match whole {
         Some(end) => (end.text, end.lines, end.truncated),
@@ -77,7 +77,7 @@ pub fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zeron_proto::{AgentEvent, DoneStatus};
+    use cielon_proto::{AgentEvent, DoneStatus};
 
     fn call(id: &str, call: ToolCall) -> AgentEvent {
         AgentEvent::ToolCall {
@@ -190,8 +190,8 @@ mod tests {
         assert_eq!(last.bytes, text.len() as u64);
         assert_eq!(last.exit_code, Some(0));
         assert!(!last.trimmed);
-        let tail = zeron_doc::command_output_tail("cargo test", &output).unwrap();
-        assert_eq!(tail.text.lines().count(), zeron_doc::COMMAND_TAIL_MAX_LINES);
+        let tail = cielon_doc::command_output_tail("cargo test", &output).unwrap();
+        assert_eq!(tail.text.lines().count(), cielon_doc::COMMAND_TAIL_MAX_LINES);
         assert_eq!(tail.lines, last.lines);
     }
 
@@ -234,7 +234,7 @@ mod tests {
         assert!(text.ends_with("done"));
         assert_eq!(
             text,
-            zeron_proto::redact::redact_command_output(output).trim_end()
+            cielon_proto::redact::redact_command_output(output).trim_end()
         );
     }
 
@@ -249,7 +249,7 @@ mod tests {
             ),
         ]);
         let chunk = read(&journal, "chat-1", "t1", &key_for("t1"), 0).unwrap();
-        assert_eq!(chunk.text, zeron_proto::redact::SECRET_OUTPUT_WITHHELD);
+        assert_eq!(chunk.text, cielon_proto::redact::SECRET_OUTPUT_WITHHELD);
         assert!(chunk.done && !chunk.trimmed);
         assert_eq!(chunk.exit_code, Some(0));
     }

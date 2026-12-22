@@ -601,7 +601,7 @@ impl SessionDoc {
         if Importing::here(self) { 0 } else { self.doc.get_pending_txn_len() }
     }
 
-    pub fn context_usage(&self) -> Option<zeron_proto::ContextUsage> {
+    pub fn context_usage(&self) -> Option<cielon_proto::ContextUsage> {
         let loro::ValueOrContainer::Value(LoroValue::String(value)) =
             self.doc.get_map("meta").get("contextUsage")?
         else {
@@ -616,7 +616,7 @@ impl SessionDoc {
         window: Option<u64>,
     ) -> Result<(), DocError> {
         let previous = self.context_usage().unwrap_or_default();
-        let next = zeron_proto::ContextUsage {
+        let next = cielon_proto::ContextUsage {
             tokens: tokens.or(previous.tokens),
             window: window.filter(|n| *n > 0).or(previous.window),
         };
@@ -652,7 +652,7 @@ impl SessionDoc {
         Ok(())
     }
 
-    pub fn forked_from(&self) -> Option<zeron_proto::ForkOrigin> {
+    pub fn forked_from(&self) -> Option<cielon_proto::ForkOrigin> {
         let Some(loro::ValueOrContainer::Value(LoroValue::String(raw))) =
             self.doc.get_map("meta").get("forkedFrom")
         else {
@@ -661,7 +661,7 @@ impl SessionDoc {
         serde_json::from_str(&raw).ok()
     }
 
-    pub fn set_forked_from(&self, origin: &zeron_proto::ForkOrigin) -> Result<(), DocError> {
+    pub fn set_forked_from(&self, origin: &cielon_proto::ForkOrigin) -> Result<(), DocError> {
         if self.forked_from().as_ref() != Some(origin) {
             self.doc
                 .get_map("meta")
@@ -728,7 +728,7 @@ impl SessionDoc {
         Ok(())
     }
 
-    pub fn try_mission_board(&self) -> Result<Option<zeron_proto::MissionBoard>, DocError> {
+    pub fn try_mission_board(&self) -> Result<Option<cielon_proto::MissionBoard>, DocError> {
         let Some(val) = self.doc.get_map("meta").get("missionBoard") else {
             return Ok(None);
         };
@@ -743,11 +743,11 @@ impl SessionDoc {
         }
     }
 
-    pub fn mission_board(&self) -> Option<zeron_proto::MissionBoard> {
+    pub fn mission_board(&self) -> Option<cielon_proto::MissionBoard> {
         self.try_mission_board().ok().flatten()
     }
 
-    pub fn set_mission_board(&self, board: &zeron_proto::MissionBoard) -> Result<(), DocError> {
+    pub fn set_mission_board(&self, board: &cielon_proto::MissionBoard) -> Result<(), DocError> {
         if self.try_mission_board().ok().flatten().as_ref() != Some(board) {
             self.doc
                 .get_map("meta")
@@ -1468,7 +1468,7 @@ impl SessionDoc {
     pub fn resolve_input(
         &self,
         request_id: &str,
-        answers: &[zeron_proto::UserInputAnswer],
+        answers: &[cielon_proto::UserInputAnswer],
     ) -> Result<bool, DocError> {
         let messages = self.doc.get_list("messages");
         for i in 0..messages.len() {
@@ -1581,7 +1581,7 @@ impl SessionDoc {
             return Ok(false);
         }
         let messages = self.doc.get_list("messages");
-        let redacted_call = serde_json::to_value(&zeron_proto::ToolCall::Exec {
+        let redacted_call = serde_json::to_value(&cielon_proto::ToolCall::Exec {
             command: "zeron [redacted]".into(),
         })?;
         let mut mutated = false;
@@ -1666,7 +1666,7 @@ fn is_spawn_part(part: &LoroMap) -> bool {
             loro::ValueOrContainer::Value(v) => serde_json::to_value(v).ok(),
             _ => None,
         })
-        .and_then(|j| serde_json::from_value::<zeron_proto::ToolCall>(j).ok())
+        .and_then(|j| serde_json::from_value::<cielon_proto::ToolCall>(j).ok())
         .is_some_and(|c| c.is_subagent_spawn())
 }
 
@@ -3034,7 +3034,7 @@ mod tests {
         assert_eq!(doc.read_entries().unwrap()[0].parts, vec![seam]);
         assert!(doc.provider_switched());
     }
-    use zeron_proto::{AgentEvent, ToolCall};
+    use cielon_proto::{AgentEvent, ToolCall};
 
     #[test]
     fn opening_tail_bounds_parts_and_preserves_continuation_ids() {
@@ -3251,9 +3251,9 @@ mod tests {
 
     #[test]
     fn todo_status_survives_the_doc_and_refreshes_in_place() {
-        use zeron_proto::{TodoItem, TodoStatus};
+        use cielon_proto::{TodoItem, TodoStatus};
         let todo = |items: Vec<TodoItem>| MessagePart::Tool {
-            id: zeron_proto::LIVE_PLAN_TOOL_ID.into(),
+            id: cielon_proto::LIVE_PLAN_TOOL_ID.into(),
             call: ToolCall::Todo { items },
             is_error: false,
             resolved: true,
@@ -3308,8 +3308,8 @@ mod tests {
         else {
             panic!("a legacy todo part must still decode");
         };
-        assert_eq!(items[0].status(), zeron_proto::TodoStatus::Completed);
-        assert_eq!(items[1].status(), zeron_proto::TodoStatus::Pending);
+        assert_eq!(items[0].status(), cielon_proto::TodoStatus::Completed);
+        assert_eq!(items[1].status(), cielon_proto::TodoStatus::Pending);
     }
 
     #[test]
@@ -3318,7 +3318,7 @@ mod tests {
         let mut w = SegmentWriter::begin(&doc, "e1", "dev", 1).unwrap();
         let mut part = MessagePart::Tool {
             id: "call_alpha".into(),
-            call: zeron_proto::ToolCall::Unknown {
+            call: cielon_proto::ToolCall::Unknown {
                 name: "Agent: alpha".into(),
                 input: None,
             },
@@ -3375,7 +3375,7 @@ mod tests {
     fn update_subagent_chip_refuses_non_spawn_parts() {
         let doc = SessionDoc::init("c1").unwrap();
         let mut w = SegmentWriter::begin(&doc, "e1", "dev", 1).unwrap();
-        let tool = |id: &str, call: zeron_proto::ToolCall| MessagePart::Tool {
+        let tool = |id: &str, call: cielon_proto::ToolCall| MessagePart::Tool {
             id: id.into(),
             call,
             is_error: false,
@@ -3401,13 +3401,13 @@ mod tests {
         let parts = vec![
             tool(
                 "toolu_bash",
-                zeron_proto::ToolCall::Exec {
+                cielon_proto::ToolCall::Exec {
                     command: "git clone …".into(),
                 },
             ),
             tool(
                 "toolu_spawn",
-                zeron_proto::ToolCall::Unknown {
+                cielon_proto::ToolCall::Unknown {
                     name: "Agent: scan".into(),
                     input: None,
                 },
@@ -3479,7 +3479,7 @@ mod tests {
             human_only: false,
         })
         .unwrap();
-        let picked = vec![zeron_proto::UserInputAnswer {
+        let picked = vec![cielon_proto::UserInputAnswer {
             question_id: "q".into(),
             labels: vec!["B".into()],
         }];
@@ -3504,7 +3504,7 @@ mod tests {
             request_id: "r1".into(),
             questions: vec![],
             resolved: true,
-            answers: Some(vec![zeron_proto::UserInputAnswer {
+            answers: Some(vec![cielon_proto::UserInputAnswer {
                 question_id: "q".into(),
                 labels: vec!["Deep dive".into()],
             }]),
@@ -3748,7 +3748,7 @@ mod tests {
                 id: "t1".into(),
                 is_error: false,
                 output: Some("total 0\nmore lines".into()),
-                diff: Some(zeron_proto::ToolDiff {
+                diff: Some(cielon_proto::ToolDiff {
                     path: "/w/a.rs".into(),
                     old_text: Some("old\n".into()),
                     new_text: "new\n".into(),
@@ -3858,7 +3858,7 @@ mod tests {
 
     #[test]
     fn a_review_round_trips_through_the_doc() {
-        use zeron_proto::{ToolReview, ToolReviewStatus};
+        use cielon_proto::{ToolReview, ToolReviewStatus};
         let doc = SessionDoc::init("chat-5").unwrap();
         let mut writer = SegmentWriter::begin(&doc, "a1", "dev-a", 5).unwrap();
         let mut folded = Vec::new();
@@ -3922,7 +3922,7 @@ mod tests {
                 is_error: false,
                 resolved: true,
                 output: Some("full inline output\nline 2".into()),
-                diff: Some(zeron_proto::ToolDiff {
+                diff: Some(cielon_proto::ToolDiff {
                     path: "/w/a.rs".into(),
                     old_text: Some("old".into()),
                     new_text: "new".into(),
@@ -4105,7 +4105,7 @@ mod context_usage_tests {
             .unwrap();
         assert_eq!(
             replica.context_usage(),
-            Some(zeron_proto::ContextUsage {
+            Some(cielon_proto::ContextUsage {
                 tokens: Some(0),
                 window: Some(200_000)
             })
@@ -4151,7 +4151,7 @@ mod multiplayer_doc_m3_tests {
             verified_by_edge: Some(true),
         })
         .unwrap();
-        let origin = zeron_proto::ForkOrigin {
+        let origin = cielon_proto::ForkOrigin {
             source_chat_id: "src-1".into(),
             at_message_id: Some("m-1".into()),
             forked_at_ms: 2_000,
@@ -4347,7 +4347,7 @@ mod multiplayer_doc_m3_tests {
         assert!(doc.try_mission_board().is_err());
 
         // Repairing with a valid board succeeds and parses cleanly.
-        let valid = zeron_proto::MissionBoard {
+        let valid = cielon_proto::MissionBoard {
             mission_id: "m-repaired".into(),
             goal: "Recovered".into(),
             ..Default::default()

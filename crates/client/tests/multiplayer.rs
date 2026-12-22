@@ -5,17 +5,17 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use support::mock_edge::MockEdge;
-use zeron_client::events::{ClientEvent, ClientListener, NullListener};
-use zeron_client::{
+use cielon_client::events::{ClientEvent, ClientListener, NullListener};
+use cielon_client::{
     BusyPolicy, Client, ClientConfig, ClientError, Credentials, SendRequest,
 };
-use zeron_doc::RegistryDoc;
-use zeron_proto::{
+use cielon_doc::RegistryDoc;
+use cielon_proto::{
     Chat, ChatConfig, CloudScope, Device, ForkChatResult, ForkOrigin, ForkTarget, HarnessId,
     OrgPolicies, OrgShareRole, PresenceState, SandboxLevel, SessionHostKind, ShareMember,
     ShareRole, ShareSummary, Space, SubscriptionState,
 };
-use zeron_sync::RegistryClient;
+use cielon_sync::RegistryClient;
 
 const HOST: &str = "dev-mac";
 const CHAT_SHARED: &str = "shared-chat-driver";
@@ -173,7 +173,7 @@ async fn org_sync_shared_chats_policies_presence_comments_and_viewer_guard() {
     let before_session_events = listener.session_events(CHAT_SHARED);
     edge.inject_chat_comments(
         CHAT_SHARED,
-        vec![zeron_proto::SessionComment {
+        vec![cielon_proto::SessionComment {
             seq: 1,
             rev_seq: None,
             id: "seed-c1".into(),
@@ -345,20 +345,20 @@ async fn org_auth_rejected_clears_shares_and_sets_failed_state() {
 struct ForkHostService;
 
 #[async_trait::async_trait]
-impl zeron_rpc::RpcService for ForkHostService {
+impl cielon_rpc::RpcService for ForkHostService {
     async fn handle(
         &self,
         method: &str,
         params: serde_json::Value,
-    ) -> std::result::Result<zeron_rpc::RpcReply, zeron_rpc::RpcError> {
-        if method == zeron_rpc::methods::LIST_HARNESSES {
-            return Ok(zeron_rpc::RpcReply::Value(serde_json::json!([])));
+    ) -> std::result::Result<cielon_rpc::RpcReply, cielon_rpc::RpcError> {
+        if method == cielon_rpc::methods::LIST_HARNESSES {
+            return Ok(cielon_rpc::RpcReply::Value(serde_json::json!([])));
         }
-        if method != zeron_rpc::methods::FORK_CHAT {
-            return Err(zeron_rpc::RpcError::UnknownMethod(method.to_owned()));
+        if method != cielon_rpc::methods::FORK_CHAT {
+            return Err(cielon_rpc::RpcError::UnknownMethod(method.to_owned()));
         }
-        let parsed: zeron_proto::ForkChatParams = serde_json::from_value(params)
-            .map_err(|e| zeron_rpc::RpcError::BadParams(e.to_string()))?;
+        let parsed: cielon_proto::ForkChatParams = serde_json::from_value(params)
+            .map_err(|e| cielon_rpc::RpcError::BadParams(e.to_string()))?;
         let now = Utc::now();
         let new_chat = Chat {
             id: "forked-chat-99".into(),
@@ -409,7 +409,7 @@ impl zeron_rpc::RpcService for ForkHostService {
             },
             copied_messages: 4,
         };
-        Ok(zeron_rpc::RpcReply::Value(serde_json::to_value(res).unwrap()))
+        Ok(cielon_rpc::RpcReply::Value(serde_json::to_value(res).unwrap()))
     }
 }
 
@@ -428,7 +428,7 @@ async fn live_fork_chat_relays_fork_rpc_and_registers_personal_chat() {
             created_at: Some(now),
             version: Some(env!("CARGO_PKG_VERSION").into()),
             cursor_sdk_version: None,
-            capabilities: zeron_client::rpc::capability::ALL_QUEUE
+            capabilities: cielon_client::rpc::capability::ALL_QUEUE
                 .iter()
                 .map(|c| (*c).to_owned())
                 .collect(),
@@ -480,11 +480,11 @@ async fn live_fork_chat_relays_fork_rpc_and_registers_personal_chat() {
         .await
         .unwrap();
     host_client.set_presence(now.timestamp_millis());
-    let _relay = zeron_rpc::HostRelay::spawn(
-        zeron_rpc::HostRelayConfig::new(
+    let _relay = cielon_rpc::HostRelay::spawn(
+        cielon_rpc::HostRelayConfig::new(
             edge.edge_url(),
             HOST,
-            Arc::new(zeron_rpc::StaticToken("t".into())),
+            Arc::new(cielon_rpc::StaticToken("t".into())),
         ),
         Arc::new(ForkHostService),
         Arc::new(|_| true),
@@ -501,7 +501,7 @@ async fn live_fork_chat_relays_fork_rpc_and_registers_personal_chat() {
     }
 
     let c = client.clone();
-    let res = zeron_client::runtime::run(async move {
+    let res = cielon_client::runtime::run(async move {
         c.fork_chat(
             CHAT_PERSONAL,
             ForkTarget::LocalSpace {
@@ -521,7 +521,7 @@ async fn live_fork_chat_relays_fork_rpc_and_registers_personal_chat() {
     assert!(client.open_session("forked-chat-99").is_ok());
 
     let c = client.clone();
-    let cloud_res = zeron_client::runtime::run(async move {
+    let cloud_res = cielon_client::runtime::run(async move {
         c.fork_chat(
             CHAT_PERSONAL,
             ForkTarget::Cloud {
@@ -549,7 +549,7 @@ async fn live_fork_chat_relays_fork_rpc_and_registers_personal_chat() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn org_features_sync_from_hello_and_reset_on_auth_rejection() {
     let edge = MockEdge::start().await;
-    let disabled = zeron_proto::OrgFeatures {
+    let disabled = cielon_proto::OrgFeatures {
         multiplayer: false,
         driving: false,
         org_cloud: false,
@@ -579,7 +579,7 @@ async fn org_features_sync_from_hello_and_reset_on_auth_rejection() {
         move || {
             wait_for("features reset on auth reject", Duration::from_secs(10), || {
                 client.shared_feed_state() == SubscriptionState::Failed
-                    && client.org_features() == zeron_proto::OrgFeatures::default()
+                    && client.org_features() == cielon_proto::OrgFeatures::default()
             })
         }
     })
@@ -592,7 +592,7 @@ async fn org_features_sync_from_hello_and_reset_on_auth_rejection() {
 async fn stale_comment_snapshot_cannot_rewind_edits_or_deletions() {
     let edge = MockEdge::start().await;
     edge.upsert_org_share(sample_share(CHAT_SHARED, ShareRole::Driver, false));
-    let initial = zeron_proto::SessionComment {
+    let initial = cielon_proto::SessionComment {
         seq: 1,
         rev_seq: None,
         id: "cmt-1".into(),
@@ -643,7 +643,7 @@ async fn stale_comment_snapshot_cannot_rewind_edits_or_deletions() {
 
     // Delayed WS snapshot with lower head_seq + older body must not overwrite edited state.
     edge.inject_stale_chat_comments_sync(CHAT_SHARED, 1, vec![initial.clone()]);
-    let flush_live = zeron_proto::SessionComment {
+    let flush_live = cielon_proto::SessionComment {
         seq: edited_wm + 10,
         rev_seq: None,
         id: "cmt-flush-1".into(),
@@ -693,7 +693,7 @@ async fn stale_comment_snapshot_cannot_rewind_edits_or_deletions() {
         .find(|c| c.id == "cmt-1")
         .unwrap()
         .watermark();
-    let stale_equal_wm_live = zeron_proto::SessionComment {
+    let stale_equal_wm_live = cielon_proto::SessionComment {
         seq: initial.seq,
         rev_seq: Some(deleted_wm),
         id: "cmt-1".into(),
@@ -708,7 +708,7 @@ async fn stale_comment_snapshot_cannot_rewind_edits_or_deletions() {
         ..Default::default()
     };
     edge.inject_stale_chat_comments_sync(CHAT_SHARED, 1, vec![initial, stale_equal_wm_live]);
-    let flush_live_2 = zeron_proto::SessionComment {
+    let flush_live_2 = cielon_proto::SessionComment {
         seq: deleted_wm + 20,
         rev_seq: None,
         id: "cmt-flush-2".into(),

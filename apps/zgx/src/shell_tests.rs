@@ -1793,7 +1793,7 @@ fn assert_navigator_clean(app: &TestApp) {
 fn navigator_displays_engine_presets_as_fleets_without_renaming_custom_presets() {
     let mut app = mount();
     let mut profile = state_json(&app, "settings_stub_navigator");
-    let engine = zeron_proto::builtin_crew_presets();
+    let engine = cielon_proto::builtin_crew_presets();
     let mut presets = json!(engine);
     presets.as_array_mut().unwrap().push(json!({"id": "external", "name": "Pilot group"}));
     profile["presets"] = presets;

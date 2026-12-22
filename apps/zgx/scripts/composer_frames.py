@@ -160,7 +160,7 @@ def run(binary, output, damage_check):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True,
-                        help="development zeron-zgx build; beta omits the fixture CLI")
+                        help="development cielon-zgx build; beta omits the fixture CLI")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--damage-check", action="store_true")
     args = parser.parse_args()

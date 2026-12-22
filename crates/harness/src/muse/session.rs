@@ -16,7 +16,7 @@ use tokio::{
     sync::{mpsc, oneshot},
     task::{AbortHandle, JoinSet},
 };
-use zeron_proto::{
+use cielon_proto::{
     AgentEvent, DoneStatus, HarnessId, RunRequest, UserInputAnswer, UserInputQuestion,
 };
 
@@ -451,7 +451,7 @@ impl Runner {
         ids.sort();
         self.turn.set_background_agents(
             ids.into_iter()
-                .map(|id| zeron_proto::WaitingOn::runtime(id.clone(), zeron_proto::WaitingKind::Agent, "Subagent"))
+                .map(|id| cielon_proto::WaitingOn::runtime(id.clone(), cielon_proto::WaitingKind::Agent, "Subagent"))
                 .collect(),
         );
     }
@@ -522,7 +522,7 @@ impl Runner {
                 self.emit(AgentEvent::Error { message }).await?;
             }
             (Pending::Other(method), Err(failure)) => {
-                tracing::warn!(target: "zeron_harness::muse", %method, kind = %failure.kind, "{}", failure.message);
+                tracing::warn!(target: "cielon_harness::muse", %method, kind = %failure.kind, "{}", failure.message);
                 if method == "session/setModel" {
                     self.emit(AgentEvent::Error {
                         message: format!("Muse kept its model: {}", failure.message),
@@ -736,7 +736,7 @@ impl Runner {
             let approval = approval.clone();
             move |choice: Option<Value>| {
                 let Some(choice) = choice else {
-                    tracing::warn!(target: "zeron_harness::muse", "Muse offered no usable approval choice");
+                    tracing::warn!(target: "cielon_harness::muse", "Muse offered no usable approval choice");
                     return Ok(None);
                 };
                 client
@@ -891,7 +891,7 @@ fn token_usage_event(
     let model = params["modelId"].as_str().unwrap_or_default();
     let mut billed_cost = 0u64;
     let api_event = if total.is_none_or(|n| previous.is_none_or(|(p, _)| n > p)) {
-        let base = zeron_proto::ApiUsage {
+        let base = cielon_proto::ApiUsage {
             input: input - read - write,
             cache_read: read,
             cache_write: write,
@@ -1213,8 +1213,8 @@ mod tests {
 }
 
 fn session_mcp_config(
-    mcp: Option<&zeron_proto::McpServer>,
-    extras: &[zeron_proto::McpServer],
+    mcp: Option<&cielon_proto::McpServer>,
+    extras: &[cielon_proto::McpServer],
     session_mcp: bool,
 ) -> Option<Value> {
     if mcp.is_none() && extras.is_empty() {
@@ -1222,7 +1222,7 @@ fn session_mcp_config(
     }
     if !session_mcp {
         tracing::warn!(
-            target: "zeron_harness::muse",
+            target: "cielon_harness::muse",
             "this Muse Code build cannot take session MCP servers; running without Zeron's"
         );
         return None;
@@ -1249,14 +1249,14 @@ mod session_mcp_tests {
 
     #[test]
     fn session_mcp_config_adds_plugin_servers_beside_zeron() {
-        let zeron = zeron_proto::McpServer {
+        let zeron = cielon_proto::McpServer {
             name: "zeron".into(),
             command: "/opt/zeron/zeron".into(),
             args: vec!["mcp".into()],
             env: Default::default(),
             http: None,
         };
-        let extra = zeron_proto::McpServer {
+        let extra = cielon_proto::McpServer {
             name: "plugin-focus".into(),
             command: "/data/plugins/.loaded/focus/0123/bin/server".into(),
             args: vec![],

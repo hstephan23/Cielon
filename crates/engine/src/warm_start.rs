@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use tokio::sync::watch;
-use zeron_proto::{HarnessId, RunRequest};
+use cielon_proto::{HarnessId, RunRequest};
 
 use super::{Inner, SessionsEngine, lock};
 use crate::EngineError;
@@ -52,10 +52,10 @@ pub(super) struct WarmStart {
 
 pub(super) struct Parked {
     pub(super) tools_mode: super::ZeronToolsMode,
-    pub(super) mcp: Option<zeron_proto::McpServer>,
-    pub(super) grant: Option<zeron_mcp::http::Grant>,
-    pub(super) extra_mcp: Vec<zeron_proto::McpServer>,
-    pub(super) extra_grants: Vec<zeron_mcp::http::Grant>,
+    pub(super) mcp: Option<cielon_proto::McpServer>,
+    pub(super) grant: Option<cielon_mcp::http::Grant>,
+    pub(super) extra_mcp: Vec<cielon_proto::McpServer>,
+    pub(super) extra_grants: Vec<cielon_mcp::http::Grant>,
     pub(super) system_instructions: Option<String>,
     pub(super) disable_native_subagents: bool,
     pub(super) execution_lease: Arc<tokio::sync::OwnedRwLockReadGuard<()>>,
@@ -64,7 +64,7 @@ pub(super) struct Parked {
     pub(super) side_chats_only: bool,
     pub(super) code_mode: bool,
     pub(super) zeron_mcp_only: bool,
-    pub(super) delegation: zeron_mcp::Delegation,
+    pub(super) delegation: cielon_mcp::Delegation,
     pub(super) extra_mcp_key: [u8; 32],
     pub(super) run_file: Option<std::path::PathBuf>,
     made_folder: Option<std::path::PathBuf>,
@@ -103,7 +103,7 @@ fn same_ask(a: &RunRequest, b: &RunRequest) -> bool {
 /// app-server) can initialize while the machine finishes waking or while the
 /// user is still composing their next prompt.
 pub fn cloud_prewarm_request(
-    chat: &zeron_proto::Chat,
+    chat: &cielon_proto::Chat,
     fallback_cwd: Option<&str>,
 ) -> Option<(HarnessId, RunRequest)> {
     if chat.archived {
@@ -236,8 +236,8 @@ impl SessionsEngine {
         if !allow_known_cloud {
             request.resume = None;
         }
-        if zeron_proto::projectless::is_home_cwd(&request.cwd) {
-            request.cwd = zeron_proto::projectless::scratch_cwd(chat_id, chrono::Utc::now());
+        if cielon_proto::projectless::is_home_cwd(&request.cwd) {
+            request.cwd = cielon_proto::projectless::scratch_cwd(chat_id, chrono::Utc::now());
         }
         {
             let mut warm = lock(&self.inner.warm);
@@ -333,7 +333,7 @@ impl SessionsEngine {
         .await
         .map_err(|_| "its CLI is being updated".to_owned())?;
         let scratch_root = self.scratch_root();
-        let made_folder = zeron_proto::projectless::is_scratch_cwd(&request.cwd)
+        let made_folder = cielon_proto::projectless::is_scratch_cwd(&request.cwd)
             .then(|| {
                 let name = request.cwd.trim().rsplit('/').next().unwrap_or_default();
                 scratch_root.join(name)
@@ -364,7 +364,7 @@ impl SessionsEngine {
             let extra_origin = grant
                 .as_ref()
                 .map(|g| g.origin().clone())
-                .unwrap_or_else(|| zeron_mcp::Origin {
+                .unwrap_or_else(|| cielon_mcp::Origin {
                     chat_id: Some(chat_id.to_owned()),
                     device_id: Some(self.inner.device_id.clone()),
                     access: request.effective_access(),
@@ -377,12 +377,12 @@ impl SessionsEngine {
             request.extra_mcp = extra_mcp.clone();
             let extra_mcp_key = super::extra_mcp_digest(&request.extra_mcp);
             request.env.insert(
-                zeron_proto::ORIGIN_ENV.into(),
-                zeron_proto::chat_origin(chat_id),
+                cielon_proto::ORIGIN_ENV.into(),
+                cielon_proto::chat_origin(chat_id),
             );
             if let Some(path) = run_file.as_ref() {
                 request.env.insert(
-                    zeron_proto::McpServer::RUN_FILE_ENV.into(),
+                    cielon_proto::McpServer::RUN_FILE_ENV.into(),
                     path.to_string_lossy().into_owned(),
                 );
             }
@@ -566,7 +566,7 @@ impl Inner {
 
     pub(super) async fn discard_taken(
         &self,
-        harness: &dyn zeron_harness::Harness,
+        harness: &dyn cielon_harness::Harness,
         chat_id: &str,
         taken: Taken,
         why: &str,
@@ -609,7 +609,7 @@ fn remove_if_empty(folder: Option<&std::path::Path>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zeron_proto::{AccessMode, Chat, ChatConfig, SandboxLevel};
+    use cielon_proto::{AccessMode, Chat, ChatConfig, SandboxLevel};
 
     fn sample_chat() -> Chat {
         Chat {

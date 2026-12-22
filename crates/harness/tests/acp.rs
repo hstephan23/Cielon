@@ -6,11 +6,11 @@ use std::time::Duration;
 use futures::StreamExt;
 use tokio::sync::{mpsc, oneshot};
 
-use zeron_harness::acp::SignInProgress;
-use zeron_harness::{
+use cielon_harness::acp::SignInProgress;
+use cielon_harness::{
     AcpHarness, CancellationToken, Harness, HarnessError, RunControls, SteerMessage,
 };
-use zeron_proto::{
+use cielon_proto::{
     AccessMode, AgentEvent, DoneStatus, HarnessId, ReasoningLevel, RunRequest, SandboxLevel,
     SteeringMode, TodoItem, TodoStatus, ToolCall, UserInputAnswer,
 };
@@ -217,7 +217,7 @@ async fn happy_path_maps_chunks_tools_diffs_plans_and_commands() {
 async fn config_options_apply_requested_model_and_effort() {
     let (controls, _steer, _token) = controls();
     let mut req = request("scenario:config");
-    req.reasoning = Some(zeron_proto::ReasoningLevel::Medium);
+    req.reasoning = Some(cielon_proto::ReasoningLevel::Medium);
     let events = run_to_end(&harness(), req, controls).await;
     assert!(
         events.contains(&AgentEvent::TextDelta {
@@ -327,7 +327,7 @@ async fn teardown_ends_a_command_the_agent_detached() {
 
 #[tokio::test]
 async fn a_turn_stop_cancels_a_steer_still_in_flight() {
-    use zeron_harness::TurnControl;
+    use cielon_harness::TurnControl;
     let (mut controls, steer, _token) = controls();
     let turn = TurnControl::default();
     controls.turn = turn.clone();
@@ -822,9 +822,9 @@ fn descriptor_surface_matches_registry_expectations() {
     assert_eq!(
         harness.reasoning_levels(),
         &[
-            zeron_proto::ReasoningLevel::Low,
-            zeron_proto::ReasoningLevel::Medium,
-            zeron_proto::ReasoningLevel::High,
+            cielon_proto::ReasoningLevel::Low,
+            cielon_proto::ReasoningLevel::Medium,
+            cielon_proto::ReasoningLevel::High,
         ]
     );
 }
@@ -838,9 +838,9 @@ async fn models_are_discovered_from_the_acp_session() {
     assert_eq!(
         models[0].reasoning_levels,
         vec![
-            zeron_proto::ReasoningLevel::Low,
-            zeron_proto::ReasoningLevel::Medium,
-            zeron_proto::ReasoningLevel::High,
+            cielon_proto::ReasoningLevel::Low,
+            cielon_proto::ReasoningLevel::Medium,
+            cielon_proto::ReasoningLevel::High,
         ],
         "{models:?}"
     );
@@ -884,7 +884,7 @@ async fn missing_override_is_not_installed_and_fails_discovery() {
     assert!(!harness.installed());
     let err = harness.models().await.expect_err("missing override");
     assert!(
-        matches!(err, zeron_harness::HarnessError::NotInstalled(_)),
+        matches!(err, cielon_harness::HarnessError::NotInstalled(_)),
         "{err:?}"
     );
 }
@@ -929,7 +929,7 @@ fn hermes_and_pi_descriptor_surfaces_match_registry_expectations() {
     assert_eq!(hermes.steering_mode(), SteeringMode::TurnBoundary);
     assert!(hermes.reasoning_levels().is_empty());
 
-    let pi = zeron_harness::PiHarness::new();
+    let pi = cielon_harness::PiHarness::new();
     assert_eq!(pi.id(), HarnessId::Pi);
     assert_eq!(pi.display_name(), "Pi");
     assert!(pi.supports_steering());
@@ -1002,7 +1002,7 @@ async fn devin_sign_in_runs_the_given_method_in_the_given_environment() {
     AcpHarness::devin()
         .with_executable(devin_auth_fixture())
         .sign_in_with(
-            zeron_harness::acp::SignInOptions {
+            cielon_harness::acp::SignInOptions {
                 method: Some("devin-browser".into()),
                 env: vec![("XDG_DATA_HOME".into(), data.path().into())],
                 url_filter: Some(|url| url.contains("redirect_uri=")),
@@ -1140,8 +1140,8 @@ async fn antigravity_stale_login_stops_background_probes_and_runs() {
         .expect("model probe waited for the sign-in timeout")
         .expect_err("signed-out Antigravity must surface AuthRequired instead of stale fallback");
     assert_eq!(
-        zeron_harness::CatalogFailure::classify(&models_err),
-        zeron_harness::CatalogFailureCode::AuthRequired,
+        cielon_harness::CatalogFailure::classify(&models_err),
+        cielon_harness::CatalogFailureCode::AuthRequired,
         "unexpected error: {models_err}"
     );
     assert_eq!(std::fs::read_to_string(&prompted).unwrap(), "x");
@@ -1191,8 +1191,8 @@ async fn antigravity_stale_login_stops_background_probes_and_runs() {
         .expect("stdout sign-in prompt waited for the discovery timeout")
         .expect_err("signed-out stdout prompt must surface AuthRequired");
     assert_eq!(
-        zeron_harness::CatalogFailure::classify(&stdout_err),
-        zeron_harness::CatalogFailureCode::AuthRequired,
+        cielon_harness::CatalogFailure::classify(&stdout_err),
+        cielon_harness::CatalogFailureCode::AuthRequired,
         "unexpected error: {stdout_err}"
     );
 
@@ -1693,7 +1693,7 @@ async fn grok_subagent_lifecycle_tails_the_disk_transcript_into_tagged_events() 
     let tool = pos(&|e| {
         matches!(
             e,
-            AgentEvent::ToolCall { id, call: zeron_proto::ToolCall::Exec { command } }
+            AgentEvent::ToolCall { id, call: cielon_proto::ToolCall::Exec { command } }
                 if id == "call-1-0" && command == "ls"
         )
     })
@@ -2495,7 +2495,7 @@ async fn acp_boundary_steer(scenario: &str, trigger_on_done: bool) {
             };
             if trigger && let Some(sender) = steer.take() {
                 sender
-                    .send(zeron_harness::SteerMessage {
+                    .send(cielon_harness::SteerMessage {
                         prompt: "second".into(),
                         message_id: None,
                         attachments: Vec::new(),
@@ -2665,7 +2665,7 @@ async fn mcp_injection_all_acp_harnesses_new_resume_and_fallback() {
             let mut req = request("scenario:mcp");
             req.model = None;
             req.resume = resume.map(str::to_owned);
-            req.mcp = Some(zeron_proto::McpServer {
+            req.mcp = Some(cielon_proto::McpServer {
                 name: "zeron".into(),
                 command: "/path with spaces/zeron".into(),
                 args: vec!["mcp".into()],
@@ -2728,7 +2728,7 @@ async fn all_acp_harnesses_use_project_scoped_session_command_updates() {
 
 #[tokio::test]
 async fn shared_acp_skills_require_explicit_native_command_classification() {
-    use zeron_proto::invocation::{Invocation, harness_prompt};
+    use cielon_proto::invocation::{Invocation, harness_prompt};
     for h in [
         AcpHarness::devin(),
         AcpHarness::grok(),
@@ -2766,7 +2766,7 @@ async fn shared_acp_skills_require_explicit_native_command_classification() {
 
 #[tokio::test]
 async fn a_stopped_turn_keeps_the_agent_for_the_next_prompt() {
-    use zeron_harness::TurnControl;
+    use cielon_harness::TurnControl;
     let (mut controls, steer, _token) = controls();
     let turn = TurnControl::default();
     controls.turn = turn.clone();
@@ -3004,7 +3004,7 @@ async fn a_discarded_warm_start_is_ended() {
 
 #[tokio::test]
 async fn auto_without_a_safe_fallback_refuses_before_launch() {
-    let (_, capped, _) = zeron_proto::cap_access(
+    let (_, capped, _) = cielon_proto::cap_access(
         (SandboxLevel::WorkspaceWrite, AccessMode::FullAccess),
         (SandboxLevel::WorkspaceWrite, AccessMode::Auto),
     );
@@ -3925,7 +3925,7 @@ fn acp_same_runtime_and_reconfigures_in_place_respect_instructions_mcp_and_plan(
     assert!(!harness.reconfigures_in_place(&base, &with_plan));
 
     let with_mcp = RunRequest {
-        mcp: Some(zeron_proto::McpServer {
+        mcp: Some(cielon_proto::McpServer {
             name: "zeron".into(),
             command: "http://127.0.0.1:9999/mcp".into(),
             args: Vec::new(),
@@ -4425,7 +4425,7 @@ for raw in sys.stdin:
     let mut req = request("dangerous command");
     req.model = None;
     req.auto_approve = false;
-    req.access = zeron_proto::AccessMode::Supervised;
+    req.access = cielon_proto::AccessMode::Supervised;
     let mut stream = harness.run(req, controls).await.unwrap();
     let mut events = Vec::new();
     while let Some(item) = tokio::time::timeout(Duration::from_secs(6), stream.next())
@@ -5023,7 +5023,7 @@ for raw in sys.stdin:
         }
     }
 
-    let api_usages: Vec<(&str, zeron_proto::ApiUsage)> = events
+    let api_usages: Vec<(&str, cielon_proto::ApiUsage)> = events
         .iter()
         .filter_map(|e| match e {
             AgentEvent::ApiUsage { model, usage } => Some((model.as_str(), *usage)),

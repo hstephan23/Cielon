@@ -1,4 +1,4 @@
-use zeron_rpc::{connect_ws, ipc_auth};
+use cielon_rpc::{connect_ws, ipc_auth};
 
 fn data_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("CIELON_DATA_DIR")

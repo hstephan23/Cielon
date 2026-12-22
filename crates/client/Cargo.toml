@@ -1,18 +1,18 @@
 [package]
-name = "zeron-client"
+name = "cielon-client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-zeron-voice-session.workspace = true
-zeron-proto.workspace = true
-zeron-doc.workspace = true
-zeron-sync.workspace = true
-zeron-rpc.workspace = true
-zeron-preview.workspace = true
-zeron-term-link.workspace = true
+cielon-voice-session.workspace = true
+cielon-proto.workspace = true
+cielon-doc.workspace = true
+cielon-sync.workspace = true
+cielon-rpc.workspace = true
+cielon-preview.workspace = true
+cielon-term-link.workspace = true
 anyhow.workspace = true
 loro.workspace = true
 tokio.workspace = true
@@ -32,8 +32,8 @@ async-trait.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-zeron-visual.workspace = true
-zeron-sync = { workspace = true, features = ["mock-server"] }
+cielon-visual.workspace = true
+cielon-sync = { workspace = true, features = ["mock-server"] }
 tokio-tungstenite.workspace = true
 async-trait.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

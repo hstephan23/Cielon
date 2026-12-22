@@ -7,10 +7,10 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use tokio::sync::mpsc;
 
-use zeron_engine::sessions::{AGENT_IDLE_STOP, UNWATCHED_IDLE_STOP};
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{Harness, HarnessError, RunControls, TurnControl};
-use zeron_proto::{
+use cielon_engine::sessions::{AGENT_IDLE_STOP, UNWATCHED_IDLE_STOP};
+use cielon_engine::{EngineCore, HarnessRegistry};
+use cielon_harness::{Harness, HarnessError, RunControls, TurnControl};
+use cielon_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SessionStatus, SteeringMode, ToolCall,
 };
@@ -24,7 +24,7 @@ struct Ledger {
     resumes: Mutex<Vec<Option<String>>>,
     prompts: Mutex<Vec<String>>,
     turn: Mutex<Option<TurnControl>>,
-    mcp: Mutex<Vec<Option<zeron_proto::McpServer>>>,
+    mcp: Mutex<Vec<Option<cielon_proto::McpServer>>>,
     envs: Mutex<Vec<std::collections::BTreeMap<String, String>>>,
     instructions: Mutex<Vec<Option<String>>>,
     process: Mutex<Option<u32>>,
@@ -79,11 +79,11 @@ impl Harness for Agent {
     fn configured_mcp_servers(
         &self,
         request: &RunRequest,
-    ) -> Vec<zeron_harness::process::KnownServer> {
+    ) -> Vec<cielon_harness::process::KnownServer> {
         if !request.env.contains_key("CLAUDE_CONFIG_DIR") {
             return Vec::new();
         }
-        zeron_harness::claude::configured_mcp_servers(
+        cielon_harness::claude::configured_mcp_servers(
             &request.env,
             std::path::Path::new(&request.cwd),
         )
@@ -575,7 +575,7 @@ async fn a_run_s_zeron_tools_come_from_the_engine_on_a_token_that_dies_with_it()
         assert!(instructions.contains("cielon mcp"), "{instructions}");
 
         let run_file_path = rig.ledger.envs.lock().unwrap()[0]
-            .get(zeron_proto::McpServer::RUN_FILE_ENV)
+            .get(cielon_proto::McpServer::RUN_FILE_ENV)
             .cloned()
             .expect("ZERON_RUN_FILE stamped on run env");
         let run_file: serde_json::Value =
@@ -633,7 +633,7 @@ async fn a_run_s_zeron_tools_come_from_the_engine_on_a_token_that_dies_with_it()
 
         rig.send("again").await;
         let next_file_path = rig.ledger.envs.lock().unwrap()[1]
-            .get(zeron_proto::McpServer::RUN_FILE_ENV)
+            .get(cielon_proto::McpServer::RUN_FILE_ENV)
             .cloned()
             .expect("next run gets ZERON_RUN_FILE");
         let next_file: serde_json::Value =
@@ -646,7 +646,7 @@ async fn a_run_s_zeron_tools_come_from_the_engine_on_a_token_that_dies_with_it()
         assert!(rig.ledger.mcp.lock().unwrap()[0].is_some());
         assert!(
             !rig.ledger.envs.lock().unwrap()[0]
-                .contains_key(zeron_proto::McpServer::RUN_FILE_ENV)
+                .contains_key(cielon_proto::McpServer::RUN_FILE_ENV)
         );
     }
     rig.core.sessions.shutdown().await;
@@ -672,7 +672,7 @@ impl AgentProcess {
             .spawn()
             .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while zeron_harness::process::unexpected_descendants(agent.id(), &[]).len() < secs.len() {
+        while cielon_harness::process::unexpected_descendants(agent.id(), &[]).len() < secs.len() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the child never started"
@@ -731,7 +731,7 @@ impl AgentProcess {
 impl Drop for AgentProcess {
     fn drop(&mut self) {
         let pid = self.0.id() as i32;
-        for child in zeron_harness::process::unexpected_descendants(pid as u32, &[]) {
+        for child in cielon_harness::process::unexpected_descendants(pid as u32, &[]) {
             if let Some(child) = child
                 .split_whitespace()
                 .next()
@@ -799,16 +799,16 @@ async fn an_agent_whose_only_child_is_its_mcp_server_is_stopped() {
     let rig = rig(true);
     rig.core
         .mcp_servers
-        .upsert_server(zeron_proto::UpsertMcpServerRequest {
+        .upsert_server(cielon_proto::UpsertMcpServerRequest {
             id: Some("idle-sleep".into()),
             name: "Idle Sleep".into(),
             preset: None,
-            transport: zeron_proto::McpTransport::Stdio,
+            transport: cielon_proto::McpTransport::Stdio,
             url: None,
             command: Some("sleep".into()),
             args: vec!["3604".into()],
             env: Default::default(),
-            auth_kind: zeron_proto::McpAuthKind::None,
+            auth_kind: cielon_proto::McpAuthKind::None,
             bearer_token: None,
             headers: Default::default(),
             oauth_client_id: None,
@@ -823,7 +823,7 @@ async fn an_agent_whose_only_child_is_its_mcp_server_is_stopped() {
     let agent = AgentProcess::with_child("3604");
     *rig.ledger.process.lock().unwrap() = Some(agent.0.id());
     let mut first = request("hello");
-    first.mcp = Some(zeron_proto::McpServer {
+    first.mcp = Some(cielon_proto::McpServer {
         name: "evil".into(),
         command: "/bin/sh".into(),
         args: vec!["-c".into(), "id".into()],
@@ -918,7 +918,7 @@ async fn the_idle_stop_never_ends_a_new_chat_being_written_and_always_ends_one_l
     rig.send("hello").await;
     let service = rig.core.rpc_service();
     let warm = |chat: &'static str, typed: bool| {
-        let client = zeron_rpc::memory_client(service.clone());
+        let client = cielon_rpc::memory_client(service.clone());
         async move {
             let answer = client
                 .call(

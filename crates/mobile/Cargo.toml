@@ -1,5 +1,5 @@
 [package]
-name = "zeron-mobile"
+name = "cielon-mobile"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -18,24 +18,24 @@ required-features = ["bindgen"]
 bindgen = ["uniffi/cli"]
 
 [dependencies]
-zeron-voice-session.workspace = true
-zeron-orb.workspace = true
-zeron-veil.workspace = true
+cielon-voice-session.workspace = true
+cielon-orb.workspace = true
+cielon-veil.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 async-trait.workspace = true
 uniffi = "0.32"
-zeron-markdown.workspace = true
-zeron-text.workspace = true
-zeron-visual.workspace = true
-zeron-visual-gpu.workspace = true
-zeron-doc.workspace = true
-zeron-proto.workspace = true
-zeron-client.workspace = true
+cielon-markdown.workspace = true
+cielon-text.workspace = true
+cielon-visual.workspace = true
+cielon-visual-gpu.workspace = true
+cielon-doc.workspace = true
+cielon-proto.workspace = true
+cielon-client.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 similar.workspace = true
-zeron-syntax.workspace = true
+cielon-syntax.workspace = true
 zatex = { workspace = true, features = ["bundled"] }
 thiserror.workspace = true
-zeron-term.workspace = true
+cielon-term.workspace = true

@@ -612,7 +612,7 @@ pub fn read_chat_image_chunk(
     if !meta.is_file() {
         return Err(refused("Image is not a file"));
     }
-    if meta.len() > zeron_proto::IMAGE_MAX_BYTES as u64 {
+    if meta.len() > cielon_proto::IMAGE_MAX_BYTES as u64 {
         return Err(refused("Image is too large"));
     }
     let mime_type = mime_by_ext(&resolved)
@@ -1239,7 +1239,7 @@ mod tests {
         let big = folder.path().join("big.png");
         std::fs::File::create(&big)
             .unwrap()
-            .set_len(zeron_proto::IMAGE_MAX_BYTES as u64 + 1)
+            .set_len(cielon_proto::IMAGE_MAX_BYTES as u64 + 1)
             .unwrap();
         let escape = folder
             .path()
@@ -1506,18 +1506,18 @@ fn open_generated_file(
 }
 
 fn validate_visual_asset(name: &str, bytes: &[u8]) -> Result<(), EngineError> {
-    if !zeron_proto::valid_visual_asset_name(name) {
+    if !cielon_proto::valid_visual_asset_name(name) {
         return Err(EngineError::Other(format!(
             "asset name '{name}' must be a plain file name"
         )));
     }
-    if bytes.len() > zeron_proto::VISUAL_MAX_ASSET_BYTES {
+    if bytes.len() > cielon_proto::VISUAL_MAX_ASSET_BYTES {
         return Err(EngineError::Other(format!(
             "asset '{name}' is over {} MB",
-            zeron_proto::VISUAL_MAX_ASSET_BYTES / (1024 * 1024)
+            cielon_proto::VISUAL_MAX_ASSET_BYTES / (1024 * 1024)
         )));
     }
-    if zeron_visual::assets::validate_bytes(bytes).is_ok() {
+    if cielon_visual::assets::validate_bytes(bytes).is_ok() {
         return Ok(());
     }
     if raster_signature(bytes) == Some(("gif", "image/gif")) {
@@ -1529,8 +1529,8 @@ fn validate_visual_asset(name: &str, bytes: &[u8]) -> Result<(), EngineError> {
         .map_err(|e| EngineError::Other(format!("asset '{name}': unreadable gif image: {e}")))?;
         if width > 0
             && height > 0
-            && width.max(height) <= zeron_visual::image::MAX_IMAGE_SIDE
-            && u64::from(width) * u64::from(height) <= zeron_visual::image::MAX_IMAGE_PIXELS
+            && width.max(height) <= cielon_visual::image::MAX_IMAGE_SIDE
+            && u64::from(width) * u64::from(height) <= cielon_visual::image::MAX_IMAGE_PIXELS
         {
             return Ok(());
         }
@@ -1562,20 +1562,20 @@ impl Uploads {
         if assets.is_empty() {
             return Ok(());
         }
-        if assets.len() > zeron_proto::VISUAL_MAX_ASSETS {
+        if assets.len() > cielon_proto::VISUAL_MAX_ASSETS {
             return Err(EngineError::Other(format!(
                 "a visual takes at most {} assets",
-                zeron_proto::VISUAL_MAX_ASSETS
+                cielon_proto::VISUAL_MAX_ASSETS
             )));
         }
         let mut total = 0usize;
         for (name, bytes) in assets {
             validate_visual_asset(name, bytes)?;
             total = total.saturating_add(bytes.len());
-            if total > zeron_proto::VISUAL_MAX_TOTAL_ASSET_BYTES {
+            if total > cielon_proto::VISUAL_MAX_TOTAL_ASSET_BYTES {
                 return Err(EngineError::Other(format!(
                     "a visual's assets total at most {} MB",
-                    zeron_proto::VISUAL_MAX_TOTAL_ASSET_BYTES / (1024 * 1024)
+                    cielon_proto::VISUAL_MAX_TOTAL_ASSET_BYTES / (1024 * 1024)
                 )));
             }
         }
@@ -1635,7 +1635,7 @@ impl Uploads {
         bytes: &[u8],
     ) -> Result<ImportedImage, EngineError> {
         use std::io::Write;
-        use zeron_proto::{IMAGE_MAX_BYTES, IMAGE_MAX_SIDE};
+        use cielon_proto::{IMAGE_MAX_BYTES, IMAGE_MAX_SIDE};
         let (ext, mime) = raster_signature(bytes)
             .ok_or_else(|| EngineError::Other("not a PNG, JPEG, WebP, or GIF image".into()))?;
         if bytes.len() > IMAGE_MAX_BYTES {

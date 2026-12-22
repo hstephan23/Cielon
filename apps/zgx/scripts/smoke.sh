@@ -22,25 +22,25 @@ done
 say() { print -r -- "smoke: $*" }
 die() { print -u2 -r -- "smoke: $*"; exit 1 }
 
-APP=$ZGX/target/release/zeron-zgx
+APP=$ZGX/target/release/cielon-zgx
 ENGINE=$ROOT/target/debug/cielon-engine
 FAKE=$ZGX/scripts/smoke_agent.py
 [[ -x $FAKE ]] || die "no fake agent at $FAKE"
 STALE=0
-[[ -x $APP ]] || die "no app at $APP: build it once (cargo build --release --bin zeron-zgx)"
+[[ -x $APP ]] || die "no app at $APP: build it once (cargo build --release --bin cielon-zgx)"
 [[ -n $(find $ZGX/src $ZGX/Cargo.toml $ZGX/Cargo.lock -newer $APP -print -quit 2>/dev/null) ]] && STALE=1
 if (( STALE && BUILD )); then
 	if pgrep -f "^$APP( |\$)" >/dev/null 2>&1; then
-		die "--build: target/release/zeron-zgx is running (pids $(pgrep -f "^$APP( |\$)" | tr '\n' ' ')); not rebuilt under it"
+		die "--build: target/release/cielon-zgx is running (pids $(pgrep -f "^$APP( |\$)" | tr '\n' ' ')); not rebuilt under it"
 	fi
-	say "building the app (its source is newer than target/release/zeron-zgx)"
-	(cd $ZGX && cargo build --release --bin zeron-zgx --quiet) || die "the app didn't build"
+	say "building the app (its source is newer than target/release/cielon-zgx)"
+	(cd $ZGX && cargo build --release --bin cielon-zgx --quiet) || die "the app didn't build"
 	STALE=0
 fi
-(( STALE )) && say "note: src/ is newer than target/release/zeron-zgx; this run is of the binary as built (ui/ is current). --build rebuilds it when nothing runs from it."
+(( STALE )) && say "note: src/ is newer than target/release/cielon-zgx; this run is of the binary as built (ui/ is current). --build rebuilds it when nothing runs from it."
 if [[ ! -x $ENGINE ]]; then
 	say "building the engine (none at target/debug/cielon-engine)"
-	(cd $ROOT && cargo build -p zeron --bin cielon-engine --quiet) || die "the engine didn't build"
+	(cd $ROOT && cargo build -p cielon --bin cielon-engine --quiet) || die "the engine didn't build"
 fi
 
 if lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; then

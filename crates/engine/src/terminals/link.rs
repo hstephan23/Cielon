@@ -1,4 +1,4 @@
-pub use zeron_term_link::link::*;
+pub use cielon_term_link::link::*;
 
 use super::Terminals;
 
@@ -7,7 +7,7 @@ impl HostTerminals for Terminals {
         &self,
         terminal_id: &str,
         after_seq: u64,
-    ) -> Result<tokio::sync::mpsc::UnboundedReceiver<zeron_proto::TerminalEvent>, String> {
+    ) -> Result<tokio::sync::mpsc::UnboundedReceiver<cielon_proto::TerminalEvent>, String> {
         Terminals::subscribe(self, terminal_id, Some(after_seq)).map_err(|e| e.to_string())
     }
     fn write_sequenced(
@@ -56,19 +56,19 @@ impl Service {
 }
 
 fn peer_allowed(peer: Option<&str>) -> bool {
-    peer.is_some_and(|peer| !peer.is_empty() && !zeron_proto::is_cloud_device(peer, ""))
+    peer.is_some_and(|peer| !peer.is_empty() && !cielon_proto::is_cloud_device(peer, ""))
 }
 
 #[async_trait::async_trait]
-impl zeron_preview::mux::Connector for Service {
-    async fn connect(&self, service: &str) -> anyhow::Result<zeron_preview::mux::BoxIo> {
+impl cielon_preview::mux::Connector for Service {
+    async fn connect(&self, service: &str) -> anyhow::Result<cielon_preview::mux::BoxIo> {
         self.connect_from(None, service).await
     }
     async fn connect_from(
         &self,
         peer: Option<&str>,
         service: &str,
-    ) -> anyhow::Result<zeron_preview::mux::BoxIo> {
+    ) -> anyhow::Result<cielon_preview::mux::BoxIo> {
         anyhow::ensure!(
             self.allows(peer),
             "terminals here are only reachable from the owner's devices"
@@ -90,7 +90,7 @@ mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD as BASE64;
     use std::time::Duration;
-    use zeron_proto::TerminalEvent;
+    use cielon_proto::TerminalEvent;
 
     fn text(events: &[TerminalEvent]) -> String {
         let mut out = Vec::new();
@@ -287,7 +287,7 @@ mod tests {
         assert!(!peer_allowed(None), "no anonymous links");
         assert!(!peer_allowed(Some("")), "no empty device ids");
         assert!(
-            !peer_allowed(Some(&format!("{}abc", zeron_proto::CLOUD_DEVICE_PREFIX))),
+            !peer_allowed(Some(&format!("{}abc", cielon_proto::CLOUD_DEVICE_PREFIX))),
             "a Cloud machine must not reach a shell here"
         );
         let guarded = Service::with_peer_guard(

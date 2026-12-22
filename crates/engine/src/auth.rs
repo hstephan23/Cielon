@@ -20,7 +20,7 @@ use crate::native_client::{
     self, CreateInviteLinkParams, CreatedInviteLink, NativeDevicesResponse, RedeemTeamInviteResult,
     TeamInviteInfo, TeamInvitePreview, TeamJoinRequestInfo,
 };
-use zeron_rpc::TokenError;
+use cielon_rpc::TokenError;
 
 const SIGN_IN_TTL: Duration = Duration::from_secs(15 * 60);
 const TOKEN_SLACK: Duration = Duration::from_secs(30);
@@ -106,18 +106,18 @@ impl AuthState {
         }
     }
 
-    pub fn to_proto(&self) -> zeron_proto::AuthState {
-        let profile = |user: &AuthUser| zeron_proto::UserProfile {
+    pub fn to_proto(&self) -> cielon_proto::AuthState {
+        let profile = |user: &AuthUser| cielon_proto::UserProfile {
             id: user.id.clone(),
             email: user.email.clone(),
             name: user.name.clone(),
         };
         match self {
-            AuthState::SignedOut => zeron_proto::AuthState::SignedOut,
-            AuthState::NeedsOrganization { user } => zeron_proto::AuthState::NeedsOrganization {
+            AuthState::SignedOut => cielon_proto::AuthState::SignedOut,
+            AuthState::NeedsOrganization { user } => cielon_proto::AuthState::NeedsOrganization {
                 user: profile(user),
             },
-            AuthState::SignedIn { user, org_id } => zeron_proto::AuthState::SignedIn {
+            AuthState::SignedIn { user, org_id } => cielon_proto::AuthState::SignedIn {
                 user: profile(user),
                 org_id: org_id.clone(),
             },
@@ -681,7 +681,7 @@ impl Auth {
     }
 
     pub fn keeps_chats_local(&self) -> bool {
-        zeron_proto::keeps_chats_local(&self.inner.config.data_dir)
+        cielon_proto::keeps_chats_local(&self.inner.config.data_dir)
     }
 
     pub fn watch_state(&self) -> watch::Receiver<AuthState> {
@@ -777,8 +777,8 @@ impl Auth {
                 return;
             }
             let mut state_rx = auth.watch_state();
-            let mut wake = zeron_sync::wake::subscribe();
-            let mut online = zeron_sync::wake::subscribe_online();
+            let mut wake = cielon_sync::wake::subscribe();
+            let mut online = cielon_sync::wake::subscribe_online();
             let mut retry_rx = auth.inner.retry_tx.subscribe();
             loop {
                 let should_refresh = if auth.is_native() {
@@ -2415,20 +2415,20 @@ fn state_for(user: AuthUser, org_id: Option<String>) -> AuthState {
 struct SessionBearer(Auth);
 
 #[async_trait::async_trait]
-impl zeron_rpc::TokenSource for SessionBearer {
+impl cielon_rpc::TokenSource for SessionBearer {
     async fn token(&self) -> Result<String, TokenError> {
         self.0.access_token().await
     }
 }
 
 impl Auth {
-    pub fn session_bearer(&self) -> Arc<dyn zeron_rpc::TokenSource> {
+    pub fn session_bearer(&self) -> Arc<dyn cielon_rpc::TokenSource> {
         Arc::new(SessionBearer(self.clone()))
     }
 }
 
 #[async_trait::async_trait]
-impl zeron_rpc::TokenSource for Auth {
+impl cielon_rpc::TokenSource for Auth {
     async fn token(&self) -> Result<String, TokenError> {
         if self.inner.workos.is_some() && !self.state().is_signed_in() {
             return Err(TokenError::SignedOut);
@@ -2755,7 +2755,7 @@ mod tests {
         let edge = crate::EdgeConfig::new("https://edge.invalid", Arc::new(auth.clone()));
         assert!(matches!(
             edge.room_url("/registry/org_1/ws").url().await,
-            Err(zeron_sync::SyncError::TemporarilyUnavailable(message)) if &message == reason
+            Err(cielon_sync::SyncError::TemporarilyUnavailable(message)) if &message == reason
         ));
         assert!(matches!(
             auth.list_orgs().await,
@@ -2833,8 +2833,8 @@ mod tests {
                 "orgId": "org_1",
             })
         );
-        let parsed: zeron_proto::AuthState = serde_json::from_value(value).expect("proto parse");
-        assert!(matches!(parsed, zeron_proto::AuthState::SignedIn { .. }));
+        let parsed: cielon_proto::AuthState = serde_json::from_value(value).expect("proto parse");
+        assert!(matches!(parsed, cielon_proto::AuthState::SignedIn { .. }));
         assert_eq!(
             serde_json::to_value(AuthState::SignedOut).expect("json"),
             serde_json::json!({"state": "signedOut"})
@@ -3129,7 +3129,7 @@ mod tests {
 }
 
 #[async_trait::async_trait]
-impl zeron_preview::signaling::TokenSource for Auth {
+impl cielon_preview::signaling::TokenSource for Auth {
     async fn token(&self) -> anyhow::Result<String> {
         Ok(self.access_token().await?)
     }

@@ -77,8 +77,8 @@ else
 fi
 
 echo "build: cielon + e2e_driver"
-(cd "$ROOT" && cargo build -q -p zeron)
-(cd "$ROOT" && cargo build -q -p zeron-rpc --example e2e_driver)
+(cd "$ROOT" && cargo build -q -p cielon)
+(cd "$ROOT" && cargo build -q -p cielon-rpc --example e2e_driver)
 ZERON="$ROOT/target/debug/cielon"
 DRIVER="$ROOT/target/debug/examples/e2e_driver"
 
@@ -88,7 +88,7 @@ mkdir -p "$A_DIR" "$B_DIR"
 start_engine() {
   CIELON_DATA_DIR="$1" CIELON_IPC_PORT="$2" ZERON_DEVICE_NAME="$3" \
     CIELON_EDGE_URL="$EDGE_URL" CIELON_EDGE_TOKEN="$TOKEN" CIELON_ORG_ID="$ORG" \
-    ZERON_HARNESS=mock RUST_LOG=info,zeron_engine::doc_host::relay=debug ZERON_RELAY_LAYER="$5" ZERON_RELAY_SNAPSHOT_LIMIT=65536 \
+    ZERON_HARNESS=mock RUST_LOG=info,cielon_engine::doc_host::relay=debug ZERON_RELAY_LAYER="$5" ZERON_RELAY_SNAPSHOT_LIMIT=65536 \
     ZERON_RELAY_LEGACY_HOLD_SECS="${ZERON_E2E_LEGACY_HOLD_SECS:-}" \
     "$ZERON" headless >>"$4" 2>&1 &
 }

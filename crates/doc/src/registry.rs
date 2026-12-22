@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use zeron_proto::{Chat, ChatConfig, Device, MAX_SIDEBAR_PINS, Session, SidebarPreferences, Space};
+use cielon_proto::{Chat, ChatConfig, Device, MAX_SIDEBAR_PINS, Session, SidebarPreferences, Space};
 
 use crate::schema::DocError;
 use crate::workspace::{DeletedSpace, WorkspaceState};
@@ -1360,7 +1360,7 @@ impl RegistryDoc {
         Ok(self.write_look_field(space_id, "name", opt_str(name)))
     }
 
-    pub fn set_space_icon(&mut self, space_id: &str, icon: Option<&zeron_proto::SpaceIcon>) -> Result<bool, DocError> {
+    pub fn set_space_icon(&mut self, space_id: &str, icon: Option<&cielon_proto::SpaceIcon>) -> Result<bool, DocError> {
         let value = icon.map_or(Value::Null, |icon| json!(icon));
         Ok(self.write_look_field(space_id, "icon", value))
     }
@@ -1458,7 +1458,7 @@ impl RegistryDoc {
                 chat.room_gen.map(|g| json!(g)).unwrap_or(Value::Null),
             ),
             ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
-            ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
+            ("childKind", opt_str(chat.child_kind.map(cielon_proto::ChildKind::as_str))),
         ]);
         if let Some(usage) = &chat.api_usage {
             set.insert("apiUsage".into(), serde_json::to_value(usage)?);
@@ -1476,8 +1476,8 @@ impl RegistryDoc {
     pub fn set_chat_navigator(
         &mut self,
         chat_id: &str,
-        kind: zeron_proto::ChatKind,
-        navigator: Option<&zeron_proto::NavigatorConfig>,
+        kind: cielon_proto::ChatKind,
+        navigator: Option<&cielon_proto::NavigatorConfig>,
     ) -> Result<bool, DocError> {
         if !self.row_exists(KIND_CHATS, chat_id) {
             return Ok(false);
@@ -1506,7 +1506,7 @@ impl RegistryDoc {
         &mut self,
         chat_id: &str,
         model: &str,
-        delta: zeron_proto::ApiUsage,
+        delta: cielon_proto::ApiUsage,
         at: DateTime<Utc>,
     ) -> Result<bool, DocError> {
         self.record_api_usage_inner(chat_id, model, delta, at, false)
@@ -1518,7 +1518,7 @@ impl RegistryDoc {
         &mut self,
         chat_id: &str,
         model: &str,
-        delta: zeron_proto::ApiUsage,
+        delta: cielon_proto::ApiUsage,
         at: DateTime<Utc>,
     ) -> Result<bool, DocError> {
         self.record_api_usage_inner(chat_id, model, delta, at, true)
@@ -1528,7 +1528,7 @@ impl RegistryDoc {
         &mut self,
         chat_id: &str,
         model: &str,
-        delta: zeron_proto::ApiUsage,
+        delta: cielon_proto::ApiUsage,
         at: DateTime<Utc>,
         subagent: bool,
     ) -> Result<bool, DocError> {
@@ -1538,7 +1538,7 @@ impl RegistryDoc {
         let Some(mut row) = self.overlay_row(KIND_CHATS, chat_id) else {
             return Ok(false);
         };
-        let mut usage: zeron_proto::ChatUsage = match row.fields.remove("apiUsage") {
+        let mut usage: cielon_proto::ChatUsage = match row.fields.remove("apiUsage") {
             Some(value) if !value.is_null() => serde_json::from_value(value)?,
             _ => Default::default(),
         };
@@ -1741,7 +1741,7 @@ impl RegistryDoc {
     pub fn set_chat_source_context(
         &mut self,
         chat_id: &str,
-        context: &zeron_proto::ConversationSourceContext,
+        context: &cielon_proto::ConversationSourceContext,
     ) -> Result<bool, DocError> {
         if !self.row_exists(KIND_CHATS, chat_id) {
             return Ok(false);
@@ -1935,7 +1935,7 @@ impl RegistryDoc {
             .filter(|(id, _)| !known.contains(id))
             .collect();
         for (id, _) in &removed {
-            self.change_sidebar_pin(&zeron_proto::SidebarPinChange::Unpin {
+            self.change_sidebar_pin(&cielon_proto::SidebarPinChange::Unpin {
                 session_id: id.clone(),
             })?;
         }
@@ -2047,7 +2047,7 @@ impl RegistryDoc {
                 ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
                 ("lastSeenAt", opt_ms(chat.last_seen_at)),
                 ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
-                ("childKind", opt_str(chat.child_kind.map(zeron_proto::ChildKind::as_str))),
+                ("childKind", opt_str(chat.child_kind.map(cielon_proto::ChildKind::as_str))),
             ]);
             if !chat.kind.is_standard() {
                 chat_fields.insert("kind".into(), json!(chat.kind.as_str()));
@@ -2112,7 +2112,7 @@ fn replay_row<'a>(
 pub const SYNCED_TASK_COMMAND_BYTES: usize = 512;
 pub const SYNCED_TASK_DESCRIPTION_BYTES: usize = 256;
 
-fn synced_background_tasks(tasks: &[zeron_proto::BackgroundTask]) -> Vec<zeron_proto::BackgroundTask> {
+fn synced_background_tasks(tasks: &[cielon_proto::BackgroundTask]) -> Vec<cielon_proto::BackgroundTask> {
     tasks
         .iter()
         .map(|task| {
@@ -2129,7 +2129,7 @@ fn synced_background_tasks(tasks: &[zeron_proto::BackgroundTask]) -> Vec<zeron_p
 
 pub const SYNCED_WAITING_LABEL_BYTES: usize = SYNCED_TASK_COMMAND_BYTES;
 
-fn synced_waiting(waiting: &zeron_proto::SessionWaiting) -> zeron_proto::SessionWaiting {
+fn synced_waiting(waiting: &cielon_proto::SessionWaiting) -> cielon_proto::SessionWaiting {
     let mut waiting = waiting.clone();
     for on in &mut waiting.on {
         on.label = op_budget::cut_str(&on.label, SYNCED_WAITING_LABEL_BYTES);

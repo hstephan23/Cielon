@@ -1,20 +1,20 @@
 [workspace]
 
 [package]
-name = "zeron-zgx"
+name = "cielon-zgx"
 version = "0.0.0"
 edition = "2024"
 license = "MIT"
 publish = false
 
 [[bin]]
-name = "zeron-zgx"
+name = "cielon-zgx"
 path = "src/main.rs"
 
 [features]
 beta = []
-selfhost = ["beta", "zeron-cli/selfhost", "zeron-update/selfhost"]
-community = ["beta", "zeron-cli/community"]
+selfhost = ["beta", "cielon-cli/selfhost", "cielon-update/selfhost"]
+community = ["beta", "cielon-cli/community"]
 layout_probe = []
 
 [dependencies]
@@ -43,22 +43,22 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 libc = "0.2"
 base64 = "0.22"
 zatex = { path = "../../crates/zatex", features = ["bundled"] }
-zeron-theme = { path = "../../crates/theme" }
-zeron-preview-label = { path = "../../crates/preview-label" }
-zeron-voice = { path = "../../crates/voice" }
-zeron-cli = { path = "../../crates/cli" }
-zeron-launch = { path = "../../crates/launch" }
-zeron-notify = { path = "../../crates/notify" }
-zeron-proto = { path = "../../crates/proto" }
+cielon-theme = { path = "../../crates/theme" }
+cielon-preview-label = { path = "../../crates/preview-label" }
+cielon-voice = { path = "../../crates/voice" }
+cielon-cli = { path = "../../crates/cli" }
+cielon-launch = { path = "../../crates/launch" }
+cielon-notify = { path = "../../crates/notify" }
+cielon-proto = { path = "../../crates/proto" }
 chrono = "0.4"
 serde = "1"
-zeron-update = { path = "../../crates/update" }
+cielon-update = { path = "../../crates/update" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 json5 = "0.4"
-zeron-visual = { path = "../../crates/visual" }
-zeron-plugin-guard = { path = "../../crates/plugin-guard" }
-zeron-visual-gpu = { path = "../../crates/visual-gpu" }
-zeron-zgx-pixels = { path = "pixels" }
+cielon-visual = { path = "../../crates/visual" }
+cielon-plugin-guard = { path = "../../crates/plugin-guard" }
+cielon-visual-gpu = { path = "../../crates/visual-gpu" }
+cielon-zgx-pixels = { path = "pixels" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -94,7 +94,7 @@ debug = "line-tables-only"
 [profile.dev.package.naga]
 opt-level = 1
 
-[profile.dev.package.zeron-zgx-pixels]
+[profile.dev.package.cielon-zgx-pixels]
 opt-level = 3
 
 [profile.release]

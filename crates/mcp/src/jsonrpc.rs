@@ -675,7 +675,7 @@ mod tests {
     use async_trait::async_trait;
     use futures::StreamExt;
     use std::time::Duration;
-    use zeron_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
+    use cielon_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
 
     struct Watching;
 

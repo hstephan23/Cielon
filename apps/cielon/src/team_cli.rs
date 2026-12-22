@@ -1,10 +1,10 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
-use zeron_cli::{IdentityCommand, PairCommand, TeamCommand};
-use zeron_engine::{AuthMode, Engine, EngineConfig, identity::ActiveWorkspace, native_client::CreateInviteLinkParams};
+use cielon_cli::{IdentityCommand, PairCommand, TeamCommand};
+use cielon_engine::{AuthMode, Engine, EngineConfig, identity::ActiveWorkspace, native_client::CreateInviteLinkParams};
 
-async fn build_native_auth(mut config: EngineConfig) -> zeron_engine::Auth {
+async fn build_native_auth(mut config: EngineConfig) -> cielon_engine::Auth {
     if config.auth_mode.is_none() {
         config.auth_mode = Some(AuthMode::Native);
     }

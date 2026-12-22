@@ -14,12 +14,12 @@ use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zeron_proto::{
+use cielon_proto::{
     AccessMode, Chat, ChatConfig, ChatKind, CrewHarnessEligibility, CrewPreset, HarnessId,
     MissionBoard, MissionPauseReason, MissionRole, MissionStatus, MissionTask, MissionTaskStatus,
     NavigatorConfig, NavigatorSettings, ReviewVerdict, SandboxLevel, TaskIsolation,
 };
-use zeron_rpc::{RpcError, RpcReply, methods, parse_params};
+use cielon_rpc::{RpcError, RpcReply, methods, parse_params};
 
 use super::EngineRpc;
 use crate::navigator::{
@@ -1022,7 +1022,7 @@ fn find_target_navigator_chat<'a>(
 
 fn strip_leading_navigator_mention(text: &str) -> &str {
     let trimmed = text.trim();
-    if let Some(first) = zeron_proto::fleet_mentions::navigator_mention_links(trimmed)
+    if let Some(first) = cielon_proto::fleet_mentions::navigator_mention_links(trimmed)
         .into_iter()
         .find(|link| link.range.start == 0)
     {
@@ -1055,7 +1055,7 @@ fn strip_leading_navigator_mention(text: &str) -> &str {
 
 fn strip_leading_role_mention<'a>(text: &'a str, role: &str) -> &'a str {
     let trimmed = text.trim();
-    if let Some(first) = zeron_proto::fleet_mentions::role_mention_links(trimmed)
+    if let Some(first) = cielon_proto::fleet_mentions::role_mention_links(trimmed)
         .into_iter()
         .find(|link| link.range.start == 0 && link.role.eq_ignore_ascii_case(role))
     {
@@ -1094,7 +1094,7 @@ fn format_subagent_context_header(from_chat: &Chat) -> String {
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .unwrap_or(&from_chat.id);
-    let chat_ref = zeron_proto::chat_mentions::chat_mention_link(&from_chat.id, from_title)
+    let chat_ref = cielon_proto::chat_mentions::chat_mention_link(&from_chat.id, from_title)
         .unwrap_or_else(|| format!("{from_title} ({})", from_chat.id));
     let mut parts = vec![format!("From subagent {chat_ref}")];
     if let Some(branch) = from_chat
@@ -1164,7 +1164,7 @@ fn role_display_name(slug: &str) -> String {
 fn default_fleet_role_title(role: &str, prompt: &str) -> String {
     let display = role_display_name(role);
     let cleaned = strip_leading_role_mention(prompt, role);
-    let single = zeron_proto::view::single_line(cleaned);
+    let single = cielon_proto::view::single_line(cleaned);
     let trimmed = single.trim();
     if trimmed.is_empty() {
         return display;
@@ -1201,11 +1201,11 @@ fn headroom_rank(tier: HeadroomTier) -> u8 {
 
 fn select_fleet_role_target(
     preset: &CrewPreset,
-    role_spec: Option<&zeron_proto::CrewRoleSpec>,
+    role_spec: Option<&cielon_proto::CrewRoleSpec>,
     probed: &[ProbedCrewHarness],
     parent_config: Option<&ChatConfig>,
     default_harness: HarnessId,
-) -> (HarnessId, Option<String>, Option<zeron_proto::ReasoningLevel>) {
+) -> (HarnessId, Option<String>, Option<cielon_proto::ReasoningLevel>) {
     let preferred = role_spec.map(|s| s.preferred.as_slice()).unwrap_or_default();
     let eligible_probed: Vec<&ProbedCrewHarness> = probed
         .iter()
@@ -1518,7 +1518,7 @@ impl EngineRpc {
     fn navigator_write_unlocked(
         &self,
         root_nav_id: &str,
-        policy: zeron_proto::NavigatorWritePolicy,
+        policy: cielon_proto::NavigatorWritePolicy,
         board: &MissionBoard,
     ) -> bool {
         let chats = self.workspace.read_chats().unwrap_or_default();
@@ -1705,9 +1705,9 @@ impl EngineRpc {
         child_chat_id: &str,
         is_steer: bool,
         register: F,
-    ) -> Result<(RegisterGuardrailOutcome, zeron_proto::DelegatedTask), RpcError>
+    ) -> Result<(RegisterGuardrailOutcome, cielon_proto::DelegatedTask), RpcError>
     where
-        F: FnOnce(bool) -> Result<zeron_proto::DelegatedTask, RpcError>,
+        F: FnOnce(bool) -> Result<cielon_proto::DelegatedTask, RpcError>,
     {
         let reg_lock = self.navigator_registration_lock(parent_chat_id)?;
         let _reg_guard = reg_lock
@@ -1747,7 +1747,7 @@ impl EngineRpc {
             already_in_flight && self.sessions.can_steer_active_turn(child_chat_id);
         let genuine_steer = is_steer && active_steerable_turn;
         // Re-registering the same child replaces its existing delegation in register().
-        let total_open_children: Vec<&zeron_proto::DelegatedTask> = held
+        let total_open_children: Vec<&cielon_proto::DelegatedTask> = held
             .iter()
             .filter(|t| {
                 t.is_open()
@@ -2066,7 +2066,7 @@ impl EngineRpc {
             .read_devices()
             .unwrap_or_default()
             .iter()
-            .any(|d| zeron_proto::is_cloud_device(&d.id, &d.platform));
+            .any(|d| cielon_proto::is_cloud_device(&d.id, &d.platform));
         Ok(CrewSnapshot {
             preset: eff.crew_preset,
             available_presets: settings.all_presets(),
@@ -2647,7 +2647,7 @@ impl EngineRpc {
             .iter()
             .map(|r| r.trim().to_ascii_lowercase())
             .chain(
-                zeron_proto::fleet_mentions::role_mention_links(&p.text)
+                cielon_proto::fleet_mentions::role_mention_links(&p.text)
                     .into_iter()
                     .map(|link| link.role),
             )
@@ -2693,14 +2693,14 @@ impl EngineRpc {
                     .map(|s| s.status)
             });
         let is_running = self.sessions.turn_in_flight(&nav_chat.id)
-            || live_status == Some(zeron_proto::SessionStatus::Working);
+            || live_status == Some(cielon_proto::SessionStatus::Working);
         let delivery = if is_running {
             if self.sessions.can_steer_active_turn(&nav_chat.id) {
                 "steer"
             } else {
                 "queue"
             }
-        } else if live_status == Some(zeron_proto::SessionStatus::AwaitingInput) {
+        } else if live_status == Some(cielon_proto::SessionStatus::AwaitingInput) {
             "queue"
         } else {
             "run"
@@ -2712,7 +2712,7 @@ impl EngineRpc {
                 self.doc_host
                     .queue_command(
                         &nav_chat.id,
-                        zeron_doc::SessionCommandPayload::Steer {
+                        cielon_doc::SessionCommandPayload::Steer {
                             prompt: delivered_prompt,
                             message_id: Some(message_id.clone()),
                         },
@@ -2752,7 +2752,7 @@ impl EngineRpc {
                             .map(|s| s.path)
                     })
                     .unwrap_or_else(|| "~".into());
-                let request = zeron_proto::RunRequest {
+                let request = cielon_proto::RunRequest {
                     mcp: None,
                     prompt: delivered_prompt,
                     harness: Some(harness),
@@ -2783,7 +2783,7 @@ impl EngineRpc {
                 self.doc_host
                     .queue_command(
                         &nav_chat.id,
-                        zeron_doc::SessionCommandPayload::Run {
+                        cielon_doc::SessionCommandPayload::Run {
                             request,
                             message_id: message_id.clone(),
                         },
@@ -2793,7 +2793,7 @@ impl EngineRpc {
         }
 
         if p.record_in_subagent {
-            let nav_link = zeron_proto::fleet_mentions::navigator_mention_link(&nav_chat.id, None)
+            let nav_link = cielon_proto::fleet_mentions::navigator_mention_link(&nav_chat.id, None)
                 .unwrap_or_else(|| "@navigator".to_string());
             let original = p.text.trim();
             let breadcrumb = if original.is_empty() {
@@ -2804,7 +2804,7 @@ impl EngineRpc {
             self.doc_host
                 .queue_command(
                     &from_chat.id,
-                    zeron_doc::SessionCommandPayload::PostMessage {
+                    cielon_doc::SessionCommandPayload::PostMessage {
                         text: breadcrumb,
                         message_id: uuid::Uuid::new_v4().to_string(),
                         mentions: Vec::new(),
@@ -2903,7 +2903,7 @@ impl EngineRpc {
                 .and_then(|s| s.worker_access)
                 .map(|pol| pol.resolve(parent_access))
                 .unwrap_or(AccessMode::Supervised);
-            let (s, a, _) = zeron_proto::cap_access(
+            let (s, a, _) = cielon_proto::cap_access(
                 (SandboxLevel::ReadOnly, desired_access),
                 (SandboxLevel::ReadOnly, ceiling_access),
             );
@@ -2921,7 +2921,7 @@ impl EngineRpc {
                 .and_then(|s| s.worker_access)
                 .map(|pol| pol.resolve(parent_access))
                 .unwrap_or(parent_access);
-            let (s, a, _) = zeron_proto::cap_access(
+            let (s, a, _) = cielon_proto::cap_access(
                 (parent_sandbox, desired_access),
                 (parent_sandbox, parent_access),
             );
@@ -3025,7 +3025,7 @@ impl EngineRpc {
             Some(child_config.clone()),
             cwd.clone(),
             Some(parent_chat.id.clone()),
-            Some(zeron_proto::ChildKind::Subagent),
+            Some(cielon_proto::ChildKind::Subagent),
             ChatKind::Standard,
             None,
         ) {
@@ -3084,8 +3084,8 @@ impl EngineRpc {
                 harness: child_config.harness,
                 model: child_config.model.clone(),
                 title: title.chars().take(120).collect(),
-                mode: zeron_proto::DelegationMode::Async,
-                completion_wake: zeron_proto::CompletionWake::Always,
+                mode: cielon_proto::DelegationMode::Async,
+                completion_wake: cielon_proto::CompletionWake::Always,
                 baseline: crate::delegation::baseline_of(&sessions, &child_chat),
                 child_chat_id: child_chat_id.clone(),
             })
@@ -3095,7 +3095,7 @@ impl EngineRpc {
             })?;
         self.clear_pending_auto_writer(&child_chat_id);
 
-        let request = zeron_proto::RunRequest {
+        let request = cielon_proto::RunRequest {
             mcp: None,
             prompt: child_prompt,
             harness: Some(child_config.harness),
@@ -3119,7 +3119,7 @@ impl EngineRpc {
         };
         if let Err(err) = self.doc_host.queue_command(
             &child_chat_id,
-            zeron_doc::SessionCommandPayload::Run {
+            cielon_doc::SessionCommandPayload::Run {
                 request,
                 message_id,
             },
@@ -3130,15 +3130,15 @@ impl EngineRpc {
             return Err(super::engine_rpc_error(err));
         }
 
-        let role_link = zeron_proto::fleet_mentions::role_mention_link(&role, None)
+        let role_link = cielon_proto::fleet_mentions::role_mention_link(&role, None)
             .unwrap_or_else(|| format!("@{role}"));
-        let child_link = zeron_proto::chat_mentions::chat_mention_link(&child_chat_id, &title)
+        let child_link = cielon_proto::chat_mentions::chat_mention_link(&child_chat_id, &title)
             .unwrap_or_else(|| title.clone());
         let breadcrumb = format!("Dispatched {role_link} → {child_link}");
         self.doc_host
             .queue_command(
                 &parent_chat.id,
-                zeron_doc::SessionCommandPayload::PostMessage {
+                cielon_doc::SessionCommandPayload::PostMessage {
                     text: breadcrumb,
                     message_id: uuid::Uuid::new_v4().to_string(),
                     mentions: Vec::new(),
@@ -3199,7 +3199,7 @@ fn ensure_fresh_review(
 #[cfg(test)]
 mod registration_tests {
     use super::*;
-    use zeron_proto::{CrewRoleSpec, HarnessId, ReviewRecord};
+    use cielon_proto::{CrewRoleSpec, HarnessId, ReviewRecord};
 
     fn config(sandbox: SandboxLevel) -> ChatConfig {
         serde_json::from_value(json!({"harness":"codex", "sandbox":sandbox})).unwrap()
@@ -3310,7 +3310,7 @@ mod registration_tests {
             role: "ui-and-visual-specialist".into(),
             description: "UI specialist".into(),
             preferred: Vec::new(),
-            default_isolation: zeron_proto::TaskIsolation::Auto,
+            default_isolation: cielon_proto::TaskIsolation::Auto,
         });
         let cfg = config(SandboxLevel::WorkspaceWrite);
         let tasks = [
@@ -3641,10 +3641,10 @@ mod registration_tests {
             child_kind: None,
             sleep: None,
             api_usage: Some(Box::new({
-                let mut u = zeron_proto::ChatUsage::default();
+                let mut u = cielon_proto::ChatUsage::default();
                 u.models.insert(
                     "codex".into(),
-                    zeron_proto::ApiUsage {
+                    cielon_proto::ApiUsage {
                         cost_nanos: (usd * 1_000_000_000.0) as u64,
                         ..Default::default()
                     },
@@ -3748,7 +3748,7 @@ mod registration_tests {
             role: "ui-specialist".into(),
             description: "UI specialist".into(),
             preferred: Vec::new(),
-            default_isolation: zeron_proto::TaskIsolation::Worktree,
+            default_isolation: cielon_proto::TaskIsolation::Worktree,
         });
         preset
             .roles
@@ -4589,7 +4589,7 @@ mod registration_tests {
 
     #[test]
     fn malformed_doc_board_is_conservatively_treated_as_referenced() {
-        let doc = zeron_doc::SessionDoc::init("chat-1").unwrap();
+        let doc = cielon_doc::SessionDoc::init("chat-1").unwrap();
         doc.doc()
             .get_map("meta")
             .insert("missionBoard", "{corrupt json")
@@ -4638,8 +4638,8 @@ mod registration_tests {
 
     #[test]
     fn crew_harness_connected_requires_active_account_and_fails_closed_on_discovery_error() {
-        let codex_only = zeron_proto::AgentAccountsSnapshot {
-            accounts: vec![zeron_proto::AgentAccount {
+        let codex_only = cielon_proto::AgentAccountsSnapshot {
+            accounts: vec![cielon_proto::AgentAccount {
                 id: "acc-1".into(),
                 harness: HarnessId::Codex,
                 email: Some("dev@example.com".into()),
@@ -4789,9 +4789,9 @@ mod registration_tests {
                 harness: HarnessId::Mock,
                 model: None,
                 title: "Scout".into(),
-                mode: zeron_proto::DelegationMode::Async,
-                completion_wake: zeron_proto::CompletionWake::Always,
-                baseline: zeron_proto::DelegationBaseline::default(),
+                mode: cielon_proto::DelegationMode::Async,
+                completion_wake: cielon_proto::CompletionWake::Always,
+                baseline: cielon_proto::DelegationBaseline::default(),
             })
             .unwrap();
 
@@ -4837,9 +4837,9 @@ mod registration_tests {
                 harness: HarnessId::Mock,
                 model: None,
                 title: "Writer".into(),
-                mode: zeron_proto::DelegationMode::Async,
-                completion_wake: zeron_proto::CompletionWake::Always,
-                baseline: zeron_proto::DelegationBaseline::default(),
+                mode: cielon_proto::DelegationMode::Async,
+                completion_wake: cielon_proto::CompletionWake::Always,
+                baseline: cielon_proto::DelegationBaseline::default(),
             })
             .unwrap();
         assert!(
@@ -4852,7 +4852,7 @@ mod registration_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn navigator_slot_queue_fifos_excess_workers_updates_board_and_preserves_hard_guardrails() {
-        use zeron_rpc::RpcService;
+        use cielon_rpc::RpcService;
 
         let dir = tempfile::tempdir().unwrap();
         let core = crate::EngineCore::assemble(
@@ -4948,8 +4948,8 @@ mod registration_tests {
         core.doc_host.set_mission_board(nav_id, &board).unwrap();
 
         let make_run_cmd = |i: usize| {
-            zeron_doc::SessionCommandPayload::Run {
-                request: zeron_proto::RunRequest {
+            cielon_doc::SessionCommandPayload::Run {
+                request: cielon_proto::RunRequest {
                     mcp: None,
                     prompt: format!("do task {i}"),
                     harness: Some(HarnessId::Mock),
@@ -5233,7 +5233,7 @@ mod registration_tests {
             .record_api_usage(
                 "worker-2",
                 "mock",
-                zeron_proto::ApiUsage {
+                cielon_proto::ApiUsage {
                     input: 1000,
                     output: 1000,
                     cost_nanos: 1_000_000_000,
@@ -5321,7 +5321,7 @@ mod registration_tests {
 
     #[test]
     fn select_fleet_role_target_prefers_connected_allowed_harness_and_falls_back_cleanly() {
-        use zeron_proto::{AgentTarget, CrewRoleSpec, ExecutionTarget, ReasoningLevel};
+        use cielon_proto::{AgentTarget, CrewRoleSpec, ExecutionTarget, ReasoningLevel};
 
         let make_probed =
             |id: HarnessId, connected: bool, headroom: HeadroomTier| ProbedCrewHarness {
@@ -5332,7 +5332,7 @@ mod registration_tests {
                     can_install: false,
                     enabled: Some(true),
                     supports_steering: true,
-                    steering_mode: zeron_proto::SteeringMode::StepBoundary,
+                    steering_mode: cielon_proto::SteeringMode::StepBoundary,
                     reasoning_levels: vec![ReasoningLevel::High],
                     access_modes: vec![AccessMode::Supervised, AccessMode::AutoAcceptEdits],
                     supports_plan: false,
@@ -5451,7 +5451,7 @@ mod registration_tests {
 
     #[tokio::test]
     async fn route_to_navigator_walks_to_ancestor_injects_role_directive_and_records_breadcrumb() {
-        use zeron_rpc::RpcService;
+        use cielon_rpc::RpcService;
 
         let dir = tempfile::tempdir().unwrap();
         let registry = Arc::new(crate::registry::HarnessRegistry::new());
@@ -5503,7 +5503,7 @@ mod registration_tests {
                 Some(cfg.clone()),
                 Some("/repo/mid".into()),
                 Some("nav-root".into()),
-                Some(zeron_proto::ChildKind::Subagent),
+                Some(cielon_proto::ChildKind::Subagent),
             )
             .unwrap();
         core.workspace
@@ -5515,7 +5515,7 @@ mod registration_tests {
                 Some(cfg.clone()),
                 Some("/repo/wt-header".into()),
                 Some("mid-worker".into()),
-                Some(zeron_proto::ChildKind::Subagent),
+                Some(cielon_proto::ChildKind::Subagent),
             )
             .unwrap();
         core.workspace
@@ -5541,8 +5541,8 @@ mod registration_tests {
         );
 
         let nav_link =
-            zeron_proto::fleet_mentions::navigator_mention_link("nav-root", None).unwrap();
-        let role_link = zeron_proto::fleet_mentions::role_mention_link(
+            cielon_proto::fleet_mentions::navigator_mention_link("nav-root", None).unwrap();
+        let role_link = cielon_proto::fleet_mentions::role_mention_link(
             "ui-and-visual-specialist",
             Some("visual"),
         )
@@ -5578,7 +5578,7 @@ mod registration_tests {
             .read_commands()
             .unwrap();
         assert_eq!(nav_cmds.len(), 1);
-        let zeron_doc::SessionCommandPayload::Run { request, .. } = &nav_cmds[0].payload else {
+        let cielon_doc::SessionCommandPayload::Run { request, .. } = &nav_cmds[0].payload else {
             panic!("expected Run command on Navigator, got {:?}", nav_cmds[0].payload);
         };
         assert!(
@@ -5610,7 +5610,7 @@ mod registration_tests {
         let leaf_handle = core.doc_host.open("leaf-worker").unwrap();
         let leaf_cmds = leaf_handle.doc().read_commands().unwrap();
         assert_eq!(leaf_cmds.len(), 1);
-        let zeron_doc::SessionCommandPayload::PostMessage { text, .. } = &leaf_cmds[0].payload
+        let cielon_doc::SessionCommandPayload::PostMessage { text, .. } = &leaf_cmds[0].payload
         else {
             panic!(
                 "expected PostMessage breadcrumb on subagent, got {:?}",
@@ -5627,7 +5627,7 @@ mod registration_tests {
             leaf_entries.iter().any(|e| {
                 e.human_only
                     && e.parts.iter().any(|p| {
-                        matches!(p, zeron_doc::MessagePart::Text { text, .. } if text.contains(&nav_link))
+                        matches!(p, cielon_doc::MessagePart::Text { text, .. } if text.contains(&nav_link))
                     })
             }),
             "human_only breadcrumb entry must be recorded: {leaf_entries:?}"
@@ -5639,7 +5639,7 @@ mod registration_tests {
 
         // When Navigator is running and unsteerable, delivery switches to "queue".
         core.sessions
-            .seed_status("nav-root", zeron_proto::SessionStatus::Working);
+            .seed_status("nav-root", cielon_proto::SessionStatus::Working);
         let RpcReply::Value(queued_reply) = rpc
             .handle(
                 methods::ROUTE_TO_NAVIGATOR,
@@ -5670,8 +5670,8 @@ mod registration_tests {
 
     #[tokio::test]
     async fn dispatch_fleet_role_spawns_custom_specialist_registers_task_and_writes_breadcrumb() {
-        use zeron_proto::{AgentTarget, CrewRoleSpec, ExecutionTarget, ReasoningLevel};
-        use zeron_rpc::RpcService;
+        use cielon_proto::{AgentTarget, CrewRoleSpec, ExecutionTarget, ReasoningLevel};
+        use cielon_rpc::RpcService;
 
         let dir = tempfile::tempdir().unwrap();
         let repo_dir = dir.path().join("repo");
@@ -5793,7 +5793,7 @@ mod registration_tests {
         // Child chat exists as Subagent with isolated worktree + configured harness/model/reasoning.
         let child = core.workspace.chat(&child_id).unwrap().unwrap();
         assert_eq!(child.parent_chat_id.as_deref(), Some("parent-regular"));
-        assert_eq!(child.child_kind, Some(zeron_proto::ChildKind::Subagent));
+        assert_eq!(child.child_kind, Some(cielon_proto::ChildKind::Subagent));
         let child_cfg = child.config.as_ref().unwrap();
         assert_eq!(child_cfg.harness, HarnessId::Codex);
         assert_eq!(child_cfg.model.as_deref(), Some("gpt-6.3-astra"));
@@ -5813,7 +5813,7 @@ mod registration_tests {
             .find(|t| t.task_id == task_id)
             .expect("delegated task registered");
         assert_eq!(task.child_chat_id, child_id);
-        assert_eq!(task.completion_wake, zeron_proto::CompletionWake::Always);
+        assert_eq!(task.completion_wake, cielon_proto::CompletionWake::Always);
 
         // Child SessionDoc received Run command with role description header.
         let child_cmds = core
@@ -5824,7 +5824,7 @@ mod registration_tests {
             .read_commands()
             .unwrap();
         assert_eq!(child_cmds.len(), 1);
-        let zeron_doc::SessionCommandPayload::Run { request, .. } = &child_cmds[0].payload else {
+        let cielon_doc::SessionCommandPayload::Run { request, .. } = &child_cmds[0].payload else {
             panic!("expected Run command on child");
         };
         assert_eq!(
@@ -5836,7 +5836,7 @@ mod registration_tests {
         let parent_handle = core.doc_host.open("parent-regular").unwrap();
         let parent_cmds = parent_handle.doc().read_commands().unwrap();
         assert_eq!(parent_cmds.len(), 1);
-        let zeron_doc::SessionCommandPayload::PostMessage { text, .. } = &parent_cmds[0].payload
+        let cielon_doc::SessionCommandPayload::PostMessage { text, .. } = &parent_cmds[0].payload
         else {
             panic!("expected PostMessage breadcrumb in parent");
         };
@@ -5851,7 +5851,7 @@ mod registration_tests {
             parent_entries.iter().any(|e| {
                 e.human_only
                     && e.parts.iter().any(|p| {
-                        matches!(p, zeron_doc::MessagePart::Text { text, .. } if text.contains(&child_id))
+                        matches!(p, cielon_doc::MessagePart::Text { text, .. } if text.contains(&child_id))
                     })
             }),
             "human_only breadcrumb must be recorded in parent"

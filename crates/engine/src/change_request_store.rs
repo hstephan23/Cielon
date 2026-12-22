@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{TimeZone, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
-use zeron_proto::{ChangeRequestFilter, ChangeRequestListItem, ChangeRequestPage};
+use cielon_proto::{ChangeRequestFilter, ChangeRequestListItem, ChangeRequestPage};
 
 const FILE_NAME: &str = "pull-requests.sqlite3";
 const SCHEMA_VERSION: i64 = 3;
@@ -282,7 +282,7 @@ fn filter_key(filter: ChangeRequestFilter) -> &'static str {
 mod tests {
     use super::*;
     use chrono::DateTime;
-    use zeron_proto::{ChangeRequestMergeability, ChangeRequestState};
+    use cielon_proto::{ChangeRequestMergeability, ChangeRequestState};
 
     fn item(number: u64, title: &str) -> ChangeRequestListItem {
         ChangeRequestListItem {

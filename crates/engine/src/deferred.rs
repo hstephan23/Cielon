@@ -3,8 +3,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::{Mutex, OnceCell, watch};
 use tokio::task::JoinHandle;
-use zeron_proto::{EngineInfo, WorkspaceScope};
-use zeron_rpc::{RpcError, RpcReply, RpcService, methods};
+use cielon_proto::{EngineInfo, WorkspaceScope};
+use cielon_rpc::{RpcError, RpcReply, RpcService, methods};
 
 use crate::rpc::AuthRpc;
 use crate::{Auth, Engine, EngineConfig, EngineProfile, EngineRuntime, InstanceLock};
@@ -140,7 +140,7 @@ impl DeferredEngine {
         &mut self,
         config: EngineConfig,
         lock: Option<InstanceLock>,
-        served_ipc: Option<(u16, zeron_rpc::ipc_auth::IpcTokens)>,
+        served_ipc: Option<(u16, cielon_rpc::ipc_auth::IpcTokens)>,
         descriptor_dir: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
         on_ready: impl FnOnce(&EngineRuntime) + Send + 'static,
     ) -> JoinHandle<()> {
@@ -201,16 +201,16 @@ impl DeferredEngine {
             if let Some((port, ref tokens)) = served_ipc
                 && store_root != config.data_dir
             {
-                let _ = zeron_rpc::ipc_auth::write_token(
-                    &zeron_rpc::ipc_auth::token_path(&store_root),
+                let _ = cielon_rpc::ipc_auth::write_token(
+                    &cielon_rpc::ipc_auth::token_path(&store_root),
                     &tokens.full,
                 );
-                let _ = zeron_rpc::ipc_auth::write_token(
-                    &zeron_rpc::ipc_auth::agent_token_path(&store_root),
+                let _ = cielon_rpc::ipc_auth::write_token(
+                    &cielon_rpc::ipc_auth::agent_token_path(&store_root),
                     &tokens.agent,
                 );
                 let descriptor = crate::build_descriptor(&profile, port, &store_root);
-                if let Err(err) = zeron_launch::write_descriptor_atomic(&store_root, &descriptor) {
+                if let Err(err) = cielon_launch::write_descriptor_atomic(&store_root, &descriptor) {
                     tracing::warn!(error = %err, "failed to write engine descriptor");
                 } else {
                     *descriptor_dir
@@ -219,7 +219,7 @@ impl DeferredEngine {
                         Some(store_root.clone());
                 }
             }
-            let ipc_token_file = zeron_rpc::ipc_auth::agent_token_path(&store_root);
+            let ipc_token_file = cielon_rpc::ipc_auth::agent_token_path(&store_root);
 
             match Engine::assemble_runtime_with_lock(&config, auth, profile, lock).await {
                 Ok(runtime) => {

@@ -2,12 +2,12 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use zeron_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionMessageEntry};
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{
+use cielon_doc::{MessagePart, MessageRole, SessionCommandPayload, SessionMessageEntry};
+use cielon_engine::{EngineCore, HarnessRegistry};
+use cielon_harness::{
     AcpHarness, ClaudeHarness, CodexHarness, CursorHarness, Harness, OpencodeHarness,
 };
-use zeron_proto::{ChatConfig, McpServer, RunRequest, SandboxLevel, SessionStatus};
+use cielon_proto::{ChatConfig, McpServer, RunRequest, SandboxLevel, SessionStatus};
 
 const CHAT: &str = "steer-tool";
 
@@ -45,7 +45,7 @@ fn harness(name: &str) -> Arc<dyn Harness> {
         "grok" => Arc::new(AcpHarness::grok()),
         "devin" => Arc::new(AcpHarness::devin()),
         "hermes" => Arc::new(AcpHarness::hermes()),
-        "pi" => Arc::new(zeron_harness::PiHarness::new()),
+        "pi" => Arc::new(cielon_harness::PiHarness::new()),
         "antigravity" => Arc::new(AcpHarness::antigravity()),
         _ => panic!("unknown harness {name}"),
     }

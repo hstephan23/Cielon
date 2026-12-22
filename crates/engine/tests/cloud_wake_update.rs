@@ -7,17 +7,17 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use tokio::sync::Notify;
 
-use zeron_doc::{
+use cielon_doc::{
     MessagePart, MessageRole, MessageStatus, SessionCommandPayload, SessionDoc, SessionMessageEntry,
 };
-use zeron_engine::wake_update::{self, Found, Limits, Steps};
-use zeron_engine::{EngineCore, HarnessRegistry, RunJournal};
-use zeron_harness::{Harness, HarnessError, RunControls};
-use zeron_proto::{
+use cielon_engine::wake_update::{self, Found, Limits, Steps};
+use cielon_engine::{EngineCore, HarnessRegistry, RunJournal};
+use cielon_harness::{Harness, HarnessError, RunControls};
+use cielon_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SteeringMode,
 };
-use zeron_sync::DocsStore;
+use cielon_sync::DocsStore;
 
 const CHAT: &str = "chat-wake-update";
 const DEVICE: &str = "dev-cloud";
@@ -143,10 +143,10 @@ async fn a_message_waiting_at_a_start_is_answered_with_zerons_tools() {
         release: rig.release.clone(),
         runs: rig.runs.clone(),
     }));
-    zeron_engine::sessions::expect_ipc_port(true);
+    cielon_engine::sessions::expect_ipc_port(true);
     let core = EngineCore::assemble(&rig.dir, Arc::new(registry), HarnessId::Mock, None)
         .expect("engine core assembles");
-    zeron_engine::sessions::expect_ipc_port(false);
+    cielon_engine::sessions::expect_ipc_port(false);
     create_chat(&core).await;
     send(&core, "waited", "waited");
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -160,10 +160,10 @@ async fn a_message_waiting_at_a_start_is_answered_with_zerons_tools() {
 }
 
 async fn create_chat(core: &EngineCore) {
-    let client = zeron_rpc::memory_client(core.rpc_service());
+    let client = cielon_rpc::memory_client(core.rpc_service());
     let _ = client
         .call(
-            zeron_rpc::methods::MUTATE,
+            cielon_rpc::methods::MUTATE,
             serde_json::json!({ "op": "createChat", "chatId": CHAT, "deviceId": core.device_id }),
         )
         .await;

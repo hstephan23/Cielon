@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionCommandPayload};
-use zeron_proto::{
+use cielon_doc::{MessagePart, MessageRole, MessageStatus, SessionCommandPayload};
+use cielon_proto::{
     Chat, CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask, DelegatedTaskView,
     DelegationBaseline, DelegationMode, DeliveryState, DoneStatus, HarnessId, MissionStatus, MissionTask,
     MissionTaskStatus, SandboxLevel, Session, SessionStatus, WaitingKind, WaitingOn, WakeItem, WakeKind,
@@ -334,7 +334,7 @@ impl Delegations {
                 unreachable: task.is_open()
                     && task.status != DelegatedStatus::Queued
                     && row_of(sessions, &task)
-                        .is_none_or(|row| zeron_proto::view::session_stale(row, now)),
+                        .is_none_or(|row| cielon_proto::view::session_stale(row, now)),
                 task,
             })
             .collect()
@@ -555,7 +555,7 @@ pub fn baseline_of(sessions: &[Session], chat: &Chat) -> DelegationBaseline {
 
 fn evidence(task: &DelegatedTask, row: Option<&Session>, now: DateTime<Utc>) -> Option<DelegatedStatus> {
     let row = row?;
-    if zeron_proto::view::session_stale(row, now) {
+    if cielon_proto::view::session_stale(row, now) {
         return None;
     }
     let outcome = row
@@ -565,7 +565,7 @@ fn evidence(task: &DelegatedTask, row: Option<&Session>, now: DateTime<Utc>) -> 
         SessionStatus::Working => Some(DelegatedStatus::Running),
         SessionStatus::AwaitingInput => Some(DelegatedStatus::AwaitingInput),
         SessionStatus::Errored => (outcome.is_some() || task.saw_active).then_some(DelegatedStatus::Failed),
-        SessionStatus::Idle if row.waiting.is_some() => zeron_proto::view::waiting(Some(row), now)
+        SessionStatus::Idle if row.waiting.is_some() => cielon_proto::view::waiting(Some(row), now)
             .is_some()
             .then_some(DelegatedStatus::Running),
         SessionStatus::Idle => {
@@ -602,7 +602,7 @@ impl Supervisor {
         let mut rows = self.workspace.merged_sessions_watch(self.sessions.watch_sessions());
         let mut chats = self.workspace.watch_chats();
         let mut changed = self.tasks.inner.changed.subscribe();
-        let mut wake = zeron_sync::wake::subscribe();
+        let mut wake = cielon_sync::wake::subscribe();
         let mut known: HashSet<String> = HashSet::new();
         self.redeliver().await;
         loop {
@@ -1144,7 +1144,7 @@ impl Supervisor {
         let Some((request_id, questions)) = open_question(&self.doc_host, &task.child_chat_id) else {
             return false;
         };
-        if zeron_proto::is_approval(&questions) {
+        if cielon_proto::is_approval(&questions) {
             return true;
         }
         if task.input.as_ref().is_some_and(|input| input.request_id == request_id) {
@@ -1475,7 +1475,7 @@ fn read_reply(doc_host: &DocHost, task: &DelegatedTask) -> Reply {
     }
 }
 
-fn open_question(doc_host: &DocHost, chat: &str) -> Option<(String, Vec<zeron_proto::UserInputQuestion>)> {
+fn open_question(doc_host: &DocHost, chat: &str) -> Option<(String, Vec<cielon_proto::UserInputQuestion>)> {
     let entries = doc_host.open(chat).ok()?.doc().read_entries_shared().ok()?;
     entries.iter().rev().flat_map(|e| e.parts.iter().rev()).find_map(|part| match part {
         MessagePart::Input {
@@ -1628,10 +1628,10 @@ mod tests {
         idle.last_completed_turn = Some("after".into());
         assert_eq!(evidence(&task, Some(&idle), now), Some(DelegatedStatus::Completed));
         idle.last_completed_turn = Some("before".into());
-        idle.waiting = Some(zeron_proto::SessionWaiting { since: now, on: vec![] });
+        idle.waiting = Some(cielon_proto::SessionWaiting { since: now, on: vec![] });
         assert_eq!(evidence(&task, Some(&idle), now), Some(DelegatedStatus::Running));
         idle.waiting = None;
-        idle.last_turn_outcome = Some(zeron_proto::NativeTurnOutcome {
+        idle.last_turn_outcome = Some(cielon_proto::NativeTurnOutcome {
             status: DoneStatus::Interrupted,
             finished_at: now,
             resumes: false,
@@ -1643,7 +1643,7 @@ mod tests {
         task.baseline.last_outcome_at = Some(now);
         assert_eq!(evidence(&task, Some(&idle), now), None);
         let mut errored = row(SessionStatus::Errored);
-        errored.last_turn_outcome = Some(zeron_proto::NativeTurnOutcome {
+        errored.last_turn_outcome = Some(cielon_proto::NativeTurnOutcome {
             status: DoneStatus::Errored,
             finished_at: now + chrono::Duration::seconds(1),
             resumes: false,
@@ -1738,7 +1738,7 @@ mod tests {
         .expect("parent enters waiting");
 
         let old = Utc::now()
-            - chrono::Duration::milliseconds(zeron_proto::view::SESSION_HEARTBEAT_MS + 5_000);
+            - chrono::Duration::milliseconds(cielon_proto::view::SESSION_HEARTBEAT_MS + 5_000);
         core.sessions.set_updated_at_for_tests("parent", old);
 
         let churn_workspace = core.workspace.clone();
@@ -1773,7 +1773,7 @@ mod tests {
         let parent = core.sessions.session_status("parent").unwrap();
         assert!(parent.waiting.is_some());
         assert!(
-            zeron_proto::view::waiting(Some(&parent), Utc::now()).is_some(),
+            cielon_proto::view::waiting(Some(&parent), Utc::now()).is_some(),
             "parent waiting row remains fresh"
         );
         churn.abort();
@@ -1786,7 +1786,7 @@ mod tests {
         let make_cmd = |child: &str| QueuedSlotCommand {
             child_chat_id: child.into(),
             payload: SessionCommandPayload::Run {
-                request: zeron_proto::RunRequest {
+                request: cielon_proto::RunRequest {
                     mcp: None,
                     prompt: format!("run {child}"),
                     harness: Some(HarnessId::Mock),
@@ -1796,7 +1796,7 @@ mod tests {
                     cwd: "/tmp".into(),
                     sandbox: SandboxLevel::WorkspaceWrite,
                     auto_approve: false,
-                    access: zeron_proto::AccessMode::AutoAcceptEdits,
+                    access: cielon_proto::AccessMode::AutoAcceptEdits,
                     plan: false,
                     code_mode: false,
                     zeron_mcp_only: false,

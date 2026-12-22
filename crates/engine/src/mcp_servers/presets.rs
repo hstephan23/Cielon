@@ -1,4 +1,4 @@
-use zeron_proto::{McpAuthKind, McpPreset, McpTransport};
+use cielon_proto::{McpAuthKind, McpPreset, McpTransport};
 
 pub fn default_presets() -> Vec<McpPreset> {
     vec![

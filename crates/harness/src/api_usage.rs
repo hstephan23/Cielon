@@ -11,7 +11,7 @@ pub mod catalog;
 
 use std::collections::BTreeMap;
 use std::sync::{OnceLock, RwLock};
-use zeron_proto::{AgentEvent, ApiUsage};
+use cielon_proto::{AgentEvent, ApiUsage};
 
 fn dynamic_catalog() -> &'static RwLock<BTreeMap<String, catalog::ModelRate>> {
     static CATALOG: OnceLock<RwLock<BTreeMap<String, catalog::ModelRate>>> = OnceLock::new();
@@ -102,10 +102,10 @@ fn strip_release_tags(mut name: &str) -> &str {
 }
 
 fn normalize_model_name(model: &str) -> String {
-    let canonical = zeron_proto::api_usage::canonical_model_id(model);
+    let canonical = cielon_proto::api_usage::canonical_model_id(model);
     let base = canonical.rsplit('/').next().unwrap_or_default();
     let stripped = strip_release_tags(base);
-    let recanon = zeron_proto::api_usage::canonical_model_id(stripped);
+    let recanon = cielon_proto::api_usage::canonical_model_id(stripped);
     strip_release_tags(recanon.rsplit('/').next().unwrap_or_default()).to_owned()
 }
 

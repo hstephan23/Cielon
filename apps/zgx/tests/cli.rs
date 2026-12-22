@@ -10,8 +10,8 @@ fn scratch(name: &str) -> PathBuf {
 
 fn cielon_in(dir: &Path) -> PathBuf {
     let link = dir.join(format!("cielon{}", std::env::consts::EXE_SUFFIX));
-    std::fs::hard_link(env!("CARGO_BIN_EXE_zeron-zgx"), &link)
-        .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_zeron-zgx"), &link).map(|_| ()))
+    std::fs::hard_link(env!("CARGO_BIN_EXE_cielon-zgx"), &link)
+        .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_cielon-zgx"), &link).map(|_| ()))
         .unwrap();
     link
 }
@@ -21,7 +21,7 @@ fn every_subcommand_s_help_is_the_shared_command_line_s() {
     let dir = scratch("help");
     let cielon = cielon_in(&dir);
     let version = env!("ZERON_APP_VERSION");
-    for path in zeron_cli::subcommand_paths(version) {
+    for path in cielon_cli::subcommand_paths(version) {
         let out = Command::new(&cielon)
             .args(&path)
             .arg("--help")
@@ -33,7 +33,7 @@ fn every_subcommand_s_help_is_the_shared_command_line_s() {
             String::from_utf8_lossy(&out.stdout)
                 .trim_end()
                 .replace("Usage: cielon.exe ", "Usage: cielon "),
-            zeron_cli::help_for(version, &path).trim_end(),
+            cielon_cli::help_for(version, &path).trim_end(),
             "cielon {} --help",
             path.join(" ")
         );
@@ -43,7 +43,7 @@ fn every_subcommand_s_help_is_the_shared_command_line_s() {
 
 #[test]
 fn version_is_cielon_and_this_build_s() {
-    let out = Command::new(env!("CARGO_BIN_EXE_zeron-zgx")).arg("--version").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_cielon-zgx")).arg("--version").output().unwrap();
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
@@ -58,7 +58,7 @@ fn the_engine_s_subcommands_run_in_the_helper_beside_the_app() {
     let dir = scratch("helper");
     let cielon = cielon_in(&dir);
     let heard = dir.join("heard");
-    let helper = dir.join(zeron_launch::ENGINE_EXECUTABLES[0]);
+    let helper = dir.join(cielon_launch::ENGINE_EXECUTABLES[0]);
     std::fs::write(&helper, format!("#!/bin/sh\necho \"$@\" > '{}'\nexit 7\n", heard.display())).unwrap();
     std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let status = Command::new(&cielon).args(["plugin", "list"]).env("CIELON_DATA_DIR", &dir).status().unwrap();

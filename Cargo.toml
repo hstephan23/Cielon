@@ -34,7 +34,7 @@ members = [
     "crates/zatex",
     "crates/plugin-guard",
     "crates/microvm-host",
-    "apps/zeron",
+    "apps/cielon",
 ]
 
 [workspace.package]
@@ -44,36 +44,36 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-zeron-voice-session = { path = "crates/voice-session" }
-zeron-orb = { path = "crates/orb" }
-zeron-veil = { path = "crates/veil" }
-zeron-term = { path = "crates/term" }
-zeron-term-link = { path = "crates/term-link" }
-zeron-voice-media = { path = "crates/voice-media" }
-zeron-audio = { path = "crates/audio" }
-zeron-proto = { path = "crates/proto" }
-zeron-preview = { path = "crates/preview" }
-zeron-preview-label = { path = "crates/preview-label" }
-zeron-doc = { path = "crates/doc" }
-zeron-sync = { path = "crates/sync" }
-zeron-harness = { path = "crates/harness" }
-zeron-engine = { path = "crates/engine" }
-zeron-rpc = { path = "crates/rpc" }
-zeron-update = { path = "crates/update" }
-zeron-cli = { path = "crates/cli" }
-zeron-launch = { path = "crates/launch" }
-zeron-notify = { path = "crates/notify" }
-zeron-syntax = { path = "crates/syntax" }
-zeron-markdown = { path = "crates/markdown" }
-zeron-mobile = { path = "crates/mobile" }
-zeron-client = { path = "crates/client" }
-zeron-theme = { path = "crates/theme" }
-zeron-mcp = { path = "crates/mcp" }
-zeron-text = { path = "crates/text" }
+cielon-voice-session = { path = "crates/voice-session" }
+cielon-orb = { path = "crates/orb" }
+cielon-veil = { path = "crates/veil" }
+cielon-term = { path = "crates/term" }
+cielon-term-link = { path = "crates/term-link" }
+cielon-voice-media = { path = "crates/voice-media" }
+cielon-audio = { path = "crates/audio" }
+cielon-proto = { path = "crates/proto" }
+cielon-preview = { path = "crates/preview" }
+cielon-preview-label = { path = "crates/preview-label" }
+cielon-doc = { path = "crates/doc" }
+cielon-sync = { path = "crates/sync" }
+cielon-harness = { path = "crates/harness" }
+cielon-engine = { path = "crates/engine" }
+cielon-rpc = { path = "crates/rpc" }
+cielon-update = { path = "crates/update" }
+cielon-cli = { path = "crates/cli" }
+cielon-launch = { path = "crates/launch" }
+cielon-notify = { path = "crates/notify" }
+cielon-syntax = { path = "crates/syntax" }
+cielon-markdown = { path = "crates/markdown" }
+cielon-mobile = { path = "crates/mobile" }
+cielon-client = { path = "crates/client" }
+cielon-theme = { path = "crates/theme" }
+cielon-mcp = { path = "crates/mcp" }
+cielon-text = { path = "crates/text" }
 zatex = { path = "crates/zatex" }
-zeron-visual = { path = "crates/visual" }
-zeron-visual-gpu = { path = "crates/visual-gpu" }
-zeron-plugin-guard = { path = "crates/plugin-guard" }
+cielon-visual = { path = "crates/visual" }
+cielon-visual-gpu = { path = "crates/visual-gpu" }
+cielon-plugin-guard = { path = "crates/plugin-guard" }
 
 loro = "1.17"
 loro-protocol = "0.3"
@@ -140,10 +140,10 @@ debug = true
 [profile.dev-debug.package."*"]
 debug = true
 
-[profile.dev.package.zeron-visual]
+[profile.dev.package.cielon-visual]
 opt-level = 3
 
-[profile.dev.package.zeron-visual-gpu]
+[profile.dev.package.cielon-visual-gpu]
 opt-level = 3
 
 [profile.mobile]

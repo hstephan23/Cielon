@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use zeron_doc::{
+use cielon_doc::{
     MessagePart, MessageRole, MessageStatus, SessionCommandPayload, SessionMessageEntry,
 };
-use zeron_engine::{EngineCore, HarnessRegistry};
-use zeron_harness::{AcpHarness, Harness};
-use zeron_proto::{
+use cielon_engine::{EngineCore, HarnessRegistry};
+use cielon_harness::{AcpHarness, Harness};
+use cielon_proto::{
     AccessMode, HarnessId, ReasoningLevel, RunRequest, SandboxLevel, SessionStatus,
 };
 
@@ -611,7 +611,7 @@ async fn antigravity_live_unified_cli_install_paste_login_and_usage() {
 
     eprintln!("[1/3] Fetching live Antigravity ACP Registry release & installing verified build...");
     let client = reqwest::Client::new();
-    let release = zeron_harness::acp::fetch_antigravity_release(&client)
+    let release = cielon_harness::acp::fetch_antigravity_release(&client)
         .await
         .expect("live Antigravity release registry fetch");
     eprintln!("Fetched release {}", release.version);
@@ -620,7 +620,7 @@ async fn antigravity_live_unified_cli_install_paste_login_and_usage() {
         "expected release {} to be installable on this platform",
         release.version
     );
-    let installed_bin = zeron_harness::acp::install_antigravity_release(&release)
+    let installed_bin = cielon_harness::acp::install_antigravity_release(&release)
         .await
         .expect("live Antigravity release install");
     assert!(
@@ -629,7 +629,7 @@ async fn antigravity_live_unified_cli_install_paste_login_and_usage() {
         installed_bin.display()
     );
     assert!(
-        zeron_harness::acp::is_unified_antigravity_cli(&installed_bin),
+        cielon_harness::acp::is_unified_antigravity_cli(&installed_bin),
         "installed binary {} should be recognized as unified CLI",
         installed_bin.display()
     );
@@ -658,8 +658,8 @@ async fn antigravity_live_unified_cli_install_paste_login_and_usage() {
 
     eprintln!("[3/3] Testing live `antigravity usage --json` via AgentAccounts...");
     let accounts_root = tmp.path().join("accounts-root");
-    let config = zeron_engine::AgentAccountsConfig::isolated(&accounts_root);
-    let accounts = zeron_engine::AgentAccounts::new(config);
+    let config = cielon_engine::AgentAccountsConfig::isolated(&accounts_root);
+    let accounts = cielon_engine::AgentAccounts::new(config);
     accounts.override_cli(HarnessId::Antigravity, installed_bin);
     let snap = accounts.list(true).await.expect("live accounts.list(true)");
     let agy_rows: Vec<_> = snap

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
-use zeron_proto::{
+use cielon_proto::{
     AccessMode, AnomalyKind, Chat, CrewHarnessEligibility, CrewPreset, HarnessId, LandMode,
     MissionBoard, MissionPauseReason, MissionStatus, MissionTaskStatus, NavigatorConfig,
     NavigatorSettings, NavigatorWritePolicy, WorkerAccessPolicy,
@@ -38,7 +38,7 @@ pub fn evaluate_crew_harness_connected(
     harness: HarnessId,
     installed: bool,
     enabled: bool,
-    accounts: Option<&zeron_proto::AgentAccountsSnapshot>,
+    accounts: Option<&cielon_proto::AgentAccountsSnapshot>,
 ) -> bool {
     if harness == HarnessId::Mock || !installed || !enabled {
         return false;
@@ -67,7 +67,7 @@ pub fn evaluate_crew_harness_connected(
 /// the same account-backed connectivity evaluation as `ListCrew`.
 pub fn build_prompt_crew_harnesses(
     descriptors: &[crate::registry::HarnessDescriptor],
-    accounts: Option<&zeron_proto::AgentAccountsSnapshot>,
+    accounts: Option<&cielon_proto::AgentAccountsSnapshot>,
 ) -> Vec<CrewHarnessStatus> {
     let mut out = Vec::with_capacity(descriptors.len());
     for info in descriptors {
@@ -782,8 +782,8 @@ pub fn classify_failure_anomaly(error_text: &str) -> Option<(AnomalyKind, String
     None
 }
 
-fn describe_target(t: &zeron_proto::AgentTarget) -> String {
-    use zeron_proto::ExecutionTarget;
+fn describe_target(t: &cielon_proto::AgentTarget) -> String {
+    use cielon_proto::ExecutionTarget;
     let mut label = t.harness.as_str().to_owned();
     if let Some(model) = &t.model {
         label.push_str(&format!(":{model}"));
@@ -1013,7 +1013,7 @@ pub fn apply_steer_fallback_accounting_with_pending(
     let is_reviewer = board.tasks[task_idx].reviewer_chat_id.as_deref() == Some(child_chat_id);
     let now = Utc::now();
     if is_reviewer {
-        board.tasks[task_idx].status = zeron_proto::MissionTaskStatus::Reviewing;
+        board.tasks[task_idx].status = cielon_proto::MissionTaskStatus::Reviewing;
         board.tasks[task_idx].updated_at = now;
         board.updated_at = next_board_timestamp(Some(board.updated_at));
         return Ok(true);
@@ -1035,7 +1035,7 @@ pub fn apply_steer_fallback_accounting_with_pending(
         return Err(reason);
     }
     board.tasks[task_idx].attempts = board.tasks[task_idx].attempts.saturating_add(1);
-    board.tasks[task_idx].status = zeron_proto::MissionTaskStatus::Running;
+    board.tasks[task_idx].status = cielon_proto::MissionTaskStatus::Running;
     board.tasks[task_idx].worktree_hibernated = false;
     board.tasks[task_idx].updated_at = now;
     board.updated_at = next_board_timestamp(Some(board.updated_at));
@@ -1045,7 +1045,7 @@ pub fn apply_steer_fallback_accounting_with_pending(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zeron_proto::{ChatKind, MissionTask, MissionTaskStatus};
+    use cielon_proto::{ChatKind, MissionTask, MissionTaskStatus};
 
     #[tokio::test]
     async fn cached_crew_models_and_flat_snapshot() {
@@ -1305,10 +1305,10 @@ mod tests {
             child_kind: None,
             sleep: None,
             api_usage: Some(Box::new({
-                let mut u = zeron_proto::ChatUsage::default();
+                let mut u = cielon_proto::ChatUsage::default();
                 u.models.insert(
                     "mock".into(),
-                    zeron_proto::ApiUsage {
+                    cielon_proto::ApiUsage {
                         cost_nanos: (usd * 1_000_000_000.0) as u64,
                         ..Default::default()
                     },
@@ -1789,9 +1789,9 @@ mod tests {
                 harness: HarnessId::Codex,
                 model: None,
                 title: "Worker".into(),
-                mode: zeron_proto::DelegationMode::default(),
-                completion_wake: zeron_proto::CompletionWake::Always,
-                baseline: zeron_proto::DelegationBaseline::default(),
+                mode: cielon_proto::DelegationMode::default(),
+                completion_wake: cielon_proto::CompletionWake::Always,
+                baseline: cielon_proto::DelegationBaseline::default(),
                 child_chat_id: "worker-1".into(),
             })
             .unwrap();
@@ -1815,7 +1815,7 @@ mod tests {
             id,
             name: name.into(),
             supports_steering: true,
-            steering_mode: zeron_proto::SteeringMode::StepBoundary,
+            steering_mode: cielon_proto::SteeringMode::StepBoundary,
             reasoning_levels: Vec::new(),
             installed: true,
             can_install: false,
@@ -1858,8 +1858,8 @@ mod tests {
 
         // With only Codex having an active account, ClaudeCode stays disconnected and is omitted
         // from `<navigator-role>`'s CONNECTED FLEET HARNESSES list.
-        let snap = zeron_proto::AgentAccountsSnapshot {
-            accounts: vec![zeron_proto::AgentAccount {
+        let snap = cielon_proto::AgentAccountsSnapshot {
+            accounts: vec![cielon_proto::AgentAccount {
                 id: "acc-codex".into(),
                 harness: HarnessId::Codex,
                 email: Some("dev@example.com".into()),

@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use zeron_proto::{AgentEvent, DoneStatus, TodoItem, TodoStatus, ToolCall, ToolDiff};
+use cielon_proto::{AgentEvent, DoneStatus, TodoItem, TodoStatus, ToolCall, ToolDiff};
 
 const SHADOWED_TOOLS: &[&str] = &["subagent_spawn", "request_user_input"];
 
@@ -14,7 +14,7 @@ pub(super) struct Normalizer {
     announced: HashSet<String>,
     finished: HashSet<String>,
     pub running_subagents: HashSet<String>,
-    subagent_usage: HashMap<String, zeron_proto::ApiUsage>,
+    subagent_usage: HashMap<String, cielon_proto::ApiUsage>,
     pub model: Option<String>,
 }
 
@@ -168,7 +168,7 @@ impl Normalizer {
             .min(input - read);
         let cost_nanos = crate::api_usage::nanos(&item["cost"]["usd"])
             .max(crate::api_usage::nanos(&usage["cost"]["usd"]));
-        let now = zeron_proto::ApiUsage {
+        let now = cielon_proto::ApiUsage {
             input: input - read - write,
             cache_read: read,
             cache_write: write,

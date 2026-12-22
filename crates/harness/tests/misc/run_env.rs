@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 
-use zeron_harness::{CancellationToken, ClaudeHarness, CodexHarness, Harness, RunControls};
-use zeron_proto::{RunRequest, SandboxLevel, UserInputAnswer, UserInputQuestion};
+use cielon_harness::{CancellationToken, ClaudeHarness, CodexHarness, Harness, RunControls};
+use cielon_proto::{RunRequest, SandboxLevel, UserInputAnswer, UserInputQuestion};
 
 fn env_dumper(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;

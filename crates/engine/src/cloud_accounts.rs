@@ -3,15 +3,15 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use zeron_proto::providers::{
+use cielon_proto::providers::{
     CloudCredential, cloud_credentials, cloud_login_options, cloud_login_vault, groups_by_provider,
     provider_name, runs_on_cloud,
 };
-use zeron_proto::{
+use cielon_proto::{
     AgentAccount, AgentAccountsSnapshot, AgentAuthKind, AgentUsageWindow, CLOUD_ACCOUNTS_DEVICE,
     CloudScope, HarnessId, VaultAccount, VaultConnectionStatus, VaultProvider,
 };
-use zeron_rpc::{RpcError, RpcReply, methods, parse_params};
+use cielon_rpc::{RpcError, RpcReply, methods, parse_params};
 
 use crate::agent_accounts::AgentAccounts;
 use crate::cloud_client::CloudClient;
@@ -223,7 +223,7 @@ fn no_cloud_sign_in(harness: HarnessId, provider: Option<&str>) -> RpcError {
         ));
     }
     let what = provider
-        .map(|p| zeron_proto::providers::account_group_label(harness, p))
+        .map(|p| cielon_proto::providers::account_group_label(harness, p))
         .unwrap_or_else(|| name.to_string());
     RpcError::Failed(format!("{name} on Cloud can't sign in to {what}."))
 }
@@ -633,7 +633,7 @@ pub(crate) async fn ready_harnesses(cloud: &CloudClient) -> Option<Vec<HarnessId
 }
 
 fn vault_provider_connected(
-    vault: &zeron_proto::VaultStatus,
+    vault: &cielon_proto::VaultStatus,
     provider: VaultProvider,
 ) -> bool {
     vault.connections.iter().any(|c| {
@@ -643,7 +643,7 @@ fn vault_provider_connected(
     })
 }
 
-fn ready_from(vault: &zeron_proto::VaultStatus, scope: CloudScope) -> Vec<HarnessId> {
+fn ready_from(vault: &cielon_proto::VaultStatus, scope: CloudScope) -> Vec<HarnessId> {
     let org = scope == CloudScope::Org || vault.scope == Some(CloudScope::Org);
     let ready = |provider: VaultProvider| {
         (!org || provider.is_api_key()) && vault_provider_connected(vault, provider)
@@ -657,7 +657,7 @@ fn ready_from(vault: &zeron_proto::VaultStatus, scope: CloudScope) -> Vec<Harnes
 /// from an available Personal Vault status, matching the exact credential
 /// precedence rules in `CredentialBroker::has_cloud_vault_credential`.
 pub(crate) fn personal_cloud_owner_driven_reason_from_vault(
-    vault: &zeron_proto::VaultStatus,
+    vault: &cielon_proto::VaultStatus,
     harness: HarnessId,
 ) -> Option<&'static str> {
     match harness {
@@ -931,7 +931,7 @@ mod tests {
 
     #[test]
     fn a_harness_is_ready_with_an_active_working_login_or_key() {
-        let connection = |provider, status, has_active| zeron_proto::VaultConnection {
+        let connection = |provider, status, has_active| cielon_proto::VaultConnection {
             provider,
             status,
             authorized_devices: vec![],
@@ -940,7 +940,7 @@ mod tests {
             accounts: 1,
             has_active,
         };
-        let vault = |connections| zeron_proto::VaultStatus {
+        let vault = |connections| cielon_proto::VaultStatus {
             available: true,
             connections,
             ..Default::default()
@@ -1360,8 +1360,8 @@ mod tests {
 
         struct DummyToken;
         #[async_trait::async_trait]
-        impl zeron_rpc::TokenSource for DummyToken {
-            async fn token(&self) -> Result<String, zeron_rpc::TokenError> {
+        impl cielon_rpc::TokenSource for DummyToken {
+            async fn token(&self) -> Result<String, cielon_rpc::TokenError> {
                 Ok("user-jwt".into())
             }
         }
@@ -1541,7 +1541,7 @@ mod tests {
 
     #[test]
     fn personal_cloud_owner_driven_reason_matches_vault_precedence() {
-        let conn = |provider, status, accounts, has_active| zeron_proto::VaultConnection {
+        let conn = |provider, status, accounts, has_active| cielon_proto::VaultConnection {
             provider,
             status,
             authorized_devices: vec!["cloud-1".into()],
@@ -1550,7 +1550,7 @@ mod tests {
             accounts,
             has_active,
         };
-        let vault = |connections| zeron_proto::VaultStatus {
+        let vault = |connections| cielon_proto::VaultStatus {
             available: true,
             connections,
             ..Default::default()

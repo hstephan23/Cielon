@@ -1,7 +1,7 @@
 use chrono::Utc;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use zeron_proto::{
+use cielon_proto::{
     BillingLink, BillingStatus, Chat, CloudSession, CloudSessions, CloudState, CloudStatus,
     GithubConnectProgress, GithubDeviceFlow, GithubRepo, VaultAccount, VaultProvider, VaultStatus,
 };
@@ -144,31 +144,31 @@ impl Client {
             .workspace
             .chat(chat_id)
             .map(|c| {
-                if zeron_proto::is_org_cloud_device(&c.device_id) {
-                    zeron_proto::CloudScope::Org
+                if cielon_proto::is_org_cloud_device(&c.device_id) {
+                    cielon_proto::CloudScope::Org
                 } else {
-                    zeron_proto::CloudScope::Personal
+                    cielon_proto::CloudScope::Personal
                 }
             })
             .or_else(|| {
                 self.inner.resolve_chat_meta(chat_id).map(|m| {
-                    if m.host_kind == zeron_proto::SessionHostKind::OrgCloud
-                        || zeron_proto::is_org_cloud_device(&m.device_id)
+                    if m.host_kind == cielon_proto::SessionHostKind::OrgCloud
+                        || cielon_proto::is_org_cloud_device(&m.device_id)
                     {
-                        zeron_proto::CloudScope::Org
+                        cielon_proto::CloudScope::Org
                     } else {
-                        zeron_proto::CloudScope::Personal
+                        cielon_proto::CloudScope::Personal
                     }
                 })
             })
-            .unwrap_or(zeron_proto::CloudScope::Personal);
+            .unwrap_or(cielon_proto::CloudScope::Personal);
         self.cloud_delete_session_for_scope(chat_id, scope).await
     }
 
     pub async fn cloud_delete_session_for_scope(
         &self,
         chat_id: &str,
-        scope: zeron_proto::CloudScope,
+        scope: cielon_proto::CloudScope,
     ) -> Result<CloudSession> {
         if self.inner.is_demo() {
             return Err(ClientError::Unsupported(
@@ -187,7 +187,7 @@ impl Client {
         .map_err(Failure::into_error)
     }
 
-    pub(crate) fn delete_cloud_machines(&self, chats: Vec<(String, zeron_proto::CloudScope)>) {
+    pub(crate) fn delete_cloud_machines(&self, chats: Vec<(String, cielon_proto::CloudScope)>) {
         if chats.is_empty() || self.inner.is_demo() {
             return;
         }
@@ -285,7 +285,7 @@ impl Client {
     pub async fn github_connect_poll(&self, flow_id: &str) -> Result<GithubConnectProgress> {
         if self.inner.is_demo() {
             return Ok(GithubConnectProgress {
-                state: zeron_proto::GithubConnectState::Connected,
+                state: cielon_proto::GithubConnectState::Connected,
                 account: Some("octocat".into()),
                 already_connected: false,
                 error: None,
@@ -353,12 +353,12 @@ impl Client {
         &self,
         provider: VaultProvider,
         slot: &str,
-    ) -> Result<Option<(Vec<zeron_proto::AgentUsageWindow>, Option<String>)>> {
+    ) -> Result<Option<(Vec<cielon_proto::AgentUsageWindow>, Option<String>)>> {
         let Some(harness) = vault_usage_harness(provider) else {
             return Ok(None);
         };
         if self.inner.is_demo() {
-            let window = |label: &str, used: f32, hours: i64| zeron_proto::AgentUsageWindow {
+            let window = |label: &str, used: f32, hours: i64| cielon_proto::AgentUsageWindow {
                 label: label.into(),
                 used_fraction: used,
                 resets_at: Some(Utc::now() + chrono::Duration::hours(hours)),
@@ -382,7 +382,7 @@ impl Client {
             )
             .await
             .map_err(Failure::into_error)?;
-        Ok(zeron_proto::plan_usage::from_reply(harness, &usage.body))
+        Ok(cielon_proto::plan_usage::from_reply(harness, &usage.body))
     }
 
     pub async fn vault_forget(
@@ -431,7 +431,7 @@ impl Client {
         &self,
         provider: VaultProvider,
         material: serde_json::Value,
-        profile: Option<zeron_proto::VaultAccountProfile>,
+        profile: Option<cielon_proto::VaultAccountProfile>,
     ) -> Result<()> {
         let device = self.cloud_device_id().await?;
         let mut body = serde_json::json!({
@@ -526,7 +526,7 @@ impl Client {
             .next()
             .unwrap_or(repo_full_name)
             .to_owned();
-        let space = zeron_proto::Space {
+        let space = cielon_proto::Space {
             id: crate::new_id(),
             device_id: device,
             path: format!("{CLOUD_HOME}/{name}"),
@@ -534,7 +534,7 @@ impl Client {
             git_detected: true,
             git_checked_at: Some(Utc::now()),
             checkout_id: None,
-            repository_id: Some(zeron_proto::view::cloud_repository_id(
+            repository_id: Some(cielon_proto::view::cloud_repository_id(
                 &state.spaces,
                 repo_full_name,
             )),
@@ -571,7 +571,7 @@ impl Client {
     pub async fn create_cloud_session(
         &self,
         space_id: &str,
-        config: Option<zeron_proto::ChatConfig>,
+        config: Option<cielon_proto::ChatConfig>,
         branch: Option<String>,
         title: Option<String>,
     ) -> Result<String> {
@@ -713,7 +713,7 @@ impl Client {
         what: &str,
     ) -> std::result::Result<T, Failure> {
         self.cloud_call_scoped(
-            zeron_proto::CloudScope::Personal,
+            cielon_proto::CloudScope::Personal,
             method,
             segments,
             query,
@@ -725,7 +725,7 @@ impl Client {
 
     async fn cloud_call_scoped<T: DeserializeOwned>(
         &self,
-        scope: zeron_proto::CloudScope,
+        scope: cielon_proto::CloudScope,
         method: reqwest::Method,
         segments: &[&str],
         query: &[(&str, &str)],
@@ -744,12 +744,12 @@ impl Client {
             path.pop_if_empty();
             let (root, rest) = segments.split_first().expect("a route root");
             match scope {
-                zeron_proto::CloudScope::Personal => {
+                cielon_proto::CloudScope::Personal => {
                     path.push(root);
                     path.push(self.inner.credentials.org_id());
                     path.extend(rest);
                 }
-                zeron_proto::CloudScope::Org => {
+                cielon_proto::CloudScope::Org => {
                     path.push("org");
                     path.push(self.inner.credentials.org_id());
                     path.push(root);
@@ -766,12 +766,12 @@ impl Client {
             .request(method, url)
             .bearer_auth(token)
             .header(
-                zeron_proto::CLOUD_STATES_HEADER,
-                zeron_proto::CLOUD_STATES_UNDERSTOOD,
+                cielon_proto::CLOUD_STATES_HEADER,
+                cielon_proto::CLOUD_STATES_UNDERSTOOD,
             )
             .header(
-                zeron_proto::VAULT_PROVIDERS_HEADER,
-                zeron_proto::vault_providers_understood(),
+                cielon_proto::VAULT_PROVIDERS_HEADER,
+                cielon_proto::vault_providers_understood(),
             );
         if let Some(body) = body {
             request = request.json(&body);
@@ -804,10 +804,10 @@ impl Client {
     }
 }
 
-fn vault_usage_harness(provider: VaultProvider) -> Option<zeron_proto::HarnessId> {
+fn vault_usage_harness(provider: VaultProvider) -> Option<cielon_proto::HarnessId> {
     match provider {
-        VaultProvider::Claude => Some(zeron_proto::HarnessId::ClaudeCode),
-        VaultProvider::Codex => Some(zeron_proto::HarnessId::Codex),
+        VaultProvider::Claude => Some(cielon_proto::HarnessId::ClaudeCode),
+        VaultProvider::Codex => Some(cielon_proto::HarnessId::Codex),
         _ => None,
     }
 }
@@ -854,7 +854,7 @@ fn edge_error(status: u16, body: &[u8], what: &str) -> ClientError {
 }
 
 mod demo {
-    use zeron_proto::{
+    use cielon_proto::{
         BillingCredits, BillingPack, BillingPlan, BillingStatus, BillingSubscription, CloudState,
         CloudStatus, GithubRepo, VaultAccount, VaultConnection, VaultConnectionStatus,
         VaultProvider, VaultStatus,
@@ -1006,11 +1006,11 @@ mod tests {
     fn legacy_antigravity_vault_connections_skip_usage_and_deserialize_cleanly() {
         assert_eq!(
             vault_usage_harness(VaultProvider::Claude),
-            Some(zeron_proto::HarnessId::ClaudeCode)
+            Some(cielon_proto::HarnessId::ClaudeCode)
         );
         assert_eq!(
             vault_usage_harness(VaultProvider::Codex),
-            Some(zeron_proto::HarnessId::Codex)
+            Some(cielon_proto::HarnessId::Codex)
         );
         assert_eq!(vault_usage_harness(VaultProvider::Antigravity), None);
         assert_eq!(vault_usage_harness(VaultProvider::GeminiKey), None);

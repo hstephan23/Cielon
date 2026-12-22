@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zeron_proto::{OrgFeatures, OrgPolicies, OrgShareRole, ShareRole, ShareSummary, SubscriptionState};
-use zeron_rpc::RpcError;
+use cielon_proto::{OrgFeatures, OrgPolicies, OrgShareRole, ShareRole, ShareSummary, SubscriptionState};
+use cielon_rpc::RpcError;
 
 use super::{ToolDef, Tools};
 
@@ -206,8 +206,8 @@ mod tests {
     use async_trait::async_trait;
     use futures::StreamExt;
     use std::sync::Arc;
-    use zeron_proto::{SessionHostKind, ShareMember};
-    use zeron_rpc::{RpcReply, RpcService, memory_client, methods};
+    use cielon_proto::{SessionHostKind, ShareMember};
+    use cielon_rpc::{RpcReply, RpcService, memory_client, methods};
 
     struct FakeMultiplayerEngine {
         shares: Vec<ShareSummary>,
