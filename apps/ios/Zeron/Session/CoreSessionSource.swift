@@ -33,7 +33,7 @@ final class CoreSessionSource: SessionSource {
     }
 
     deinit {
-        if sharedSession {
+        if sharedSession && handle.shareRemovalReason() == nil {
             let handle = self.handle
             Task { try? await handle.setPresence(state: .left) }
         }
@@ -43,10 +43,28 @@ final class CoreSessionSource: SessionSource {
     var shareRole: ShareRole { handle.shareRole() }
     var isReadOnly: Bool { handle.isReadOnly() }
     var isFrozen: Bool { handle.isFrozen() }
+    var isArchived: Bool { handle.isArchived() }
+    var shareRemovalReason: String? { handle.shareRemovalReason() }
     var hostKind: SessionHostKind { handle.hostKind() }
     var presence: [PresenceMember] { handle.presence() }
     var comments: [SessionComment] { handle.comments() }
     var commentsState: SubscriptionState { handle.commentsState() }
+
+    private var currentBannerState: MultiplayerBannerState {
+        let role = handle.shareRole()
+        let frozen = handle.isFrozen()
+        let archived = handle.isArchived()
+        let removalReason = handle.shareRemovalReason()
+        let readOnly = handle.isReadOnly() || removalReason != nil || (archived && role != .owner)
+        return MultiplayerBannerState.resolve(
+            shareRole: role,
+            isReadOnly: readOnly,
+            isFrozen: frozen,
+            isArchived: archived,
+            shareRemovalReason: removalReason,
+            canFork: app?.orgFeatures.driving ?? false
+        )
+    }
 
     func postComment(body: String, replyToMessageId: String?) async throws -> SessionComment {
         try await handle.postComment(body: body, replyToMessageId: replyToMessageId)
@@ -98,18 +116,29 @@ final class CoreSessionSource: SessionSource {
         let row = app?.row(chatId)
         let shared = app?.sharedChat(chatId)
         let role = handle.shareRole()
-        let readOnly = handle.isReadOnly()
         let frozen = handle.isFrozen()
+        let archived = handle.isArchived()
+        let removalReason = handle.shareRemovalReason()
+        let readOnly = handle.isReadOnly() || removalReason != nil || (archived && role != .owner)
+        let bannerState = MultiplayerBannerState.resolve(
+            shareRole: role,
+            isReadOnly: readOnly,
+            isFrozen: frozen,
+            isArchived: archived,
+            shareRemovalReason: removalReason,
+            canFork: app?.orgFeatures.driving ?? false
+        )
+        let locked = bannerState.isLocked
         let kind = handle.hostKind()
         let members = handle.presence()
         let notes = handle.comments()
-        let isShared = shared != nil || role != .owner || frozen || !members.isEmpty || !notes.isEmpty
+        let isShared = shared != nil || role != .owner || frozen || removalReason != nil || !members.isEmpty || !notes.isEmpty
         sharedSession = isShared
         hostDevice = c.host.deviceId
         hostSwitchesProviders = c.host.capabilities.providerSwitch
         turnRunning = c.live.turnRunning
         let sendPending = c.sendState == .sending || c.sendState == .queued
-        canSwitchProvider = hostSwitchesProviders && !turnRunning && !sendPending && !readOnly && !frozen
+        canSwitchProvider = hostSwitchesProviders && !turnRunning && !sendPending && !locked
         if canSwitchProvider, harnessesDevice != hostDevice {
             let device = hostDevice
             harnessesDevice = device
@@ -132,13 +161,13 @@ final class CoreSessionSource: SessionSource {
         next.subtitle = hostName.map { "\(project) @ \($0)" } ?? project
         next.running = c.live.turnRunning && c.live.canInterrupt
         next.canSteer = c.host.capabilities.midTurnSteering ?? false
-        next.placeholder = frozen ? "Frozen shared session — read-only"
-            : readOnly ? "Viewer — read-only"
-            : "Message \(row?.harnessLabel ?? "the agent")"
+        next.placeholder = bannerState.composerPlaceholder ?? "Message \(row?.harnessLabel ?? "the agent")"
         next.isSharedSession = isShared
         next.shareRole = role
         next.isReadOnly = readOnly
         next.isFrozen = frozen
+        next.isArchived = archived
+        next.shareRemovalReason = removalReason
         next.hostKind = kind
         next.presence = members
         next.commentsCount = notes.filter { $0.deletedAt == nil }.count
@@ -167,7 +196,9 @@ final class CoreSessionSource: SessionSource {
             }
         }
         next.chips = chips
-        if let sendFailure {
+        if bannerState.isRemoved {
+            next.banner = .none
+        } else if let sendFailure {
             next.banner = .failed(sendFailure)
         } else if c.sendState == .failed {
             next.banner = .notDelivered
@@ -199,12 +230,17 @@ final class CoreSessionSource: SessionSource {
             return SessionChrome.QueuedItem(id: q.id, text: q.visibleText, thumbnail: nil, gate: gate)
         }
         next.error = c.queueError
-        next.emptyNotice = switch c.transcriptLoad {
-        case .ready: nil
-        case .syncing: .syncing
-        case .reconnecting: .reconnecting
-        case .offline: .offline
-        case .hostAway: .hostAway
+        if bannerState.isRemoved {
+            let hasEntries = c.transcriptLoad == .ready && handle.transcriptStatus().entryCount > 0
+            next.emptyNotice = hasEntries ? nil : (bannerState == .deleted ? .shareDeleted : .accessRevoked)
+        } else {
+            next.emptyNotice = switch c.transcriptLoad {
+            case .ready: nil
+            case .syncing: .syncing
+            case .reconnecting: .reconnecting
+            case .offline: .offline
+            case .hostAway: .hostAway
+            }
         }
         if next != chrome {
             chrome = next
@@ -214,8 +250,9 @@ final class CoreSessionSource: SessionSource {
 
     @discardableResult
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool {
-        guard !isReadOnly, !isFrozen else {
-            sendFailure = isFrozen ? "Frozen shared session — fork to continue working." : "Viewer — read-only."
+        let state = currentBannerState
+        guard !state.isLocked else {
+            sendFailure = state.bannerText ?? "Read-only."
             refresh()
             return false
         }
@@ -236,17 +273,17 @@ final class CoreSessionSource: SessionSource {
     private var sendFailure: String?
 
     func stop() {
-        guard !isReadOnly, !isFrozen else { return }
+        guard !currentBannerState.isLocked else { return }
         try? handle.interrupt()
     }
 
     func answer(requestId: String, answers: [(questionId: String, labels: [String])]) {
-        guard !isReadOnly, !isFrozen else { return }
+        guard !currentBannerState.isLocked else { return }
         try? handle.respondInput(requestId: requestId, answers: answers.map { UserInputAnswer(questionId: $0.questionId, labels: $0.labels) })
     }
 
     func queueAction(_ id: String, _ action: QueueAction) {
-        guard !isReadOnly, !isFrozen else { return }
+        guard !currentBannerState.isLocked else { return }
         switch action {
         case .sendNow: Task { _ = try? await handle.deliverQueuedNow(id: id) }
         case .remove: Task { _ = try? await handle.removeQueued(id: id) }
@@ -298,7 +335,7 @@ final class CoreSessionSource: SessionSource {
     }
 
     func retryDelivery() {
-        guard !isReadOnly, !isFrozen else { return }
+        guard !currentBannerState.isLocked else { return }
         try? handle.retryDelivery()
     }
 
@@ -309,7 +346,7 @@ final class CoreSessionSource: SessionSource {
         case "model":
             return nil
         case "effort":
-            guard !isReadOnly, !isFrozen else { return nil }
+            guard !currentBannerState.isLocked else { return nil }
             return UIMenu(title: "Reasoning effort", children: [UIDeferredMenuElement { [weak self] done in
                 guard let self else { return done([]) }
                 Task { @MainActor in
@@ -334,7 +371,7 @@ final class CoreSessionSource: SessionSource {
     }
 
     func modelPicker() -> UIViewController? {
-        guard !isReadOnly, !isFrozen, let row = app?.row(chatId) else { return nil }
+        guard !currentBannerState.isLocked, let row = app?.row(chatId) else { return nil }
         let harness = row.harness ?? "claude-code"
         let rows: (String) async -> [ModelPickerRow] = { [weak self] id in
             guard let self else { return [] }

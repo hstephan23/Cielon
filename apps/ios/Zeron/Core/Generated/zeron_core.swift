@@ -3547,6 +3547,8 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     
     func hostKind()  -> SessionHostKind
     
+    func isArchived()  -> Bool
+    
     func isFrozen()  -> Bool
     
     func isReadOnly()  -> Bool
@@ -3560,6 +3562,8 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     func setPresence(state: PresenceState) async throws 
     
     func setPresenceUpdate(state: PresenceState, openDoor: Bool?, typingDraft: String?) async throws 
+    
+    func shareRemovalReason()  -> String?
     
     func shareRole()  -> ShareRole
     
@@ -3742,6 +3746,15 @@ open func hostKind() -> SessionHostKind  {
 })
 }
     
+open func isArchived() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_is_archived(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
 open func isFrozen() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
@@ -3831,6 +3844,15 @@ open func setPresenceUpdate(state: PresenceState, openDoor: Bool?, typingDraft: 
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeCoreError_lift
         )
+}
+    
+open func shareRemovalReason() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_share_removal_reason(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
     
 open func shareRole() -> ShareRole  {
@@ -12051,10 +12073,11 @@ public struct SharedChatItem: Equatable, Hashable {
     public var lastActivityAt: Int64
     public var memberCount: UInt32
     public var supportsControlGrants: Bool
+    public var archived: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(chatId: String, rootChatId: String, orgId: String, title: String, ownerUserId: String, ownerName: String?, ownerAvatar: String?, hostDeviceId: String, hostDeviceName: String?, hostKind: SessionHostKind, role: ShareRole, orgRole: OrgShareRole, spaceId: String?, repoId: String?, githubRepo: String?, branch: String?, status: String?, frozen: Bool, readOnly: Bool, localTerminalOptIn: Bool, localWriteOptIn: Bool, ownerOnlyApprovals: Bool, aclVersion: UInt64, lastActivityAt: Int64, memberCount: UInt32, supportsControlGrants: Bool = false) {
+    public init(chatId: String, rootChatId: String, orgId: String, title: String, ownerUserId: String, ownerName: String?, ownerAvatar: String?, hostDeviceId: String, hostDeviceName: String?, hostKind: SessionHostKind, role: ShareRole, orgRole: OrgShareRole, spaceId: String?, repoId: String?, githubRepo: String?, branch: String?, status: String?, frozen: Bool, readOnly: Bool, localTerminalOptIn: Bool, localWriteOptIn: Bool, ownerOnlyApprovals: Bool, aclVersion: UInt64, lastActivityAt: Int64, memberCount: UInt32, supportsControlGrants: Bool = false, archived: Bool = false) {
         self.chatId = chatId
         self.rootChatId = rootChatId
         self.orgId = orgId
@@ -12081,6 +12104,7 @@ public struct SharedChatItem: Equatable, Hashable {
         self.lastActivityAt = lastActivityAt
         self.memberCount = memberCount
         self.supportsControlGrants = supportsControlGrants
+        self.archived = archived
     }
 
     
@@ -12124,7 +12148,8 @@ public struct FfiConverterTypeSharedChatItem: FfiConverterRustBuffer {
                 aclVersion: FfiConverterUInt64.read(from: &buf), 
                 lastActivityAt: FfiConverterInt64.read(from: &buf), 
                 memberCount: FfiConverterUInt32.read(from: &buf), 
-                supportsControlGrants: FfiConverterBool.read(from: &buf)
+                supportsControlGrants: FfiConverterBool.read(from: &buf), 
+                archived: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -12155,6 +12180,7 @@ public struct FfiConverterTypeSharedChatItem: FfiConverterRustBuffer {
         FfiConverterInt64.write(value.lastActivityAt, into: &buf)
         FfiConverterUInt32.write(value.memberCount, into: &buf)
         FfiConverterBool.write(value.supportsControlGrants, into: &buf)
+        FfiConverterBool.write(value.archived, into: &buf)
     }
 }
 
@@ -22262,6 +22288,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_host_kind() != 17586) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_is_archived() != 64661) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_is_frozen() != 24526) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22281,6 +22310,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_set_presence_update() != 32115) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_share_removal_reason() != 48365) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_share_role() != 58785) {

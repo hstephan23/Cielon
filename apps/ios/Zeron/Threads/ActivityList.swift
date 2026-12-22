@@ -133,8 +133,9 @@ enum ActivityList {
         return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow) ?? now.addingTimeInterval(86_400)
     }
 
-    static func archivesWhenIdle(_ vm: SessionRowVM, open: Bool) -> Bool {
-        if vm.pinned || open || vm.sleepUntil != nil || vm.wokeAt != nil || vm.sendFailed { return false }
+    static func archivesWhenIdle(_ vm: SessionRowVM, open: Bool, hasActiveShare: Bool = false) -> Bool {
+        if vm.pinned || open || vm.waiting || vm.sleepUntil != nil || vm.wokeAt != nil || vm.sendFailed { return false }
+        if hasActiveShare || (vm.shared.map { !$0.archived && !$0.frozen } ?? false) { return false }
         switch vm.status {
         case .working, .awaiting, .errored, .woke: return false
         case .idle, .completed: return true

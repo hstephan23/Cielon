@@ -14,6 +14,7 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
     private let inspector = UINavigationController()
     private var inspectorChatId: String?
     private var modeBeforeInspector: UISplitViewController.DisplayMode?
+    private var removalToken: AnyObject?
     private lazy var tabs = MainTabController(app: app)
     private(set) var currentChatId: String?
 
@@ -52,6 +53,9 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
         setViewController(tabs, for: .compact)
         registerForTraitChanges([UITraitVerticalSizeClass.self]) { (self: SplitRootController, _) in
             self.syncCollapse()
+        }
+        removalToken = app.observeSessionRemoval { [weak self] chatId in
+            self?.clearSessionIfShowing(chatId)
         }
         syncCollapse()
     }
@@ -189,6 +193,19 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
         }
         draft.focusOnAppear = focus
         detail.setViewControllers([draft], animated: false)
+    }
+
+    func clearSessionIfShowing(_ chatId: String) {
+        if inspectorChatId == chatId {
+            inspectorChatId = nil
+            hideCompanions()
+            inspector.setViewControllers([], animated: false)
+        }
+        guard !isCollapsed else { return }
+        let showing = currentChatId == chatId
+            || (detail.viewControllers.first as? SessionViewController)?.chatId == chatId
+        guard showing else { return }
+        showDraft(prompt: nil, focus: false)
     }
 
     func showSettings() {

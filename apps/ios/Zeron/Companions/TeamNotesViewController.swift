@@ -25,6 +25,9 @@ final class TeamNotesViewController: UIViewController, UICollectionViewDelegate,
     private var dataSource: UICollectionViewDiffableDataSource<Section, Item>!
 
     private let inputDock = UIView()
+    private let readOnlyNotice = UIView()
+    private let readOnlyIcon = UIImageView()
+    private let readOnlyLabel = UILabel()
     private let replyBar = UIView()
     private let replyLabel = UILabel()
     private let inputGlass = Glass.surface(interactive: false, radius: 22)
@@ -37,6 +40,7 @@ final class TeamNotesViewController: UIViewController, UICollectionViewDelegate,
     private var commentsById: [String: SessionComment] = [:]
     private var replyToMessageId: String?
     private var submitting = false
+    private var lastReadOnlyNotice: String?
     private var tokens: [AnyObject] = []
 
     init(app: AppModel, chatId: String, source: SessionSource? = nil, inSheet: Bool = false) {
@@ -50,6 +54,33 @@ final class TeamNotesViewController: UIViewController, UICollectionViewDelegate,
     required init?(coder: NSCoder) { fatalError() }
 
     private var sharedItem: SharedChatItem? { app.sharedChat(chatId) }
+
+    private var currentBannerState: MultiplayerBannerState {
+        let shared = sharedItem
+        let role = source?.shareRole ?? shared?.role ?? .owner
+        let archived = (source?.isArchived ?? false) || (shared?.archived ?? false)
+        let removalReason = source?.shareRemovalReason
+        let frozen = (source?.isFrozen ?? false) || (shared?.frozen ?? false)
+        let readOnly = (source?.isReadOnly ?? shared?.readOnly ?? false)
+            || removalReason != nil
+            || (archived && role != .owner)
+        return MultiplayerBannerState.resolve(
+            shareRole: role,
+            isReadOnly: readOnly,
+            isFrozen: frozen,
+            isArchived: archived,
+            shareRemovalReason: removalReason,
+            canFork: app.orgFeatures.driving
+        )
+    }
+
+    private var readOnlyReasonText: String? {
+        currentBannerState.teamNotesReadOnlyReason
+    }
+
+    private var isNotesReadOnly: Bool {
+        readOnlyReasonText != nil
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -177,19 +208,32 @@ final class TeamNotesViewController: UIViewController, UICollectionViewDelegate,
                 ownerName: shared?.ownerName
             )
             let isOwn = self.app.currentUserId.map { !$0.isEmpty && $0 == comment.authorUserId } ?? false
+            let canModify = isOwn && !self.isNotesReadOnly
             let replyPreview = comment.replyToMessageId.flatMap { self.source?.messageText(entryId: $0) }
-            cell.configure(comment: comment, authorName: author, isOwn: isOwn, replyPreview: replyPreview)
+            cell.configure(comment: comment, authorName: author, isOwn: isOwn, canModify: canModify, replyPreview: replyPreview)
             cell.onEdit = { [weak self] in self?.promptEdit(comment) }
             cell.onDelete = { [weak self] in self?.confirmDeleteNote(comment) }
         }
 
-        let emptyReg = UICollectionView.CellRegistration<UICollectionViewListCell, Item> { cell, _, _ in
+        let emptyReg = UICollectionView.CellRegistration<UICollectionViewListCell, Item> { [weak self] cell, _, _ in
             var c = UIListContentConfiguration.subtitleCell()
-            c.text = "No team notes yet"
+            switch self?.currentBannerState {
+            case .deleted:
+                c.text = "This shared chat was deleted"
+                c.secondaryText = "Team Notes are read-only."
+            case .accessRevoked:
+                c.text = "Access removed"
+                c.secondaryText = "Team Notes are read-only."
+            case .archivedReadOnly:
+                c.text = "This shared chat is archived"
+                c.secondaryText = "Team Notes are read-only."
+            default:
+                c.text = "No team notes yet"
+                c.secondaryText = "Discuss this session with teammates. Notes stay private from the coding agent."
+            }
             c.textProperties.font = Fonts.ui(.sansSemibold, 16)
             c.textProperties.color = Palette.secondary
             c.textProperties.alignment = .center
-            c.secondaryText = "Discuss this session with teammates. Notes stay private from the coding agent."
             c.secondaryTextProperties.font = Fonts.ui(.sans, 14)
             c.secondaryTextProperties.color = Palette.tertiary
             c.secondaryTextProperties.alignment = .center
@@ -210,6 +254,33 @@ final class TeamNotesViewController: UIViewController, UICollectionViewDelegate,
 
     private func buildInputDock() {
         inputDock.translatesAutoresizingMaskIntoConstraints = false
+
+        readOnlyNotice.isHidden = true
+        readOnlyNotice.backgroundColor = Palette.controlFill
+        readOnlyNotice.layer.cornerRadius = 14
+        readOnlyNotice.layer.cornerCurve = .continuous
+        readOnlyNotice.translatesAutoresizingMaskIntoConstraints = false
+        readOnlyNotice.accessibilityIdentifier = "team-notes-readonly-banner"
+
+        readOnlyIcon.contentMode = .scaleAspectFit
+        readOnlyIcon.setContentHuggingPriority(.required, for: .horizontal)
+        readOnlyLabel.font = Fonts.ui(.sansMedium, 13)
+        readOnlyLabel.textColor = Palette.text
+        readOnlyLabel.numberOfLines = 0
+        let readOnlyStack = UIStackView(arrangedSubviews: [readOnlyIcon, readOnlyLabel])
+        readOnlyStack.axis = .horizontal
+        readOnlyStack.alignment = .center
+        readOnlyStack.spacing = 8
+        readOnlyStack.translatesAutoresizingMaskIntoConstraints = false
+        readOnlyNotice.addSubview(readOnlyStack)
+        NSLayoutConstraint.activate([
+            readOnlyIcon.widthAnchor.constraint(equalToConstant: 16),
+            readOnlyIcon.heightAnchor.constraint(equalToConstant: 16),
+            readOnlyStack.topAnchor.constraint(equalTo: readOnlyNotice.topAnchor, constant: 10),
+            readOnlyStack.bottomAnchor.constraint(equalTo: readOnlyNotice.bottomAnchor, constant: -10),
+            readOnlyStack.leadingAnchor.constraint(equalTo: readOnlyNotice.leadingAnchor, constant: 12),
+            readOnlyStack.trailingAnchor.constraint(equalTo: readOnlyNotice.trailingAnchor, constant: -12),
+        ])
 
         replyBar.isHidden = true
         replyBar.backgroundColor = Palette.controlFill
@@ -295,7 +366,7 @@ final class TeamNotesViewController: UIViewController, UICollectionViewDelegate,
             sendSpinner.centerYAnchor.constraint(equalTo: sendButton.centerYAnchor),
         ])
 
-        let dockStack = UIStackView(arrangedSubviews: [replyBar, inputGlass])
+        let dockStack = UIStackView(arrangedSubviews: [readOnlyNotice, replyBar, inputGlass])
         dockStack.axis = .vertical
         dockStack.spacing = 6
         dockStack.translatesAutoresizingMaskIntoConstraints = false
@@ -335,8 +406,14 @@ final class TeamNotesViewController: UIViewController, UICollectionViewDelegate,
     }
 
     private func reload(animated: Bool) {
+        let bannerState = currentBannerState
+        let readOnlyReason = bannerState.teamNotesReadOnlyReason
+        let readOnlyChanged = readOnlyReason != lastReadOnlyNotice
+        lastReadOnlyNotice = readOnlyReason
+        applyReadOnlyDock(state: bannerState, reason: readOnlyReason)
+
         let state = source?.commentsState ?? .ready
-        if let desc = MultiplayerFormat.notesFeedStateDescription(state) {
+        if readOnlyReason == nil, let desc = MultiplayerFormat.notesFeedStateDescription(state) {
             statusGlyph.kind = desc.kind
             statusLabel.text = desc.text
             statusLabel.textColor = desc.color
@@ -356,16 +433,51 @@ final class TeamNotesViewController: UIViewController, UICollectionViewDelegate,
 
         var s = NSDiffableDataSourceSnapshot<Section, Item>()
         s.appendSections([.notes])
+        let existing = Set(dataSource.snapshot().itemIdentifiers)
         if sorted.isEmpty {
             s.appendItems([.empty], toSection: .notes)
+            if readOnlyChanged, existing.contains(.empty) {
+                s.reconfigureItems([.empty])
+            }
         } else {
             let items = sorted.map { Item.note($0.id) }
             s.appendItems(items, toSection: .notes)
-            let changed = sorted.filter { old[$0.id] != $0 }.map { Item.note($0.id) }
-            let existing = Set(dataSource.snapshot().itemIdentifiers)
+            let changed = sorted.filter { readOnlyChanged || old[$0.id] != $0 }.map { Item.note($0.id) }
             s.reconfigureItems(changed.filter { existing.contains($0) })
         }
         dataSource.apply(s, animatingDifferences: animated && view.window != nil)
+    }
+
+    private func applyReadOnlyDock(state: MultiplayerBannerState, reason: String?) {
+        let locked = reason != nil
+        readOnlyNotice.isHidden = !locked
+        inputGlass.isHidden = locked
+        textView.isEditable = !locked
+        if locked {
+            if textView.isFirstResponder {
+                textView.resignFirstResponder()
+            }
+            if replyToMessageId != nil {
+                setReplyTarget(nil)
+            }
+            readOnlyLabel.text = reason
+            let symbol: String
+            let tint: UIColor
+            switch state {
+            case .deleted:
+                symbol = "trash.fill"
+                tint = Palette.danger
+            case .accessRevoked:
+                symbol = "hand.raised.fill"
+                tint = Palette.warning
+            default:
+                symbol = "archivebox.fill"
+                tint = Palette.secondary
+            }
+            readOnlyIcon.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+            readOnlyIcon.tintColor = tint
+        }
+        updateSendState()
     }
 
     func setReplyTarget(_ messageId: String?) {
@@ -389,7 +501,7 @@ final class TeamNotesViewController: UIViewController, UICollectionViewDelegate,
         } else {
             sendSpinner.stopAnimating()
         }
-        sendButton.isEnabled = !submitting && hasText && source != nil
+        sendButton.isEnabled = !submitting && !isNotesReadOnly && hasText && source != nil
         var cfg = sendButton.configuration ?? UIButton.Configuration.filled()
         cfg.baseBackgroundColor = sendButton.isEnabled ? Palette.accent : Palette.controlFill
         cfg.baseForegroundColor = sendButton.isEnabled ? .white : Palette.tertiary
@@ -397,7 +509,7 @@ final class TeamNotesViewController: UIViewController, UICollectionViewDelegate,
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
-        guard let source, source.isSharedSession else { return }
+        guard !isNotesReadOnly, let source, source.isSharedSession else { return }
         Task { try? await source.setPresence(state: .commenting) }
     }
 
@@ -417,12 +529,12 @@ final class TeamNotesViewController: UIViewController, UICollectionViewDelegate,
     }
 
     private func restoreViewingPresenceIfShared() {
-        guard let source, source.isSharedSession else { return }
+        guard !isNotesReadOnly, let source, source.isSharedSession else { return }
         Task { try? await source.setPresence(state: .viewing) }
     }
 
     private func submitNote() {
-        guard !submitting, let source else { return }
+        guard !submitting, !isNotesReadOnly, let source else { return }
         let body = textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
         let replyId = replyToMessageId
@@ -459,7 +571,7 @@ final class TeamNotesViewController: UIViewController, UICollectionViewDelegate,
     }
 
     private func promptEdit(_ comment: SessionComment) {
-        guard comment.deletedAt == nil, let source else { return }
+        guard !isNotesReadOnly, comment.deletedAt == nil, let source else { return }
         let alert = UIAlertController(title: "Edit Note", message: nil, preferredStyle: .alert)
         alert.addTextField { $0.text = comment.body }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
@@ -479,7 +591,7 @@ final class TeamNotesViewController: UIViewController, UICollectionViewDelegate,
     }
 
     private func confirmDeleteNote(_ comment: SessionComment) {
-        guard comment.deletedAt == nil, let source else { return }
+        guard !isNotesReadOnly, comment.deletedAt == nil, let source else { return }
         let alert = UIAlertController(title: "Delete note?", message: "This removes the note for everyone in this shared session.", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { [weak self] _ in
@@ -506,13 +618,14 @@ final class TeamNotesViewController: UIViewController, UICollectionViewDelegate,
               comment.deletedAt == nil
         else { return nil }
         let isOwn = app.currentUserId.map { !$0.isEmpty && $0 == comment.authorUserId } ?? false
+        let canModify = isOwn && !isNotesReadOnly
         return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
             var actions: [UIMenuElement] = [
                 UIAction(title: "Copy Note", image: UIImage(systemName: "doc.on.doc")) { _ in
                     UIPasteboard.general.string = comment.body
                 },
             ]
-            if isOwn {
+            if canModify {
                 actions.append(UIAction(title: "Edit…", image: UIImage(systemName: "pencil")) { _ in
                     self?.promptEdit(comment)
                 })
@@ -603,7 +716,7 @@ private final class TeamNoteCell: UICollectionViewListCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(comment: SessionComment, authorName: String, isOwn: Bool, replyPreview: String?) {
+    func configure(comment: SessionComment, authorName: String, isOwn: Bool, canModify: Bool, replyPreview: String?) {
         authorLabel.text = authorName
         authorLabel.textColor = isOwn ? Palette.accent : Palette.text
         var meta = MultiplayerFormat.timestampLabel(ms: comment.createdAt)
@@ -638,7 +751,7 @@ private final class TeamNoteCell: UICollectionViewListCell {
             bodyLabel.text = comment.body
             bodyLabel.font = Fonts.ui(.sans, 15)
             bodyLabel.textColor = Palette.text
-            if isOwn {
+            if canModify {
                 actionsButton.isHidden = false
                 actionsButton.menu = UIMenu(children: [
                     UIAction(title: "Edit…", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.onEdit?() },

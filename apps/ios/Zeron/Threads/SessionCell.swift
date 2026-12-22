@@ -23,6 +23,7 @@ struct SessionRowVM: Hashable {
         var orgRole: OrgShareRole
         var frozen: Bool
         var readOnly: Bool
+        var archived: Bool = false
         var memberCount: UInt32
     }
 
@@ -48,6 +49,10 @@ struct SessionRowVM: Hashable {
     var wokeAt: Date?
     var lastActivity = Date(timeIntervalSince1970: 0)
     var shared: SharedMeta? = nil
+
+    var isWorkingOrWaiting: Bool {
+        status == .working || waiting
+    }
 }
 
 struct FolderRowVM: Hashable {
@@ -135,14 +140,17 @@ final class SessionCell: UICollectionViewListCell {
     func configure(_ vm: SessionRowVM, currentUserId: String? = nil) {
         self.vm = vm
         self.currentUserId = currentUserId
-        if let shared = vm.shared {
+        if let harnessName = vm.harness {
+            harness.image = BrandMarks.image(for: harnessName, side: Self.markSide)
+            harness.tintColor = Palette.text
+        } else if let shared = vm.shared {
             harness.image = UIImage(
                 systemName: MultiplayerFormat.hostKindSymbol(shared.hostKind),
                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
             )
             harness.tintColor = MultiplayerFormat.hostKindTint(shared.hostKind)
         } else {
-            harness.image = BrandMarks.image(for: vm.harness ?? "claude-code", side: Self.markSide)
+            harness.image = BrandMarks.image(for: "claude-code", side: Self.markSide)
             harness.tintColor = Palette.text
         }
         title.text = vm.title
@@ -153,7 +161,9 @@ final class SessionCell: UICollectionViewListCell {
         let tile = NSTextAttachment(image: ProjectTile.image(name: vm.hasProject ? vm.projectName : "Home", colorIndex: vm.colorIndex, side: tileSide))
         tile.bounds = CGRect(x: 0, y: (metaFont.xHeight - tileSide) / 2, width: tileSide, height: tileSide)
         let metaText = NSMutableAttributedString(attachment: tile)
-        if let shared = vm.shared {
+        if let waitingOn = vm.waitingOn {
+            metaText.append(NSAttributedString(string: "  Waiting on " + waitingOn, attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
+        } else if let shared = vm.shared, shared.role != .owner {
             let owner = MultiplayerFormat.userLabel(
                 shared.ownerUserId,
                 currentUserId: currentUserId,
@@ -161,8 +171,6 @@ final class SessionCell: UICollectionViewListCell {
                 ownerName: shared.ownerName
             )
             metaText.append(NSAttributedString(string: "  \(owner) · \(vm.projectName)", attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
-        } else if let waitingOn = vm.waitingOn {
-            metaText.append(NSAttributedString(string: "  Waiting on " + waitingOn, attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
         } else {
             metaText.append(NSAttributedString(string: "  " + vm.projectName, attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
         }
@@ -179,14 +187,20 @@ final class SessionCell: UICollectionViewListCell {
         if let shared = vm.shared {
             badgeStrip.isHidden = false
             let pillSize = TypeScale.size(10.5)
-            roleBadge.configure(text: MultiplayerFormat.roleLabel(shared.role), tint: MultiplayerFormat.roleTint(shared.role), fontSize: pillSize)
+            if shared.role == .owner {
+                let text = shared.memberCount > 1 ? "Shared · \(shared.memberCount)" : "Shared"
+                roleBadge.configure(text: text, symbol: "person.2.fill", tint: Palette.accent, fontSize: pillSize)
+            } else {
+                roleBadge.configure(text: MultiplayerFormat.roleLabel(shared.role), tint: MultiplayerFormat.roleTint(shared.role), fontSize: pillSize)
+            }
             hostBadge.configure(text: MultiplayerFormat.hostKindLabel(shared.hostKind), symbol: MultiplayerFormat.hostKindSymbol(shared.hostKind), tint: MultiplayerFormat.hostKindTint(shared.hostKind), fontSize: pillSize)
             frozenBadge.isHidden = !shared.frozen
             if shared.frozen {
                 frozenBadge.configure(text: "Frozen", symbol: "snowflake", tint: Palette.warning, fontSize: pillSize)
             }
-            readOnlyBadge.isHidden = !shared.readOnly
-            if shared.readOnly {
+            let showReadOnly = shared.readOnly && shared.role != .owner
+            readOnlyBadge.isHidden = !showReadOnly
+            if showReadOnly {
                 readOnlyBadge.configure(text: "Read-only", symbol: "lock.fill", tint: Palette.secondary, fontSize: pillSize)
             }
         } else {
@@ -218,8 +232,12 @@ final class SessionCell: UICollectionViewListCell {
         }
         var a11yParts: [String?] = [vm.title, vm.projectName, corner?.word, prBadge.isHidden ? nil : prBadge.accessibilityLabel]
         if let shared = vm.shared {
-            let owner = MultiplayerFormat.userLabel(shared.ownerUserId, currentUserId: currentUserId, ownerUserId: shared.ownerUserId, ownerName: shared.ownerName)
-            a11yParts += [owner, MultiplayerFormat.roleLabel(shared.role), MultiplayerFormat.hostKindLabel(shared.hostKind), shared.frozen ? "Frozen" : nil, shared.readOnly ? "Read-only" : nil]
+            if shared.role == .owner {
+                a11yParts += ["Shared", MultiplayerFormat.hostKindLabel(shared.hostKind), shared.frozen ? "Frozen" : nil]
+            } else {
+                let owner = MultiplayerFormat.userLabel(shared.ownerUserId, currentUserId: currentUserId, ownerUserId: shared.ownerUserId, ownerName: shared.ownerName)
+                a11yParts += [owner, MultiplayerFormat.roleLabel(shared.role), MultiplayerFormat.hostKindLabel(shared.hostKind), shared.frozen ? "Frozen" : nil, shared.readOnly ? "Read-only" : nil]
+            }
         }
         accessibilityLabel = a11yParts.compactMap { $0 }.joined(separator: ", ")
         accessibilityIdentifier = "session-\(vm.id)"

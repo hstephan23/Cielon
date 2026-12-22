@@ -321,13 +321,13 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             return UISwipeActionsConfiguration(actions: [restore])
         }
         let archive = UIContextualAction(style: .destructive, title: "Archive") { [weak self] _, _, done in
-            self?.app.archive(id)
+            self?.archiveSession(id)
             done(true)
         }
         archive.image = UIImage(systemName: "archivebox.fill")
         archive.backgroundColor = Palette.secondary
+        let underWay = sessions[id]?.isWorkingOrWaiting == true
         if app.activityOn, let vm = sessions[id] {
-            let underWay = vm.status == .working
             if vm.sleepUntil != nil {
                 let wake = UIContextualAction(style: .normal, title: "Wake") { [weak self] _, _, done in
                     self?.app.wake(id)
@@ -351,7 +351,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         }
         move.image = UIImage(systemName: "folder.fill")
         move.backgroundColor = UIColor(hex: 0x5E6AD2)
-        return UISwipeActionsConfiguration(actions: [archive, move])
+        return UISwipeActionsConfiguration(actions: underWay ? [move] : [archive, move])
     }
 
     func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
@@ -390,9 +390,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                     UIAction(title: vm.pinned ? "Unpin" : "Pin", image: UIImage(systemName: vm.pinned ? "pin.slash" : "pin")) { _ in self.app.setPinned(id, !vm.pinned) },
                     UIAction(title: "Rename…", image: UIImage(systemName: "pencil")) { _ in self.rename(id) },
                     UIMenu(options: .displayInline, children: activity),
-                    vm.status == .working
-                        ? UIAction(title: "Archive", subtitle: "Stop it first: its agent is still working", image: UIImage(systemName: "archivebox"), attributes: .disabled) { _ in }
-                        : UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in self.app.archive(id) },
+                    self.archiveMenuAction(id: id, vm: vm),
                     self.deleteAction(id),
                 ])
             }
@@ -400,7 +398,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                 UIAction(title: vm.pinned ? "Unpin" : "Pin", image: UIImage(systemName: vm.pinned ? "pin.slash" : "pin")) { _ in self.app.setPinned(id, !vm.pinned) },
                 self.moveMenu(id),
                 UIAction(title: "Rename…", image: UIImage(systemName: "pencil")) { _ in self.rename(id) },
-                UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in self.app.archive(id) },
+                self.archiveMenuAction(id: id, vm: vm),
                 self.deleteAction(id),
             ])
         }
@@ -438,9 +436,37 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         present(UINavigationController(rootViewController: picker), animated: true)
     }
 
+    private func archiveMenuAction(id: String, vm: SessionRowVM) -> UIAction {
+        if vm.isWorkingOrWaiting {
+            return UIAction(
+                title: "Archive",
+                subtitle: "Stop it first: its agent is still working",
+                image: UIImage(systemName: "archivebox"),
+                attributes: .disabled
+            ) { _ in }
+        }
+        return UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { [weak self] _ in
+            self?.archiveSession(id)
+        }
+    }
+
+    private func archiveSession(_ id: String) {
+        app.archive(id)
+        handleSessionRemovedFromList(id)
+    }
+
+    private func handleSessionRemovedFromList(_ id: String) {
+        let split = (splitViewController as? SplitRootController)
+            ?? (view.window?.rootViewController as? SplitRootController)
+        split?.clearSessionIfShowing(id)
+    }
+
     private func deleteAction(_ id: String) -> UIAction {
-        UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-            self?.confirmDelete(app: self?.app, id) {}
+        let isShared = sessions[id]?.shared != nil || app.sharedChat(id) != nil
+        return UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+            self?.confirmDelete(app: self?.app, id, isShared: isShared) {
+                self?.handleSessionRemovedFromList(id)
+            }
         }
     }
 
@@ -665,7 +691,7 @@ class SessionsViewController: SessionListController {
     }
 
     private func sharedSectionEntry() -> (id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])? {
-        let items = app.sharedChats.map(AppModel.sharedVM)
+        let items = app.activeSharedChats.map(AppModel.sharedVM)
         guard !items.isEmpty || (app.orgFeatures.multiplayer && MultiplayerFormat.feedStateDescription(app.sharedFeedState) != nil) else { return nil }
         return ("shared", "Shared", [], items)
     }

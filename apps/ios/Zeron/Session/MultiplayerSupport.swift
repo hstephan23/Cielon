@@ -164,6 +164,116 @@ enum MultiplayerFormat {
         case .ready, .unknown: nil
         }
     }
+
+    static func deleteConfirmationMessage(title: String, isCloud: Bool, isShared: Bool) -> String {
+        var parts: [String] = []
+        if isCloud {
+            parts.append("\u{201C}\(title)\u{201D} and its Cloud machine will be permanently deleted, with anything not pushed from it.")
+        } else {
+            parts.append("\u{201C}\(title)\u{201D} will be permanently deleted.")
+        }
+        if isShared {
+            parts.append("Teammates will lose access and Team Notes will be removed.")
+        }
+        parts.append("This can\u{2019}t be undone.")
+        return parts.joined(separator: " ")
+    }
+
+    static func controlGrantExpireReasonLabel(_ reason: String?) -> String {
+        switch reason {
+        case "turn_consumed":
+            "Control ended — granted turn completed"
+        case "time_elapsed":
+            "Control ended — grant timed out"
+        case "share_frozen":
+            "Control ended — this shared chat is frozen"
+        case "share_archived":
+            "Control ended — this shared chat was archived"
+        case "share_deleted":
+            "Control ended — this shared chat was deleted"
+        case "role_changed":
+            "Control ended — share role changed"
+        case "membership_revoked":
+            "Control ended — access was removed"
+        case "policy_denied":
+            "Control ended — blocked by organization policy"
+        case "host_incompatible":
+            "Control ended — host needs an update"
+        case "superseded":
+            "Control ended — replaced by a newer grant"
+        default:
+            "Control grant expired"
+        }
+    }
+}
+
+enum MultiplayerBannerState: Equatable {
+    case none
+    case deleted
+    case accessRevoked
+    case archivedReadOnly
+    case frozen(canFork: Bool)
+    case viewerReadOnly
+
+    static func resolve(
+        shareRole: ShareRole,
+        isReadOnly: Bool,
+        isFrozen: Bool,
+        isArchived: Bool,
+        shareRemovalReason: String?,
+        canFork: Bool
+    ) -> MultiplayerBannerState {
+        if let reason = shareRemovalReason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
+            return reason == "chat_deleted" ? .deleted : .accessRevoked
+        }
+        if isArchived && shareRole != .owner {
+            return .archivedReadOnly
+        }
+        if isFrozen {
+            return .frozen(canFork: canFork)
+        }
+        if isReadOnly {
+            return .viewerReadOnly
+        }
+        return .none
+    }
+
+    var isLocked: Bool { self != .none }
+    var isRemoved: Bool { self == .deleted || self == .accessRevoked }
+
+    var bannerText: String? {
+        switch self {
+        case .none: nil
+        case .deleted: "This shared chat was deleted"
+        case .accessRevoked: "Access removed"
+        case .archivedReadOnly: "This shared chat is archived — read-only."
+        case let .frozen(canFork):
+            canFork
+                ? "Frozen shared session — read-only. Fork to continue working."
+                : "Frozen shared session — read-only."
+        case .viewerReadOnly: "Viewer — read-only"
+        }
+    }
+
+    var composerPlaceholder: String? {
+        switch self {
+        case .none: nil
+        case .deleted: "This shared chat was deleted"
+        case .accessRevoked: "Access removed"
+        case .archivedReadOnly: "This shared chat is archived"
+        case .frozen: "Frozen shared session — read-only"
+        case .viewerReadOnly: "Viewer — read-only"
+        }
+    }
+
+    var teamNotesReadOnlyReason: String? {
+        switch self {
+        case .deleted: "This shared chat was deleted. Team Notes are read-only."
+        case .accessRevoked: "Access removed. Team Notes are read-only."
+        case .archivedReadOnly: "This shared chat is archived. Team Notes are read-only."
+        case .none, .frozen, .viewerReadOnly: nil
+        }
+    }
 }
 
 final class BadgePillView: UIView {
@@ -396,20 +506,43 @@ final class ReadOnlyBannerView: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(frozen: Bool, readOnly: Bool, canFork: Bool = true) {
-        if frozen {
+    func configure(state: MultiplayerBannerState, canFork: Bool = true) {
+        switch state {
+        case .none:
+            isHidden = true
+            return
+        case .deleted:
+            icon.image = UIImage(systemName: "trash.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+            icon.tintColor = Palette.danger
+            label.text = state.bannerText
+            notesButton.isHidden = true
+            forkButton.isHidden = true
+        case .accessRevoked:
+            icon.image = UIImage(systemName: "hand.raised.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+            icon.tintColor = Palette.warning
+            label.text = state.bannerText
+            notesButton.isHidden = true
+            forkButton.isHidden = true
+        case .archivedReadOnly:
+            icon.image = UIImage(systemName: "archivebox.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+            icon.tintColor = Palette.secondary
+            label.text = state.bannerText
+            notesButton.isHidden = true
+            forkButton.isHidden = !canFork
+        case let .frozen(allowFork):
             icon.image = UIImage(systemName: "snowflake", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
             icon.tintColor = Palette.warning
-            label.text = canFork
-                ? "Frozen shared session — read-only. Fork to continue working."
-                : "Frozen shared session — read-only."
-        } else {
+            label.text = state.bannerText
+            notesButton.isHidden = false
+            forkButton.isHidden = !(allowFork && canFork)
+        case .viewerReadOnly:
             icon.image = UIImage(systemName: "lock.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
             icon.tintColor = Palette.secondary
-            label.text = "Viewer — read-only"
+            label.text = state.bannerText
+            notesButton.isHidden = false
+            forkButton.isHidden = !canFork
         }
-        forkButton.isHidden = !canFork
-        isHidden = !(frozen || readOnly)
+        isHidden = false
     }
 }
 
