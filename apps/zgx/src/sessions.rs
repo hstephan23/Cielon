@@ -959,10 +959,12 @@ impl Sessions {
     fn bump_wake(&self) {
         let next = self.wake_seq.get().wrapping_add(1);
         self.wake_seq.set(next);
-        if let Ok(shared) = self.wake_shared.try_borrow() {
-            for (_, slot) in shared.iter() {
-                slot.set(Value::from(next as f64));
-            }
+        let targets: Vec<Shared> = match self.wake_shared.try_borrow() {
+            Ok(shared) => shared.iter().map(|(_, slot)| slot.clone()).collect(),
+            Err(_) => return,
+        };
+        for slot in targets {
+            slot.set(Value::from(next as f64));
         }
     }
 
@@ -981,7 +983,8 @@ impl Sessions {
         let value = self.value();
         #[cfg(test)]
         self.last_published.replace(Some(value.clone()));
-        for (_, shared) in self.shared.borrow().iter() {
+        let targets: Vec<Shared> = self.shared.borrow().iter().map(|(_, s)| s.clone()).collect();
+        for shared in targets {
             shared.set(value.clone());
         }
         self.look_again();

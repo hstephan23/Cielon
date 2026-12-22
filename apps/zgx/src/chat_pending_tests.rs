@@ -16,6 +16,8 @@ fn pending_chat() -> (TestApp, Rc<View>, Sending) {
         )
     });
     let view = Rc::new(View {
+        is_main: true,
+        runtime: Some(app.ui.runtime.clone()),
         session: app.host.shared("test.session", Value::Nil),
         messages: app.host.shared("test.messages", Value::Nil),
         draft: app.host.shared("test.draft", Value::Nil),
@@ -261,6 +263,8 @@ fn switch_chat_view(chat_id: &str) -> (TestApp, Rc<View>, Vec<Json>) {
         )
     });
     let view = Rc::new(View {
+        is_main: true,
+        runtime: Some(app.ui.runtime.clone()),
         session: app.host.shared("test.session", Value::Nil),
         messages: app.host.shared("test.messages", Value::Nil),
         draft: app.host.shared("test.draft", Value::Nil),
@@ -458,6 +462,8 @@ fn a_prompt_longer_than_64k_survives_luau_to_rust_send() {
     );
 
     let view = Rc::new(View {
+        is_main: true,
+        runtime: Some(app.ui.runtime.clone()),
         session: app.host.shared("test.long.session", Value::Nil),
         messages: app.host.shared("test.long.messages", Value::Nil),
         draft: app.host.shared("test.long.draft", Value::Nil),

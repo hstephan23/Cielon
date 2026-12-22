@@ -432,7 +432,8 @@ impl Files {
             }
         }
         let value = self.git_value();
-        for shared in self.git.borrow().iter() {
+        let targets = self.git.borrow().clone();
+        for shared in targets {
             shared.set(value.clone());
         }
     }
@@ -482,7 +483,8 @@ impl Files {
             }
         }
         let value = self.events_value();
-        for shared in self.events.borrow().iter() {
+        let targets = self.events.borrow().clone();
+        for shared in targets {
             shared.set(value.clone());
         }
     }
