@@ -1,6 +1,6 @@
 local motion = require("@self/motion")
 local Icon = require("@self/icon")
-local prefers = require("@self/prefers")
+local look = require("@self/look")
 local locale = require("@self/locale")
 
 local M = {}
@@ -137,54 +137,48 @@ function M.since(t: number): number
 	return age
 end
 
-local RING = ui.shader([[
-// Distance to a round-ended arc on the ring (radius R) centred at angle c
-// (degrees, clockwise from the top), `ha` degrees either way, hw thick.
-fn zr_arc(d:vec2<f32>,R:f32,c:f32,ha:f32,hw:f32)->f32 {
- var th=degrees(atan2(d.x,-d.y));
- var da=th-c; da=da-360.*round(da/360.);
- if abs(da)<=ha { return abs(length(d)-R)-hw; }
- let e=radians(c+sign(da)*ha);
- return length(d-vec2(sin(e),-cos(e))*R)-hw;
-}
-fn fill(input:FillInput)->vec4<f32> {
- let ink=input.params[0];
- let u=min(input.size.x,input.size.y)/24.;
- let d=input.p-input.size*.5;
- let R=10.*u; let hw=u;
- // One run: the lead sets off, runs two laps, comes home (its rest is the
- // animation's pause between runs, at the run's end: even dashes).
- let RUN=3.9;
- let ph=clamp(input.time,0.,RUN);
- let amp=smoothstep(0.,.55,ph)*(1.-smoothstep(RUN-.75,RUN,ph));
- let tau=clamp(ph/RUN,0.,1.);
- let lead=720.*(.5-.5*cos(3.14159265*tau));
- let speed=sin(3.14159265*tau);
- // Where it pulls from: behind the lead, the more so the faster.
- let pull=lead-14.*speed;
- // Each dash's coverage here, and how stretched the most stretched one
- // covering it is (it lightens as it stretches).
- var a=0.;
- var lit=0.;
- for (var i=0;i<8;i++) {
-  let c=45.*f32(i);
-  var dl=pull-c; dl=dl-360.*round(dl/360.);
-  // Ahead of the pull it reaches a little; behind it, further.
-  let sig=select(40.,26.,dl<0.);
-  let g=amp*exp(-(dl*dl)/(sig*sig));
-  let cov=clamp(.5-zr_arc(d,R,c+sign(dl)*9.*g,10.95*(1.+1.3*g),hw)*input.scale,0.,1.);
-  a=max(a,cov);
-  lit=max(lit,g*cov);
- }
- // Stretched, stronger: lighter if its ink is light, darker if dark, by as
- // much as 60% at the full stretch.
- let t=.6*lit/max(a,.001);
- let toward=select(vec3(0.),vec3(1.),dot(ink.rgb,vec3(.2126,.7152,.0722))>.5);
- return vec4(mix(ink.rgb,toward,t),ink.a*a);
+local POLARIS = look.ink(look.find("amber"))
+local COMPASS = ui.shader([[
+fn fill(input: FillInput) -> vec4<f32> {
+	let ink = input.params[0];
+	let gold = input.params[1];
+	let shine = input.params[2];
+	let unit = min(input.size.x, input.size.y) / 24.;
+	let scale = unit * input.scale;
+	let p = (input.p - input.size * .5) / unit;
+	let d = p + vec2(.6, 0.);
+
+	// One clockwise pass, slowing at Polaris. Reduced motion holds the light at the upper left.
+	let tau = 6.2831853;
+	let t = fract(input.time + .625);
+	let phase = t - .02 * sin(tau * t);
+	// Wrap in turns, leaving room ahead of the highlight for its leading edge.
+	let lag = fract(phase - atan2(d.y, d.x) / tau + .125) - .125;
+	let wake = smoothstep(-.09, 0., lag) * (1. - smoothstep(0., .45, lag));
+	let glint = 1. - smoothstep(0., .10, abs(lag));
+
+	// Leave room for Polaris on the right and soften the cut ends of the C.
+	let band = abs(length(d) - 9.2) - (1.25 + .58 * wake);
+	let opening = radians(44.);
+	let cut = sin(opening) * d.x - cos(opening) * abs(d.y);
+	let edge = vec2(band, cut) + .55;
+	let arc = length(max(edge, vec2(0.))) + min(max(edge.x, edge.y), 0.) - .55;
+	let cover = clamp(.5 - arc * scale, 0., 1.) * (.57 + .43 * wake);
+	let rim = mix(ink, shine, .58 * glint);
+
+	// Four long points keep the star legible in a 14 pt row.
+	let flash = 1. - smoothstep(0., .20, min(t, 1. - t));
+	let q = abs(p - vec2(6.5, 0.));
+	let r = 4.05 + .85 * flash;
+	let star = dot(vec2(max(q.x, q.y) - r, min(q.x, q.y)), normalize(vec2(.46, 1.)));
+	let sparkle = clamp(.5 - star * scale, 0., 1.);
+	let polaris = mix(gold, shine, .38 * flash);
+	return select(vec4(rim.rgb, rim.a * cover), vec4(polaris.rgb, polaris.a * sparkle), sparkle > cover);
 }
 ]])
 
-local RUN, REST, FPS = 3.9, 900, 30
+M.SPINNER_MS = 1800
+local FPS = 30
 
 function M.in_phase(anim: any, period: number)
 	anim.currentTime = ui.now() % period
@@ -206,33 +200,38 @@ local function looping(props: ContainerProps, start: (el: Element) -> Animation,
 	return ui.div(props)
 end
 
-local function ring(ink: string, size: number): Node
+local function compass(ink: string, size: number, monochrome: boolean?): Node
 	return looping({
 		w = size,
 		h = size,
 		shrink = 0,
-		bg_shader = RING,
-		shader_params = { ink, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
+		bg_shader = COMPASS,
+		-- Bind all three theme colors through the shader drive. The shared loop supplies time.
+		shader_clock = false,
+		shader_params = {
+			ink,
+			if monochrome then ink else POLARIS,
+			if monochrome then ink else "$text.primary",
+		},
 	}, function(el)
 		return anime.animate(el, {
-			shaderTime = { 0, RUN },
-			duration = RUN * 1000,
+			shaderTime = { 0, 1 },
+			duration = M.SPINNER_MS,
 			loop = true,
-			loopDelay = REST,
 			ease = "linear",
 			frameRate = FPS,
 		})
-	end, RUN * 1000 + REST)
+	end, M.SPINNER_MS)
 end
 
 function M.Spinner(props: { size: number?, ink: string? }): Node
-	return ring(props.ink or "$zeron.status.working", props.size or 14)
+	return compass(props.ink or "$zeron.status.working", props.size or 14, props.ink ~= nil)
 end
 
 local function glyph(kind: Kind, size: number): Node?
 	local k = KINDS[kind]
 	if kind == "working" or kind == "connecting" or kind == "waiting" then
-		return ring(`$zeron.status.{hue(kind)}`, size)
+		return compass(`$zeron.status.{hue(kind)}`, size)
 	end
 	return if k.glyph then Icon { name = k.glyph, size = size } else nil
 end
@@ -255,8 +254,8 @@ function M.StatusIcon(props: { kind: Kind | () -> Kind, size: number? }): Node
 			return `$zeron.status.{hue(kind())}`
 		end,
 		ui.switch(drawn, {
-			working = ring("$zeron.status.working", size),
-			connecting = ring("$zeron.status.connecting", size),
+			working = compass("$zeron.status.working", size),
+			connecting = compass("$zeron.status.connecting", size),
 			glyph = ui.show(function(): boolean
 				return KINDS[kind()].glyph ~= nil
 			end, Icon {
