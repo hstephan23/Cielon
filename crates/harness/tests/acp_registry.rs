@@ -130,3 +130,59 @@ async fn a_registry_agent_installs_launches_and_is_removed() {
     assert!(!harness.installed());
     assert!(!root.path().join("fake-agent").exists());
 }
+
+#[tokio::test]
+async fn fetch_antigravity_release_reads_official_acp_registry_entry() {
+    let platform = reg::platform().expect("a registry platform");
+    let expected_url = if cfg!(windows) {
+        "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/windows-x64/cli_windows_x64.exe"
+    } else {
+        "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/darwin-arm/cli_mac_arm64.tar.gz"
+    };
+    let expected_sha = "635d63a0ef40890a9f5ed2079278925e3de568ae543e777309ead23b33699c82";
+    let index = serde_json::json!({
+        "version": "1.0.0",
+        "agents": [
+            {
+                "id": "antigravity-acp",
+                "name": "Google Antigravity",
+                "version": "1.5.32",
+                "description": "Google's AI coding agent",
+                "authors": ["Google LLC"],
+                "license": "proprietary",
+                "license_url": zeron_harness::acp::ANTIGRAVITY_TERMS_URL,
+                "distribution": {
+                    "binary": {
+                        platform: {
+                            "archive": expected_url,
+                            "cmd": if cfg!(windows) { "./cli_windows_x64.exe" } else { "./antigravity" },
+                            "args": ["acp", "--process-per-session"],
+                            "sha256": expected_sha
+                        }
+                    }
+                }
+            }
+        ]
+    });
+    let base = serve(vec![("/registry.json", serde_json::to_vec(&index).unwrap())]).await;
+    unsafe {
+        std::env::set_var("ZERON_ACP_REGISTRY_LOOPBACK", "1");
+        std::env::set_var("ZERON_ACP_REGISTRY_URL", format!("{base}/registry.json"));
+    }
+    let client = reqwest::Client::new();
+    let release = zeron_harness::acp::fetch_antigravity_release(&client)
+        .await
+        .expect("fetch antigravity release from ACP registry");
+    unsafe {
+        std::env::remove_var("ZERON_ACP_REGISTRY_URL");
+    }
+    assert_eq!(release.version, "1.5.32");
+    assert_eq!(release.archive_url.as_deref(), Some(expected_url));
+    assert_eq!(release.sha256.as_deref(), Some(expected_sha));
+    assert_eq!(
+        release.license_url.as_deref(),
+        Some(zeron_harness::acp::ANTIGRAVITY_TERMS_URL)
+    );
+    assert_eq!(release.terms_url(), zeron_harness::acp::ANTIGRAVITY_TERMS_URL);
+    assert!(release.installable());
+}

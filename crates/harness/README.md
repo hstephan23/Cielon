@@ -19,7 +19,7 @@ via the ACP registry with the bundled archive pin as an offline fallback).
 | [Devin](https://cli.devin.ai/) | macOS, when brew resolves: `brew install --cask devin-cli`; otherwise `curl -fsSL https://cli.devin.ai/install.sh \| bash` | `irm https://static.devin.ai/cli/setup.ps1 \| iex` |
 | [Muse Code](https://dev.meta.ai/docs/muse-code/) | `curl -fsSL https://dev.meta.ai/install.sh \| bash` | `irm https://dev.meta.ai/install.ps1 \| iex` |
 | [fx](https://fx.sh/docs) | `curl -fsSL https://fx.sh/setup.sh \| bash` | Manual setup (no native Windows installer) |
-| Antigravity | Latest verified Google-hosted release from the ACP registry (falling back to the bundled archive pin in `acp::antigravity_archive`); no shell command | Same registry-backed archive path on supported architectures |
+| Antigravity | Latest verified Google-hosted release from the official ACP registry (falling back to the bundled release in `acp::antigravity_fallback_release`); no shell command | Same registry-backed archive path on supported architectures |
 
 Unix shell commands run through `sh -c`, with PATH augmented from the user's login
 shell and npm toolchain. Native Windows `irm` commands run through

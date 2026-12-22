@@ -14,7 +14,7 @@ use crate::HarnessError;
 pub const INDEX_URL: &str = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 pub const ICON_ORIGIN: &str = "https://cdn.agentclientprotocol.com/";
 
-const MAX_INDEX_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_INDEX_BYTES: usize = 1024 * 1024;
 const MAX_AGENTS: usize = 512;
 pub const MAX_ICON_BYTES: usize = 16 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
@@ -35,6 +35,8 @@ pub struct Entry {
     pub authors: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -220,7 +222,7 @@ fn valid(e: &Entry) -> bool {
         && e.authors.len() <= 16
         && e.authors.iter().all(|a| a.len() <= 120)
         && e.license.as_deref().is_none_or(|l| l.len() <= 120)
-        && [&e.repository, &e.website, &e.icon]
+        && [&e.license_url, &e.repository, &e.website, &e.icon]
             .iter()
             .all(|u| u.as_deref().is_none_or(safe_url))
         && (!d.binary.is_empty() || d.npx.is_some() || d.uvx.is_some())
@@ -271,7 +273,7 @@ pub fn choose(entry: &Entry) -> Option<Choice<'_>> {
     choose_for(entry, platform())
 }
 
-fn choose_for<'a>(entry: &'a Entry, platform: Option<&str>) -> Option<Choice<'a>> {
+pub(crate) fn choose_for<'a>(entry: &'a Entry, platform: Option<&str>) -> Option<Choice<'a>> {
     let d = &entry.distribution;
     if let Some(platform) = platform {
         let fallback = (platform == "windows-aarch64").then_some("windows-x86_64");
@@ -1052,7 +1054,7 @@ pub fn clean_svg(text: &str) -> Option<String> {
     (svg && text.len() <= MAX_ICON_BYTES).then(|| text.to_owned())
 }
 
-async fn read_capped(response: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
+pub(crate) async fn read_capped(response: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
     if response.content_length().is_some_and(|n| n as usize > max) {
         return Err("too large".into());
     }
