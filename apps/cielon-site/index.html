@@ -71,6 +71,20 @@
       </nav>
       <div class="tools">
         <button type="button" class="command-trigger" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K"><svg class="icon" aria-hidden="true"><use href="#search"/></svg><span class="sr">Open command palette </span><kbd>⌘ K</kbd></button>
+        <div class="appearance" aria-label="Website appearance" role="region">
+          <div id="themes" aria-label="Choose a theme" role="group" hidden>
+            <button type="button" data-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon" aria-hidden="true"><use href="#check"/></svg></button>
+            <button type="button" data-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon" aria-hidden="true"><use href="#check"/></svg></button>
+            <button type="button" data-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon" aria-hidden="true"><use href="#check"/></svg></button>
+            <button type="button" data-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon" aria-hidden="true"><use href="#check"/></svg></button>
+          </div>
+          <div class="dock">
+            <button type="button" id="theme-toggle" aria-label="Choose theme" aria-expanded="false" aria-controls="themes">
+              <span class="swatch sunset"></span><span id="theme-name">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
+            </button>
+            <button type="button" id="animation-toggle" aria-label="Pause animations"><svg class="icon" aria-hidden="true"><use href="#pause"/></svg></button>
+          </div>
+        </div>
         <a class="git" href="https://github.com/hstephan23/Cielon" aria-label="Cielon source on GitHub"><img src="assets/marks/github.svg" width="21" height="21" alt=""></a>
         <a class="button glass small" href="#get">Get Cielon <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
       </div>
@@ -232,9 +246,9 @@
 
     <section class="wrap chapter navigators" id="navigators" aria-labelledby="navigators-title">
       <div class="nav-head">
-        <span class="nav-eyebrow"><svg class="icon" aria-hidden="true"><use href="#compass"/></svg>Autonomous Orchestration</span>
+        <span class="nav-eyebrow"><svg class="icon" aria-hidden="true"><use href="#compass"/></svg>Navigators</span>
         <h2 id="navigators-title">Hand over the goal.<br>Let a Navigator run the crew.</h2>
-        <p>Assign an outcome and pick a Crew preset. Your Navigator investigates read-only at the helm, dispatches parallel workers across isolated worktrees or Cloud sandboxes, cross-reviews diffs, and lands verified commits cleanly—while tool approvals always stay with you.</p>
+        <p>Pick a captain and a Crew preset. Follow your agents from plan to merge on the Mission Board. You decide which tool requests to approve.</p>
       </div>
 
       <div class="nav-bridge">
@@ -251,15 +265,15 @@
                 <span class="captain-badge" id="nav-captain-state" data-state="readonly">Read-only helm</span>
               </div>
               <p class="captain-trait" id="nav-captain-trait">Cool-headed planner, zero wasted tokens.</p>
-              <p class="captain-log">
-                <span class="captain-log-tag">Bridge log</span>
-                <span id="nav-captain-log" aria-live="polite">“Aye! Ready for Wave 1.”</span>
-              </p>
             </div>
           </div>
+          <p class="captain-log">
+            <span class="captain-log-tag">Bridge log</span>
+            <span id="nav-captain-log">“Aye! Ready for Wave 1.”</span>
+          </p>
 
           <div class="captain-roster-head">
-            <span class="roster-label">16 Captains · Tap portrait to salute</span>
+            <span class="roster-label"><strong>16 captains</strong> Tap portrait to salute</span>
             <button type="button" class="nav-random-btn" id="nav-random-captain">
               <svg class="icon" aria-hidden="true"><use href="#shuffle"/></svg><span>Random captain</span>
             </button>
@@ -294,11 +308,11 @@
               </button>
               <button type="button" data-preset="cross-review" aria-pressed="true">
                 <strong>Cross-Review</strong>
-                <span>Codex builds · Claude audits</span>
+                <span>Codex → Claude</span>
               </button>
               <button type="button" data-preset="cloud-parallel" aria-pressed="false">
                 <strong>Cloud Parallel</strong>
-                <span>Cloud sandboxes · Patch bundle</span>
+                <span>Cloud sandboxes</span>
               </button>
             </div>
             <button type="button" role="switch" aria-checked="true" id="nav-reviewer-toggle" class="gate-switch">
@@ -311,9 +325,10 @@
           </div>
 
           <div class="goal-chips" role="group" aria-label="Select a mission goal">
-            <button type="button" data-goal="0" aria-pressed="true">Ship dark-mode charts &amp; export tests</button>
-            <button type="button" data-goal="1" aria-pressed="false">Refactor auth tokens + audit edge cases</button>
-            <button type="button" data-goal="2" aria-pressed="false">Add offline queue across API &amp; mobile</button>
+            <span aria-hidden="true">Goal</span>
+            <button type="button" data-goal="0" aria-pressed="true">Charts &amp; export</button>
+            <button type="button" data-goal="1" aria-pressed="false">Auth tokens</button>
+            <button type="button" data-goal="2" aria-pressed="false">Offline queue</button>
           </div>
 
           <div class="mission-board">
@@ -327,7 +342,7 @@
               <div class="board-captain">
                 <img id="nav-mini-avatar" src="assets/navigators/01-glacier-blue.webp" width="36" height="36" alt="">
                 <div class="board-title-group">
-                  <span class="board-kicker">Mission Board · Companion Panel</span>
+                  <span class="board-kicker">Mission Board</span>
                   <strong id="nav-goal-title">Ship dark-mode charts &amp; export tests</strong>
                 </div>
               </div>
@@ -346,21 +361,21 @@
 
             <div class="needs-you-card" id="nav-approval-card" hidden>
               <div class="needs-you-head">
-                <span class="needs-badge"><svg class="icon" aria-hidden="true"><use href="#shield"/></svg>Needs you</span>
+                <span class="needs-badge"><svg class="icon" aria-hidden="true"><use href="#shield"/></svg><span id="nav-approval-label">Needs you</span></span>
                 <span class="needs-worker" id="nav-approval-worker">Implementer B · Codex</span>
               </div>
               <code class="needs-you-cmd" id="nav-approval-cmd">npm test -- --coverage</code>
-              <p class="needs-you-note" id="nav-approval-note">Navigators never self-approve tool permissions — your call.</p>
               <div class="needs-you-actions" id="nav-approval-actions">
                 <button type="button" id="nav-allow" class="approval-btn allow">Allow once</button>
                 <button type="button" id="nav-deny" class="approval-btn deny">Deny</button>
               </div>
-              <div class="needs-you-result" id="nav-approval-result" hidden></div>
+              <p class="needs-you-note" id="nav-approval-note"></p>
+              <div class="needs-you-result" id="nav-approval-result" tabindex="-1" hidden></div>
             </div>
 
             <div class="wave-callout" id="nav-wave-callout" data-tone="plan">
               <span class="callout-tag" id="nav-callout-tag">Wave 1 · Plan</span>
-              <p id="nav-callout-text">Scout maps chart theme tokens and SVG export hooks read-only. Two concurrent writers will spin up isolated managed worktrees.</p>
+              <p id="nav-callout-text">The Scout maps chart colors and SVG export hooks. Two workers will build the palette and test exports in parallel.</p>
             </div>
 
             <ul class="task-graph" id="nav-task-list" aria-label="Mission tasks">
@@ -383,7 +398,7 @@
                 <div class="task-main">
                   <div class="task-top">
                     <strong class="task-title">Add dark-mode palette &amp; contrast scales</strong>
-                    <span class="role-badge">Implementer</span>
+                    <span class="role-badge">Implementer A</span>
                   </div>
                   <div class="task-meta">
                     <span class="harness-chip" data-harness="openai"><img src="assets/marks/openai.svg" width="14" height="14" alt="">Codex</span>
@@ -397,7 +412,7 @@
                 <div class="task-main">
                   <div class="task-top">
                     <strong class="task-title">Write SVG/PNG export snapshot suite</strong>
-                    <span class="role-badge">Implementer</span>
+                    <span class="role-badge">Implementer B</span>
                   </div>
                   <div class="task-meta">
                     <span class="harness-chip" data-harness="openai"><img src="assets/marks/openai.svg" width="14" height="14" alt="">Codex</span>
@@ -432,7 +447,7 @@
             <div class="board-footer">
               <span class="tele-item"><i class="tele-dot" aria-hidden="true"></i>Active workers <strong id="nav-active-workers">1/4</strong></span>
               <span class="tele-item" id="nav-guardrails">3 fix waves max · Depth 1</span>
-              <span class="board-sim-note">Simulated mission · Nothing leaves this browser</span>
+              <span class="board-sim-note">Simulation · Runs in your browser</span>
             </div>
           </div>
           <span class="sr" id="nav-status" role="status" aria-live="polite"></span>
@@ -442,23 +457,23 @@
       <ul class="nav-pillars" role="list">
         <li>
           <span>01</span>
-          <h3>Read-only helm, isolated writers</h3>
-          <p>Your Navigator reads, plans, and verifies without editing files directly. Two or more concurrent writers automatically receive isolated managed worktrees.</p>
+          <h3>Parallel work, separate files</h3>
+          <p>Your Navigator reads and plans. Workers can edit in parallel, each in a separate Git worktree or Cloud sandbox.</p>
         </li>
         <li>
           <span>02</span>
           <h3>Your Crew, your harnesses</h3>
-          <p>Route roles across Claude Code, Codex, Antigravity, and nine more harnesses using zero-config dynamic headroom or reusable Crew presets.</p>
+          <p>Let Cielon pick an available agent or save a Crew preset. Try Codex for implementation and Claude Code for review.</p>
         </li>
         <li>
           <span>03</span>
           <h3>Approvals stay human</h3>
-          <p>Navigators answer technical worker questions and escalate product ambiguity, but never self-approve tool or command permissions.</p>
+          <p>Your Navigator handles technical questions. When a worker needs permission to run a command, the request goes to you.</p>
         </li>
         <li>
           <span>04</span>
-          <h3>Clean landing &amp; instant cleanup</h3>
-          <p>Engine-owned <code>mission_land</code> merges verified branches or Cloud patch bundles into <code>main</code>, then immediately hibernates ephemeral worktrees with recovery refs kept.</p>
+          <h3>One clean landing</h3>
+          <p>Cielon merges verified changes into your target branch and puts temporary worktrees to sleep. You can restore them later.</p>
         </li>
       </ul>
 
@@ -572,7 +587,7 @@
         </details>
         <details>
           <summary>What is a Navigator?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
-          <p>A Navigator is a dedicated orchestrating chat kind in Cielon. You hand over a goal and choose a Crew preset; the Navigator stays read-only while coordinating parallel worker chats across your connected harnesses in isolated managed worktrees or Cloud sandboxes, optionally running a cross-harness Reviewer gate before engine-owned <code>mission_land</code> merges verified changes cleanly. Tool and command approvals always stay with you. Read the <a href="/docs/navigators">Navigators guide</a>.</p>
+          <p>A Navigator is a chat that coordinates a crew of agents around one goal. It plans the work, delegates tasks in parallel, and checks the changes before merging. You keep control of tool approvals. <a href="#navigators">Try a mission</a> or read the <a href="/docs/navigators">Navigators guide</a>.</p>
         </details>
         <details>
           <summary>Can I change the workspace itself?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
@@ -612,21 +627,6 @@
       <a href="#top">Back to top <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
     </div>
   </footer>
-  <div class="appearance" aria-label="Website appearance" role="region">
-    <div id="themes" aria-label="Choose a theme" role="group" hidden>
-      <button type="button" data-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon" aria-hidden="true"><use href="#check"/></svg></button>
-<button type="button" data-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon" aria-hidden="true"><use href="#check"/></svg></button>
-<button type="button" data-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon" aria-hidden="true"><use href="#check"/></svg></button>
-<button type="button" data-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon" aria-hidden="true"><use href="#check"/></svg></button>
-
-    </div>
-    <div class="dock">
-      <button type="button" id="theme-toggle" aria-label="Choose theme" aria-expanded="false" aria-controls="themes">
-        <span class="swatch sunset"></span><span id="theme-name">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
-      </button>
-      <button type="button" id="animation-toggle" aria-label="Pause animations"><svg class="icon" aria-hidden="true"><use href="#pause"/></svg></button>
-    </div>
-  </div>
   <dialog id="commands" aria-label="Command palette">
     <div class="search-row">
       <svg class="icon" aria-hidden="true"><use href="#search"/></svg><input type="search" autocomplete="off" placeholder="Find a section or change the theme…" aria-label="Search commands" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="results">

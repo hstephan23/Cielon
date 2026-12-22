@@ -45,11 +45,22 @@
         </nav>
       </div>
       <div class="mast-tools">
-        <button type="button" class="search-btn" data-open-search aria-keyshortcuts="Meta+K Control+K /">
+        <button type="button" class="search-btn" data-open-search aria-label="Search docs" aria-keyshortcuts="Meta+K Control+K /">
           <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
           <span class="search-label">Search docs…</span>
           <kbd>⌘ K</kbd>
         </button>
+        <div class="theme-dock" aria-label="Website appearance" role="region">
+    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
+      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+    </div>
+    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
+      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
+    </button>
+  </div>
         <a class="git-link" href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener" aria-label="Cielon on GitHub"><img src="/assets/marks/github.svg" width="19" height="19" alt=""></a>
         <a class="button primary" href="/community">Install Mac <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
       </div>
@@ -127,11 +138,11 @@ CIELON_MODEL_RATES_URL=off</code></pre></div></li></ol>
 <ul><li><strong>Personal Cloud:</strong> Uses your personal Cloud credits and personal Cloud provider connections. Promoting a teammate to <strong>Driver</strong> (or approving temporary control) automatically isolates the session (<code>reach = isolated</code>) from your other devices.</li><li><strong>Org Cloud:</strong> Uses pooled organization Cloud credits (subject to optional per-member monthly caps set by org admins) and Org Vault connections. Drivers on Org Cloud automatically receive full companion parity (files, diffs, terminals, previews, and agent control), and the session isolates from the creator's other devices.</li></ul>
 <h3 id="cloud-machine-sizes-credit-metering">Cloud machine sizes &amp; credit metering<a class="heading-anchor" href="#cloud-machine-sizes-credit-metering" aria-label="Link to Cloud machine sizes &amp; credit metering">#</a></h3>
 <p><strong>1 credit = 1 minute of a <code>small</code> machine.</strong> When Cloud is enabled, <strong>Settings → Usage</strong> displays your credit balance, awake machines, daily usage chart (<code>7d</code>, <code>30d</code>, <code>This month</code>, <code>Last month</code>, <code>90d</code>), machine states (<code>Awake</code>, <code>Starting</code>, <code>Sleeping</code>, <code>Stopping</code>, <code>Error</code>, <code>Expired</code>), disk usage, and org member breakdown.</p>
-<div class="table-wrap"><table><thead><tr><th>Profile</th><th style="text-align:right">vCPU</th><th style="text-align:right">Memory</th><th style="text-align:right">Disk</th><th style="text-align:right">Credit multiplier</th></tr></thead><tbody><tr><td><strong><code>small</code></strong></td><td style="text-align:right">2 vCPU</td><td style="text-align:right">4 GiB</td><td style="text-align:right">52 GiB</td><td style="text-align:right"><code>0.5×</code></td></tr><tr><td><strong><code>default</code></strong></td><td style="text-align:right">4 vCPU</td><td style="text-align:right">8 GiB</td><td style="text-align:right">52 GiB</td><td style="text-align:right"><code>1.0×</code></td></tr><tr><td><strong><code>large</code></strong></td><td style="text-align:right">8 vCPU</td><td style="text-align:right">16 GiB</td><td style="text-align:right">112 GiB</td><td style="text-align:right"><code>2.0×</code></td></tr><tr><td><strong><code>xlarge</code></strong></td><td style="text-align:right">16 vCPU</td><td style="text-align:right">32 GiB</td><td style="text-align:right">252 GiB</td><td style="text-align:right"><code>5.56×</code></td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Profile</th><th style="text-align:right">vCPU</th><th style="text-align:right">Memory</th><th style="text-align:right">Disk</th><th style="text-align:right">Credit multiplier</th></tr></thead><tbody><tr><td data-label="Profile"><strong><code>small</code></strong></td><td data-label="vCPU" style="text-align:right">2 vCPU</td><td data-label="Memory" style="text-align:right">4 GiB</td><td data-label="Disk" style="text-align:right">52 GiB</td><td data-label="Credit multiplier" style="text-align:right"><code>0.5×</code></td></tr><tr><td data-label="Profile"><strong><code>default</code></strong></td><td data-label="vCPU" style="text-align:right">4 vCPU</td><td data-label="Memory" style="text-align:right">8 GiB</td><td data-label="Disk" style="text-align:right">52 GiB</td><td data-label="Credit multiplier" style="text-align:right"><code>1.0×</code></td></tr><tr><td data-label="Profile"><strong><code>large</code></strong></td><td data-label="vCPU" style="text-align:right">8 vCPU</td><td data-label="Memory" style="text-align:right">16 GiB</td><td data-label="Disk" style="text-align:right">112 GiB</td><td data-label="Credit multiplier" style="text-align:right"><code>2.0×</code></td></tr><tr><td data-label="Profile"><strong><code>xlarge</code></strong></td><td data-label="vCPU" style="text-align:right">16 vCPU</td><td data-label="Memory" style="text-align:right">32 GiB</td><td data-label="Disk" style="text-align:right">252 GiB</td><td data-label="Credit multiplier" style="text-align:right"><code>5.56×</code></td></tr></tbody></table></div>
 <hr>
 <h2 id="cloud-sandbox-providers-operators">Cloud sandbox providers (Operators)<a class="heading-anchor" href="#cloud-sandbox-providers-operators" aria-label="Link to Cloud sandbox providers (Operators)">#</a></h2>
 <p>Cielon Edge runs behind a provider-neutral sandbox interface (<code>SANDBOX_PROVIDER</code>) supporting three production backends:</p>
-<div class="table-wrap"><table><thead><tr><th>Provider (<code>SANDBOX_PROVIDER</code>)</th><th>How it runs</th><th>Highlights</th></tr></thead><tbody><tr><td><strong><code>boat</code></strong> <em>(default)</em></td><td>Managed Boat.dev sandboxes</td><td>Fastest setup; requires only <code>BOAT_API_KEY</code>.</td></tr><tr><td><strong><code>gcp</code></strong></td><td>Shielded GCE VMs in a private VPC</td><td>Zero public IPs, outbound Cloud NAT (with EIM for WebRTC P2P terminals), pre-baked <code>cielon-cloud-base</code> image, ACPI S3 RAM suspend/resume (2–5s wake), optional <code>CloudPool</code> warm standby pool, and regional GCS git bundle mirror.</td></tr><tr><td><strong><code>gcp-microvm</code></strong></td><td>Firecracker KVM microVMs via <code>cielon-microvm-host</code></td><td>Dedicated GCP KVM host (<code>n2-standard-16</code> nested virt or <code>c3-standard-192-metal</code> bare metal) + NVMe LVM thinpool O(1) snapshots, full Firecracker memory snapshot suspend/resume, MMDS v2 bootstrap, strict <code>nftables</code> isolation, reached privately over Cloudflare Workers VPC or Tunnel.</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Provider (<code>SANDBOX_PROVIDER</code>)</th><th>How it runs</th><th>Highlights</th></tr></thead><tbody><tr><td data-label="Provider (SANDBOX_PROVIDER)"><strong><code>boat</code></strong> <em>(default)</em></td><td data-label="How it runs">Managed Boat.dev sandboxes</td><td data-label="Highlights">Fastest setup; requires only <code>BOAT_API_KEY</code>.</td></tr><tr><td data-label="Provider (SANDBOX_PROVIDER)"><strong><code>gcp</code></strong></td><td data-label="How it runs">Shielded GCE VMs in a private VPC</td><td data-label="Highlights">Zero public IPs, outbound Cloud NAT (with EIM for WebRTC P2P terminals), pre-baked <code>cielon-cloud-base</code> image, ACPI S3 RAM suspend/resume (2–5s wake), optional <code>CloudPool</code> warm standby pool, and regional GCS git bundle mirror.</td></tr><tr><td data-label="Provider (SANDBOX_PROVIDER)"><strong><code>gcp-microvm</code></strong></td><td data-label="How it runs">Firecracker KVM microVMs via <code>cielon-microvm-host</code></td><td data-label="Highlights">Dedicated GCP KVM host (<code>n2-standard-16</code> nested virt or <code>c3-standard-192-metal</code> bare metal) + NVMe LVM thinpool O(1) snapshots, full Firecracker memory snapshot suspend/resume, MMDS v2 bootstrap, strict <code>nftables</code> isolation, reached privately over Cloudflare Workers VPC or Tunnel.</td></tr></tbody></table></div>
 <p>See <strong><a href="/docs/self-hosting">Self-Hosting Edge &amp; Cloud</a></strong> for full GCP and Firecracker microVM deployment instructions.</p>
       </article>
       <div class="doc-meta-foot">
@@ -157,17 +168,6 @@ CIELON_MODEL_RATES_URL=off</code></pre></div></li></ol>
       <a href="https://github.com/hstephan23/Cielon/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
     </div>
   </footer>
-  <div class="theme-dock" aria-label="Website appearance" role="region">
-    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
-      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-    </div>
-    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
-      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
-    </button>
-  </div>
   <dialog id="docs-search" aria-label="Search Cielon documentation">
     <div class="search-bar">
       <svg class="icon" aria-hidden="true"><use href="#search"/></svg>

@@ -55,7 +55,7 @@ test('renderMarkdown parses headings, callouts, tables, and fenced code blocks c
     '> [!WARNING]',
     '> Watch out for `dangerous_flag`.',
     '',
-    '| Col A | Col B |',
+    '| **Col A** | `"B" & C` |',
     '| --- | ---: |',
     '| `foo` | 42 |',
     '',
@@ -70,7 +70,8 @@ test('renderMarkdown parses headings, callouts, tables, and fenced code blocks c
   assert.equal(res.toc[0].id, slugify('Section One'))
   assert.match(res.html, /<aside class="callout callout-warning"/)
   assert.match(res.html, /<div class="table-wrap"><table>/)
-  assert.match(res.html, /style="text-align:right">42<\/td>/)
+  assert.match(res.html, /<td data-label="Col A"><code>foo<\/code><\/td>/)
+  assert.match(res.html, /<td data-label="&quot;B&quot; &amp; C" style="text-align:right">42<\/td>/)
   assert.match(res.html, /echo &quot;hi &lt;world&gt;&quot;/)
 })
 

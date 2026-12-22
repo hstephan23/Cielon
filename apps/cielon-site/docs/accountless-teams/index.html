@@ -45,11 +45,22 @@
         </nav>
       </div>
       <div class="mast-tools">
-        <button type="button" class="search-btn" data-open-search aria-keyshortcuts="Meta+K Control+K /">
+        <button type="button" class="search-btn" data-open-search aria-label="Search docs" aria-keyshortcuts="Meta+K Control+K /">
           <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
           <span class="search-label">Search docs…</span>
           <kbd>⌘ K</kbd>
         </button>
+        <div class="theme-dock" aria-label="Website appearance" role="region">
+    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
+      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+    </div>
+    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
+      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
+    </button>
+  </div>
         <a class="git-link" href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener" aria-label="Cielon on GitHub"><img src="/assets/marks/github.svg" width="19" height="19" alt=""></a>
         <a class="button primary" href="/community">Install Mac <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
       </div>
@@ -175,17 +186,6 @@ cielon team join &quot;cielon://join?edge=...&quot; --preview</code></pre></div>
       <a href="https://github.com/hstephan23/Cielon/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
     </div>
   </footer>
-  <div class="theme-dock" aria-label="Website appearance" role="region">
-    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
-      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-    </div>
-    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
-      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
-    </button>
-  </div>
   <dialog id="docs-search" aria-label="Search Cielon documentation">
     <div class="search-bar">
       <svg class="icon" aria-hidden="true"><use href="#search"/></svg>

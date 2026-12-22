@@ -317,6 +317,27 @@ body:has(dialog[open]) { overflow:hidden; }
   #commands { top:6svh; }
   .keys { font-size:11px; gap:10px; }
 }
+/* Keep the appearance controls clear of full-width content on small screens. */
+@media (max-width:1130px) {
+  .appearance { position:relative; inset:auto; }
+  .dock { background:none; border:0; box-shadow:none; padding:0; }
+  #themes { position:absolute; top:calc(100% + 8px); right:0; }
+  #theme-toggle :is(#theme-name,svg) { display:none; }
+  #theme-toggle, #animation-toggle { justify-content:center; padding:0; width:36px; }
+  #theme-toggle .swatch { width:20px; height:20px; }
+}
+@media (max-width:800px) {
+  .interactive .mast nav { justify-content:stretch; }
+  .interactive .mast nav a::after { display:none; }
+}
+@media (max-width:430px) {
+  .mast .tools { gap:4px; }
+  #menu { margin-left:0; }
+  #themes { position:fixed; top:64px; right:16px; }
+}
+@media (max-width:365px) {
+  .mast .brand { font-size:0; }
+}
 @media (max-height:460px) {
   #commands { top:2svh; }
   .keys { display:none; }

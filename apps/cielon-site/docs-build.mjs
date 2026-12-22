@@ -367,9 +367,10 @@ export function renderMarkdown(markdown, sourceFilePath) {
           (row) =>
             '<tr>' +
             headers
-              .map((_, idx) => {
+              .map((header, idx) => {
                 const style = aligns[idx] && aligns[idx] !== 'left' ? ` style="text-align:${aligns[idx]}"` : ''
-                return `<td${style}>${renderInline(row[idx] ?? '', sourceFilePath)}</td>`
+                const label = escapeHtml(stripInlineMarkdown(header))
+                return `<td data-label="${label}"${style}>${renderInline(row[idx] ?? '', sourceFilePath)}</td>`
               })
               .join('') +
             '</tr>',
@@ -614,11 +615,12 @@ function renderHeader(showDrawerToggle) {
         </nav>
       </div>
       <div class="mast-tools">
-        <button type="button" class="search-btn" data-open-search aria-keyshortcuts="Meta+K Control+K /">
+        <button type="button" class="search-btn" data-open-search aria-label="Search docs" aria-keyshortcuts="Meta+K Control+K /">
           <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
           <span class="search-label">Search docs…</span>
           <kbd>⌘ K</kbd>
         </button>
+        ${THEME_DOCK}
         <a class="git-link" href="${REPO_URL}" target="_blank" rel="noopener" aria-label="Cielon on GitHub"><img src="/assets/marks/github.svg" width="19" height="19" alt=""></a>
         <a class="button primary" href="/community">Install Mac <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
       </div>
@@ -747,7 +749,6 @@ function renderDocPage(entry, rendered, index) {
     ${tocHtml}
   </div>
   ${renderFooter()}
-  ${THEME_DOCK}
   ${SEARCH_DIALOG}
 </body>
 </html>
@@ -845,7 +846,6 @@ function renderHubPage() {
     </div>
   </main>
   ${renderFooter()}
-  ${THEME_DOCK}
   ${SEARCH_DIALOG}
 </body>
 </html>

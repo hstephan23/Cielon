@@ -45,11 +45,22 @@
         </nav>
       </div>
       <div class="mast-tools">
-        <button type="button" class="search-btn" data-open-search aria-keyshortcuts="Meta+K Control+K /">
+        <button type="button" class="search-btn" data-open-search aria-label="Search docs" aria-keyshortcuts="Meta+K Control+K /">
           <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
           <span class="search-label">Search docs…</span>
           <kbd>⌘ K</kbd>
         </button>
+        <div class="theme-dock" aria-label="Website appearance" role="region">
+    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
+      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+    </div>
+    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
+      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
+    </button>
+  </div>
         <a class="git-link" href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener" aria-label="Cielon on GitHub"><img src="/assets/marks/github.svg" width="19" height="19" alt=""></a>
         <a class="button primary" href="/community">Install Mac <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
       </div>
@@ -136,7 +147,7 @@
 <h2 id="plugins">Plugins<a class="heading-anchor" href="#plugins" aria-label="Link to Plugins">#</a></h2>
 <p>Plugins add sidebar badges, companion panel tabs, custom pages, new-chat visuals, and optional headless background services (<code>service.luau</code>). They live in <code>&lt;data&gt;/plugins/&lt;id&gt;/</code> with a <code>zeron-plugin.json</code> manifest and <code>init.luau</code>.</p>
 <h3 id="built-in-plugins-3">Built-in plugins (3)<a class="heading-anchor" href="#built-in-plugins-3" aria-label="Link to Built-in plugins (3)">#</a></h3>
-<div class="table-wrap"><table><thead><tr><th>Plugin</th><th>What it provides</th></tr></thead><tbody><tr><td><strong><code>git</code></strong></td><td>Companion Git tab with working-tree diffs, staging/discarding, commits, branch switching, and commit history graph (runs a headless <code>service.luau</code> on the checkout's host device).</td></tr><tr><td><strong><code>github</code></strong></td><td>Pull request status badges in the sidebar and a dedicated PR tab in chats (uses <code>gh</code> and <code>git</code>).</td></tr><tr><td><strong><code>parallax-scenes</code></strong></td><td>14 animated member-card parallax scenes behind the new-chat view (<code>violet-dusk</code>, <code>aurora</code>, <code>blossom</code>, <code>lighthouse</code>, <code>canyon</code>, <code>lotus</code>, <code>icebergs</code>, <code>wheat</code>, <code>volcano</code>, <code>terraces</code>, <code>surf</code>, <code>saturnine</code>, <code>rooftops</code>, <code>station</code>, plus <code>shuffle</code> and configurable motion depth).</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Plugin</th><th>What it provides</th></tr></thead><tbody><tr><td data-label="Plugin"><strong><code>git</code></strong></td><td data-label="What it provides">Companion Git tab with working-tree diffs, staging/discarding, commits, branch switching, and commit history graph (runs a headless <code>service.luau</code> on the checkout's host device).</td></tr><tr><td data-label="Plugin"><strong><code>github</code></strong></td><td data-label="What it provides">Pull request status badges in the sidebar and a dedicated PR tab in chats (uses <code>gh</code> and <code>git</code>).</td></tr><tr><td data-label="Plugin"><strong><code>parallax-scenes</code></strong></td><td data-label="What it provides">14 animated member-card parallax scenes behind the new-chat view (<code>violet-dusk</code>, <code>aurora</code>, <code>blossom</code>, <code>lighthouse</code>, <code>canyon</code>, <code>lotus</code>, <code>icebergs</code>, <code>wheat</code>, <code>volcano</code>, <code>terraces</code>, <code>surf</code>, <code>saturnine</code>, <code>rooftops</code>, <code>station</code>, plus <code>shuffle</code> and configurable motion depth).</td></tr></tbody></table></div>
 <h3 id="ed25519-signing-verification-consent">Ed25519 signing, verification &amp; consent<a class="heading-anchor" href="#ed25519-signing-verification-consent" aria-label="Link to Ed25519 signing, verification &amp; consent">#</a></h3>
 <ul><li><strong>Cryptographic attribution:</strong> Each device generates an Ed25519 plugin signing key registered to your account on Edge. The engine verifies plugin signatures and serves immutable snapshots to the desktop UI (<code>by Cielon</code>, <code>by you</code>, <code>Made on one of your devices</code>, <code>by @username</code>, <code>Unverified</code>, or blocked if <code>Changed since you allowed it</code>).</li><li><strong>Isolated consent window:</strong> Installing a third-party <code>.zeron-plugin</code> bundle (from file, URL, GitHub release, or git repo), installing via an agent, requesting privileged permissions (<code>commands</code>, <code>native</code>, <code>service</code>, <code>devices</code>, <code>ui.replace</code>, <code>accounts.switch</code>, <code>models.set</code>, <code>messages.send</code>), or upgrading with escalated permissions requires explicit confirmation in Cielon's isolated consent window (<code>ui/consent.luau</code>).</li><li><strong>CLI workflow:</strong> Scaffold, sign, verify, and export plugins from the terminal:<div class="code-block"><div class="code-head"><span class="code-lang">sh</span><button type="button" class="copy-btn" aria-label="Copy code"><svg class="icon" aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button></div><pre><code class="language-sh">cielon plugin new my-plugin --name &quot;My Plugin&quot; --permission ui.add --permission sessions.read
 cielon plugin sign my-plugin
@@ -170,17 +181,6 @@ cielon plugin export my-plugin --to ./my-plugin.zeron-plugin</code></pre></div><
       <a href="https://github.com/hstephan23/Cielon/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
     </div>
   </footer>
-  <div class="theme-dock" aria-label="Website appearance" role="region">
-    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
-      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-    </div>
-    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
-      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
-    </button>
-  </div>
   <dialog id="docs-search" aria-label="Search Cielon documentation">
     <div class="search-bar">
       <svg class="icon" aria-hidden="true"><use href="#search"/></svg>

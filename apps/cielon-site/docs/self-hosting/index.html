@@ -45,11 +45,22 @@
         </nav>
       </div>
       <div class="mast-tools">
-        <button type="button" class="search-btn" data-open-search aria-keyshortcuts="Meta+K Control+K /">
+        <button type="button" class="search-btn" data-open-search aria-label="Search docs" aria-keyshortcuts="Meta+K Control+K /">
           <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
           <span class="search-label">Search docs…</span>
           <kbd>⌘ K</kbd>
         </button>
+        <div class="theme-dock" aria-label="Website appearance" role="region">
+    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
+      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+    </div>
+    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
+      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
+    </button>
+  </div>
         <a class="git-link" href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener" aria-label="Cielon on GitHub"><img src="/assets/marks/github.svg" width="19" height="19" alt=""></a>
         <a class="button primary" href="/community">Install Mac <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
       </div>
@@ -149,7 +160,7 @@ npx wrangler deploy --config wrangler.native.jsonc</code></pre></div>
 <h3 id="5-connect-from-cielon-community">5. Connect from Cielon Community<a class="heading-anchor" href="#5-connect-from-cielon-community" aria-label="Link to 5. Connect from Cielon Community">#</a></h3>
 <p>In Cielon, open the sidebar switcher → <strong>Create organization…</strong>, enter your organization name, your <code>SERVER_JOIN_SECRET</code> in <strong>Server password</strong>, and <code>https://edge.yourcompany.com</code> in <strong>Server URL</strong>. Invite teammates with a shareable invite link — they automatically connect to your server without needing the creation password.</p>
 <h3 id="access-control-quota-variables">Access control &amp; quota variables<a class="heading-anchor" href="#access-control-quota-variables" aria-label="Link to Access control &amp; quota variables">#</a></h3>
-<div class="table-wrap"><table><thead><tr><th>Variable / Secret</th><th>Purpose</th></tr></thead><tbody><tr><td><code>ALLOW_OPEN_TEAM_CREATION</code></td><td>Set to <code>&quot;false&quot;</code> to require <code>SERVER_JOIN_SECRET</code> when creating a new team (unset or <code>&quot;true&quot;</code> allows open creation).</td></tr><tr><td><code>SERVER_JOIN_SECRET</code></td><td>Secret password verified in constant time via <code>X-Cielon-Server-Secret</code> / <code>serverSecret</code> on <code>POST /auth/orgs</code>.</td></tr><tr><td><code>ORG_MULTIPLAYER_ACCESS</code> / <code>ORG_DRIVING_ACCESS</code> / <code>ORG_CATALOG_ACCESS</code></td><td><code>&quot;everyone&quot;</code>, comma/space-separated org or user IDs, or <code>&quot;none&quot;</code> to disable.</td></tr><tr><td><code>ATTACHMENT_QUOTA_BYTES</code> / <code>ATTACHMENT_QUOTA_OBJECTS</code></td><td>Per-account attachment limits (defaults: <code>1 GiB</code> and <code>500</code> objects).</td></tr><tr><td><code>APNS_KEY_P8</code>, <code>APNS_KEY_ID</code>, <code>APNS_TEAM_ID</code>, <code>APNS_TOPIC</code></td><td>Optional Apple Push Notification service credentials for iOS wake notifications.</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Variable / Secret</th><th>Purpose</th></tr></thead><tbody><tr><td data-label="Variable / Secret"><code>ALLOW_OPEN_TEAM_CREATION</code></td><td data-label="Purpose">Set to <code>&quot;false&quot;</code> to require <code>SERVER_JOIN_SECRET</code> when creating a new team (unset or <code>&quot;true&quot;</code> allows open creation).</td></tr><tr><td data-label="Variable / Secret"><code>SERVER_JOIN_SECRET</code></td><td data-label="Purpose">Secret password verified in constant time via <code>X-Cielon-Server-Secret</code> / <code>serverSecret</code> on <code>POST /auth/orgs</code>.</td></tr><tr><td data-label="Variable / Secret"><code>ORG_MULTIPLAYER_ACCESS</code> / <code>ORG_DRIVING_ACCESS</code> / <code>ORG_CATALOG_ACCESS</code></td><td data-label="Purpose"><code>&quot;everyone&quot;</code>, comma/space-separated org or user IDs, or <code>&quot;none&quot;</code> to disable.</td></tr><tr><td data-label="Variable / Secret"><code>ATTACHMENT_QUOTA_BYTES</code> / <code>ATTACHMENT_QUOTA_OBJECTS</code></td><td data-label="Purpose">Per-account attachment limits (defaults: <code>1 GiB</code> and <code>500</code> objects).</td></tr><tr><td data-label="Variable / Secret"><code>APNS_KEY_P8</code>, <code>APNS_KEY_ID</code>, <code>APNS_TEAM_ID</code>, <code>APNS_TOPIC</code></td><td data-label="Purpose">Optional Apple Push Notification service credentials for iOS wake notifications.</td></tr></tbody></table></div>
 <hr>
 <h2 id="profile-b-full-team-cloud-self-host-authmodeworkos-or-hybrid">Profile B: Full Team &amp; Cloud Self-Host (<code>AUTH_MODE=workos</code> or <code>hybrid</code>)<a class="heading-anchor" href="#profile-b-full-team-cloud-self-host-authmodeworkos-or-hybrid" aria-label="Link to Profile B: Full Team &amp; Cloud Self-Host (AUTH_MODE=workos or hybrid)">#</a></h2>
 <p>To enable WorkOS SSO/email organizations, encrypted provider credential vaults, and hosted Cloud sandboxes:</p>
@@ -217,17 +228,6 @@ cielon-microvm-host check</code></pre></div>
       <a href="https://github.com/hstephan23/Cielon/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
     </div>
   </footer>
-  <div class="theme-dock" aria-label="Website appearance" role="region">
-    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
-      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-    </div>
-    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
-      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
-    </button>
-  </div>
   <dialog id="docs-search" aria-label="Search Cielon documentation">
     <div class="search-bar">
       <svg class="icon" aria-hidden="true"><use href="#search"/></svg>

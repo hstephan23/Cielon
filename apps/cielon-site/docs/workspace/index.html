@@ -45,11 +45,22 @@
         </nav>
       </div>
       <div class="mast-tools">
-        <button type="button" class="search-btn" data-open-search aria-keyshortcuts="Meta+K Control+K /">
+        <button type="button" class="search-btn" data-open-search aria-label="Search docs" aria-keyshortcuts="Meta+K Control+K /">
           <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
           <span class="search-label">Search docs…</span>
           <kbd>⌘ K</kbd>
         </button>
+        <div class="theme-dock" aria-label="Website appearance" role="region">
+    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
+      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+    </div>
+    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
+      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
+    </button>
+  </div>
         <a class="git-link" href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener" aria-label="Cielon on GitHub"><img src="/assets/marks/github.svg" width="19" height="19" alt=""></a>
         <a class="button primary" href="/community">Install Mac <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
       </div>
@@ -115,7 +126,7 @@
 <h2 id="the-composer">The Composer<a class="heading-anchor" href="#the-composer" aria-label="Link to The Composer">#</a></h2>
 <p>The composer adapts smoothly between a compact single-line pill and an expanded multi-line editor, preserving unsent drafts and attachments per chat.</p>
 <h3 id="mentions-commands-and-skills">Mentions, commands, and skills<a class="heading-anchor" href="#mentions-commands-and-skills" aria-label="Link to Mentions, commands, and skills">#</a></h3>
-<div class="table-wrap"><table><thead><tr><th>Prefix</th><th>What it completes</th></tr></thead><tbody><tr><td><strong><code>@</code></strong></td><td>Workspace files (fuzzy search via <code>fff-search</code>), links to other chats, carried attachments, and — inside an organization — teammates plus <code>@cielon</code>. Mentioning a teammate without <code>@cielon</code> sends an inline <strong>Thread discussion</strong> message without prompting the agent.</td></tr><tr><td><strong><code>/</code></strong></td><td>Agent-supplied slash commands and skills, plus built-in Cielon commands: <code>/model</code>, <code>/new</code>, <code>/resume</code>, <code>/settings</code>, and in-chat <code>/files</code>, <code>/terminal</code>, <code>/rename</code>, <code>/stop</code> (prefixed <code>cielon:&lt;name&gt;</code> if an agent defines the same name).</td></tr><tr><td><strong><code>$</code></strong></td><td>Harness skills (when skill completions are enabled).</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Prefix</th><th>What it completes</th></tr></thead><tbody><tr><td data-label="Prefix"><strong><code>@</code></strong></td><td data-label="What it completes">Workspace files (fuzzy search via <code>fff-search</code>), links to other chats, carried attachments, and — inside an organization — teammates plus <code>@cielon</code>. Mentioning a teammate without <code>@cielon</code> sends an inline <strong>Thread discussion</strong> message without prompting the agent.</td></tr><tr><td data-label="Prefix"><strong><code>/</code></strong></td><td data-label="What it completes">Agent-supplied slash commands and skills, plus built-in Cielon commands: <code>/model</code>, <code>/new</code>, <code>/resume</code>, <code>/settings</code>, and in-chat <code>/files</code>, <code>/terminal</code>, <code>/rename</code>, <code>/stop</code> (prefixed <code>cielon:&lt;name&gt;</code> if an agent defines the same name).</td></tr><tr><td data-label="Prefix"><strong><code>$</code></strong></td><td data-label="What it completes">Harness skills (when skill completions are enabled).</td></tr></tbody></table></div>
 <h3 id="sending-steering-and-queueing">Sending, steering, and queueing<a class="heading-anchor" href="#sending-steering-and-queueing" aria-label="Link to Sending, steering, and queueing">#</a></h3>
 <ul><li><strong>Idle session:</strong> Sends your prompt immediately to the active agent.</li><li><strong>Busy session (Steer):</strong> For agents that support live steering, sending redirects the agent at the next step boundary through its steering mailbox.</li><li><strong>Busy session (Queue):</strong> Add follow-up messages to the shared <strong>message queue</strong> tray. You can edit queued items, force-send immediately, or cancel before dispatch.</li><li><strong>Questions &amp; approvals:</strong> When an agent requests permission or asks a structured question, an inline approval/question card rises directly inside the composer.</li></ul>
 <hr>
@@ -140,11 +151,11 @@
 <h2 id="keyboard-shortcuts">Keyboard shortcuts<a class="heading-anchor" href="#keyboard-shortcuts" aria-label="Link to Keyboard shortcuts">#</a></h2>
 <p>Every shortcut can be customized in <strong>Settings → Shortcuts</strong> (with live conflict detection, per-row reset, and Restore Defaults). Below, <code>⌘</code> maps to <code>Ctrl</code> on Linux and Windows.</p>
 <h3 id="sessions">Sessions<a class="heading-anchor" href="#sessions" aria-label="Link to Sessions">#</a></h3>
-<div class="table-wrap"><table><thead><tr><th>Action</th><th>Default shortcut</th></tr></thead><tbody><tr><td>New chat</td><td><code>⌘ N</code></td></tr><tr><td>New project (space)</td><td><code>⌘ ⇧ N</code></td></tr><tr><td>Choose model / agent</td><td><code>⌘ /</code></td></tr><tr><td>Focus composer</td><td><code>⌘ L</code></td></tr><tr><td>Pin / unpin session</td><td><code>⌘ ⇧ P</code></td></tr><tr><td>Archive session</td><td><code>⌘ ⇧ A</code></td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Action</th><th>Default shortcut</th></tr></thead><tbody><tr><td data-label="Action">New chat</td><td data-label="Default shortcut"><code>⌘ N</code></td></tr><tr><td data-label="Action">New project (space)</td><td data-label="Default shortcut"><code>⌘ ⇧ N</code></td></tr><tr><td data-label="Action">Choose model / agent</td><td data-label="Default shortcut"><code>⌘ /</code></td></tr><tr><td data-label="Action">Focus composer</td><td data-label="Default shortcut"><code>⌘ L</code></td></tr><tr><td data-label="Action">Pin / unpin session</td><td data-label="Default shortcut"><code>⌘ ⇧ P</code></td></tr><tr><td data-label="Action">Archive session</td><td data-label="Default shortcut"><code>⌘ ⇧ A</code></td></tr></tbody></table></div>
 <h3 id="panels-browser">Panels &amp; Browser<a class="heading-anchor" href="#panels-browser" aria-label="Link to Panels &amp; Browser">#</a></h3>
-<div class="table-wrap"><table><thead><tr><th>Action</th><th>Default shortcut</th></tr></thead><tbody><tr><td>Toggle sidebar</td><td><code>⌘ B</code></td></tr><tr><td>Toggle companion panel</td><td><code>⌘ R</code></td></tr><tr><td>Toggle Files tab</td><td><code>⌘ E</code></td></tr><tr><td>Toggle Terminal tab</td><td><code>⌘ J</code></td></tr><tr><td>New Browser tab</td><td><code>⌘ T</code></td></tr><tr><td>Reload Browser page</td><td><code>⌘ ⇧ R</code></td></tr><tr><td>Annotate browser element</td><td><code>⌘ ⇧ I</code></td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Action</th><th>Default shortcut</th></tr></thead><tbody><tr><td data-label="Action">Toggle sidebar</td><td data-label="Default shortcut"><code>⌘ B</code></td></tr><tr><td data-label="Action">Toggle companion panel</td><td data-label="Default shortcut"><code>⌘ R</code></td></tr><tr><td data-label="Action">Toggle Files tab</td><td data-label="Default shortcut"><code>⌘ E</code></td></tr><tr><td data-label="Action">Toggle Terminal tab</td><td data-label="Default shortcut"><code>⌘ J</code></td></tr><tr><td data-label="Action">New Browser tab</td><td data-label="Default shortcut"><code>⌘ T</code></td></tr><tr><td data-label="Action">Reload Browser page</td><td data-label="Default shortcut"><code>⌘ ⇧ R</code></td></tr><tr><td data-label="Action">Annotate browser element</td><td data-label="Default shortcut"><code>⌘ ⇧ I</code></td></tr></tbody></table></div>
 <h3 id="navigation-app">Navigation &amp; App<a class="heading-anchor" href="#navigation-app" aria-label="Link to Navigation &amp; App">#</a></h3>
-<div class="table-wrap"><table><thead><tr><th>Action</th><th>Default shortcut</th></tr></thead><tbody><tr><td>Command palette / Search</td><td><code>⌘ K</code></td></tr><tr><td>Next / previous session</td><td><code>Ctrl Tab</code> / <code>Ctrl ⇧ Tab</code></td></tr><tr><td>Jump to session 1–9</td><td><code>⌘ 1</code> … <code>⌘ 9</code></td></tr><tr><td>Settings</td><td><code>⌘ ,</code></td></tr><tr><td>Find</td><td><code>⌘ F</code></td></tr><tr><td>Hold to dictate</td><td><code>⌘ D</code></td></tr><tr><td>Close window / tab</td><td><code>⌘ W</code></td></tr><tr><td>Capture Appshot (macOS, global)</td><td><code>Ctrl ⌥ Space</code></td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Action</th><th>Default shortcut</th></tr></thead><tbody><tr><td data-label="Action">Command palette / Search</td><td data-label="Default shortcut"><code>⌘ K</code></td></tr><tr><td data-label="Action">Next / previous session</td><td data-label="Default shortcut"><code>Ctrl Tab</code> / <code>Ctrl ⇧ Tab</code></td></tr><tr><td data-label="Action">Jump to session 1–9</td><td data-label="Default shortcut"><code>⌘ 1</code> … <code>⌘ 9</code></td></tr><tr><td data-label="Action">Settings</td><td data-label="Default shortcut"><code>⌘ ,</code></td></tr><tr><td data-label="Action">Find</td><td data-label="Default shortcut"><code>⌘ F</code></td></tr><tr><td data-label="Action">Hold to dictate</td><td data-label="Default shortcut"><code>⌘ D</code></td></tr><tr><td data-label="Action">Close window / tab</td><td data-label="Default shortcut"><code>⌘ W</code></td></tr><tr><td data-label="Action">Capture Appshot (macOS, global)</td><td data-label="Default shortcut"><code>Ctrl ⌥ Space</code></td></tr></tbody></table></div>
 <aside class="callout callout-tip" role="note"><div class="callout-title">Tip</div><p>Additional actions — including <strong>Open Location</strong>, <strong>Check for Updates</strong>, <strong>Reload Cielon</strong>, and <strong>Reload interface</strong> — are available to bind in <strong>Settings → Shortcuts</strong>.</p></aside>
       </article>
       <div class="doc-meta-foot">
@@ -170,17 +181,6 @@
       <a href="https://github.com/hstephan23/Cielon/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
     </div>
   </footer>
-  <div class="theme-dock" aria-label="Website appearance" role="region">
-    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
-      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-    </div>
-    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
-      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
-    </button>
-  </div>
   <dialog id="docs-search" aria-label="Search Cielon documentation">
     <div class="search-bar">
       <svg class="icon" aria-hidden="true"><use href="#search"/></svg>

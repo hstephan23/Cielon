@@ -39,6 +39,7 @@
     if (!themeMenu || !themeBtn) return
     themeMenu.hidden = !open
     themeBtn.setAttribute('aria-expanded', String(open))
+    if (open) one('[aria-pressed="true"]', themeMenu).focus({ preventScroll: true })
   }
 
   if (themeBtn && themeMenu) {
@@ -53,6 +54,9 @@
     document.addEventListener('click', (e) => {
       if (!e.target.closest('.theme-dock')) toggleThemeMenu(false)
     })
+    document.addEventListener('focusin', (e) => {
+      if (!e.target.closest('.theme-dock')) toggleThemeMenu(false)
+    })
   }
   applyTheme(root.dataset.theme || 'sunset', false)
 
@@ -65,11 +69,16 @@
     if (!sidebar || !drawerBtn) return
     sidebar.classList.toggle('open', open)
     drawerBtn.setAttribute('aria-expanded', String(open))
+    one('use', drawerBtn).setAttribute('href', open ? '#close' : '#menu-icon')
     if (backdrop) backdrop.hidden = !open
   }
 
   if (drawerBtn && sidebar) {
     drawerBtn.addEventListener('click', () => setDrawer(!sidebar.classList.contains('open')))
+    matchMedia('(max-width: 860px)').addEventListener('change', () => setDrawer(false))
+    one('.mast').addEventListener('click', (e) => {
+      if (!drawerBtn.contains(e.target)) setDrawer(false)
+    })
     if (backdrop) backdrop.addEventListener('click', () => setDrawer(false))
     sidebar.addEventListener('click', (e) => {
       if (e.target.closest('a')) setDrawer(false)
@@ -246,7 +255,10 @@
     input.addEventListener('input', renderResults)
     input.addEventListener('keydown', (e) => {
       if (e.isComposing) return
-      if (e.key === 'ArrowDown' && items.length) {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        dialog.close()
+      } else if (e.key === 'ArrowDown' && items.length) {
         e.preventDefault()
         setSelected((active + 1) % items.length)
       } else if (e.key === 'ArrowUp' && items.length) {
@@ -271,6 +283,8 @@
       e.preventDefault()
       openSearch()
     } else if (e.key === 'Escape') {
+      if (themeMenu && !themeMenu.hidden) themeBtn.focus({ preventScroll: true })
+      if (sidebar?.classList.contains('open')) drawerBtn.focus({ preventScroll: true })
       toggleThemeMenu(false)
       setDrawer(false)
     }

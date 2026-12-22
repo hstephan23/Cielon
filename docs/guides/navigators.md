@@ -1,12 +1,14 @@
 # Navigators & Crews
 
-**Navigators** are dedicated autonomous orchestrator sessions in Cielon. Instead of driving a single coding agent yourself, you hand a goal to a Navigator and it investigates the repository, plans structured tasks on a live **Mission Board**, dispatches a **Crew** of specialized worker chats across your connected [AI Coding Agents](agents.md), local devices, and Cloud sandboxes, oversees execution with engine anomaly watchdogs, runs optional cross-harness code review, lands verified work cleanly into your target checkout, and hibernates temporary worktrees automatically.
+Give a **Navigator** a goal and it coordinates a **Crew** of [AI coding agents](agents.md) to get it done. It inspects your repository, splits the work into tasks, and dispatches workers on your devices or in Cloud sandboxes. Follow each worker on the **Mission Board**, approve tool requests, and see what changed before Cielon merges the verified work.
 
 ---
 
 ## Overview & core concepts
 
-A Navigator runs as a role overlay on top of **any connected Cielon harness and model** (Claude Code, Codex, Antigravity, OpenCode, Pi, ACP agents, etc.) — reusing your existing OAuth logins, API keys, and subscriptions with zero extra sign-in. Cielon automatically sets `disable_native_subagents` for Navigator turns so every worker is a real, inspectable Cielon chat tracked on the Mission Board rather than hidden inside harness-internal subagents.
+You can use **any connected Cielon harness and model**, including Claude Code, Codex, Antigravity, OpenCode, Pi, and ACP agents. Cielon reuses your existing sign-ins, API keys, and subscriptions.
+
+Every worker has its own chat. You can open it from the Mission Board to inspect its progress or answer a question. Cielon sets `disable_native_subagents` on Navigator turns to keep that work visible.
 
 ### Navigator vs. standard Chat
 
@@ -63,13 +65,13 @@ On the desktop **Ribbon Horizon** New Chat screen, switch the glass capsule abov
 
 ## Built-in & custom Crew Presets
 
-Cielon ships with three ready-to-use built-in Crew Presets so you can start a Navigator with zero setup:
+All three built-in presets enable cross-harness review. The Reviewer gate determines whether a verdict is required before landing.
 
-| Built-in Crew | Preset ID | Default target & review | Default role routing |
-| --- | --- | --- | --- |
-| **Auto Crew** *(default)* | `auto-crew` | Local host (`sameHost`), Reviewer optional, cross-harness review on | Dynamically picks from all connected harnesses with healthy rate-limit headroom across `implementer` (`auto`), `scout` (`shared`), `reviewer` (`shared`), and `integrator` (`shared`). |
-| **Cross-Review Crew** | `cross-review` | Local host (`sameHost`), **Reviewer gate required**, cross-harness review on | `implementer` prefers `codex` → `claude-code` (`auto`); `reviewer` prefers `claude-code` → `antigravity` → `codex` (`shared`); `scout` prefers `antigravity` → `claude-code` (`shared`). |
-| **Cloud Parallel Crew** | `cloud-parallel` | **Cloud** (`cloud`), Reviewer optional, cross-harness review on | Dispatches `implementer` and `tester` onto isolated Cloud sandboxes (`cloud`) with verified git-bundle landing; keeps `reviewer` local (`shared`). |
+| Crew and preset ID | Target and gate | Default role routing |
+| --- | --- | --- |
+| **Auto Crew** (default) `auto-crew` | Local (`sameHost`), Reviewer optional | Picks connected harnesses with available capacity. The Implementer uses `auto` isolation. The Scout, Reviewer, and Integrator use `shared`. |
+| **Cross-Review Crew** `cross-review` | Local (`sameHost`), **Reviewer required** | Implementer (`auto`) prefers Codex → Claude Code. Reviewer (`shared`) prefers Claude Code → Antigravity → Codex. Scout (`shared`) prefers Antigravity → Claude Code. |
+| **Cloud Parallel Crew** `cloud-parallel` | Cloud (`cloud`), Reviewer optional | The Implementer and Tester use isolated Cloud sandboxes and return verified Git bundles. The Reviewer stays local (`shared`). |
 
 ### Customizing & building Crews
 
@@ -185,21 +187,23 @@ cielon navigator start \
   --crew cross-review \
   --worker-access auto-accept-edits \
   --reviewer \
-  "Refactor OAuth token refresh and add regression tests"
+  "Refactor token refresh and test it"
 
 # Check live Mission Board progress
-cielon navigator status <chat_id> [--json]
+cielon navigator status <chat_id> \
+  --json
 
-# Inspect active Crew Preset, connected harnesses, and rate-limit headroom
-cielon navigator crew [--chat <chat_id>] [--json]
+# Inspect the Crew and rate limits
+cielon navigator crew --chat <chat_id> \
+  --json
 
-# Resume a guardrail-paused Navigator with extended limits
+# Resume with extended limits
 cielon navigator continue <chat_id> \
   --extra-retries 2 \
   --extra-budget 2.00 \
-  --note "Prioritize fixing the integration test failure"
+  --note "Fix the integration test"
 
-# Stop a Navigator and cascade-interrupt its active worker crew
+# Stop the Navigator and its workers
 cielon navigator stop <chat_id>
 ```
 

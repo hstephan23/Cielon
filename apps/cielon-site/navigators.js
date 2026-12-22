@@ -35,6 +35,7 @@
   const playBtn = one('#nav-play')
   const restartBtn = one('#nav-restart')
   const approvalCard = one('#nav-approval-card')
+  const approvalLabel = one('#nav-approval-label')
   const approvalWorker = one('#nav-approval-worker')
   const approvalCmd = one('#nav-approval-cmd')
   const approvalNote = one('#nav-approval-note')
@@ -52,10 +53,10 @@
   const statusEl = one('#nav-status')
 
   const BRIDGE_LINES = [
-    '“Aye! Ready for Wave 1.”',
+    '“Aye, captain!”',
     '“No dirty main branch on my watch.”',
-    '“Worktrees warmed up. Tool approvals stay with you.”',
-    '“Cross-harness review armed and ready.”',
+    '“Tool approvals stay with you.”',
+    '“All hands on deck!”',
     '“Zero idle polling—waking on signal only.”',
     '“Merge conflict? Dispatching a specialist Integrator.”',
   ]
@@ -71,8 +72,8 @@
       name: 'Auto Crew',
       defaultReviewer: false,
       isolation: 'worktree',
-      harnesses: { scout: 'antigravity', implA: 'claude', implB: 'openai', reviewer: 'claude' },
-      landVerb: 'merged 2 verified branches cleanly into',
+      harnesses: { scout: 'antigravity', implA: 'claude', implB: 'openai', reviewer: 'antigravity' },
+      landVerb: 'merged both verified branches into',
       cleanup: '2 worktrees hibernated · recovery refs kept',
     },
     'cross-review': {
@@ -80,14 +81,14 @@
       defaultReviewer: true,
       isolation: 'worktree',
       harnesses: { scout: 'antigravity', implA: 'openai', implB: 'openai', reviewer: 'claude' },
-      landVerb: 'merged 2 Reviewer-verified branches cleanly into',
+      landVerb: 'merged both verified branches into',
       cleanup: '2 worktrees hibernated · recovery refs kept',
     },
     'cloud-parallel': {
       name: 'Cloud Parallel',
       defaultReviewer: false,
       isolation: 'cloud',
-      harnesses: { scout: 'antigravity', implA: 'claude', implB: 'openai', reviewer: 'claude' },
+      harnesses: { scout: 'antigravity', implA: 'claude', implB: 'openai', reviewer: 'antigravity' },
       landVerb: 'imported verified Cloud patch bundles into',
       cleanup: '2 Cloud sandboxes released · patch bundle archived',
     },
@@ -101,10 +102,10 @@
       implB: { title: 'Write SVG/PNG export snapshot suite', branch: 'cielon/nav-exports', add: '+94', del: '-8' },
       reviewer: 'Cross-harness audit before landing',
       planSummary:
-        'Scout maps chart theme tokens and SVG export hooks read-only. Two concurrent writers isolate into clean workspaces.',
+        'The Scout maps chart colors and SVG export hooks. Two workers will build the palette and test exports in parallel.',
       approvalCmd: 'npm test -- --coverage',
       allowSummary: 'Approved · 42/42 chart & export tests passed (96% coverage).',
-      denySummary: 'Denied · Worker skipped coverage run and noted manual test TODO.',
+      denySummary: 'Denied · Coverage skipped. The worker flagged the tests for manual review.',
       reviewSha: 'a4f9c2e',
       reviewFinding: 'Guard empty-state divide-by-zero',
       landSha: 'f8c31a9',
@@ -261,15 +262,16 @@
       label.textContent = 'Replay mission'
       iconUse.setAttribute('href', '#replay')
     } else {
-      label.textContent = 'Play mission'
-      iconUse.setAttribute('href', '#play')
+      const pending = state.wave === 1 && state.approval === 'pending'
+      label.textContent = still() ? (pending ? 'Review' : 'Next wave') : 'Play mission'
+      iconUse.setAttribute('href', still() ? '#arrow' : '#play')
     }
   }
 
   function scheduleNextWave(delay = 2600) {
     clearTimeout(state.playTimer)
     state.playTimer = null
-    if (!state.playing) return
+    if (!state.playing || still()) return
 
     if (state.wave === 1 && state.approval === 'pending') {
       state.waitingApproval = true
@@ -279,11 +281,8 @@
     }
 
     state.waitingApproval = false
-    if (state.wave >= 3) {
-      state.playing = false
-      updateTransport()
-      return
-    }
+    if (state.wave >= 3) return stopPlayback()
+    updateTransport()
 
     state.playTimer = setTimeout(() => {
       if (!state.playing) return
@@ -336,13 +335,6 @@
     meta.append(hChip, iso)
     main.append(top, meta)
 
-    if (task.subnote) {
-      const sub = document.createElement('span')
-      sub.className = 'task-subnote'
-      sub.textContent = task.subnote
-      main.append(sub)
-    }
-
     const stat = document.createElement('span')
     stat.className = 'task-stat'
     if (task.diff) {
@@ -356,7 +348,7 @@
       if (task.statSuffix) {
         const suf = document.createElement('span')
         suf.className = task.statClass || ''
-        suf.textContent = ' · ' + task.statSuffix
+        suf.textContent = task.statSuffix
         stat.append(suf)
       }
     } else {
@@ -398,27 +390,22 @@
 
     // Pinned "Needs You" Approval Card (Wave 2)
     const showApproval = w === 1
+    if (!showApproval && approvalCard.contains(document.activeElement)) playBtn.focus({ preventScroll: true })
     approvalCard.hidden = !showApproval
+    waveCallout.hidden = showApproval
     if (showApproval) {
       const implBHarness = HARNESS_LABELS[preset.harnesses.implB]
       approvalWorker.textContent = 'Implementer B · ' + implBHarness
       approvalCmd.textContent = goal.approvalCmd
       approvalCard.dataset.decision = state.approval
-      if (state.approval === 'pending') {
-        approvalNote.textContent = 'Navigators never self-approve tool permissions — your call.'
-        approvalActions.hidden = false
-        approvalResult.hidden = true
-      } else if (state.approval === 'allowed') {
-        approvalNote.textContent = 'Permission granted once for this worker command.'
-        approvalActions.hidden = true
-        approvalResult.hidden = false
-        approvalResult.textContent = goal.allowSummary
-      } else {
-        approvalNote.textContent = 'Permission denied. Navigator steered worker to wrap up without running it.'
-        approvalActions.hidden = true
-        approvalResult.hidden = false
-        approvalResult.textContent = goal.denySummary
-      }
+      const pending = state.approval === 'pending'
+      approvalLabel.textContent = pending ? 'Needs you' : 'Decision recorded'
+      approvalNote.textContent = isCloud
+        ? 'Two workers have separate Cloud sandboxes. Only you can approve this command.'
+        : 'Two workers have separate worktrees. Only you can approve this command.'
+      approvalActions.hidden = approvalNote.hidden = !pending
+      approvalResult.hidden = pending
+      approvalResult.textContent = pending ? '' : state.approval === 'allowed' ? goal.allowSummary : goal.denySummary
     }
 
     // Wave Callout Banner
@@ -426,43 +413,31 @@
       waveCallout.dataset.tone = 'plan'
       calloutTag.textContent = 'Wave 1 · Plan'
       calloutText.textContent = goal.planSummary
-    } else if (w === 1) {
-      waveCallout.dataset.tone = 'fanout'
-      calloutTag.textContent = isCloud ? 'Wave 2 · Cloud Fan-out' : 'Wave 2 · Isolated Fan-out'
-      calloutText.textContent =
-        state.approval === 'pending'
-          ? isCloud
-            ? 'Two parallel writers are active in isolated Cloud sandboxes. Implementer B paused for your command approval.'
-            : 'Two parallel writers received automatic managed worktrees. Implementer B paused for your command approval.'
-          : state.approval === 'allowed'
-            ? 'Command approved. Both parallel writers finished cleanly and pushed commits for verification.'
-            : 'Denial recorded. Both parallel writers wrapped up without executing the test command.'
     } else if (w === 2) {
       waveCallout.dataset.tone = 'verify'
       if (state.reviewer) {
         const revName = HARNESS_LABELS[preset.harnesses.reviewer]
-        const impName = HARNESS_LABELS[preset.harnesses.implA]
-        calloutTag.textContent = 'Wave 3 · Cross-Harness Review (' + revName + ' auditing ' + impName + ')'
+        calloutTag.textContent = 'Wave 3 · Cross-harness review'
         calloutText.innerHTML =
-          'Audited commit <code>' +
+          revName + ' reviewed <code>' +
           goal.reviewSha +
-          '</code>, flagged <strong>' +
+          '</code> and flagged <strong>“' +
           goal.reviewFinding +
-          '</strong>, ran Fix Wave 1/3 in the same ' +
+          '.”</strong> Fix wave 1/3 passed in the same ' +
           (isCloud ? 'sandbox' : 'worktree') +
-          ', and stamped <strong>Verified ✓</strong>.'
+          '.'
       } else {
         calloutTag.textContent = 'Wave 3 · Captain Direct Verification'
         calloutText.innerHTML =
-          'Reviewer gate off — Captain verified both branch diffs and test outcomes read-only on <code>' +
+          'With the gate off, the captain checked both diffs at <code>' +
           goal.reviewSha +
           '</code>. Ready for <code>mission_land</code>.'
       }
-    } else {
+    } else if (w === 3) {
       waveCallout.dataset.tone = 'landed'
       calloutTag.textContent = 'Wave 4 · Land & Hibernate'
       calloutText.innerHTML =
-        'Engine-owned <code>mission_land</code> ' +
+        '<code>mission_land</code> ' +
         preset.landVerb +
         ' <code>main</code> (<code>' +
         goal.landSha +
@@ -488,7 +463,7 @@
       },
       {
         title: goal.implA.title,
-        role: 'Implementer',
+        role: 'Implementer A',
         harness: preset.harnesses.implA,
         isolation: writerIsoA,
         isoIcon: writerIcon,
@@ -497,18 +472,10 @@
         statText: 'Queued',
         statSuffix: w === 3 ? 'Landed ✓' : w === 2 && state.reviewer ? 'Fixed ✓' : '',
         statClass: w >= 2 ? 'stat-verified' : '',
-        subnote:
-          w === 2 && state.reviewer
-            ? 'Fix wave 1/3 · ' + goal.reviewFinding + ' (same ' + (isCloud ? 'sandbox' : 'worktree') + ')'
-            : w === 3
-              ? isCloud
-                ? 'Patch bundle merged · sandbox released'
-                : 'Merged to main · worktree hibernated'
-              : '',
       },
       {
         title: goal.implB.title,
-        role: 'Implementer',
+        role: 'Implementer B',
         harness: preset.harnesses.implB,
         isolation: writerIsoB,
         isoIcon: writerIcon,
@@ -533,14 +500,6 @@
                 ? 'Ready'
                 : '',
         statClass: w === 1 && state.approval === 'pending' ? 'stat-warn' : w >= 2 ? 'stat-verified' : '',
-        subnote:
-          w === 1 && state.approval === 'pending'
-            ? 'Waiting for human approval on `' + goal.approvalCmd + '`'
-            : w === 3
-              ? isCloud
-                ? 'Patch bundle merged · sandbox released'
-                : 'Merged to main · worktree hibernated'
-              : '',
       },
     ]
 
@@ -553,8 +512,6 @@
         status: w < 2 ? 'planned' : w === 2 ? 'verified' : 'landed',
         statText: w === 0 ? 'Gate armed' : w === 1 ? 'Waiting' : 'Verified ✓',
         statClass: w >= 2 ? 'stat-verified' : '',
-        subnote:
-          w >= 2 ? 'Audited SHA ' + goal.reviewSha + ' · ' + goal.reviewFinding + ' resolved' : '',
       })
     }
 
@@ -570,20 +527,30 @@
     updateTransport()
   }
 
+  function updateLog() {
+    if (state.wave === 3) {
+      captainLog.textContent = '“Mission landed on main. All clear!”'
+    } else if (state.wave === 2) {
+      captainLog.textContent = state.reviewer
+        ? '“The reviewer caught an edge case. Fix verified!”'
+        : '“Both diffs checked. Ready to land!”'
+    } else if (state.wave === 1) {
+      captainLog.textContent = {
+        pending: '“Two workers underway. One command needs you.”',
+        allowed: '“Permission granted. All tests passed!”',
+        denied: '“Copy that. We’ll skip the test run.”',
+      }[state.approval]
+    } else {
+      captainLog.textContent = '“Aye! Ready for Wave 1.”'
+    }
+  }
+
   function setWave(index, opts = {}) {
     const clamped = Math.max(0, Math.min(3, index))
     if (!opts.keepPlaying) stopPlayback()
     state.wave = clamped
     if (clamped === 0) state.approval = 'pending'
-    if (clamped === 3) {
-      captainLog.textContent = '“Mission landed on main! Worktrees tucked away safely.”'
-    } else if (clamped === 2 && state.reviewer) {
-      captainLog.textContent = '“Reviewer caught a subtle edge case—fixing in place.”'
-    } else if (clamped === 1) {
-      captainLog.textContent = '“Two writers fanned out. One command needs your approval.”'
-    } else {
-      captainLog.textContent = '“Aye! Ready for Wave 1.”'
-    }
+    updateLog()
     render()
     if (opts.announce !== false) {
       announce(WAVE_LABELS[clamped] + '. ' + GOALS[state.goal].title + '.')
@@ -598,6 +565,7 @@
       state.shuffleTimer = null
       captainTiles.forEach((b) => b.classList.remove('shuffling'))
       setCaptain(i, { fromUser: true })
+      playSaluteHop()
     })
   })
 
@@ -609,6 +577,8 @@
       stopPlayback()
       state.preset = b.dataset.preset
       state.reviewer = PRESETS[state.preset].defaultReviewer
+      state.approval = 'pending'
+      updateLog()
       render()
       announce(PRESETS[state.preset].name + ' preset selected.')
     })
@@ -616,15 +586,18 @@
 
   reviewerToggle.addEventListener('click', () => {
     state.reviewer = !state.reviewer
+    updateLog()
     render()
     announce('Reviewer gate ' + (state.reviewer ? 'enabled' : 'disabled') + '.')
   })
 
   goalButtons.forEach((b) => {
+    b.title = GOALS[Number(b.dataset.goal)].title
     b.addEventListener('click', () => {
       stopPlayback()
       state.goal = Number(b.dataset.goal)
       state.approval = 'pending'
+      updateLog()
       render()
       announce('Mission goal set to ' + GOALS[state.goal].title + '.')
     })
@@ -634,21 +607,15 @@
     b.addEventListener('click', () => setWave(Number(b.dataset.wave)))
   })
 
-  allowBtn.addEventListener('click', () => {
-    state.approval = 'allowed'
-    captainLog.textContent = '“Permission granted. Worker test suite green!”'
+  function decide(decision) {
+    state.approval = decision
+    updateLog()
     render()
-    announce(GOALS[state.goal].allowSummary)
-    if (state.playing) scheduleNextWave(1250)
-  })
-
-  denyBtn.addEventListener('click', () => {
-    state.approval = 'denied'
-    captainLog.textContent = '“Copy that—command denied. Steering worker onward.”'
-    render()
-    announce(GOALS[state.goal].denySummary)
-    if (state.playing) scheduleNextWave(1250)
-  })
+    approvalResult.focus({ preventScroll: true })
+    if (state.playing) scheduleNextWave(1800)
+  }
+  allowBtn.addEventListener('click', () => decide('allowed'))
+  denyBtn.addEventListener('click', () => decide('denied'))
 
   playBtn.addEventListener('click', () => {
     if (state.playing) {
@@ -656,12 +623,14 @@
       announce('Mission playback paused.')
       return
     }
-    if (state.wave === 3) {
-      state.wave = 0
-      state.approval = 'pending'
+    if (still()) {
+      if (state.wave === 1 && state.approval === 'pending') allowBtn.focus()
+      else setWave((state.wave + 1) % 4)
+      return
     }
+    if (state.wave === 3) setWave(0, { announce: false })
     state.playing = true
-    render()
+    updateTransport()
     announce('Playing simulated mission.')
     scheduleNextWave(state.wave === 0 ? 1500 : 2000)
   })
@@ -679,8 +648,9 @@
       clearInterval(state.shuffleTimer)
       state.shuffleTimer = null
       captainTiles.forEach((b) => b.classList.remove('shuffling'))
+      captainSaluteBtn.classList.remove('saluting')
       stopPlayback()
-    }
+    } else updateTransport()
   }
   document.addEventListener('cielon-motion', handleMotionPause)
   reduce.addEventListener('change', handleMotionPause)
@@ -688,6 +658,7 @@
     if (document.hidden) stopPlayback()
   })
   new IntersectionObserver(([entry]) => {
+    root.classList.toggle('viewing-navigators', entry.isIntersecting)
     if (!entry.isIntersecting) stopPlayback()
   }).observe(section)
 

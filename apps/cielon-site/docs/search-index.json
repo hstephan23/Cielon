@@ -189,15 +189,15 @@
     "category": "Core Workspace",
     "url": "/docs/navigators",
     "snippet": "Autonomous multi-agent orchestration with Crew Presets, Mission Board oversight, adaptive Git worktrees, cross-harness review gates, guardrails, and CLI/MCP tools.",
-    "text": "Navigators are dedicated autonomous orchestrator sessions in Cielon. Instead of driving a single coding agent yourself, you hand a goal to a Navigator and it investigates the repository, plans structured tasks on a live Mission Board, dispatches a Crew of specialized worker chats across your connected AI Coding Agents, local devices, and Cloud sandboxes, oversees execution with engine anomaly watchdogs, runs optional cross-harness code review, lands verified work cleanly into your target checkout, and hibernates temporary worktrees automatically. A Navigator runs as a role overlay on top of any connected Cielon harness and model (Claude Code, Codex, Antigravity, OpenCode, Pi, ACP agents, etc.) — reusing your existing OAuth logins, API keys, and subscriptions with zero extra sign-in. Cielon automatically sets disable_native_subagents for Navigator turns so every worker is a real, inspectable Cielon chat tracked on the Mission Board rather than hidden inside harness-internal subagents. Aspect Standard Chat Navigator Primary role Interactive coding session with one agent at a time Autonomous orchestrator managing a multi-agent Crew Execution boundary Edits workspace directly (bounded "
+    "text": "Give a Navigator a goal and it coordinates a Crew of AI coding agents to get it done. It inspects your repository, splits the work into tasks, and dispatches workers on your devices or in Cloud sandboxes. Follow each worker on the Mission Board, approve tool requests, and see what changed before Cielon merges the verified work. You can use any connected Cielon harness and model, including Claude Code, Codex, Antigravity, OpenCode, Pi, and ACP agents. Cielon reuses your existing sign-ins, API keys, and subscriptions. Every worker has its own chat. You can open it from the Mission Board to inspect its progress or answer a question. Cielon sets disable_native_subagents on Navigator turns to keep that work visible. Aspect Standard Chat Navigator Primary role Interactive coding session with one agent at a time Autonomous orchestrator managing a multi-agent Crew Execution boundary Edits workspace directly (bounded by Access & Sandbox) Read-only while planning or delegating; unlocks direct writes only when quiescent (or strictly read-only) Task tracking Free-form transcript & optional agent todos Engine-owned Mission Board synced to Desktop, Mobile, and CLI Parallelism & Git One checkout "
   },
   {
     "title": "Navigators & Crews",
     "section": "Overview & core concepts",
     "category": "Core Workspace",
     "url": "/docs/navigators#overview-core-concepts",
-    "snippet": "A Navigator runs as a role overlay on top of any connected Cielon harness and model (Claude Code, Codex, Antigravity, OpenCode, Pi, ACP agents, etc.) — reusing …",
-    "text": "A Navigator runs as a role overlay on top of any connected Cielon harness and model (Claude Code, Codex, Antigravity, OpenCode, Pi, ACP agents, etc.) — reusing your existing OAuth logins, API keys, and subscriptions with zero extra sign-in. Cielon automatically sets disable_native_subagents for Navigator turns so every worker is a real, inspectable Cielon chat tracked on the Mission Board rather than hidden inside harness-internal subagents."
+    "snippet": "You can use any connected Cielon harness and model, including Claude Code, Codex, Antigravity, OpenCode, Pi, and ACP agents. Cielon reuses your existing sign-in…",
+    "text": "You can use any connected Cielon harness and model, including Claude Code, Codex, Antigravity, OpenCode, Pi, and ACP agents. Cielon reuses your existing sign-ins, API keys, and subscriptions. Every worker has its own chat. You can open it from the Mission Board to inspect its progress or answer a question. Cielon sets disable_native_subagents on Navigator turns to keep that work visible."
   },
   {
     "title": "Navigators & Crews",
@@ -236,8 +236,8 @@
     "section": "Built-in & custom Crew Presets",
     "category": "Core Workspace",
     "url": "/docs/navigators#built-in-custom-crew-presets",
-    "snippet": "Cielon ships with three ready-to-use built-in Crew Presets so you can start a Navigator with zero setup: Built-in Crew Preset ID Default target & review Default…",
-    "text": "Cielon ships with three ready-to-use built-in Crew Presets so you can start a Navigator with zero setup: Built-in Crew Preset ID Default target & review Default role routing Auto Crew (default) auto-crew Local host (sameHost), Reviewer optional, cross-harness review on Dynamically picks from all connected harnesses with healthy rate-limit headroom across implementer (auto), scout (shared), reviewer (shared), and integrator (shared). Cross-Review Crew cross-review Local host (sameHost), Reviewer gate required, cross-harness review on implementer prefers codex → claude-code (auto); reviewer pref"
+    "snippet": "All three built-in presets enable cross-harness review. The Reviewer gate determines whether a verdict is required before landing. Crew and preset ID Target and…",
+    "text": "All three built-in presets enable cross-harness review. The Reviewer gate determines whether a verdict is required before landing. Crew and preset ID Target and gate Default role routing Auto Crew (default) auto-crew Local (sameHost), Reviewer optional Picks connected harnesses with available capacity. The Implementer uses auto isolation. The Scout, Reviewer, and Integrator use shared. Cross-Review Crew cross-review Local (sameHost), Reviewer required Implementer (auto) prefers Codex → Claude Code. Reviewer (shared) prefers Claude Code → Antigravity → Codex. Scout (shared) prefers Antigravity "
   },
   {
     "title": "Navigators & Crews",

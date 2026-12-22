@@ -45,11 +45,22 @@
         </nav>
       </div>
       <div class="mast-tools">
-        <button type="button" class="search-btn" data-open-search aria-keyshortcuts="Meta+K Control+K /">
+        <button type="button" class="search-btn" data-open-search aria-label="Search docs" aria-keyshortcuts="Meta+K Control+K /">
           <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
           <span class="search-label">Search docs…</span>
           <kbd>⌘ K</kbd>
         </button>
+        <div class="theme-dock" aria-label="Website appearance" role="region">
+    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
+      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
+    </div>
+    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
+      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
+    </button>
+  </div>
         <a class="git-link" href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener" aria-label="Cielon on GitHub"><img src="/assets/marks/github.svg" width="19" height="19" alt=""></a>
         <a class="button primary" href="/community">Install Mac <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
       </div>
@@ -108,7 +119,7 @@
 <hr>
 <h2 id="roles-the-viewer-first-model">Roles &amp; the Viewer-first model<a class="heading-anchor" href="#roles-the-viewer-first-model" aria-label="Link to Roles &amp; the Viewer-first model">#</a></h2>
 <p>Shared sessions use three roles:</p>
-<div class="table-wrap"><table><thead><tr><th>Role</th><th>What they can see and do</th></tr></thead><tbody><tr><td><strong>Owner</strong></td><td>Full control of the thread, host device, share roster, Driver grants, Freeze / Make private, and all local approval requests.</td></tr><tr><td><strong>Viewer</strong> <em>(default)</em></td><td>Read the complete transcript, inspect diffs/attachments/shared previews, write <strong>Team Notes</strong>, fork privately, and request temporary control. Cannot send prompts to the agent.</td></tr><tr><td><strong>Driver</strong></td><td>Everything a Viewer can do, plus send prompts to the coding agent in the shared thread (subject to host security rules below).</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Role</th><th>What they can see and do</th></tr></thead><tbody><tr><td data-label="Role"><strong>Owner</strong></td><td data-label="What they can see and do">Full control of the thread, host device, share roster, Driver grants, Freeze / Make private, and all local approval requests.</td></tr><tr><td data-label="Role"><strong>Viewer</strong> <em>(default)</em></td><td data-label="What they can see and do">Read the complete transcript, inspect diffs/attachments/shared previews, write <strong>Team Notes</strong>, fork privately, and request temporary control. Cannot send prompts to the agent.</td></tr><tr><td data-label="Role"><strong>Driver</strong></td><td data-label="What they can see and do">Everything a Viewer can do, plus send prompts to the coding agent in the shared thread (subject to host security rules below).</td></tr></tbody></table></div>
 <h3 id="viewer-first-invitation-rule">Viewer-first invitation rule<a class="heading-anchor" href="#viewer-first-invitation-rule" aria-label="Link to Viewer-first invitation rule">#</a></h3>
 <p>You always invite teammates — or the entire organization (<code>Org Viewers</code>) — as <strong>Viewers</strong> first. Promoting someone to <strong>Driver</strong> is a separate, deliberate step. Org admins can also control whether org-wide sharing is allowed (<code>Allow org-wide session sharing</code>) in <strong>Settings → Organization</strong>.</p>
 <h3 id="freezing-unsharing">Freezing &amp; unsharing<a class="heading-anchor" href="#freezing-unsharing" aria-label="Link to Freezing &amp; unsharing">#</a></h3>
@@ -124,7 +135,7 @@
 <hr>
 <h2 id="consented-request-control">Consented Request Control<a class="heading-anchor" href="#consented-request-control" aria-label="Link to Consented Request Control">#</a></h2>
 <p>Instead of making a teammate a permanent Driver, a Viewer can click <strong>Request control</strong> (optionally adding a short reason) to ask the Owner for temporary driving access in one of three scopes:</p>
-<div class="table-wrap"><table><thead><tr><th>Scope</th><th>How it works</th></tr></thead><tbody><tr><td><strong>1 turn</strong></td><td>Allows exactly <strong>one</strong> approved agent prompt, then automatically reverts to Viewer. Never unlocks direct device, file, or terminal access.</td></tr><tr><td><strong>15 minutes</strong></td><td>Server-clock-enforced 15-minute driving window; automatically expires back to Viewer when the clock runs out.</td></tr><tr><td><strong>This session</strong></td><td>Stays active until the Owner clicks <strong>Revoke</strong> or the requester clicks <strong>Release control</strong>.</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Scope</th><th>How it works</th></tr></thead><tbody><tr><td data-label="Scope"><strong>1 turn</strong></td><td data-label="How it works">Allows exactly <strong>one</strong> approved agent prompt, then automatically reverts to Viewer. Never unlocks direct device, file, or terminal access.</td></tr><tr><td data-label="Scope"><strong>15 minutes</strong></td><td data-label="How it works">Server-clock-enforced 15-minute driving window; automatically expires back to Viewer when the clock runs out.</td></tr><tr><td data-label="Scope"><strong>This session</strong></td><td data-label="How it works">Stays active until the Owner clicks <strong>Revoke</strong> or the requester clicks <strong>Release control</strong>.</td></tr></tbody></table></div>
 <h3 id="safety-automatic-revocation">Safety &amp; automatic revocation<a class="heading-anchor" href="#safety-automatic-revocation" aria-label="Link to Safety &amp; automatic revocation">#</a></h3>
 <ul><li>Only the <strong>Owner</strong> can <strong>Approve</strong> or <strong>Decline</strong> a control request. Either the <strong>Owner</strong> or the <strong>Requester</strong> can <strong>Revoke</strong> / <strong>Release control</strong> instantly.</li><li>On a <strong>Local</strong> machine, approving requires both the org policy <strong>Allow remote drivers on local devices</strong> and explicit Owner confirmation that approvals remain owner-only.</li><li>On a <strong>Cloud</strong> session, approving automatically isolates the session from the Owner's other devices (<code>Isolated</code> reach).</li><li>Active grants automatically terminate if the session is frozen, org policy disables local drivers, the host changes, or a new grant supersedes it.</li></ul>
 <hr>
@@ -137,7 +148,7 @@
 <hr>
 <h2 id="local-vs-cloud-security-boundaries">Local vs. Cloud security boundaries<a class="heading-anchor" href="#local-vs-cloud-security-boundaries" aria-label="Link to Local vs. Cloud security boundaries">#</a></h2>
 <p>Cielon enforces strict, server-backed security boundaries depending on where the shared session runs:</p>
-<div class="table-wrap"><table><thead><tr><th>Host type</th><th>AI account &amp; billing</th><th>Direct guest file / terminal access</th><th>Tool &amp; command approvals</th></tr></thead><tbody><tr><td><strong>Local computer</strong></td><td>Runs on the Owner's machine using the Owner's AI account. Requires org policy <code>Allow remote drivers on local devices</code> + Owner confirmation.</td><td><strong>Always disabled</strong> (server hard-enforces no direct peer file or terminal access for guests).</td><td><strong>Owner-only</strong> (hard-enforced by Edge; guests can never answer approval prompts).</td></tr><tr><td><strong>Personal Cloud</strong></td><td>Runs in the creator's Cloud sandbox using the creator's credits &amp; AI account. Automatically switches reach to <strong>Isolated</strong> when a Driver is added.</td><td>Configurable by Owner.</td><td>Configurable (<code>ownerOnlyApprovals</code>).</td></tr><tr><td><strong>Org Cloud</strong></td><td>Runs in an Org Cloud sandbox using organization credits (counted toward the creator's monthly cap). Automatically switches reach to <strong>Isolated</strong> when a Driver is added.</td><td>Enabled automatically for Drivers.</td><td>Configurable (<code>ownerOnlyApprovals</code>).</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Host type</th><th>AI account &amp; billing</th><th>Direct guest file / terminal access</th><th>Tool &amp; command approvals</th></tr></thead><tbody><tr><td data-label="Host type"><strong>Local computer</strong></td><td data-label="AI account &amp; billing">Runs on the Owner's machine using the Owner's AI account. Requires org policy <code>Allow remote drivers on local devices</code> + Owner confirmation.</td><td data-label="Direct guest file / terminal access"><strong>Always disabled</strong> (server hard-enforces no direct peer file or terminal access for guests).</td><td data-label="Tool &amp; command approvals"><strong>Owner-only</strong> (hard-enforced by Edge; guests can never answer approval prompts).</td></tr><tr><td data-label="Host type"><strong>Personal Cloud</strong></td><td data-label="AI account &amp; billing">Runs in the creator's Cloud sandbox using the creator's credits &amp; AI account. Automatically switches reach to <strong>Isolated</strong> when a Driver is added.</td><td data-label="Direct guest file / terminal access">Configurable by Owner.</td><td data-label="Tool &amp; command approvals">Configurable (<code>ownerOnlyApprovals</code>).</td></tr><tr><td data-label="Host type"><strong>Org Cloud</strong></td><td data-label="AI account &amp; billing">Runs in an Org Cloud sandbox using organization credits (counted toward the creator's monthly cap). Automatically switches reach to <strong>Isolated</strong> when a Driver is added.</td><td data-label="Direct guest file / terminal access">Enabled automatically for Drivers.</td><td data-label="Tool &amp; command approvals">Configurable (<code>ownerOnlyApprovals</code>).</td></tr></tbody></table></div>
 <aside class="callout callout-warning" role="note"><div class="callout-title">Warning</div><p>On a <strong>Local</strong> session, even though direct file/terminal access is disabled and approval prompts stay Owner-only, prompts sent by a <strong>Driver</strong> still run the agent on your computer — including actions your agent is configured to run automatically without asking for approval. Keep teammates as <strong>Viewers</strong> (or grant <strong>1 turn</strong> control) whenever you want tighter review.</p></aside>
       </article>
       <div class="doc-meta-foot">
@@ -163,17 +174,6 @@
       <a href="https://github.com/hstephan23/Cielon/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
     </div>
   </footer>
-  <div class="theme-dock" aria-label="Website appearance" role="region">
-    <div id="docs-theme-menu" class="theme-menu" role="group" aria-label="Choose a theme" hidden>
-      <button type="button" data-theme-choice="sunset" aria-pressed="true"><span class="swatch sunset"></span>Sunset<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="midnight" aria-pressed="false"><span class="swatch midnight"></span>Midnight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="daylight" aria-pressed="false"><span class="swatch daylight"></span>Daylight<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-      <button type="button" data-theme-choice="obsidian" aria-pressed="false"><span class="swatch obsidian"></span>Obsidian<svg class="icon check" aria-hidden="true"><use href="#check"/></svg></button>
-    </div>
-    <button type="button" id="docs-theme-toggle" class="theme-pill" aria-expanded="false" aria-controls="docs-theme-menu">
-      <span class="swatch sunset"></span><span class="theme-label">Sunset</span><svg class="icon" aria-hidden="true"><use href="#switch"/></svg>
-    </button>
-  </div>
   <dialog id="docs-search" aria-label="Search Cielon documentation">
     <div class="search-bar">
       <svg class="icon" aria-hidden="true"><use href="#search"/></svg>
