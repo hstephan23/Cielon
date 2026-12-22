@@ -107,7 +107,7 @@
           </div>
         </div>
 
-        <div class="hero-stage" data-parallax-speed="80">
+        <div class="hero-stage" data-parallax-speed="94">
           <div class="cielon-app" role="region" aria-label="Interactive Cielon desktop workspace preview">
             <!-- Offline-safe DOM image banks (base64-inlined by motion/build.mjs) -->
             <div data-mark-bank hidden aria-hidden="true">
@@ -143,7 +143,7 @@
                   <span>Sessions</span>
                   <svg class="icon" aria-hidden="true"><use href="#chevron"/></svg>
                 </div>
-                <div class="app-sessions" role="tablist" aria-label="Cielon sessions">
+                <div class="app-sessions" role="tablist" aria-label="Cielon sessions" aria-orientation="vertical">
                   <button type="button" class="app-session-btn" role="tab" data-session-btn="checkout" aria-selected="true" aria-controls="session-checkout">
                     <span class="app-session-dot" data-state="active" aria-hidden="true"></span>
                     <img class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
@@ -176,17 +176,17 @@
 
             <!-- Compact session bar for mobile / narrow viewports -->
             <div class="app-mobile-tabs" role="tablist" aria-label="Cielon sessions">
-              <button type="button" class="app-mobile-tab" role="tab" data-session-btn="checkout" aria-selected="true">
+              <button type="button" class="app-mobile-tab" role="tab" data-session-btn="checkout" aria-selected="true" aria-controls="session-checkout" aria-label="Checkout retries">
                 <img class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
-                <span>Checkout retries</span>
+                <span>Checkout<span class="tab-detail"> retries</span></span>
               </button>
-              <button type="button" class="app-mobile-tab" role="tab" data-session-btn="oauth" aria-selected="false">
+              <button type="button" class="app-mobile-tab" role="tab" data-session-btn="oauth" aria-selected="false" aria-controls="session-oauth" aria-label="OAuth PKCE migration">
                 <img class="app-captain-18" data-oauth-mobile-icon src="assets/navigators/14-cosmic-navy.webp" width="18" height="18" alt="">
-                <span>OAuth PKCE</span>
+                <span>OAuth<span class="tab-detail"> PKCE</span></span>
               </button>
-              <button type="button" class="app-mobile-tab" role="tab" data-session-btn="release" aria-selected="false">
+              <button type="button" class="app-mobile-tab" role="tab" data-session-btn="release" aria-selected="false" aria-controls="session-release" aria-label="Cross-review release">
                 <img class="app-captain-18" src="assets/navigators/04-cyberpunk-violet.webp" width="18" height="18" alt="">
-                <span>Cross-review</span>
+                <span>Release<span class="tab-detail"> review</span></span>
               </button>
             </div>
 
@@ -226,7 +226,6 @@
                       <p>What if the first payment already went through? Reuse the same idempotency key so a retry never double-charges.</p>
                       <button type="button" class="app-draft-btn" data-use-draft>Use as draft</button>
                     </div>
-                    <p class="app-handoff-note" id="app-draft-sent" hidden></p>
                   </div>
                 </div>
               </div>
@@ -240,11 +239,11 @@
                       <p>Scout finished mapping the callback routes. Two workers are implementing the verifier store and fallback refresh suite in isolated worktrees with a cross-harness Reviewer gate.</p>
                       <div class="app-handoff-note">
                         <img class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
-                        <span>2 worktrees active · 1 command waiting for your approval</span>
+                        <span id="mb-status">2 worktrees active · 1 command waiting for your approval</span>
                       </div>
                     </div>
                     <div class="app-reply">
-                      <p>Once you approve the test run in the Mission Board, Codex will finish verification and hand the commit to the Reviewer before landing.</p>
+                      <p id="mb-next-step">Once you approve the test run in the Mission Board, Codex will finish verification and hand the commit to the Reviewer before landing.</p>
                     </div>
                   </div>
                 </div>
@@ -252,7 +251,7 @@
                 <!-- Companion Panel -> Mission Board (modeled on mission.luau) -->
                 <aside class="app-mission-panel" aria-label="Mission Board">
                   <div class="mb-header">
-                    <button type="button" class="mb-captain-btn" id="mb-captain-cycle" title="Captain: Cosmic Navy (click to switch)" aria-label="Switch Navigator captain">
+                    <button type="button" class="mb-captain-btn" id="mb-captain-cycle" title="Captain · Cosmic Navy (click to switch)" aria-label="Switch Navigator captain">
                       <img id="mb-captain-img" class="app-captain-20" src="assets/navigators/14-cosmic-navy.webp" width="20" height="20" alt="Cosmic Navy">
                     </button>
                     <div class="mb-head-text">
@@ -292,7 +291,7 @@
                     <div class="mb-shelf">
                       <button type="button" class="mb-shelf-head" data-shelf-toggle aria-expanded="true" aria-controls="mb-shelf-working">
                         <svg class="icon mb-chevron" aria-hidden="true"><use href="#chevron"/></svg>
-                        <span class="mb-shelf-title">Working</span>
+                        <span class="mb-shelf-title" id="mb-working-label">Working</span>
                         <span class="mb-count" data-tone="work"><i aria-hidden="true"></i>2</span>
                       </button>
                       <div id="mb-shelf-working">
@@ -303,7 +302,7 @@
                         </div>
                         <div class="mb-task-row">
                           <img class="app-mark app-mark-mono" src="assets/marks/openai.svg" width="14" height="14" alt="">
-                          <span class="mb-task-title">Refresh token fallback tests</span>
+                          <span class="mb-task-title" id="mb-test-task">Refresh token fallback tests</span>
                           <span class="app-diff-stat"><span class="add">+86</span><span class="del">-12</span></span>
                         </div>
                       </div>
@@ -326,7 +325,7 @@
                     </div>
                   </div>
 
-                  <div class="mb-footer">2 active · 3 tasks · isolated worktrees</div>
+                  <div class="mb-footer">3 tasks · isolated worktrees</div>
                 </aside>
               </div>
 
@@ -353,10 +352,11 @@
 
               <!-- Shared native rounded "Do anything..." composer pill -->
               <div class="app-composer-wrap">
+                <p class="app-handoff-note" id="app-draft-sent" hidden></p>
                 <form class="app-composer" id="app-composer-form">
                   <svg class="icon app-composer-clip" aria-hidden="true"><use href="#clip"/></svg>
                   <label class="sr" for="app-composer-input">Message composer</label>
-                  <input id="app-composer-input" type="text" placeholder="Do anything..." autocomplete="off">
+                  <textarea id="app-composer-input" rows="1" placeholder="Do anything…" autocomplete="off"></textarea>
                   <span class="app-composer-model">
                     <img id="app-composer-model-mark" class="app-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
                     <span id="app-composer-model-label">claude-sonnet-4</span>
@@ -372,7 +372,7 @@
         </div>
       </div>
 
-      <!-- Foreground parallax cloud rising gently over the bottom edge of the app window on scroll -->
+      <!-- Keep the front cloud above the sky and below the interactive workspace. -->
       <div class="cloud-layer cloud-fore" data-parallax-speed="100" aria-hidden="true"></div>
       <div class="hero-floor" aria-hidden="true"></div>
     </section>
@@ -380,7 +380,7 @@
     <!-- BEAT 2: CALM FORA DIM-TO-BRIGHT INTRO -->
     <section class="intro-beat" id="intro" aria-label="Overview">
       <div class="wrap intro-copy">
-        <p data-lit="true">Pull up a chair beside a teammate working with an agent—without interrupting the thread.</p>
+        <p data-lit="false">Pull up a chair beside a teammate working with an agent—without interrupting the thread.</p>
         <p data-lit="false">Or hand a multi-step goal to a Navigator that delegates across isolated worktrees and verifies every commit.</p>
         <p data-lit="false">Local by default, open source, and built to keep human approvals firmly in your hands.</p>
       </div>
@@ -560,7 +560,7 @@
           <a class="text-link" href="https://github.com/hstephan23/Cielon/tree/main/community">Build from source <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
         </div>
         <!-- /community-download -->
-        <p class="team-update">Community<span data-community-version></span> · Team<span data-team-version></span> · Apple silicon · macOS 13+<br>
+        <p class="team-update">Community<span data-community-version></span> · Team<span data-team-version></span><span class="platform">Apple silicon · macOS 13+</span><br>
           Verified updates download automatically and install when you quit Cielon.</p>
       </div>
     </section>
@@ -580,7 +580,7 @@
 
   <dialog id="commands" aria-label="Command palette">
     <div class="search-row">
-      <svg class="icon" aria-hidden="true"><use href="#search"/></svg><input type="search" autocomplete="off" placeholder="Find a section or change the theme…" aria-label="Search commands" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="results">
+      <svg class="icon" aria-hidden="true"><use href="#search"/></svg><input type="search" autocomplete="off" placeholder="Search commands…" aria-label="Search commands" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="results">
       <button aria-label="Close command palette" type="button"><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button>
     </div>
     <ul id="results" role="listbox" aria-label="Available commands"></ul>

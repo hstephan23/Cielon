@@ -1,8 +1,8 @@
 # Cielon
 
-Open [index.html](./index.html) in a browser. The site ships with its fonts, artwork, icons and JavaScript. The site works directly from disk. The live homepage also shows recent changes through a small Cloudflare Worker. Visitors need no account or API keys.
+Open [index.html](./index.html) in a browser. The site ships with its fonts, artwork, icons and JavaScript. The site works directly from disk. A Cloudflare Worker serves recent changes at `/changelog` and version numbers on the homepage. Visitors need no account or API keys.
 
-The playground is a scripted local simulation. A visitor can invite Maya, keep her comment private or edit it into a draft, switch agents, and change the device view. No prompts, comments, invitations or payments leave the page. Only theme and motion preferences are kept in local storage. A session flag limits the opening animation to the first visit in a tab.
+The desktop preview simulates three sessions locally. Visitors can edit Maya’s note as a draft, switch Navigator captains, and try the Mission Board approval controls. Drafts stay on the page and commands never run. Only theme and motion preferences are kept in local storage. A session flag limits the opening animation to the first visit in a tab.
 
 ## Preview
 
@@ -10,7 +10,7 @@ From this directory, run a local static server and open [the homepage](http://12
 
     python3 -m http.server 4322 --bind 127.0.0.1
 
-Open the command palette with ⌘ K or Ctrl K. Use the arrow keys, Enter and Escape. The bottom corner controls the theme and motion. Reduced motion disables the intro, moving sky and 3D effects. Without WebGL 2 the access icons use lightweight image animations.
+Open the command palette with ⌘ K or Ctrl K. Use the arrow keys, Enter and Escape. The header controls the theme and motion. Reduced motion displays all three intro paragraphs at full opacity and disables the moving sky, session cycling and 3D effects.
 
 For routing checks, run Wrangler from the repository root and open a missing nested URL. The custom 404 should retain its artwork and link back to the homepage.
 
@@ -18,9 +18,9 @@ For routing checks, run Wrangler from the repository root and open a missing nes
 
 ## Editing
 
-- Edit the copy and agent descriptions in `index.html`. The changelog in that file is a fallback for offline previews and storage outages.
+- Edit the copy and agent descriptions in `index.html`. The notes in `changelog/index.html` are a fallback for static previews and storage outages.
 - The standalone error page is in `404.html`. Its root-relative assets work on nested paths.
-- `site.css`, `sharing.css` and `experience.css` style the page, access section and interactive features.
+- `site.css` styles the shared header, footer, command palette and changelog. `experience.css` styles the homepage and the desktop preview. `showcase.css` and `showcase.js` control the capability cards and scroll animation.
 - `appearance.js` applies saved settings before paint. `site.js` handles the playground, palette, themes, logo surprise and mobile navigation.
 - `motion/` contains the editable scene, shaders, geometry and interaction code for the six access icons. The renderer stops between gestures and offscreen.
 - `assets/` contains Cielon artwork, agent marks and Bricolage Grotesque, Newsreader and JetBrains Mono with their licenses. The site uses the desktop app’s cloud layers from `apps/zgx/ui/assets/art/` in WebP format.
@@ -80,7 +80,7 @@ The [Cielon changelog workflow](../../.github/workflows/cielon-changelog.yml) ru
 - Use `changelog:feature`, `changelog:improvement` or `changelog:fix` for an explicit category. By default, conventional commit prefixes, labels and changed paths help exclude dependency bumps, internal maintenance and changes limited to tests or documentation.
 - To correct a published entry, update its PR description or labels and select **Actions → Cielon changelog → Run workflow** on `main`. The next push also picks up edits.
 
-**How it works.** The GitHub job reads the public repository and signs a small JSON payload. The site accepts signed writes at `PUT /api/changelog`. The Worker checks the signature, timestamp and entry format before updating a single Workers KV key. It renders plain text and fixed GitHub links into the homepage. No browser request to GitHub is needed. An empty or failed refresh keeps the last feed. If the Worker cannot read it, the bundled notes stay visible. Publication can take a short time to reach every location.
+**How it works.** The GitHub job reads the public repository and signs a small JSON payload. The site accepts signed writes at `PUT /api/changelog`. The Worker checks the signature, timestamp and entry format before updating a single Workers KV key. It renders plain text and fixed GitHub links into `/changelog`. No browser request to GitHub is needed. An empty or failed refresh keeps the last feed. If the Worker cannot read it, the bundled notes stay visible. Publication can take a short time to reach every location.
 
 The signing key `CIELON_CHANGELOG_KEY` belongs in GitHub Actions secrets and the `cielon-site` Worker secrets. It grants access to this feed only. Keep both values identical and outside Git. A regular Wrangler deployment retains the existing Worker secret. To rotate it, install a new random key on both sides and rerun the workflow. The KV binding `CHANGELOG` is declared in `wrangler.jsonc`.
 

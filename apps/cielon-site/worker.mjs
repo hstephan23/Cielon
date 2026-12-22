@@ -143,11 +143,8 @@ async function serveChangelog(request, env) {
   if (!['GET', 'HEAD'].includes(request.method)) {
     return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } })
   }
-  const headers = cleanAssetHeaders(request)
-  const assetReq = new Request(new URL('/changelog/index.html', request.url), {
-    method: request.method,
-    headers,
-  })
+  // The assets binding redirects /changelog/index.html to /changelog.
+  const assetReq = new Request(request, { headers: cleanAssetHeaders(request) })
   const [page, entries] = await Promise.all([
     env.ASSETS.fetch(assetReq),
     env.CHANGELOG?.get(feedKey, 'json').catch(() => null) ?? null,

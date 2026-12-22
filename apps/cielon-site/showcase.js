@@ -3,19 +3,6 @@
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
   const isMotionDisabled = () => reducedMotion.matches || rootEl.classList.contains('paused')
 
-  // Keep the floating controls clear of wide showcase content, including when paused.
-  const wideSections = new Set()
-  const dockObserver = new IntersectionObserver((entries) => {
-    for (const { target, isIntersecting } of entries) {
-      if (isIntersecting) wideSections.add(target)
-      else wideSections.delete(target)
-    }
-    rootEl.classList.toggle('compact-dock', wideSections.size > 0)
-  })
-  document.querySelectorAll('#showcase').forEach((section) => {
-    dockObserver.observe(section)
-  })
-
   /* ========================================================================
      Microsoft AI Sticky 3D Scroll-Flight Showcase (#showcase) — 3x2 (6 cards)
      ======================================================================== */
@@ -87,6 +74,8 @@
     const zoom = (drift) => 1 + (W.zoom - 1) * drift
 
     let geometry = null
+    let suspended = null
+    let layout = null
     let focusDisabled = false
     let inView = false
     let layoutFrame = 0
@@ -361,36 +350,78 @@
       })
       if (!placement) return resetPresentation()
 
-      const { travel, offset } = placement
+      const { travel } = placement
       const gridHeight = Math.max(...tiles.map((t) => t.top + t.height))
+      // All six cards must also fit together once the flight has settled.
+      const minOffset = (HEADER_OFFSET - height / 2 + travel) / W.zoom
+      const maxOffset = (height / 2 - BOTTOM_PAD + travel) / W.zoom - gridHeight
+      if (minOffset > maxOffset) return resetPresentation()
+      const offset = clamp(placement.offset, minOffset, maxOffset)
       root.style.setProperty('--models-grid-top', height / 2 + offset + 'px')
       root.style.setProperty('--models-cta-gap', ctaGap - (height / 2 + travel - W.zoom * (offset + gridHeight)) + 'px')
       geometry = { height, total, travel, start, ctaGap }
       geometry.paths = tiles.map((tile) => flightPath(tile, offset, open, geometry, stageWidth))
       if (!geometry.paths.every(isShown)) return resetPresentation()
-      snap()
     }
 
+    // A resize can reflow the hero and change the grid's column count before
+    // the resize event fires. Remember the old section positions in page space.
+    const nextSection = root.parentElement.nextElementSibling
     const measureLayout = () => {
-      const scroll = window.scrollY
+      const previous = geometry
+      // Chrome can anchor to a different row while changing breakpoints.
+      const resized = layout && (layout.width !== window.innerWidth || layout.height !== window.innerHeight)
+      const scroll = resized ? layout.scroll : window.scrollY
       const before = root.getBoundingClientRect()
-      const anchor =
-        geometry &&
-        cards.find((card) => {
-          const box = card.getBoundingClientRect()
-          return Number(card.style.opacity || 1) > 0.9 && box.top >= HEADER_OFFSET && box.bottom <= window.innerHeight
-        })
-      const anchorTop = anchor?.getBoundingClientRect().top
+      const top = layout ? layout.start - scroll : before.top
+      const inTrack = top < HEADER_OFFSET && layout && layout.end > scroll
+      const atExit = layout && layout.cta - scroll <= Math.max(layout.height, window.innerHeight)
+      const card = previous && inTrack && !atExit && cards.find((el) => {
+        const box = el.getBoundingClientRect()
+        return Number(el.style.opacity) > 0.9 && box.top >= HEADER_OFFSET && box.bottom <= previous.height
+      })
+      const anchor = card || heading
+      const anchorTop = anchor.getBoundingClientRect().top
 
       root.style.minHeight = before.height + 'px'
       resetPresentation()
       if (canAnimate()) startPresentation()
       root.style.removeProperty('min-height')
-      if (before.bottom < 0) {
-        const delta = root.getBoundingClientRect().height - before.height
-        if (Math.abs(delta) > 0.5) window.scrollTo({ top: scroll + delta, behavior: 'instant' })
-      } else if (!geometry && anchor && before.top < HEADER_OFFSET) {
-        window.scrollBy({ top: anchor.getBoundingClientRect().top - anchorTop, behavior: 'instant' })
+
+      // The browser may already have clamped scrollY to the new document end.
+      const after = root.getBoundingClientRect()
+      const next = (nextSection?.getBoundingClientRect().top ?? after.bottom) + window.scrollY
+      const start = after.top + window.scrollY
+      const resume = geometry && suspended && Math.abs(scroll - suspended.scroll) < 2
+      const moveTo = (y) => {
+        if (Math.abs(y - window.scrollY) > 0.5) window.scrollTo({ top: y, behavior: 'instant' })
+      }
+      if (resume) {
+        moveTo(start + suspended.offset * geometry.height)
+      } else if (atExit) {
+        moveTo(scroll + next - layout.next)
+      } else if (previous && inTrack) {
+        const offset = -top / previous.height
+        if (geometry) {
+          moveTo(start + offset * geometry.height)
+        } else {
+          // Pin the first readable card (or the heading during the approach).
+          const target = Math.min(anchorTop, window.innerHeight - anchor.offsetHeight - BOTTOM_PAD)
+          moveTo(window.scrollY + anchor.getBoundingClientRect().top - Math.max(HEADER_OFFSET, target))
+          suspended = { scroll: window.scrollY, offset }
+        }
+      } else if (geometry && inTrack && top < 0) {
+        // The visitor scrolled the static grid while paused. Restore a readable grid.
+        moveTo(start + (W.landAt + 0.08 - geometry.start) * geometry.total * geometry.height)
+      }
+      layout = {
+        start, next, end: start + after.height, scroll: window.scrollY,
+        width: window.innerWidth, height: window.innerHeight,
+        cta: cta.getBoundingClientRect().top + window.scrollY,
+      }
+      if (geometry) {
+        suspended = null
+        snap()
       }
     }
 
@@ -428,6 +459,7 @@
     const resizeObserver = new ResizeObserver(scheduleLayout)
     resizeObserver.observe(intro)
     resizeObserver.observe(grid)
+    document.querySelectorAll('.hero, #intro').forEach((el) => resizeObserver.observe(el))
 
     root.addEventListener('focusin', ({ target }) => {
       if (!target.matches(':focus-visible')) return
@@ -444,6 +476,11 @@
         })
       }
     })
+    root.addEventListener('focusout', ({ relatedTarget }) => {
+      if (!focusDisabled || root.contains(relatedTarget)) return
+      focusDisabled = false
+      scheduleLayout()
+    })
 
     document.addEventListener('cielon-motion', scheduleLayout)
     reducedMotion.addEventListener('change', scheduleLayout)
@@ -452,6 +489,9 @@
     window.addEventListener(
       'scroll',
       () => {
+        if (layout && layout.width === window.innerWidth && layout.height === window.innerHeight) {
+          layout.scroll = window.scrollY
+        }
         if (geometry && inView && !motionFrame) motionFrame = requestAnimationFrame(step)
       },
       { passive: true },

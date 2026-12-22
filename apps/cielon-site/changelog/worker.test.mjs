@@ -1,5 +1,6 @@
 import { createHash, createHmac, generateKeyPairSync, sign } from 'node:crypto'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import worker, { teamVersion } from '../worker.mjs'
 import { endpoint, feedKey } from './entries.mjs'
@@ -192,6 +193,10 @@ test('routes /community, /community/, /community/install.rb and rejects unauthor
 })
 
 test('redirects /changelog/ -> /changelog and serves static fallback or live KV rewrite on /changelog', async () => {
+  const { assets } = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'))
+  for (const route of ['/changelog', '/changelog/']) {
+    assert.ok(assets.run_worker_first.includes(route), `Static assets would bypass the Worker on ${route}`)
+  }
   const staticHtml = '<section id="changelog"><ol><li>static</li></ol></section>'
   const fetched = []
   const ASSETS = {
@@ -213,7 +218,7 @@ test('redirects /changelog/ -> /changelog and serves static fallback or live KV 
     assert.equal(await res.text(), staticHtml)
     assert.equal(res.headers.get('ETag'), '"static-cl"')
   }
-  assert.equal(fetched.every((p) => p === '/changelog/index.html'), true)
+  assert.deepEqual(fetched, ['/changelog', '/changelog', '/changelog'])
 
   // Live KV rewrite via HTMLRewriter + Cache-Control revalidation header
   const originalRewriter = globalThis.HTMLRewriter

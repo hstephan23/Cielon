@@ -104,8 +104,10 @@
     const y = Math.max(0, Math.min(window.scrollY, maxScroll))
     for (const el of parallaxLayers) {
       const speed = Number(el.dataset.parallaxSpeed) || 100
-      const dy = y * (1 - speed / 100)
-      el.style.transform = Math.abs(dy) < 0.05 ? '' : `translate3d(0, ${dy.toFixed(2)}px, 0)`
+      // Keep the app within the bottom gutter and render its text on device pixels.
+      const distance = el.classList.contains('hero-stage') ? Math.min(y, 600) : y
+      const dy = Math.round(distance * (1 - speed / 100) * devicePixelRatio) / devicePixelRatio
+      el.style.transform = dy ? `translate3d(0, ${dy}px, 0)` : ''
     }
   }
 
@@ -125,11 +127,10 @@
      Beat 1 — Faithful Interactive Cielon Desktop App Window
      ======================================================================== */
   const appEl = one('.cielon-app')
-  let appAutoTimer = 0
-  let appUserInteracted = false
-  let appInView = true
-
   if (appEl) {
+    let appAutoTimer = 0
+    let appUserInteracted = false
+    let appInView = false
     const sessionButtons = all('[data-session-btn]', appEl)
     const sessionPanels = all('[data-session-panel]', appEl)
     const topTitle = one('#app-topbar-title', appEl)
@@ -141,6 +142,8 @@
     const composerWrap = one('.app-composer', appEl)
     const composerModelLabel = one('#app-composer-model-label', appEl)
     const composerModelMark = one('#app-composer-model-mark', appEl)
+    const sentNote = one('#app-draft-sent', appEl)
+    const compactSessions = matchMedia('(max-width: 860px)')
 
     // Offline-safe mark & captain banks (inlined by motion/build.mjs)
     const markSrc = {}
@@ -159,7 +162,6 @@
         iconKind: 'mark',
         mark: 'claude',
         presence: 'Viewer · 2 online',
-        presenceDot: true,
         model: 'claude-sonnet-4',
         modelMark: 'claude',
         modelMono: false,
@@ -168,7 +170,6 @@
         title: 'OAuth PKCE migration',
         iconKind: 'captain',
         presence: 'Wave 2 · 2 active',
-        presenceDot: true,
         model: 'Auto Crew',
         modelMark: 'openai',
         modelMono: true,
@@ -178,7 +179,6 @@
         iconKind: 'captain-fixed',
         captainIdx: 1,
         presence: 'Landed on main',
-        presenceDot: true,
         model: 'gpt-5.4',
         modelMark: 'openai',
         modelMono: true,
@@ -215,14 +215,21 @@
 
     function setSession(key, announce = false) {
       if (!sessionMeta[key]) return
+      sessionMeta[activeSession].draft = composerInput.value
       activeSession = key
       sessionButtons.forEach((btn) => {
-        btn.setAttribute('aria-selected', String(btn.dataset.sessionBtn === key))
+        const selected = btn.dataset.sessionBtn === key
+        btn.setAttribute('aria-selected', String(selected))
+        btn.tabIndex = selected ? 0 : -1
       })
       sessionPanels.forEach((panel) => {
         panel.hidden = panel.dataset.sessionPanel !== key
       })
       syncTopbar(key)
+      composerInput.value = sessionMeta[key].draft || ''
+      composerWrap.classList.toggle('has-draft', !!composerInput.value)
+      sentNote.textContent = sessionMeta[key].sent || ''
+      sentNote.hidden = !sentNote.textContent
       if (announce && appStatus) {
         appStatus.textContent = 'Switched to ' + sessionMeta[key].title
       }
@@ -237,24 +244,33 @@
     function startAppAutoCycle() {
       clearInterval(appAutoTimer)
       appAutoTimer = 0
-      if (appUserInteracted || still() || !appInView || window.innerWidth <= 800) return
+      if (appUserInteracted || still() || !appInView || document.hidden || compactSessions.matches) return
       appAutoTimer = setInterval(() => {
-        if (appUserInteracted || still() || !appInView || window.innerWidth <= 800) {
-          clearInterval(appAutoTimer)
-          appAutoTimer = 0
-          return
-        }
         setSession(activeSession === 'checkout' ? 'oauth' : 'checkout', false)
       }, 6000)
     }
 
     appEl.addEventListener('pointerdown', stopAppAutoCycle, { passive: true })
     appEl.addEventListener('keydown', stopAppAutoCycle)
+    appEl.addEventListener('focusin', stopAppAutoCycle)
 
     sessionButtons.forEach((btn) => {
       btn.addEventListener('click', () => {
         stopAppAutoCycle()
         setSession(btn.dataset.sessionBtn, true)
+      })
+      btn.addEventListener('keydown', (e) => {
+        const tabs = all('[role="tab"]', btn.parentElement)
+        const i = tabs.indexOf(btn)
+        const next = {
+          ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1,
+          Home: 0, End: tabs.length - 1,
+        }[e.key]
+        if (next == null) return
+        e.preventDefault()
+        const target = tabs[(next + tabs.length) % tabs.length]
+        target.click()
+        target.focus({ preventScroll: true })
       })
     })
 
@@ -267,25 +283,33 @@
           'Reuse the same idempotency key on every retry and add a duplicate-charge test.'
         if (composerWrap) composerWrap.classList.add('has-draft')
         composerInput.focus({ preventScroll: true })
+        composerWrap.scrollIntoView({ block: 'nearest', behavior: 'instant' })
         useDraftBtn.textContent = 'Loaded in composer'
         if (appStatus) appStatus.textContent = 'Team note copied into composer draft.'
       })
     }
 
     if (composerForm && composerInput) {
+      composerInput.addEventListener('input', () => {
+        composerWrap.classList.toggle('has-draft', !!composerInput.value)
+        if (activeSession === 'checkout' && !composerInput.value) useDraftBtn.textContent = 'Use as draft'
+      })
+      composerInput.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return
+        e.preventDefault()
+        composerForm.requestSubmit()
+      })
       composerForm.addEventListener('submit', (e) => {
         e.preventDefault()
         stopAppAutoCycle()
         const text = composerInput.value.trim()
         if (!text) return
-        const sentNote = one('#app-draft-sent', appEl)
-        if (activeSession === 'checkout' && sentNote) {
-          sentNote.hidden = false
-          sentNote.textContent = 'Queued for Claude Code: "' + text + '"'
-        }
+        sessionMeta[activeSession].sent = 'Queued in preview · “' + text + '”'
+        sentNote.textContent = sessionMeta[activeSession].sent
+        sentNote.hidden = false
         composerInput.value = ''
         if (composerWrap) composerWrap.classList.remove('has-draft')
-        if (useDraftBtn) useDraftBtn.textContent = 'Use as draft'
+        if (activeSession === 'checkout') useDraftBtn.textContent = 'Use as draft'
         if (appStatus) appStatus.textContent = 'Draft preview updated in demo.'
       })
     }
@@ -305,7 +329,7 @@
         if (oauthSidebarIcon) oauthSidebarIcon.src = next.src
         if (oauthMobileIcon) oauthMobileIcon.src = next.src
         if (activeSession === 'oauth' && topIcon) topIcon.src = next.src
-        captainBtn.setAttribute('title', 'Captain: ' + next.name + ' (click to switch)')
+        captainBtn.setAttribute('title', 'Captain · ' + next.name + ' (click to switch)')
         if (appStatus) appStatus.textContent = 'Navigator captain switched to ' + next.name + '.'
       })
     }
@@ -330,58 +354,53 @@
     const denyBtn = one('#mb-deny', appEl)
     const resetApprovalBtn = one('#mb-reset-approval', appEl)
 
+    const boardStatus = one('#mb-status', appEl)
+    const nextStep = one('#mb-next-step', appEl)
+    const pendingStatus = boardStatus.textContent
+    const pendingStep = nextStep.textContent
+    const testTask = one('#mb-test-task', appEl)
+    const testName = testTask.textContent
+    const workingLabel = one('#mb-working-label', appEl)
+    const activePresence = sessionMeta.oauth.presence
     function resolveApproval(allowed) {
       stopAppAutoCycle()
-      if (approvalCard) approvalCard.hidden = true
-      if (approvalResolved) approvalResolved.hidden = false
-      if (approvalResolvedText) {
-        approvalResolvedText.textContent = allowed
-          ? 'Allowed once · resuming worker'
-          : 'Denied · worker paused'
-      }
-      if (needsCount) needsCount.textContent = '0'
-      if (appStatus) {
-        appStatus.textContent = allowed
-          ? 'Approved worker command once.'
-          : 'Denied worker command.'
-      }
+      const reset = allowed == null
+      const denied = allowed === false
+      approvalCard.hidden = !reset
+      approvalResolved.hidden = reset
+      approvalResolved.dataset.denied = String(denied)
+      approvalResolvedText.textContent = allowed ? 'Allowed once · resuming worker' : 'Denied · worker paused'
+      needsCount.textContent = reset ? '1' : '0'
+      needsCount.parentElement.dataset.tone = reset ? 'warn' : ''
+      workingLabel.textContent = denied ? '1 working · 1 paused' : 'Working'
+      testTask.textContent = denied ? 'Refresh tests · paused' : testName
+      sessionMeta.oauth.presence = denied ? 'Wave 2 · 1 active' : activePresence
+      topPresence.textContent = sessionMeta.oauth.presence
+      boardStatus.textContent = reset ? pendingStatus : allowed
+        ? '2 worktrees active · test run approved'
+        : '2 worktrees · test run denied'
+      nextStep.textContent = reset ? pendingStep : allowed
+        ? 'Codex is running the tests. The Reviewer will check the commit before it lands.'
+        : 'Codex paused without running the command. Reset the request to review it again.'
+      appStatus.textContent = reset ? 'Approval request reset.' : approvalResolvedText.textContent
+      const focus = reset ? allowBtn : resetApprovalBtn
+      focus.focus({ preventScroll: true })
     }
 
     if (allowBtn) allowBtn.addEventListener('click', () => resolveApproval(true))
     if (denyBtn) denyBtn.addEventListener('click', () => resolveApproval(false))
-    if (resetApprovalBtn) {
-      resetApprovalBtn.addEventListener('click', () => {
-        stopAppAutoCycle()
-        if (approvalCard) approvalCard.hidden = false
-        if (approvalResolved) approvalResolved.hidden = true
-        if (needsCount) needsCount.textContent = '1'
-      })
-    }
+    resetApprovalBtn.addEventListener('click', () => resolveApproval(null))
 
     new IntersectionObserver(([entry]) => {
       appInView = entry.isIntersecting
-      if (appInView) startAppAutoCycle()
-      else {
-        clearInterval(appAutoTimer)
-        appAutoTimer = 0
-      }
+      startAppAutoCycle()
     }).observe(appEl)
 
-    window.addEventListener('resize', () => {
-      if (window.innerWidth <= 800) {
-        clearInterval(appAutoTimer)
-        appAutoTimer = 0
-      } else startAppAutoCycle()
-    })
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) {
-        clearInterval(appAutoTimer)
-        appAutoTimer = 0
-      } else startAppAutoCycle()
-    })
+    compactSessions.addEventListener('change', startAppAutoCycle)
+    document.addEventListener('visibilitychange', startAppAutoCycle)
+    document.addEventListener('cielon-motion', startAppAutoCycle)
 
     setSession('checkout', false)
-    startAppAutoCycle()
   }
 
   /* ========================================================================
@@ -389,26 +408,13 @@
      ======================================================================== */
   const introParagraphs = all('#intro p')
   if (introParagraphs.length) {
-    const syncIntroStatic = () => {
-      if (still()) {
-        introParagraphs.forEach((p) => {
-          p.dataset.lit = 'true'
-        })
-      }
-    }
     if ('IntersectionObserver' in window) {
       const introObserver = new IntersectionObserver(
         (entries) => {
-          if (still()) {
-            syncIntroStatic()
-            return
-          }
           for (const entry of entries) {
-            if (entry.isIntersecting) {
-              entry.target.dataset.lit = 'true'
-            } else if (entry.boundingClientRect.top > window.innerHeight * 0.72) {
-              entry.target.dataset.lit = 'false'
-            }
+            // Keep tracking while paused. CSS shows the full copy until motion resumes.
+            const lit = entry.intersectionRatio >= 0.55 || entry.boundingClientRect.top < 0
+            entry.target.dataset.lit = String(lit)
           }
         },
         { threshold: 0.55 },
@@ -419,7 +425,6 @@
         p.dataset.lit = 'true'
       })
     }
-    syncIntroStatic()
   }
 
   /* ========================================================================
@@ -480,9 +485,12 @@
      ======================================================================== */
   const list = palette ? one('#results', palette) : null
   const isHome = !!one('#showcase')
+  const openPage = (path) => {
+    location.href = location.protocol === 'file:' ? 'https://cielon.dev' + path : path
+  }
 
   const navTarget = (id) => () => {
-    const el = one('#' + id)
+    const el = isHome && one('#' + id)
     if (el) {
       location.hash = id
       el.scrollIntoView({ block: 'start' })
@@ -494,7 +502,7 @@
         if (brand) brand.focus({ preventScroll: true })
       }
     } else {
-      location.href = id === 'top' ? '/' : '/#' + id
+      openPage(id === 'top' ? '/' : '/#' + id)
     }
   }
 
@@ -511,7 +519,7 @@
         if (one('#changelog')) {
           one('#changelog').scrollIntoView({ block: 'start' })
         } else {
-          location.href = '/changelog'
+          openPage('/changelog')
         }
       },
     },
@@ -519,33 +527,25 @@
       label: 'Documentation & Guides',
       group: 'Docs',
       icon: 'book',
-      run: () => {
-        location.href = '/docs'
-      },
+      run: () => openPage('/docs'),
     },
     {
       label: 'Multiplayer Sessions',
       group: 'Docs',
       icon: 'book',
-      run: () => {
-        location.href = '/docs/multiplayer'
-      },
+      run: () => openPage('/docs/multiplayer'),
     },
     {
       label: 'Navigators & Crews',
       group: 'Docs',
       icon: 'book',
-      run: () => {
-        location.href = '/docs/navigators'
-      },
+      run: () => openPage('/docs/navigators'),
     },
     {
       label: 'Install Cielon Community for Mac',
       group: 'Install',
       icon: 'down',
-      run: () => {
-        location.href = '/community'
-      },
+      run: () => openPage('/community'),
     },
   ]
 
@@ -640,7 +640,11 @@
     commandInput.addEventListener('input', filter)
     commandInput.addEventListener('keydown', (e) => {
       if (e.isComposing) return
-      if (e.key === 'Enter') {
+      if (e.key === 'Escape') {
+        // A native search field otherwise consumes Escape to clear the query.
+        e.preventDefault()
+        palette.close()
+      } else if (e.key === 'Enter') {
         e.preventDefault()
         run(active)
       } else if (['ArrowDown', 'ArrowUp'].includes(e.key) && matches.length) {
@@ -678,11 +682,6 @@
     }
     if (still()) {
       all('.metal').forEach((el) => el.getAnimations?.().forEach((animation) => animation.cancel()))
-      clearInterval(appAutoTimer)
-      appAutoTimer = 0
-      introParagraphs.forEach((p) => {
-        p.dataset.lit = 'true'
-      })
     }
     applyParallax()
     document.dispatchEvent(new Event('cielon-motion'))
