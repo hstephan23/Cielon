@@ -6,6 +6,7 @@ local material = require("@ds/material")
 local auth = require("@account/auth")
 local activity = require("@app/screens/shell/activity")
 local sessions = require("@account/sessions")
+local multiplayer = require("@account/multiplayer")
 local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
 local view = require("@app/screens/shell/view")
@@ -270,8 +271,12 @@ return function(): Node
 		if not id then
 			return
 		end
+		local share = multiplayer.peek_share_for(id)
+		if share ~= nil and share.role ~= "owner" then
+			return
+		end
 		for _, c in sessions.now:peek().chats do
-			if c.id == id and c.status ~= "working" then
+			if c.id == id and c.status ~= "working" and c.status ~= "waiting" then
 				local sidebar: any = boundary.load("@app/screens/shell/sidebar")
 				if sidebar then
 					sidebar.archive(id)

@@ -1400,10 +1400,10 @@ function M.Tab(props: { session: any, key: string?, tab: any?, inline: boolean?,
 			elseif reason == "archived" then "archive-minimalistic"
 			else "info-circle"
 		local title = if reason == "deleted"
-			then "This shared chat was deleted. Team Notes are read-only."
-			elseif reason == "revoked" then "Your access to this shared chat was removed. Team Notes are read-only."
-			elseif reason == "archived" then "This chat is archived. Team Notes are read-only."
-			else "This chat is no longer available. Team Notes are read-only."
+			then locale.t("multiplayer.notes.readonly_deleted")
+			elseif reason == "revoked" then locale.t("multiplayer.notes.readonly_revoked")
+			elseif reason == "archived" then locale.t("multiplayer.notes.readonly_archived")
+			else locale.t("multiplayer.notes.readonly_unavailable")
 		return ui.div {
 			id = "team-notes-readonly-banner",
 			w_full = true,

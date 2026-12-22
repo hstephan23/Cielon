@@ -314,11 +314,10 @@ function M.delete_all_body(count: number, on_cloud: number, shared_count: number
 	local text = locale.s("settings.archived.delete_all_body", { what = what })
 	local sc = shared_count or 0
 	if sc > 0 then
-		if sc == 1 then
-			text ..= " 1 shared session is included — teammates will lose access and its Team Notes will be removed."
-		else
-			text ..= ` {sc} shared sessions are included — teammates will lose access and their Team Notes will be removed.`
-		end
+		text = locale.s("shell.sidebar.session.will_delete_with", {
+			will = text,
+			also = locale.s("shell.sidebar.session.also_deletes_shared_some", { n = sc }),
+		})
 	end
 	return text
 end
@@ -537,10 +536,16 @@ function M.view(): Node
 							else nil
 						local text = if also then locale.s("shell.sidebar.session.will_delete_with", { will = will, also = also }) else will
 						if M.on_cloud(c) then
-							text ..= " Its Cloud machine will also be deleted."
+							text = locale.s("shell.sidebar.session.will_delete_with", {
+								will = text,
+								also = locale.s("shell.sidebar.session.also_deletes_cloud"),
+							})
 						end
 						if shared_for(c.id) ~= nil then
-							text ..= " Teammates will lose access and its Team Notes will be removed."
+							text = locale.s("shell.sidebar.session.will_delete_with", {
+								will = text,
+								also = locale.s("shell.sidebar.session.also_deletes_shared"),
+							})
 						end
 						return text
 					end

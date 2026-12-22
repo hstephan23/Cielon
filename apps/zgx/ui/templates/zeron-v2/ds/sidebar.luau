@@ -514,6 +514,10 @@ local function drop_here(key: string): Node
 	}
 end
 
+local function is_busy_session(s: Session?): boolean
+	return s ~= nil and (s.status == "working" or s.status == "waiting")
+end
+
 local function menu_item(icon: Icon.Name, name: string, pick: () -> (), danger: boolean?): Node
 	return Menu.Row { icon = icon, label = name, danger = danger, role = "menuitem", on_click = pick }
 end
@@ -1353,6 +1357,9 @@ return ui.component(function(props: Props): Node
 						cur = cur,
 						hovered = hovered,
 						jump = jump,
+						action_shown = function(): boolean
+							return on_shelf:get() or not is_busy_session(cur())
+						end,
 						action = ui.show(
 							function(): boolean
 								return on_shelf:get()
@@ -1366,7 +1373,7 @@ return ui.component(function(props: Props): Node
 							end,
 							function(): Node
 								return corner("ds.sidebar.archive", "archive-minimalistic", function()
-									if props.on_archive then
+									if props.on_archive and not is_busy_session(cur()) then
 										props.on_archive(s.id)
 									end
 								end)
@@ -3046,20 +3053,37 @@ return ui.component(function(props: Props): Node
 			gap = 0,
 			rounded = "$radius.lg",
 			build = function()
+				local sec = sec_now()
+				local by_id = index:peek().by_id
+				local archivable = 0
+				for _, sid in sec.sessions do
+					if not is_busy_session(by_id[sid]) then
+						archivable += 1
+					end
+				end
 				return Menu.Group {
 					menu_item("pen", locale.s("ds.sidebar.rename"), function()
 						menu_open:set(false)
 						name:set(sec_now().name)
 						renaming:set(id)
 					end),
-					menu_item("archive-minimalistic", locale.s("ds.sidebar.archive_all"), function()
-						menu_open:set(false)
-						if props.on_archive then
-							for _, sid in sec_now().sessions do
-								props.on_archive(sid)
+					Menu.Row {
+						icon = "archive-minimalistic",
+						label = locale.s("ds.sidebar.archive_all"),
+						role = "menuitem",
+						disabled = #sec.sessions > 0 and archivable == 0,
+						on_click = function()
+							menu_open:set(false)
+							if props.on_archive then
+								local now_by_id = index:peek().by_id
+								for _, sid in sec_now().sessions do
+									if not is_busy_session(now_by_id[sid]) then
+										props.on_archive(sid)
+									end
+								end
 							end
-						end
-					end),
+						end,
+					},
 					menu_item("trash-bin-minimalistic", locale.s("ds.sidebar.delete"), function()
 						menu_open:set(false)
 						sections_edit(function(all: { Section }): { Section }
@@ -4692,6 +4716,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 				local loading = props.loading ~= nil and props.loading()
 				return not is_island and not loading and not grouped and #ix.everything == 0 and #ix.pinned_ids == 0
 					and not (props.hide_empty and props.hide_empty())
+					and not (props.narrowed and props.narrowed() and next(ix.archived) ~= nil)
 			end, ui.text {
 				locale.t("ds.sidebar.empty"),
 				id = "sidebar-empty",

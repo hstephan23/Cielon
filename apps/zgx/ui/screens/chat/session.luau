@@ -212,10 +212,10 @@ local function Session(id: Id?): Node
 			elseif k == "deleted" then
 				return ds.EmptyState {
 					icon = "trash-bin-minimalistic",
-					title = "This shared chat was deleted",
-					body = "The owner permanently deleted this conversation.",
+					title = ui.t("chat.session.deleted_title") :: any,
+					body = ui.t("chat.session.deleted_body") :: any,
 					action = {
-						label = "Return home",
+						label = ui.t("chat.session.return_home") :: any,
 						on_click = function()
 							local cur_id = which()
 							if cur_id then
@@ -233,10 +233,10 @@ local function Session(id: Id?): Node
 			elseif k == "revoked" then
 				return ds.EmptyState {
 					icon = "shield-check",
-					title = "Access removed",
-					body = "You no longer have access to this shared chat.",
+					title = ui.t("chat.session.revoked_title") :: any,
+					body = ui.t("chat.session.revoked_body") :: any,
 					action = {
-						label = "Return home",
+						label = ui.t("chat.session.return_home") :: any,
 						on_click = function()
 							local cur_id = which()
 							if cur_id then
@@ -395,7 +395,7 @@ local function Session(id: Id?): Node
 							tone = if is_archived_guest then "neutral" elseif is_frozen then "warning" else "info",
 							icon = if is_archived_guest then "archive-minimalistic" elseif is_frozen then "shield-check" else "eye",
 							title = if is_archived_guest
-								then "This shared chat is archived and read-only."
+								then locale.t("multiplayer.readonly.archived_banner")
 								elseif is_frozen then locale.t("multiplayer.readonly.frozen_banner")
 								elseif string.sub(mode, 1, 5) == "local" then locale.t("multiplayer.readonly.local_banner")
 								else locale.t("multiplayer.readonly.viewer_banner"),

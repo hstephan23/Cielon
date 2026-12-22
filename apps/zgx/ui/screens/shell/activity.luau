@@ -1,9 +1,11 @@
 -- The Activity sidebar: one list of the chats that need you, the one that came back last at the top.
 
 local sessions = require("@account/sessions")
+local multiplayer = require("@account/multiplayer")
 local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local route = require("@app/screens/shell/route")
+local splits = require("@app/screens/shell/split")
 
 local M = {}
 
@@ -148,6 +150,61 @@ M.ARCHIVE_AFTER = { 0, 1, 3, 7, 14, 30 }
 local back = ui.persist("activity_unarchived", {} :: { [string]: number })
 local seen_archived: { [string]: boolean }? = nil
 
+local function has_active_control_grant(chat_id: string): boolean
+	local feed = multiplayer.control_grants_now:peek()
+	if not feed or feed.chat_id ~= chat_id then
+		return false
+	end
+	local now_ms = multiplayer.now_ms()
+	if feed.active_grant and multiplayer.is_control_grant_active(feed.active_grant, now_ms) then
+		return true
+	end
+	for _, g in feed.grants or {} do
+		if g.status == "pending" or multiplayer.is_control_grant_active(g, now_ms) then
+			return true
+		end
+	end
+	return false
+end
+
+local function has_active_multiplayer(chat_id: string, share: multiplayer.ShareSummary?): boolean
+	if share ~= nil and share.role ~= "owner" then
+		return true
+	end
+	if #multiplayer.presence_for(chat_id) > 0 then
+		return true
+	end
+	if multiplayer.open_doors:peek()[chat_id] == true then
+		return true
+	end
+	if has_active_control_grant(chat_id) then
+		return true
+	end
+	return false
+end
+
+local function recent_multiplayer_activity(chat_id: string, share: multiplayer.ShareSummary?): number
+	local latest = 0
+	if share then
+		local updated = multiplayer.parse_timestamp(share.updated_at)
+		if updated and updated > latest then
+			latest = updated
+		end
+	end
+	local comments_feed = multiplayer.comments_now:peek()
+	if comments_feed and comments_feed.chat_id == chat_id then
+		for _, comment in comments_feed.comments or {} do
+			if comment.deleted_at == nil then
+				local at = multiplayer.parse_timestamp(comment.edited_at or comment.created_at)
+				if at and at > latest then
+					latest = at
+				end
+			end
+		end
+	end
+	return latest
+end
+
 local function sweep()
 	local days = M.archive_after:peek()
 	local now_state = sessions.now:peek()
@@ -187,20 +244,28 @@ local function sweep()
 	for _, id in now_state.places.pinned do
 		pinned[id] = true
 	end
+	local in_split: { [string]: boolean } = {}
+	for _, id in splits.grouped:peek() do
+		in_split[id] = true
+	end
 	local open = route.chat:peek().session
 	local cutoff = t - days * 86400
 	for _, c in now_state.chats do
 		local st = c.status
-		local idle_since = math.max(c.updated or 0, came_back[c.id] or 0)
+		local share = multiplayer.peek_share_for(c.id)
+		local idle_since = math.max(c.updated or 0, came_back[c.id] or 0, recent_multiplayer_activity(c.id, share))
 		if
 			not pinned[c.id]
 			and c.id ~= open
+			and not in_split[c.id]
 			and not c.sleep_until
 			and not c.woke
 			and not (st and (UNDER_WAY[st] or NEEDS_YOU[st]))
+			and not has_active_multiplayer(c.id, share)
 			and idle_since > 0
 			and idle_since < cutoff
 		then
+			splits.evict_chat(c.id)
 			sessions.archive(c.id)
 		end
 	end

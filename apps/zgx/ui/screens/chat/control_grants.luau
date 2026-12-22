@@ -292,9 +292,9 @@ local function expired_title_for(reason: string?): string
 	elseif reason == "share_frozen" then
 		return locale.s("multiplayer.control.expired_frozen")
 	elseif reason == "share_deleted" then
-		return "Control ended — this shared chat was deleted"
+		return locale.s("multiplayer.control.expired_deleted")
 	elseif reason == "share_archived" then
-		return "Control ended — this shared chat was archived"
+		return locale.s("multiplayer.control.expired_archived")
 	elseif reason == "policy_denied" then
 		return locale.s("multiplayer.control.expired_policy")
 	elseif reason == "host_incompatible" then
@@ -876,12 +876,12 @@ function M.Modal(): Node
 		local share = current_share()
 		if not share then
 			if multiplayer.removed_reason_for(cid) == "chat_deleted" then
-				return "This shared chat was deleted."
+				return locale.s("multiplayer.error.deleted")
 			end
 			return locale.s("multiplayer.error.forbidden")
 		end
 		if share.archived == true then
-			return "This shared chat is archived and read-only."
+			return locale.s("multiplayer.error.archived")
 		end
 		if share.role ~= "viewer" then
 			return locale.s("multiplayer.control.error_already_has_control")
@@ -929,12 +929,12 @@ function M.Modal(): Node
 		local share = multiplayer.peek_share_for(cid)
 		if not share then
 			modal_error:set(if multiplayer.peek_removed_reason_for(cid) == "chat_deleted"
-				then "This shared chat was deleted."
+				then locale.s("multiplayer.error.deleted")
 				else locale.s("multiplayer.error.forbidden"))
 			return
 		end
 		if share.archived == true then
-			modal_error:set("This shared chat is archived and read-only.")
+			modal_error:set(locale.s("multiplayer.error.archived"))
 			return
 		end
 		if share.role ~= "viewer" then
