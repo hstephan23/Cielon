@@ -42,21 +42,6 @@ const RUN_REVALIDATE: Duration = Duration::from_secs(30);
 const REFRESH_TICK: Duration = Duration::from_secs(60);
 const GITHUB_PROBE_EVERY: Duration = Duration::from_secs(5 * 60);
 const OFFLINE_MIN_VALIDITY: Duration = Duration::from_secs(30);
-const XAI_OAUTH_AHEAD: Duration = Duration::from_secs(75 * 60);
-
-fn run_min_validity(provider: VaultProvider) -> Duration {
-    match provider {
-        VaultProvider::XaiOauth => XAI_OAUTH_AHEAD,
-        _ => GRANT_SLACK,
-    }
-}
-
-fn refresh_ahead(provider: VaultProvider) -> Duration {
-    match provider {
-        VaultProvider::XaiOauth => XAI_OAUTH_AHEAD,
-        _ => REFRESH_AHEAD,
-    }
-}
 const GITHUB_MAX_PAGES: usize = 10;
 const HOSTS_MARKER: &str =
     "# Managed by Zeron Cloud (GitHub grant) — delete this line to manage gh yourself.";
@@ -388,7 +373,7 @@ impl CredentialBroker {
     ) -> HashMap<VaultProvider, GrantOutcome> {
         let mut out = HashMap::new();
         let mut wanted: Vec<VaultProvider> = Vec::new();
-        let hit = |p| self.cached(p, run_min_validity(p), Some(RUN_REVALIDATE));
+        let hit = |p| self.cached(p, GRANT_SLACK, Some(RUN_REVALIDATE));
         for &provider in providers {
             if wanted.contains(&provider) {
                 continue;
@@ -498,7 +483,7 @@ impl CredentialBroker {
     }
 
     async fn grant_for_run(&self, provider: VaultProvider) -> GrantOutcome {
-        self.grant_within(provider, run_min_validity(provider), Some(RUN_REVALIDATE))
+        self.grant_within(provider, GRANT_SLACK, Some(RUN_REVALIDATE))
             .await
     }
 
@@ -525,7 +510,7 @@ impl CredentialBroker {
     ) -> HashMap<VaultProvider, GrantOutcome> {
         let mut out = HashMap::new();
         let mut wanted: Vec<VaultProvider> = Vec::new();
-        let hit = |p| self.cached(p, run_min_validity(p), Some(RUN_REVALIDATE));
+        let hit = |p| self.cached(p, GRANT_SLACK, Some(RUN_REVALIDATE));
         for &provider in providers {
             if provider == VaultProvider::Github || wanted.contains(&provider) {
                 continue;
@@ -830,7 +815,6 @@ impl CredentialBroker {
         request: &mut RunRequest,
     ) -> Result<(), String> {
         let plan = self.plan(harness).await;
-        let mut handoffs: Vec<Value> = Vec::new();
         for (credential, grant) in &plan.use_grants {
             match credential.delivery {
                 CloudDelivery::Env(names) => {
@@ -849,24 +833,8 @@ impl CredentialBroker {
                     self.write_agent_file(harness, credential.vault, grant)
                         .await;
                 }
-                CloudDelivery::Api => {
-                    if let Some(value) = opencode_value(credential.vault, grant) {
-                        handoffs.push(json!({
-                            "integrationID": credential.group,
-                            "value": value,
-                        }));
-                    }
-                }
+                CloudDelivery::Api => {}
             }
-        }
-        if cloud_credentials(harness)
-            .iter()
-            .any(|c| c.delivery == CloudDelivery::Api)
-        {
-            request.env.insert(
-                zeron_harness::opencode::CREDENTIALS_ENV.into(),
-                Value::Array(handoffs).to_string(),
-            );
         }
         match harness {
             HarnessId::Hermes => {
@@ -1355,15 +1323,9 @@ impl CredentialBroker {
             {
                 GrantOutcome::Granted(grant) => {
                     self.write_claude_credentials(&grant).await;
-                    if pi_entry_managed(&self.inner.config.agents.pi_agent_dir, PI_CLAUDE_ENTRY) {
-                        self.write_agent_file(HarnessId::Pi, VaultProvider::Claude, &grant)
-                            .await;
-                    }
                 }
                 GrantOutcome::NotConnected(_) => {
                     self.clear_claude_credentials().await;
-                    self.clear_agent_file(HarnessId::Pi, VaultProvider::Claude)
-                        .await;
                 }
                 GrantOutcome::Unavailable(_) => {}
             }
@@ -1382,24 +1344,10 @@ impl CredentialBroker {
                         codex_chatgpt_auth_json(&grant, chrono::Utc::now()),
                     )
                     .await;
-                    if pi_codex_managed(&self.inner.config.agents.pi_agent_dir) {
-                        self.write_agent_file(HarnessId::Pi, VaultProvider::Codex, &grant)
-                            .await;
-                    }
-                    if hermes_record_managed(&self.inner.config.agents.hermes_home, VaultProvider::Codex) {
-                        self.write_agent_file(HarnessId::Hermes, VaultProvider::Codex, &grant)
-                            .await;
-                    }
                 }
                 GrantOutcome::NotConnected(_) => {
-                    {
-                        let _files = self.inner.files.lock().await;
-                        let _ = std::fs::remove_file(home.join("auth.json"));
-                    }
-                    self.clear_agent_file(HarnessId::Pi, VaultProvider::Codex)
-                        .await;
-                    self.clear_agent_file(HarnessId::Hermes, VaultProvider::Codex)
-                        .await;
+                    let _files = self.inner.files.lock().await;
+                    let _ = std::fs::remove_file(home.join("auth.json"));
                 }
                 GrantOutcome::Unavailable(_) => {}
             }
@@ -1424,24 +1372,23 @@ impl CredentialBroker {
                 GrantOutcome::Unavailable(_) => {}
             }
         }
-        for (harness, provider) in [
-            (HarnessId::Hermes, VaultProvider::XaiOauth),
-            (HarnessId::Hermes, VaultProvider::Nous),
-        ] {
-            let ahead = refresh_ahead(provider);
-            let Some(grant) = self.cached_grant(provider) else {
-                continue;
-            };
-            if grant.remaining_ms() > ahead.as_millis() as i64 {
-                continue;
-            }
-            match self.grant_within(provider, ahead, None).await {
+        if let Some(grant) = self.cached_grant(VaultProvider::Nous)
+            && grant.remaining_ms() <= REFRESH_AHEAD.as_millis() as i64
+        {
+            match self
+                .grant_within(VaultProvider::Nous, REFRESH_AHEAD, None)
+                .await
+            {
                 GrantOutcome::Granted(grant) => {
-                    if !self.native_file_login(harness, provider, &grant) {
-                        self.write_agent_file(harness, provider, &grant).await;
+                    if !self.native_file_login(HarnessId::Hermes, VaultProvider::Nous, &grant) {
+                        self.write_agent_file(HarnessId::Hermes, VaultProvider::Nous, &grant)
+                            .await;
                     }
                 }
-                GrantOutcome::NotConnected(_) => self.clear_agent_file(harness, provider).await,
+                GrantOutcome::NotConnected(_) => {
+                    self.clear_agent_file(HarnessId::Hermes, VaultProvider::Nous)
+                        .await;
+                }
                 GrantOutcome::Unavailable(_) => {}
             }
         }
@@ -1554,13 +1501,7 @@ impl CredentialBroker {
         let muse_record = muse_record(&self.inner.config.data_dir);
         let written = tokio::task::spawn_blocking(move || match (harness, vault) {
             (HarnessId::Grok, VaultProvider::Grok) => write_grok_entry(&agents.grok_home, &grant),
-            (HarnessId::Pi, VaultProvider::Codex) => write_pi_codex(&agents.pi_agent_dir, &grant),
-            (HarnessId::Pi, VaultProvider::Claude) => write_pi_entry(
-                &agents.pi_agent_dir,
-                PI_CLAUDE_ENTRY,
-                pi_claude_entry(&grant),
-            ),
-            (HarnessId::Hermes, VaultProvider::Codex | VaultProvider::Nous | VaultProvider::XaiOauth) => {
+            (HarnessId::Hermes, VaultProvider::Nous) => {
                 write_hermes(&agents.hermes_home, vault, &grant, chrono::Utc::now())
             }
             (HarnessId::Muse, VaultProvider::Muse) => {
@@ -1590,13 +1531,7 @@ impl CredentialBroker {
         let muse_record = muse_record(&self.inner.config.data_dir);
         let _ = tokio::task::spawn_blocking(move || match (harness, vault) {
             (HarnessId::Grok, VaultProvider::Grok) => clear_grok_managed(&agents.grok_home),
-            (HarnessId::Pi, VaultProvider::Codex) => clear_pi_codex(&agents.pi_agent_dir),
-            (HarnessId::Pi, VaultProvider::Claude) => {
-                clear_pi_entry(&agents.pi_agent_dir, PI_CLAUDE_ENTRY)
-            }
-            (HarnessId::Hermes, VaultProvider::Codex | VaultProvider::Nous | VaultProvider::XaiOauth) => {
-                clear_hermes(&agents.hermes_home, vault)
-            }
+            (HarnessId::Hermes, VaultProvider::Nous) => clear_hermes(&agents.hermes_home, vault),
             (HarnessId::Muse, VaultProvider::Muse) => clear_muse(&agents.muse_auth_file, &muse_record),
             (HarnessId::Devin, VaultProvider::Devin) => clear_devin(&agents.devin_dir, &record),
             _ => {}
@@ -1610,11 +1545,7 @@ impl CredentialBroker {
             (HarnessId::Grok, VaultProvider::Grok) => {
                 grok_scope(grant).is_some_and(|scope| grok_native(&agents.grok_home, Some(&scope)))
             }
-            (HarnessId::Pi, VaultProvider::Codex) => pi_codex_native(&agents.pi_agent_dir),
-            (HarnessId::Pi, VaultProvider::Claude) => {
-                pi_entry_native(&agents.pi_agent_dir, PI_CLAUDE_ENTRY)
-            }
-            (HarnessId::Hermes, VaultProvider::Codex | VaultProvider::Nous | VaultProvider::XaiOauth) => {
+            (HarnessId::Hermes, VaultProvider::Nous) => {
                 hermes_record_native(&agents.hermes_home, vault)
             }
             (HarnessId::Muse, VaultProvider::Muse) => muse_native(
@@ -1716,18 +1647,7 @@ pub fn not_signed_in(harness: HarnessId) -> String {
 
 const STORE_LOCK_WAIT: Duration = Duration::from_secs(5);
 
-enum StoreGuard {
-    Flock(#[allow(dead_code)] std::fs::File),
-    Dir(PathBuf),
-}
-
-impl Drop for StoreGuard {
-    fn drop(&mut self) {
-        if let StoreGuard::Dir(path) = self {
-            let _ = std::fs::remove_dir(path);
-        }
-    }
-}
+struct StoreGuard(#[allow(dead_code)] std::fs::File);
 
 fn lock_file_of(file: &Path) -> PathBuf {
     let mut name = file.file_name().unwrap_or_default().to_os_string();
@@ -1750,7 +1670,7 @@ fn flock(path: &Path) -> Result<StoreGuard, String> {
     let deadline = Instant::now() + STORE_LOCK_WAIT;
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(StoreGuard::Flock(file)),
+            Ok(()) => return Ok(StoreGuard(file)),
             Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(25));
             }
@@ -1758,34 +1678,6 @@ fn flock(path: &Path) -> Result<StoreGuard, String> {
                 return Err(format!("{} is locked by the agent", path.display()));
             }
             Err(std::fs::TryLockError::Error(err)) => return Err(err.to_string()),
-        }
-    }
-}
-
-fn dir_lock(path: &Path) -> Result<StoreGuard, String> {
-    if let Some(dir) = path.parent() {
-        private_dir(dir).map_err(|e| e.to_string())?;
-    }
-    let deadline = Instant::now() + STORE_LOCK_WAIT;
-    loop {
-        match std::fs::create_dir(path) {
-            Ok(()) => return Ok(StoreGuard::Dir(path.to_path_buf())),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = std::fs::metadata(path)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|at| at.elapsed().ok())
-                    .is_some_and(|age| age > Duration::from_secs(30));
-                if stale {
-                    let _ = std::fs::remove_dir(path);
-                    continue;
-                }
-                if Instant::now() > deadline {
-                    return Err(format!("{} is locked by the agent", path.display()));
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(err) => return Err(err.to_string()),
         }
     }
 }
@@ -1919,55 +1811,8 @@ fn clear_grok_managed(grok_home: &Path) {
     }
 }
 
-const PI_CODEX_ENTRY: &str = "openai-codex";
-
 fn pi_auth_file(pi_dir: &Path) -> PathBuf {
     pi_dir.join("auth.json")
-}
-
-fn pi_codex_entry(grant: &Grant) -> Value {
-    let account_id = grant.account_id.clone().or_else(|| {
-        jwt_payload(&grant.access_token)?["https://api.openai.com/auth"]["chatgpt_account_id"]
-            .as_str()
-            .map(str::to_owned)
-    });
-    let mut entry = json!({
-        "type": "oauth",
-        "access": grant.access_token,
-        "refresh": "",
-        "expires": grant.expires_at,
-    });
-    if let Some(account_id) = account_id {
-        entry["accountId"] = json!(account_id);
-    }
-    entry
-}
-
-fn pi_codex_native(pi_dir: &Path) -> bool {
-    pi_entry_native(pi_dir, PI_CODEX_ENTRY)
-}
-
-fn pi_codex_managed(pi_dir: &Path) -> bool {
-    pi_entry_managed(pi_dir, PI_CODEX_ENTRY)
-}
-
-const PI_CLAUDE_ENTRY: &str = "anthropic";
-
-fn pi_claude_entry(grant: &Grant) -> Value {
-    json!({
-        "type": "oauth",
-        "access": grant.access_token,
-        "refresh": "",
-        "expires": grant.expires_at,
-    })
-}
-
-fn pi_entry_native(pi_dir: &Path, name: &str) -> bool {
-    read_json(&pi_auth_file(pi_dir)).is_some_and(|v| has_refresh(&v[name], "refresh"))
-}
-
-fn pi_entry_managed(pi_dir: &Path, name: &str) -> bool {
-    read_json(&pi_auth_file(pi_dir)).is_some_and(|v| is_managed(&v[name], "refresh"))
 }
 
 fn pi_native(pi_dir: &Path) -> bool {
@@ -1975,44 +1820,6 @@ fn pi_native(pi_dir: &Path) -> bool {
         return false;
     };
     map.values().any(|entry| !is_managed(entry, "refresh"))
-}
-
-fn write_pi_codex(pi_dir: &Path, grant: &Grant) -> Result<(), String> {
-    write_pi_entry(pi_dir, PI_CODEX_ENTRY, pi_codex_entry(grant))
-}
-
-fn write_pi_entry(pi_dir: &Path, name: &str, desired: Value) -> Result<(), String> {
-    update_json_store(&pi_auth_file(pi_dir), dir_lock, |map| {
-        match map.get(name) {
-            Some(entry) if !is_managed(entry, "refresh") => false,
-            Some(entry) if *entry == desired => false,
-            _ => {
-                map.insert(name.into(), desired);
-                true
-            }
-        }
-    })
-}
-
-fn clear_pi_codex(pi_dir: &Path) {
-    clear_pi_entry(pi_dir, PI_CODEX_ENTRY);
-}
-
-fn clear_pi_entry(pi_dir: &Path, name: &str) {
-    let file = pi_auth_file(pi_dir);
-    if !file.exists() {
-        return;
-    }
-    let result = update_json_store(&file, dir_lock, |map| {
-        let managed = map.get(name).is_some_and(|e| is_managed(e, "refresh"));
-        if managed {
-            map.remove(name);
-        }
-        managed
-    });
-    if let Err(error) = result {
-        tracing::warn!(%error, entry = name, "credentials: failed to clear a managed Pi login");
-    }
 }
 
 fn hermes_auth_file(home: &Path) -> PathBuf {
@@ -2029,9 +1836,7 @@ fn hermes_shared_dir(data_dir: &Path) -> PathBuf {
 
 fn hermes_id(vault: VaultProvider) -> Option<&'static str> {
     match vault {
-        VaultProvider::Codex => Some("openai-codex"),
         VaultProvider::Nous => Some("nous"),
-        VaultProvider::XaiOauth => Some("xai-oauth"),
         _ => None,
     }
 }
@@ -2060,10 +1865,6 @@ fn hermes_record_native(home: &Path, vault: VaultProvider) -> bool {
         .is_some_and(|r| hermes_refresh(&r).is_some_and(|t| !t.trim().is_empty()))
 }
 
-fn hermes_record_managed(home: &Path, vault: VaultProvider) -> bool {
-    hermes_record_of(home, vault).is_some_and(|r| hermes_refresh(&r) == Some(""))
-}
-
 fn hermes_native(home: &Path) -> bool {
     let Some(auth) = read_json(&hermes_auth_file(home)) else {
         return false;
@@ -2090,41 +1891,7 @@ fn iso_utc(ms: i64) -> String {
 fn hermes_record(vault: VaultProvider, grant: &Grant, now: chrono::DateTime<chrono::Utc>) -> Option<Value> {
     let now_iso = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let expires_in = ((grant.expires_at - now.timestamp_millis()) / 1000).max(0);
-    let setting = |key: &str| grant.settings.get(key).filter(|v| !v.is_empty()).cloned();
     Some(match vault {
-        VaultProvider::Codex => {
-            let mut tokens = json!({
-                "access_token": grant.access_token,
-                "refresh_token": "",
-            });
-            if let Some(id_token) = grant.id_token.as_ref().filter(|t| !t.is_empty()) {
-                tokens["id_token"] = json!(id_token);
-            }
-            if let Some(account) = grant.account_id.as_ref() {
-                tokens["account_id"] = json!(account);
-            }
-            json!({ "tokens": tokens, "last_refresh": now_iso, "auth_mode": "chatgpt" })
-        }
-        VaultProvider::XaiOauth => {
-            let mut tokens = json!({
-                "access_token": grant.access_token,
-                "refresh_token": "",
-                "expires_in": expires_in,
-                "token_type": setting("token_type").unwrap_or_else(|| "Bearer".into()),
-            });
-            if let Some(id_token) = setting("id_token") {
-                tokens["id_token"] = json!(id_token);
-            }
-            let mut record = json!({
-                "tokens": tokens,
-                "last_refresh": now_iso,
-                "auth_mode": "oauth_device_code",
-            });
-            if let Some(endpoint) = setting("token_endpoint") {
-                record["discovery"] = json!({ "token_endpoint": endpoint });
-            }
-            record
-        }
         VaultProvider::Nous => {
             let mut record = serde_json::Map::new();
             for (key, value) in &grant.settings {
@@ -2388,36 +2155,6 @@ fn clear_muse(file: &Path, record: &Path) {
     }
     if !file.exists() {
         let _ = std::fs::remove_file(record);
-    }
-}
-
-fn opencode_value(vault: VaultProvider, grant: &Grant) -> Option<Value> {
-    match vault {
-        VaultProvider::Codex => {
-            let mut value = json!({
-                "type": "oauth",
-                "refresh": "",
-                "access": grant.access_token,
-                "expires": grant.expires_at,
-            });
-            let account = grant.account_id.clone().or_else(|| {
-                jwt_payload(&grant.access_token)?["https://api.openai.com/auth"]
-                    ["chatgpt_account_id"]
-                    .as_str()
-                    .map(str::to_owned)
-            });
-            if let Some(account) = account {
-                value["metadata"] = json!({ "accountID": account });
-            }
-            Some(value)
-        }
-        VaultProvider::Copilot => Some(json!({
-            "type": "oauth",
-            "refresh": grant.access_token,
-            "access": grant.access_token,
-            "expires": 0,
-        })),
-        _ => None,
     }
 }
 
@@ -2707,12 +2444,8 @@ pub fn discard_managed_credentials(config: &BrokerConfig) {
     clear_managed_claude(config);
     let agents = &config.agents;
     clear_grok_managed(&agents.grok_home);
-    clear_pi_codex(&agents.pi_agent_dir);
-    clear_pi_entry(&agents.pi_agent_dir, PI_CLAUDE_ENTRY);
     clear_devin(&agents.devin_dir, &devin_record(&config.data_dir));
-    for vault in [VaultProvider::Codex, VaultProvider::Nous, VaultProvider::XaiOauth] {
-        clear_hermes(&agents.hermes_home, vault);
-    }
+    clear_hermes(&agents.hermes_home, VaultProvider::Nous);
     clear_muse(&agents.muse_auth_file, &muse_record(&config.data_dir));
 }
 
@@ -3328,41 +3061,34 @@ mod tests {
         let toml: toml::Table = devin_toml(&g).unwrap().parse().unwrap();
         assert_eq!(toml["windsurf_api_key"].as_str(), Some("tok"));
         assert!(toml.get("devin_api_key").is_none());
-        let pi = pi_codex_entry(&g);
-        assert_eq!(pi["refresh"], "");
-        assert_eq!(pi["accountId"], "acct_1");
-        assert_eq!(pi["expires"], g.expires_at);
     }
 
     #[test]
-    fn pis_claude_entry_runs_on_the_claude_login_and_its_own_stays() {
+    fn pi_native_recognizes_local_entries_and_ignores_legacy_managed_ones() {
         let dir = tempfile::tempdir().unwrap();
-        let mut g = grant("claude-access");
-        g.provider = "claude".into();
-        write_pi_entry(dir.path(), PI_CLAUDE_ENTRY, pi_claude_entry(&g)).unwrap();
-        let auth = read_json(&dir.path().join("auth.json")).unwrap();
-        assert_eq!(
-            auth["anthropic"],
-            json!({"type": "oauth", "access": "claude-access", "refresh": "", "expires": g.expires_at})
-        );
-        assert!(pi_entry_managed(dir.path(), PI_CLAUDE_ENTRY));
-        assert!(!pi_native(dir.path()), "only the broker's entry is there");
+        assert!(!pi_native(dir.path()));
+        std::fs::write(
+            dir.path().join("auth.json"),
+            r#"{"anthropic":{"type":"oauth","access":"legacy","refresh":"","expires":1}}"#,
+        )
+        .unwrap();
+        assert!(!pi_native(dir.path()), "legacy empty-refresh entries are not native");
         std::fs::write(
             dir.path().join("auth.json"),
             r#"{"anthropic":{"type":"oauth","access":"own","refresh":"rt","expires":1}}"#,
         )
         .unwrap();
-        assert!(pi_entry_native(dir.path(), PI_CLAUDE_ENTRY));
-        write_pi_entry(dir.path(), PI_CLAUDE_ENTRY, pi_claude_entry(&g)).unwrap();
-        clear_pi_entry(dir.path(), PI_CLAUDE_ENTRY);
-        let auth = read_json(&dir.path().join("auth.json")).unwrap();
-        assert_eq!(auth["anthropic"]["access"], "own");
         assert!(pi_native(dir.path()));
-        assert!(!dir.path().join("auth.json.lock").exists());
+        std::fs::write(
+            dir.path().join("auth.json"),
+            r#"{"kimi-coding":{"type":"api_key","key":"k"}}"#,
+        )
+        .unwrap();
+        assert!(pi_native(dir.path()));
     }
 
     #[test]
-    fn hermes_records_carry_no_refresh_token_and_a_fresh_last_refresh() {
+    fn hermes_records_carry_no_refresh_token_and_only_support_nous() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         std::fs::write(
@@ -3371,13 +3097,10 @@ mod tests {
         )
         .unwrap();
         let now = chrono::Utc::now();
-        write_hermes(home, VaultProvider::Codex, &grant("chatgpt-at"), now).unwrap();
-        let mut xai = grant("xai-at");
-        xai.settings = BTreeMap::from([
-            ("token_endpoint".to_string(), "https://auth.x.ai/oauth2/token".to_string()),
-            ("id_token".to_string(), "i.d.t".to_string()),
-        ]);
-        write_hermes(home, VaultProvider::XaiOauth, &xai, now).unwrap();
+        assert!(hermes_record(VaultProvider::Codex, &grant("chatgpt-at"), now).is_none());
+        assert!(hermes_record(VaultProvider::XaiOauth, &grant("xai-at"), now).is_none());
+        assert!(write_hermes(home, VaultProvider::Codex, &grant("chatgpt-at"), now).is_err());
+        assert!(write_hermes(home, VaultProvider::XaiOauth, &grant("xai-at"), now).is_err());
         let mut nous = grant("nous-at");
         nous.settings = BTreeMap::from([
             ("portal_base_url".to_string(), "https://portal.nousresearch.com".to_string()),
@@ -3390,37 +3113,23 @@ mod tests {
         let auth = read_json(&home.join("auth.json")).unwrap();
         let providers = &auth["providers"];
         let iso = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        assert_eq!(providers["openai-codex"]["tokens"]["access_token"], "chatgpt-at");
-        assert_eq!(providers["openai-codex"]["tokens"]["refresh_token"], "");
-        assert_eq!(providers["openai-codex"]["tokens"]["account_id"], "acct_1");
-        assert_eq!(providers["openai-codex"]["last_refresh"], iso);
-        assert_eq!(providers["openai-codex"]["auth_mode"], "chatgpt");
-        assert_eq!(providers["xai-oauth"]["tokens"]["refresh_token"], "");
-        assert_eq!(providers["xai-oauth"]["tokens"]["id_token"], "i.d.t");
-        assert_eq!(
-            providers["xai-oauth"]["discovery"]["token_endpoint"],
-            "https://auth.x.ai/oauth2/token"
-        );
-        assert!(providers["xai-oauth"]["tokens"]["expires_in"].as_i64().unwrap() > 3000);
+        assert!(providers.get("openai-codex").is_none());
+        assert!(providers.get("xai-oauth").is_none());
         assert_eq!(providers["nous"]["access_token"], "nous-at");
         assert_eq!(providers["nous"]["refresh_token"], "");
         assert_eq!(providers["nous"]["client_id"], "hermes-cli");
         assert_eq!(providers["nous"]["portal_base_url"], "https://portal.nousresearch.com");
         assert!(!auth.to_string().contains("must-not-leak"));
         assert_eq!(providers["anthropic"]["tokens"]["refresh_token"], "own-rt");
-        assert_eq!(auth["active_provider"], "openai-codex");
+        assert_eq!(auth["active_provider"], "nous");
         assert_eq!(auth["credential_pool"]["openrouter"][0]["id"], "x");
         assert_eq!(auth["updated_at"], iso);
-        assert!(hermes_record_managed(home, VaultProvider::Nous));
         let before = std::fs::read(home.join("auth.json")).unwrap();
-        write_hermes(home, VaultProvider::Codex, &grant("chatgpt-at"), now + chrono::Duration::minutes(5)).unwrap();
+        write_hermes(home, VaultProvider::Nous, &nous, now + chrono::Duration::minutes(5)).unwrap();
         assert_eq!(std::fs::read(home.join("auth.json")).unwrap(), before);
         assert!(hermes_native(home));
-        clear_hermes(home, VaultProvider::Codex);
-        clear_hermes(home, VaultProvider::XaiOauth);
         clear_hermes(home, VaultProvider::Nous);
         let auth = read_json(&home.join("auth.json")).unwrap();
-        assert!(auth["providers"].get("openai-codex").is_none());
         assert!(auth["providers"].get("nous").is_none());
         assert!(auth.get("active_provider").is_none(), "it named a login now gone");
         assert_eq!(auth["providers"]["anthropic"]["tokens"]["access_token"], "own");
@@ -3435,10 +3144,10 @@ mod tests {
             r#"{"active_provider":"anthropic","providers":{"anthropic":{"tokens":{"access_token":"own","refresh_token":"own-rt"}}}}"#,
         )
         .unwrap();
-        write_hermes(dir.path(), VaultProvider::Codex, &grant("chatgpt-at"), chrono::Utc::now()).unwrap();
+        write_hermes(dir.path(), VaultProvider::Nous, &grant("nous-at"), chrono::Utc::now()).unwrap();
         let auth = read_json(&dir.path().join("auth.json")).unwrap();
         assert_eq!(auth["active_provider"], "anthropic");
-        assert_eq!(auth["providers"]["openai-codex"]["tokens"]["access_token"], "chatgpt-at");
+        assert_eq!(auth["providers"]["nous"]["access_token"], "nous-at");
     }
 
     #[test]
@@ -3496,29 +3205,6 @@ mod tests {
         assert_eq!(read_json(&file).unwrap()["providers"]["meta"]["access_token"], "own");
         g.settings.insert("document".into(), "[1]".into());
         assert!(muse_document(&g).is_err());
-    }
-
-    #[test]
-    fn opencode_takes_chatgpt_with_no_refresh_token_and_copilot_as_it_keeps_it() {
-        let chatgpt = opencode_value(VaultProvider::Codex, &grant("at")).unwrap();
-        assert_eq!(chatgpt["type"], "oauth");
-        assert_eq!(chatgpt["refresh"], "");
-        assert_eq!(chatgpt["access"], "at");
-        assert_eq!(chatgpt["metadata"]["accountID"], "acct_1");
-        let copilot = opencode_value(VaultProvider::Copilot, &grant("gho_token")).unwrap();
-        assert_eq!(
-            copilot,
-            json!({"type": "oauth", "refresh": "gho_token", "access": "gho_token", "expires": 0})
-        );
-        assert!(opencode_value(VaultProvider::Grok, &grant("x")).is_none());
-    }
-
-    #[test]
-    fn grants_that_must_outlive_an_agents_own_refresh_are_asked_for_ahead() {
-        assert_eq!(run_min_validity(VaultProvider::XaiOauth), XAI_OAUTH_AHEAD);
-        assert_eq!(run_min_validity(VaultProvider::Codex), GRANT_SLACK);
-        assert!(refresh_ahead(VaultProvider::XaiOauth) > Duration::from_secs(3600));
-        assert_eq!(refresh_ahead(VaultProvider::Grok), REFRESH_AHEAD);
     }
 
     #[test]

@@ -242,7 +242,7 @@ const fn cloud(
 
 pub fn cloud_credentials(harness: HarnessId) -> &'static [CloudCredential] {
     use crate::VaultProvider as V;
-    use CloudDelivery::{Api, Env, File};
+    use CloudDelivery::{Env, File};
     const ANTHROPIC: &[&str] = &["ANTHROPIC_API_KEY"];
     const OPENAI: &[&str] = &["OPENAI_API_KEY"];
     const OPENROUTER: &[&str] = &["OPENROUTER_API_KEY"];
@@ -274,9 +274,6 @@ pub fn cloud_credentials(harness: HarnessId) -> &'static [CloudCredential] {
         cloud(V::AnthropicKey, "anthropic", Env(ANTHROPIC)),
     ];
     const PI: &[CloudCredential] = &[
-        cloud(V::Codex, "openai-codex", File),
-        cloud(V::Claude, "anthropic", File),
-        cloud(V::Copilot, "github-copilot", Env(&["COPILOT_GITHUB_TOKEN"])),
         cloud(V::AnthropicKey, "anthropic", Env(ANTHROPIC)),
         cloud(V::OpenaiKey, "openai", Env(OPENAI)),
         cloud(V::OpenrouterKey, "openrouter", Env(OPENROUTER)),
@@ -286,8 +283,6 @@ pub fn cloud_credentials(harness: HarnessId) -> &'static [CloudCredential] {
         cloud(V::AiGatewayKey, "vercel-ai-gateway", Env(GATEWAY)),
     ];
     const OPENCODE: &[CloudCredential] = &[
-        cloud(V::Codex, "openai", Api),
-        cloud(V::Copilot, "github-copilot", Api),
         cloud(V::AnthropicKey, "anthropic", Env(ANTHROPIC)),
         cloud(V::OpenaiKey, "openai", Env(OPENAI)),
         cloud(V::OpenrouterKey, "openrouter", Env(OPENROUTER)),
@@ -301,9 +296,7 @@ pub fn cloud_credentials(harness: HarnessId) -> &'static [CloudCredential] {
         cloud(V::AiGatewayKey, "vercel", Env(GATEWAY)),
     ];
     const HERMES: &[CloudCredential] = &[
-        cloud(V::Codex, "openai-codex", File),
         cloud(V::Nous, "nous", File),
-        cloud(V::XaiOauth, "xai-oauth", File),
         cloud(V::AnthropicKey, "anthropic", Env(ANTHROPIC)),
         cloud(V::OpenaiKey, "openai-api", Env(OPENAI)),
         cloud(V::OpenrouterKey, "openrouter", Env(OPENROUTER)),
@@ -339,6 +332,15 @@ pub fn cloud_login_options(harness: HarnessId) -> Vec<LoginOption> {
     if harness == HarnessId::Antigravity {
         return Vec::new();
     }
+    if matches!(harness, HarnessId::Pi | HarnessId::Opencode) {
+        return Vec::new();
+    }
+    if harness == HarnessId::Hermes {
+        return login_options(harness)
+            .into_iter()
+            .filter(|option| option.provider == Some("nous"))
+            .collect();
+    }
     if runs_on_cloud(harness) && signs_in(harness) {
         login_options(harness)
     } else {
@@ -356,14 +358,9 @@ pub fn cloud_login_vault(
         .into_iter()
         .find(|o| o.provider == provider)?;
     Some(match (harness, option.provider) {
-        (HarnessId::ClaudeCode, _) | (HarnessId::Pi, Some("anthropic")) => V::Claude,
-        (HarnessId::Codex, _)
-        | (HarnessId::Pi, Some("openai-codex"))
-        | (HarnessId::Opencode, Some("openai"))
-        | (HarnessId::Hermes, Some("openai-codex")) => V::Codex,
-        (HarnessId::Pi | HarnessId::Opencode, Some("github-copilot")) => V::Copilot,
+        (HarnessId::ClaudeCode, _) => V::Claude,
+        (HarnessId::Codex, _) => V::Codex,
         (HarnessId::Hermes, Some("nous")) => V::Nous,
-        (HarnessId::Hermes, Some("xai-oauth")) => V::XaiOauth,
         (HarnessId::Cursor, _) => V::CursorKey,
         (HarnessId::Devin, _) => V::Devin,
         (HarnessId::Grok, _) => V::Grok,
@@ -386,6 +383,11 @@ pub fn cloud_note(harness: HarnessId) -> Option<&'static str> {
             "On Cloud, Antigravity uses your Google Gemini API key (per Google Antigravity Terms of Service).",
         ),
         HarnessId::Fx => Some("On Cloud, fx uses your Vercel AI Gateway, OpenAI or Anthropic key."),
+        HarnessId::Pi => Some("On Cloud, Pi uses your provider API keys."),
+        HarnessId::Opencode => Some("On Cloud, OpenCode uses your provider API keys."),
+        HarnessId::Hermes => {
+            Some("On Cloud, Hermes uses your Nous Portal account or provider API keys.")
+        }
         _ => None,
     }
 }
@@ -411,11 +413,37 @@ mod tests {
                 assert_eq!(cloud_login_vault(harness, None), None);
                 assert_eq!(cloud_key_providers(harness), vec![V::GeminiKey]);
                 assert!(cloud_note(harness).is_some());
+            } else if matches!(harness, HarnessId::Pi | HarnessId::Opencode) {
+                assert!(cloud_login_options(harness).is_empty(), "{harness:?}");
+                assert!(
+                    cloud_credentials(harness)
+                        .iter()
+                        .all(|c| c.vault.is_api_key()),
+                    "{harness:?} on Cloud must use API keys only"
+                );
+                assert!(cloud_note(harness).is_some(), "{harness:?}");
+            } else if harness == HarnessId::Hermes {
+                let providers: Vec<_> = cloud_login_options(harness)
+                    .iter()
+                    .map(|o| o.provider)
+                    .collect();
+                assert_eq!(providers, vec![Some("nous")]);
+                assert!(cloud_note(harness).is_some());
             } else if signs_in(harness) {
                 assert_eq!(
                     cloud_login_options(harness),
                     login_options(harness),
                     "{harness:?}"
+                );
+            }
+        }
+        for harness in [HarnessId::Pi, HarnessId::Opencode, HarnessId::Hermes] {
+            for forbidden in [V::Claude, V::Codex, V::Copilot, V::XaiOauth] {
+                assert!(
+                    cloud_credentials(harness)
+                        .iter()
+                        .all(|c| c.vault != forbidden),
+                    "{harness:?} on Cloud must never receive {forbidden:?}"
                 );
             }
         }
@@ -442,25 +470,40 @@ mod tests {
                 }
             }
         }
+        assert_eq!(cloud_login_vault(HarnessId::Pi, Some("anthropic")), None);
+        assert_eq!(cloud_login_vault(HarnessId::Pi, Some("openai-codex")), None);
         assert_eq!(
-            cloud_login_vault(HarnessId::Pi, Some("anthropic")),
-            Some(V::Claude)
+            cloud_login_vault(HarnessId::Pi, Some("github-copilot")),
+            None
         );
+        assert_eq!(cloud_login_vault(HarnessId::Opencode, Some("openai")), None);
         assert_eq!(
-            cloud_login_vault(HarnessId::Hermes, Some("nous")),
-            Some(V::Nous)
+            cloud_login_vault(HarnessId::Opencode, Some("github-copilot")),
+            None
         );
         assert_eq!(
             cloud_login_vault(HarnessId::Opencode, Some("anthropic")),
             None
         );
         assert_eq!(
-            cloud_login_vault(HarnessId::Pi, Some("openai-codex")),
-            Some(V::Codex)
+            cloud_login_vault(HarnessId::Hermes, Some("openai-codex")),
+            None
+        );
+        assert_eq!(
+            cloud_login_vault(HarnessId::Hermes, Some("xai-oauth")),
+            None
+        );
+        assert_eq!(
+            cloud_login_vault(HarnessId::Hermes, Some("nous")),
+            Some(V::Nous)
         );
         assert_eq!(cloud_login_vault(HarnessId::Grok, None), Some(V::Grok));
         assert_eq!(cloud_login_vault(HarnessId::Grok, Some("xai")), Some(V::Grok));
-        assert_eq!(cloud_login_vault(HarnessId::ClaudeCode, Some("anthropic")), Some(V::Claude));
+        assert_eq!(
+            cloud_login_vault(HarnessId::ClaudeCode, Some("anthropic")),
+            Some(V::Claude)
+        );
+        assert_eq!(cloud_login_vault(HarnessId::Codex, None), Some(V::Codex));
         assert_eq!(cloud_key_providers(HarnessId::Grok), vec![V::XaiKey]);
     }
 
