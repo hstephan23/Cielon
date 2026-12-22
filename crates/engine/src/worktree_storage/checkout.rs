@@ -116,6 +116,7 @@ impl Entry {
             disposing: None,
             revision: new_id(),
             foreign_use: false,
+            ephemeral: false,
         };
         entry.verify(&entry.path)?;
         Ok(entry)
@@ -416,6 +417,7 @@ impl Storage {
             _ => return Ok(false),
         };
         if !checkout_path.try_exists()? {
+            self.evict_allocation(&mut e);
             e.phase = Phase::Sleeping;
             self.save(&mut e)?;
             return Ok(true);
@@ -446,15 +448,29 @@ impl Storage {
             return Err(err);
         }
         let _ = fs::remove_dir(e.stage_dir());
-        // Evict disposable private build cache directory if any.
-        let build_dir = self.allocation(&e, e.generation);
-        if build_dir.exists() {
-            let _ = fs::remove_dir_all(&build_dir);
-        }
+        // Evict disposable private build cache directory if owned by this entry.
+        self.evict_allocation(&mut e);
         e.phase = Phase::Sleeping;
         e.staged = Some(now_ms());
         self.save(&mut e)?;
         Ok(true)
+    }
+
+    fn evict_allocation(&self, e: &mut Entry) {
+        let Some(expected) = e.allocation.as_deref() else {
+            return;
+        };
+        let build_dir = self.allocation(e, e.generation);
+        let removed_or_absent = if build_dir.try_exists().unwrap_or(false) {
+            file_id(&build_dir).ok().as_deref() == Some(expected)
+                && fs::remove_dir_all(&build_dir).is_ok()
+        } else {
+            true
+        };
+        if removed_or_absent {
+            e.generation += 1;
+            e.allocation = None;
+        }
     }
 
     pub(super) fn restore_ephemeral_sync(&self, path: &Path) -> Result<PathBuf> {
