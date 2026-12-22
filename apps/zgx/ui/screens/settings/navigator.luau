@@ -1,8 +1,7 @@
--- Settings → Navigator: Crew Presets, inline Crew Editor, default Navigator Icon,
--- default Worker Access, cross-harness Review Gate, landing commit style, and guardrails.
-
+-- Settings → Navigator. The editor takes the place of the overview for one visit.
 local ds = require("@ds")
 local toast = require("@ds/toast")
+local status = require("@ds/status")
 local search = require("@app/screens/settings/search")
 local visits = require("@app/screens/settings/visits")
 local navigator = require("@account/navigator")
@@ -32,653 +31,481 @@ do
 	}
 	search.index(M.ID, "Navigator", "navigator orchestrator crew mission board depth worktree review", rows)
 	search.on_open(M.ID, function(hit: search.Hit)
+		if navigator.editor_mode:peek() then
+			CrewEditor.request_exit(function()
+				search.open(hit)
+			end)
+			return
+		end
 		if hit.tab then
 			M.tab:set(hit.tab)
 		end
 	end)
 end
 
-local function current(): navigator.NavigatorSettings
-	return navigator.settings:get() or {
-		defaultCrewPresetId = "auto-crew",
-		defaultAvatar = nil,
-		defaultWorkerAccess = "inherit",
-		defaultRequireReviewer = false,
-		maxConcurrentWorkers = 4,
-		maxRetriesPerTask = 3,
-		maxDepth = 1,
-		stallTimeoutSecs = 300,
-		errorLoopThreshold = 4,
-		softBudgetUsd = nil,
-		landMode = "merge",
-		defaultWritePolicy = "whenQuiescent",
-		presets = {},
+local function saving(): boolean
+	return navigator.saving:get()
+end
+
+local function report_error(err: any)
+	toast.show {
+		title = "Could not save Navigator settings",
+		body = err and err.message or "Please try again.",
+		tone = "danger",
 	}
 end
 
-local function patch_settings(patch: { [string]: any })
-	local next_cfg: any = table.clone(current() :: any)
-	for k, v in patch do
-		next_cfg[k] = if v == "__nil__" then nil else v
+local function patch_setting(key: string, value: any)
+	local current = navigator.settings:peek()
+	if not current or (current :: any)[key] == value then
+		return
 	end
-	navigator.save_settings(next_cfg):after(function() end, function(err: any)
-		toast.show { title = "Could not save Navigator settings", body = err and err.message or "Engine error", tone = "danger" }
+	local next_cfg: any = table.clone(current)
+	next_cfg[key] = value
+	navigator.save_settings(next_cfg):after(nil, report_error)
+end
+
+-- Inputs write their own value before on_change. Stay in sync with the engine's
+-- normalized response and with the store rolling back a failed optimistic write.
+local function setting(key: string): State<any>
+	local function read(): any
+		local value = (navigator.settings:get() :: any)[key]
+		return if key == "defaultWritePolicy" and value == nil then "whenQuiescent" else value
+	end
+	local state = ui.use_state(read())
+	ui.effect(function()
+		state:set(read())
 	end)
+	return state
 end
 
-local function unique_preset_id(base_slug: string): string
-	local clean = string.gsub(string.lower(base_slug), "[^%w%-]+", "-")
-	clean = string.gsub(clean, "%-+", "-")
-	clean = string.gsub(clean, "^%-+", "")
-	clean = string.gsub(clean, "%-+$", "")
-	if clean == "" then
-		clean = "custom-crew"
-	end
-	local used: { [string]: boolean } = {}
-	for _, id in navigator.BUILTIN_IDS do
-		used[id] = true
-	end
-	for _, p in navigator.presets:peek() do
-		used[p.id] = true
-	end
-	if not used[clean] then
-		return clean
-	end
-	local n = 2
-	while used[`{clean}-{n}`] do
-		n += 1
-	end
-	return `{clean}-{n}`
-end
-
-local function starter_roles(): { navigator.CrewRoleSpec }
-	return {
-		{
-			role = "implementer",
-			description = "Writes code and tests in isolated worktrees when parallelized.",
-			preferred = {},
-			defaultIsolation = "auto",
-			enabled = true,
-		},
-		{
-			role = "scout",
-			description = "Read-only exploration and research on the shared checkout.",
-			preferred = {},
-			defaultIsolation = "shared",
-			enabled = true,
-		},
-		{
-			role = "reviewer",
-			description = "Read-only diff auditor verifying correctness and tests.",
-			preferred = {},
-			defaultIsolation = "shared",
-			enabled = true,
-		},
+local function selection(key: string, name: string, options: any): Node
+	return ds.Select {
+		value = setting(key),
+		name = name,
+		size = "sm",
+		w = 220,
+		options = options,
+		disabled = saving,
+		on_change = function(value: any)
+			patch_setting(key, value)
+		end,
 	}
+end
+
+local AvatarControl = ui.component(function(): Node
+	local open = ui.use_state(false)
+	local function selected(): string?
+		local settings = navigator.settings:get()
+		return if settings then settings.defaultAvatar else nil
+	end
+	local change = ds.Button {
+		size = "sm",
+		tone = "secondary",
+		label = "Change Navigator icon",
+		expanded = open,
+		disabled = saving,
+		on_click = function()
+			open:toggle()
+		end,
+		"Change",
+	}
+	return ui.row {
+		items = "center",
+		gap = "$space.2",
+		ui.presence(function(): string
+			return selected() or ""
+		end, function(id: string): Node
+			if id == "" then
+				return ui.row {
+					w = 28, h = 28, items = "center", justify = "center",
+					rounded = "$radius.full", bg = "$zeron.secondary.bg",
+					ds.Icon { name = "star", size = 16, color = "$accent" },
+				}
+			end
+			return ui.image { src = navigator.avatar_src(id, nil), w = 28, h = 28, fit = "cover", rounded = "$radius.full" }
+		end),
+		ui.text {
+			function(): string
+				return if selected() then navigator.avatar_label(selected()) else "Random (default)"
+			end,
+			literal = true, text_size = "$font.size.sm", color = "$text.secondary",
+		},
+		ui.popover(ds.Menu.panel {
+			id = "settings-navigator-avatar-picker",
+			open = open,
+			anchor = change,
+			label = "Navigator icon",
+			placement = { side = "bottom", align = "end", offset = 6 },
+			w = 284,
+			p = "$space.3",
+			AvatarPicker.Picker {
+				value = selected,
+				on_select = function(id: string?)
+					open:set(false)
+					patch_setting("defaultAvatar", id)
+				end,
+			},
+		}),
+	}
+end)
+
+local function metadata(p: navigator.CrewPreset): string
+	local roles = p.roles or {}
+	local active = 0
+	for _, role in roles do
+		if role.enabled ~= false then
+			active += 1
+		end
+	end
+	local count = if active == #roles then tostring(active) else `{active}/{#roles}`
+	local allow, deny = #(p.allowHarnesses or {}), #(p.denyHarnesses or {})
+	local parts = {
+		`{count} {if #roles == 1 then "role" else "roles"}`,
+		if p.maxConcurrentWorkers then `Max {p.maxConcurrentWorkers} workers` else "Global limit",
+		if allow > 0 then `{allow} allowed` elseif deny > 0 then "Connected" else "All connected",
+	}
+	if deny > 0 then
+		table.insert(parts, `{deny} excluded`)
+	end
+	if p.defaultTarget and p.defaultTarget.kind ~= "sameHost" then
+		table.insert(parts, if p.defaultTarget.kind == "cloud" then "Cloud" else "Device")
+	end
+	if p.workerAccess then
+		table.insert(parts, navigator.access_label(p.workerAccess))
+	end
+	if p.requireReviewer then
+		table.insert(parts, "Reviewer gate")
+	end
+	return table.concat(parts, "  ·  ")
 end
 
 local function preset_summary_signature(): string
-	local presets = navigator.presets:get()
-	local editing = navigator.editing_preset_id:get() or ""
-	local parts: { string } = { editing }
-	for _, p in presets do
-		local role_count = if type(p.roles) == "table" then #p.roles else 0
-		local allow_count = if type(p.allowHarnesses) == "table" then #p.allowHarnesses else 0
-		local is_cust = if navigator.is_customized_builtin(p.id) then "1" else "0"
-		local threads = tostring(p.maxConcurrentWorkers or 0)
-		local rev = if p.requireReviewer then "1" else "0"
-		local target = if p.defaultTarget then p.defaultTarget.kind else "sameHost"
-		table.insert(parts, `{p.id}:{p.name}:{role_count}:{allow_count}:{is_cust}:{threads}:{rev}:{target}`)
+	local settings = navigator.settings:get()
+	local rows: { any } = { if settings then settings.defaultCrewPresetId else "" }
+	for _, p in navigator.presets:get() do
+		table.insert(rows, { p.id, p.name, p.description or "", metadata(p), navigator.is_customized_builtin(p.id) })
 	end
-	return table.concat(parts, "|")
+	return ui.json.encode(rows)
 end
 
-local CrewTab = ui.component(function(): Node
-	local new_name = ui.use_state("")
-	local new_desc = ui.use_state("")
-	local preset_state = ui.use_state(current().defaultCrewPresetId)
-	local access_state = ui.use_state(current().defaultWorkerAccess)
-	local review_state = ui.use_state(current().defaultRequireReviewer == true)
-
-	ui.effect(function()
-		local c = current()
-		preset_state:set(c.defaultCrewPresetId)
-		access_state:set(c.defaultWorkerAccess)
-		review_state:set(c.defaultRequireReviewer == true)
-	end)
-
-	local function duplicate_preset(p: navigator.CrewPreset)
-		local new_id = unique_preset_id(`{p.id}-copy`)
-		local roles: { navigator.CrewRoleSpec } = {}
-		if type(p.roles) == "table" then
-			for _, r in p.roles do
-				local pref: { navigator.AgentTarget } = {}
-				if type(r.preferred) == "table" then
-					for _, t in r.preferred do
-						table.insert(pref, {
-							harness = t.harness,
-							model = t.model,
-							reasoning = t.reasoning,
-							target = if type(t.target) == "table" then table.clone(t.target :: any) else { kind = "sameHost" },
-						})
-					end
+local PresetRow = ui.component(function(props: { preset: navigator.CrewPreset, default: boolean }): Node
+	local p = props.preset
+	local builtin = navigator.is_builtin_id(p.id)
+	local customized = navigator.is_customized_builtin(p.id)
+	local open = ui.use_state(false)
+	local confirm = ui.use_state(false)
+	local more = ds.IconButton {
+		icon = "more-horizontal",
+		label = `More actions for {p.name}`,
+		lit = open,
+		disabled = saving,
+		on_click = function()
+			open:toggle()
+		end,
+	}
+	local actions = {
+		ds.Menu.Row {
+			icon = "copy",
+			label = "Duplicate",
+			on_click = function()
+				open:set(false)
+				-- The summary may be unchanged after editing a role's routing.
+				local latest = navigator.preset_by_id(p.id)
+				if latest then
+					navigator.open_duplicate_crew(latest)
 				end
-				table.insert(roles, {
-					role = r.role,
-					description = r.description or "",
-					preferred = pref,
-					defaultIsolation = (r.defaultIsolation or "auto") :: any,
-					maxThreads = r.maxThreads,
-					enabled = if r.enabled == nil then true else r.enabled,
-					workerAccess = r.workerAccess,
-				})
-			end
-		end
-		local allow: { string } = {}
-		if type(p.allowHarnesses) == "table" then
-			for _, h in p.allowHarnesses do
-				table.insert(allow, h)
-			end
-		end
-		local deny: { string } = {}
-		if type(p.denyHarnesses) == "table" then
-			for _, h in p.denyHarnesses do
-				table.insert(deny, h)
-			end
-		end
-		local copy: navigator.CrewPreset = {
-			id = new_id,
-			name = `{p.name} Copy`,
-			scope = "profileLocal",
-			description = p.description,
-			roles = roles,
-			requireReviewer = p.requireReviewer == true,
-			crossHarnessReview = p.crossHarnessReview ~= false,
-			allowHarnesses = allow,
-			denyHarnesses = deny,
-			defaultTarget = if type(p.defaultTarget) == "table" then table.clone(p.defaultTarget :: any) else { kind = "sameHost" },
-			maxConcurrentWorkers = p.maxConcurrentWorkers,
-			maxDepth = p.maxDepth,
-			workerAccess = p.workerAccess,
-		}
-		navigator.upsert_preset(copy):after(function()
-			toast.show { title = "Crew duplicated", body = copy.name, tone = "success" }
-		end, function(err: any)
-			toast.show { title = "Could not duplicate crew", body = err and err.message or "Engine error", tone = "danger" }
-		end)
-		navigator.editing_preset_id:set(copy.id)
+			end,
+		},
+		ds.Menu.Row {
+			icon = "star",
+			label = "Set as default",
+			disabled = props.default,
+			on_click = function()
+				open:set(false)
+				patch_setting("defaultCrewPresetId", p.id)
+			end,
+		},
+	}
+	local destructive = if builtin then "Reset to default" else "Remove"
+	if customized or not builtin then
+		table.insert(actions, ds.Menu.Rule())
+		table.insert(actions, ds.Menu.Row {
+			icon = if builtin then "restart" else "trash-bin-minimalistic",
+			label = destructive,
+			danger = true,
+			on_click = function()
+				open:set(false)
+				confirm:set(true)
+			end,
+		})
 	end
-
 	return ui.column {
 		w_full = true,
-		gap = "$space.5",
-		-- Inline Crew Editor opens at the top so Configure from Home / Mission Board is immediately visible
-		ui.presence(function(): string
-			return navigator.editing_preset_id:get() or ""
-		end, function(edit_id: string): Node
-			if edit_id == "" then
-				return ui.div {}
-			end
-			return CrewEditor {
-				preset_id = edit_id,
-				on_close = function()
-					navigator.editing_preset_id:set(nil)
+		ds.Settings.Row {
+			label = p.name,
+			truncate = true,
+			byline = if p.description and p.description ~= "" then p.description else "Custom Navigator crew",
+			detail = metadata(p),
+			badge = ui.row {
+				items = "center",
+				gap = "$space.1",
+				if props.default then ds.Badge { "Default", tone = "accent" } else nil,
+				ds.Badge { if customized then "Customized" elseif builtin then "Built-in" else "Custom",
+					tone = if customized then "info" else "neutral" },
+			},
+			control = ui.row {
+				items = "center",
+				gap = "$space.1",
+				ds.Button {
+					tone = "secondary",
+					size = "sm",
+					disabled = saving,
+					on_click = function()
+						navigator.open_crew_settings(p.id)
+					end,
+					"Configure",
+				},
+				ui.menu(ds.Menu.panel {
+					open = open,
+					anchor = more,
+					placement = { side = "bottom", align = "end", offset = 4 },
+					w = 196,
+					ds.Menu.Group(actions :: any),
+				}),
+			},
+		},
+		ds.Dialog {
+			open = confirm,
+			title = if builtin then `Reset {p.name} to default?` else `Remove {p.name}?`,
+			body = if builtin then "This removes your customizations and restores the built-in crew."
+				elseif props.default then "This deletes the preset. Auto Crew will become your default."
+				else "This deletes the preset and its role settings.",
+			tone = "danger",
+			confirm = {
+				label = destructive,
+				disabled = saving,
+				on_click = function()
+					navigator.remove_or_reset_preset(p.id):after(nil, report_error)
 				end,
-			}
-		end, { w_full = true }),
+			},
+		},
+	}
+end)
+
+local CrewTab = ui.component(function(): Node
+	return ui.column {
+		w_full = true,
+		gap = "$space.6",
 		ds.Settings.Section {
 			title = "Defaults for new Navigators",
 			ds.Settings.Group {
-				ds.Settings.Row {
+				search.anchor("default_crew", ds.Settings.Row {
 					label = "Default Crew Preset",
-					description = "Role routing, cross-harness review, and local vs. Cloud defaults.",
-					control = ds.Dropdown {
-						value = preset_state :: any,
-						label = "Choose default crew",
-						search = false,
-						items = function(): { any }
-							local out = {}
-							for _, p in navigator.presets:get() do
-								table.insert(out, { value = p.id, label = p.name, description = p.scope or "custom" })
-							end
-							return out
-						end,
-						on_choose = function(v: string)
-							navigator.select_new_crew(v)
-							patch_settings { defaultCrewPresetId = v }
-						end,
-					},
-				},
-				ds.Settings.Row {
+					description = "Start new missions with this team and its routing rules.",
+					control = selection("defaultCrewPresetId", "Choose default crew", function(): { any }
+						local choices = {}
+						for _, p in navigator.presets:get() do
+							table.insert(choices, { value = p.id, label = p.name })
+						end
+						local settings = navigator.settings:get()
+						if settings and not navigator.preset_by_id(settings.defaultCrewPresetId) then
+							table.insert(choices, { value = settings.defaultCrewPresetId, label = "Auto Crew (fallback)", disabled = true })
+						end
+						return choices
+					end),
+				}),
+				search.anchor("worker_access", ds.Settings.Row {
 					label = "Default Worker Access",
-					description = "Worker threads match the Navigator chat's live Access pill by default (while keeping the Navigator itself read-only and scouts/reviewers read-only).",
-					control = ds.Dropdown {
-						value = access_state :: any,
-						items = {
-							{ value = "inherit", label = "Match Navigator (default)" },
-							{ value = "supervised", label = "Supervised" },
-							{ value = "auto-accept-edits", label = "Auto-accept edits" },
-							{ value = "auto", label = "Auto" },
-							{ value = "full-access", label = "Full access" },
-						},
-						on_choose = function(v: string)
-							patch_settings { defaultWorkerAccess = v }
-						end,
-					},
-				},
-				ds.Settings.Row {
+					description = "Scouts and reviewers always stay read-only.",
+					control = selection("defaultWorkerAccess", "Default worker access", {
+						{ value = "inherit", label = "Match Navigator (default)" },
+						{ value = "supervised", label = "Supervised" },
+						{ value = "auto-accept-edits", label = "Auto-accept edits" },
+						{ value = "auto", label = "Auto" },
+						{ value = "full-access", label = "Full access" },
+					}),
+				}),
+				search.anchor("reviewer_gate", ds.Settings.Row {
 					label = "Require independent Reviewer gate",
-					description = "Audit each worker's HEAD commit with a read-only cross-harness Reviewer before auto-landing.",
+					description = "Have a read-only reviewer check each change before landing.",
 					control = ds.Switch {
-						value = review_state,
+						value = setting("defaultRequireReviewer"),
+						label = "Require independent Reviewer gate",
+						disabled = saving,
 						on_change = function(on: boolean)
-							patch_settings { defaultRequireReviewer = on }
+							patch_setting("defaultRequireReviewer", on)
 						end,
 					},
-				},
-			},
-		},
-		ds.Settings.Section {
-			title = "Default Navigator Icon",
-			ds.Settings.Group {
-				ds.Settings.Row {
-					label = "Navigator avatar",
-					description = "Randomly assigns one of the 16 Navigator icons by default, or pin a favorite.",
-					stacked = true,
-					control = AvatarPicker.Picker {
-						value = function(): string?
-							return current().defaultAvatar
-						end,
-						include_random = true,
-						compact = false,
-						on_select = function(id: string?)
-							navigator.new_avatar:set(id or "random")
-							patch_settings { defaultAvatar = id or "__nil__" }
-						end,
-					},
-				},
+				}),
+				search.anchor("default_avatar", ds.Settings.Row {
+					label = "Default Navigator Icon",
+					description = "Pick a favorite or assign a random icon to each chat.",
+					control = AvatarControl {},
+				}),
 			},
 		},
 		ds.Settings.Section {
 			title = "Crew Presets",
-			description = "Configure Auto Crew, built-in crews, or custom subagent teams with per-role threads and failover chains.",
+			trail = ds.Button {
+				tone = "secondary", size = "sm",
+				disabled = saving,
+				on_click = navigator.open_new_crew,
+				"+ New crew",
+			},
 			ui.presence(preset_summary_signature, function(): Node
-				local nodes: { Node } = {}
-				local editing_id = navigator.editing_preset_id:peek()
+				local rows = {}
+				local settings = navigator.settings:peek()
 				for _, p in navigator.presets:peek() do
-					local is_builtin = navigator.is_builtin_id(p.id)
-					local is_customized = navigator.is_customized_builtin(p.id)
-					local is_editing = editing_id == p.id
-					local roles = if type(p.roles) == "table" then p.roles else {}
-					local enabled_roles = 0
-					for _, r in roles do
-						if r.enabled ~= false then
-							enabled_roles += 1
-						end
-					end
-					local role_badge_txt = if enabled_roles == #roles
-						then `{#roles} {if #roles == 1 then "role" else "roles"}`
-						else `{enabled_roles}/{#roles} roles`
-					local threads_txt = if type(p.maxConcurrentWorkers) == "number" and p.maxConcurrentWorkers > 0
-						then `Max {p.maxConcurrentWorkers} threads`
-						else "Global threads"
-					local allow_count = if type(p.allowHarnesses) == "table" then #p.allowHarnesses else 0
-
-					local reset_or_remove: Node? = nil
-					if is_customized then
-						reset_or_remove = ds.Button {
-							tone = "ghost",
-							size = "xs",
-							on_click = function()
-								navigator.remove_or_reset_preset(p.id):after(function()
-									toast.show { title = "Crew reset to default", body = p.name, tone = "success" }
-								end, function(err: any)
-									toast.show { title = "Could not reset crew", body = err and err.message or "Engine error", tone = "danger" }
-								end)
-								if navigator.editing_preset_id:peek() == p.id then
-									navigator.editing_preset_id:set(nil)
-								end
-							end,
-							"Reset",
-						}
-					elseif not is_builtin then
-						reset_or_remove = ds.Button {
-							tone = "ghost",
-							size = "xs",
-							on_click = function()
-								navigator.remove_or_reset_preset(p.id):after(function()
-									toast.show { title = "Crew removed", body = p.name, tone = "success" }
-								end, function(err: any)
-									toast.show { title = "Could not remove crew", body = err and err.message or "Engine error", tone = "danger" }
-								end)
-								if navigator.editing_preset_id:peek() == p.id then
-									navigator.editing_preset_id:set(nil)
-								end
-							end,
-							"Remove",
-						}
-					end
-
-					table.insert(nodes, ui.column {
-						w_full = true,
-						px = "$space.4",
-						py = "$space.3",
-						gap = "$space.2",
-						ui.row {
-							w_full = true,
-							items = "center",
-							justify = "between",
-							gap = "$space.2",
-							flex_wrap = true,
-							ui.row {
-								items = "center",
-								gap = "$space.2",
-								min_w = 0,
-								ui.text {
-									p.name,
-									literal = true,
-									text_size = "$font.size.md",
-									line_height = "$font.line.md",
-									weight = "$font.weight.medium",
-									color = "$text.primary",
-								},
-								ds.Badge {
-									if is_customized then "Customized" elseif is_builtin then "Built-in" else "Custom",
-									tone = if is_customized then "accent" elseif is_builtin then "info" else "neutral",
-									size = "sm",
-								},
-							},
-							ui.row {
-								items = "center",
-								gap = "$space.1",
-								flex_wrap = true,
-								ds.Button {
-									tone = if is_editing then "primary" else "secondary",
-									size = "xs",
-									on_click = function()
-										navigator.editing_preset_id:set(p.id)
-									end,
-									"Configure",
-								},
-								ds.Button {
-									tone = "ghost",
-									size = "xs",
-									on_click = function()
-										duplicate_preset(p)
-									end,
-									"Duplicate",
-								},
-								reset_or_remove,
-							},
-						},
-						ui.text {
-							p.description or "Custom crew preset",
-							literal = true,
-							text_size = "$font.size.sm",
-							line_height = "$font.line.sm",
-							color = "$text.tertiary",
-							wrap = true,
-						},
-						ui.row {
-							w_full = true,
-							items = "center",
-							gap = "$space.1",
-							flex_wrap = true,
-							ds.Badge { role_badge_txt, tone = "neutral", size = "sm" },
-							ds.Badge { threads_txt, tone = "neutral", size = "sm" },
-							if type(p.workerAccess) == "string" and p.workerAccess ~= ""
-								then ds.Badge { `Access: {navigator.access_label(p.workerAccess)}`, tone = "neutral", size = "sm" }
-								else nil,
-							if allow_count > 0
-								then ds.Badge { `{allow_count} {if allow_count == 1 then "harness" else "harnesses"}`, tone = "info", size = "sm" }
-								else ds.Badge { "All connected", tone = "neutral", size = "sm" },
-							if p.defaultTarget and p.defaultTarget.kind == "cloud"
-								then ds.Badge { "Cloud", tone = "info", size = "sm" }
-								else nil,
-							ds.Badge {
-								if p.requireReviewer then "Reviewer gate" else "Flexible",
-								tone = if p.requireReviewer then "success" else "neutral",
-								size = "sm",
-							},
-						},
+					table.insert(rows, PresetRow {
+						preset = p,
+						default = settings ~= nil and settings.defaultCrewPresetId == p.id,
 					})
 				end
-				return ds.Settings.Group(nodes :: any)
+				return ds.Settings.Group(rows :: any)
 			end, { w_full = true }),
 		},
-		ds.Settings.Section {
-			title = "+ New Custom Crew",
-			description = "Create a custom crew pre-populated with starter implementer, scout, and reviewer roles.",
-			ds.Settings.Group {
-				ds.Settings.Row {
-					label = "Crew name",
-					stacked = true,
-					control = ds.TextField {
-						value = new_name,
-						placeholder = "e.g. Fast Rust Crew",
-						w_full = true,
-					},
-				},
-				ds.Settings.Row {
-					label = "Description",
-					description = "Optional notes on routing, thread caps, and review expectations.",
-					stacked = true,
-					control = ds.TextField {
-						value = new_desc,
-						placeholder = "Notes on routing and review expectations",
-						w_full = true,
-					},
-				},
-				ds.Settings.Row {
-					label = "Initialize & open editor",
-					description = "Starts with implementer, scout, and reviewer roles and opens the Crew Editor immediately.",
-					control = ds.Button {
-						tone = "primary",
-						size = "sm",
-						on_click = function()
-							local name = string.match(new_name:peek(), "^%s*(.-)%s*$") or ""
-							if name == "" then
-								return
-							end
-							local slug = unique_preset_id(name)
-							local desc = string.match(new_desc:peek(), "^%s*(.-)%s*$") or ""
-							local created: navigator.CrewPreset = {
-								id = slug,
-								name = name,
-								scope = "profileLocal",
-								description = if desc ~= "" then desc else "Custom Navigator crew.",
-								roles = starter_roles(),
-								requireReviewer = current().defaultRequireReviewer,
-								crossHarnessReview = true,
-								allowHarnesses = {},
-								denyHarnesses = {},
-								defaultTarget = { kind = "sameHost" },
-							}
-							new_name:set("")
-							new_desc:set("")
-							navigator.upsert_preset(created):after(function()
-								toast.show { title = "Custom crew created", body = created.name, tone = "success" }
-							end, function(err: any)
-								toast.show { title = "Could not create crew", body = err and err.message or "Engine error", tone = "danger" }
-							end)
-							navigator.editing_preset_id:set(created.id)
-						end,
-						"Create & Configure",
-					},
-				},
-			},
-		},
+	}
+end)
+
+local function stepper(key: string, name: string, maximum: number): Node
+	return ds.NumberStepper {
+		value = setting(key),
+		name = name,
+		min = 1, max = maximum,
+		size = "sm", w = 140,
+		disabled = saving :: any,
+		on_change = function(n: number)
+			patch_setting(key, n)
+		end,
+	}
+end
+
+local function timeout_options(): { any }
+	local choices = {}
+	local current = navigator.settings:get()
+	local selected = if current then current.stallTimeoutSecs else nil
+	local seconds = { 60, 120, 300, 600, 900, 1800, 3600 }
+	if selected and not table.find(seconds, selected) then
+		table.insert(seconds, selected)
+		table.sort(seconds)
+	end
+	for _, n in seconds do
+		local m, s = math.floor(n / 60), n % 60
+		local label = if s > 0 then `{m} min {s} sec` else `{m} {if m == 1 then "minute" else "minutes"}`
+		table.insert(choices, { value = n, label = label })
+	end
+	return choices
+end
+
+local Budget = ui.component(function(): Node
+	local function current(): number?
+		local s = navigator.settings:get()
+		return if s then s.softBudgetUsd else nil
+	end
+	local last = current()
+	local amount = ui.use_state(if last then tostring(last) else "")
+	local problem = ui.use_state(nil :: string?)
+	ui.effect(function()
+		local saved = current()
+		if last ~= saved then
+			last = saved
+			amount:set(if saved then tostring(saved) else "")
+			problem:set(nil)
+		end
+	end)
+	local function commit(text: string)
+		local trimmed = string.match(text, "^%s*(.-)%s*$") or ""
+		local n = tonumber(trimmed)
+		if trimmed ~= "" and (not n or not (n > 0 and n < math.huge) or not string.match(trimmed, "^%d*%.?%d*$")) then
+			problem:set("Enter a positive amount or leave blank.")
+			return
+		end
+		problem:set(nil)
+		if n ~= current() then
+			patch_setting("softBudgetUsd", n)
+		end
+	end
+	return ds.TextField {
+		value = amount,
+		name = "Soft mission budget in USD",
+		inputmode = "decimal",
+		placeholder = "Off",
+		error = problem,
+		size = "sm", w = 180,
+		disabled = saving,
+		on_commit = commit,
+		on_focus_change = function(focused: boolean)
+			if not focused then
+				commit(amount:peek())
+			end
+		end,
 	}
 end)
 
 local GuardrailsTab = ui.component(function(): Node
-	local conc_state = ui.use_state(tostring(current().maxConcurrentWorkers))
-	local retries_state = ui.use_state(tostring(current().maxRetriesPerTask))
-	local depth_state = ui.use_state(tostring(current().maxDepth))
-	local stall_state = ui.use_state(tostring(math.floor(current().stallTimeoutSecs / 60)))
-	local budget_state = ui.use_state(if current().softBudgetUsd then tostring(current().softBudgetUsd) else "")
-	local write_policy_state = ui.use_state(current().defaultWritePolicy or "whenQuiescent")
-	local land_state = ui.use_state(current().landMode)
-
-	ui.effect(function()
-		local c = current()
-		conc_state:set(tostring(c.maxConcurrentWorkers))
-		retries_state:set(tostring(c.maxRetriesPerTask))
-		depth_state:set(tostring(c.maxDepth))
-		stall_state:set(tostring(math.floor(c.stallTimeoutSecs / 60)))
-		budget_state:set(if c.softBudgetUsd then tostring(c.softBudgetUsd) else "")
-		write_policy_state:set(c.defaultWritePolicy or "whenQuiescent")
-		land_state:set(c.landMode)
-	end)
-
 	return ui.column {
 		w_full = true,
-		gap = "$space.5",
+		gap = "$space.6",
 		ds.Settings.Section {
-			title = "Engine-enforced soft-pause guardrails",
+			title = "Mission guardrails",
 			ds.Settings.Group {
-				ds.Settings.Row {
+				search.anchor("max_concurrent", ds.Settings.Row {
 					label = "Max concurrent workers",
-					description = "Maximum simultaneous active workers per Navigator tree (1–12).",
-					control = ds.Dropdown {
-						value = conc_state :: any,
-						items = {
-							{ value = "2", label = "2 workers" },
-							{ value = "4", label = "4 workers (default)" },
-							{ value = "6", label = "6 workers" },
-							{ value = "8", label = "8 workers" },
-							{ value = "12", label = "12 workers" },
-						},
-						on_choose = function(v: string)
-							local n = tonumber(v)
-							if n then
-								patch_settings { maxConcurrentWorkers = n }
-							end
-						end,
-					},
-				},
-				ds.Settings.Row {
+					description = "Run 1–12 workers at once across the mission.",
+					control = stepper("maxConcurrentWorkers", "Concurrent worker limit", 12),
+				}),
+				search.anchor("max_retries", ds.Settings.Row {
 					label = "Max fix waves per task",
-					description = "Pauses and asks you to Continue or Stop when a task exceeds this many attempts.",
-					control = ds.Dropdown {
-						value = retries_state :: any,
-						items = {
-							{ value = "2", label = "2 waves" },
-							{ value = "3", label = "3 waves (default)" },
-							{ value = "5", label = "5 waves" },
-							{ value = "8", label = "8 waves" },
-						},
-						on_choose = function(v: string)
-							local n = tonumber(v)
-							if n then
-								patch_settings { maxRetriesPerTask = n }
-							end
-						end,
-					},
-				},
-				ds.Settings.Row {
+					description = "Pause after 1–10 attempts and ask whether to continue.",
+					control = stepper("maxRetriesPerTask", "Fix wave limit per task", 10),
+				}),
+				search.anchor("max_depth", ds.Settings.Row {
 					label = "Max delegation depth",
-					description = "Depth 1 keeps a flat star crew. Depth 2–3 permits nested sub-Navigators sharing the root budget and Stop cascade.",
-					control = ds.Dropdown {
-						value = depth_state :: any,
-						items = {
-							{ value = "1", label = "1 — Flat star crew (default)" },
-							{ value = "2", label = "2 — Nested sub-Navigators" },
-							{ value = "3", label = "3 — Deep nested crews" },
-						},
-						on_choose = function(v: string)
-							local n = tonumber(v)
-							if n then
-								patch_settings { maxDepth = n }
-							end
-						end,
-					},
-				},
-				ds.Settings.Row {
+					description = "Nested crews share the mission budget and stop together.",
+					control = selection("maxDepth", "Delegation depth", {
+						{ value = 1, label = "1 · Single crew" },
+						{ value = 2, label = "2 · Nested crews" },
+						{ value = 3, label = "3 · Deep nesting" },
+					}),
+				}),
+				search.anchor("stall_timeout", ds.Settings.Row {
 					label = "Stall watchdog timeout",
-					description = "Wake Navigator automatically when a running worker shows no progress (excludes active test/build commands).",
-					control = ds.Dropdown {
-						value = stall_state :: any,
-						items = {
-							{ value = "2", label = "2 minutes" },
-							{ value = "5", label = "5 minutes (default)" },
-							{ value = "10", label = "10 minutes" },
-							{ value = "15", label = "15 minutes" },
-						},
-						on_choose = function(v: string)
-							local n = tonumber(v)
-							if n then
-								patch_settings { stallTimeoutSecs = n * 60 }
-							end
-						end,
-					},
-				},
-				ds.Settings.Row {
-					label = "Optional soft mission budget (USD)",
-					description = "Leave blank for flat subscriptions. When set, pauses new dispatches once estimated crew usage hits this cap.",
-					control = ds.TextField {
-						value = budget_state,
-						placeholder = "Off (e.g. 5.00)",
-						w = ui.raw(140, "compact numeric budget input"),
-						on_commit = function(txt: string)
-							local trimmed = string.match(txt, "^%s*(.-)%s*$") or ""
-							if trimmed == "" then
-								patch_settings { softBudgetUsd = "__nil__" }
-							else
-								local n = tonumber(trimmed)
-								if n and n > 0 then
-									patch_settings { softBudgetUsd = n }
-								end
-							end
-						end,
-					},
-				},
+					description = "Wake the Navigator if a worker stops making progress.",
+					control = selection("stallTimeoutSecs", "Time without progress", timeout_options),
+				}),
+				search.anchor("soft_budget", ds.Settings.Row {
+					label = "Soft mission budget (USD)",
+					description = "Pause new work at this estimated cost. Leave blank for no limit.",
+					control = Budget {},
+				}),
 			},
 		},
 		ds.Settings.Section {
-			title = "Landing & worktree cleanup",
+			title = "Landing",
 			ds.Settings.Group {
-				ds.Settings.Row {
+				search.anchor("write_policy", ds.Settings.Row {
 					label = "Navigator write access",
-					description = "Stays read-only while workers or unlanded tasks are active; unlocks direct edits, tests, and git push once all changes are landed on the target branch.",
-					control = ds.Dropdown {
-						value = write_policy_state :: any,
-						items = {
-							{ value = "whenQuiescent", label = "Writable when quiescent (default)" },
-							{ value = "readOnly", label = "Always read-only" },
-						},
-						on_choose = function(v: string)
-							patch_settings { defaultWritePolicy = v }
-						end,
-					},
-				},
-				ds.Settings.Row {
+					description = "Allow direct edits once workers stop and all changes have landed.",
+					control = selection("defaultWritePolicy", "Write access policy", {
+						{ value = "whenQuiescent", label = "Writable when idle" },
+						{ value = "readOnly", label = "Always read-only" },
+					}),
+				}),
+				search.anchor("land_mode", ds.Settings.Row {
 					label = "Git landing commit style",
-					description = "How mission_land integrates verified worker branches into your target checkout.",
-					control = ds.Dropdown {
-						value = land_state :: any,
-						items = {
-							{ value = "merge", label = "Merge commit (preserve worker history)" },
-							{ value = "squash", label = "Squash per task (single clean commit)" },
-						},
-						on_choose = function(v: string)
-							patch_settings { landMode = v }
-						end,
-					},
-				},
+					description = "Keep worker history or combine each task into one commit.",
+					control = selection("landMode", "Landing style", {
+						{ value = "merge", label = "Merge commit" },
+						{ value = "squash", label = "Squash per task" },
+					}),
+				}),
 			},
 		},
 	}
 end)
 
-function M.view(): Node
-	visits.once("navigator", function()
-		navigator.load_settings()
-		navigator.load_crew(nil)
-		if chat.catalog:peek().state ~= "ready" then
-			chat.load_catalog()
-		end
-	end)
+local function overview(): Node
 	return ds.Settings.Page {
 		title = "Navigator",
 		ui.div {
@@ -695,11 +522,72 @@ function M.view(): Node
 		ui.presence(function(): string
 			return M.tab:get()
 		end, function(active: string): Node
-			if active == "guardrails" then
-				return GuardrailsTab {}
-			end
-			return CrewTab {}
+			return if active == "guardrails" then GuardrailsTab {} else CrewTab {}
 		end, { w_full = true }),
+	}
+end
+
+local function load_status(): Node
+	return ui.presence(function(): string
+		return navigator.load_error:get() or ""
+	end, function(err: string): Node
+		if err ~= "" then
+			return ds.Callout {
+				tone = "danger",
+				title = if navigator.loaded:peek() then "Navigator data is incomplete" else "Could not load Navigator",
+				body = err,
+				action = { label = "Retry", on_click = navigator.ensure_loaded },
+			}
+		end
+		return ui.row {
+			items = "center", gap = "$space.2", p = "$space.4",
+			status.Spinner { size = 14 },
+			ui.text { "Loading Navigator…", literal = true, text_size = "$font.size.sm", color = "$text.secondary" },
+		}
+	end, { w_full = true })
+end
+
+function M.view(): Node
+	visits.once("navigator", function()
+		navigator.ensure_loaded()
+		if chat.catalog:peek().state ~= "ready" then
+			chat.load_catalog()
+		end
+	end)
+	local shell = require("@app/screens/shell/settings")
+	ui.effect(function()
+		navigator.editor_mode:get()
+		if not search.lit:peek() then
+			shell.scroll:set(0)
+		end
+	end)
+	return ui.column {
+		w_full = true,
+		items = "center",
+		max_w = ui.theme.get("zeron.settings.measure") :: number?,
+		gap = "$space.3",
+		ui.show(function(): boolean
+			return navigator.loaded:get() and navigator.load_error:get() ~= nil
+		end, load_status),
+		ui.presence(function(): string
+			local mode = navigator.editor_mode:get()
+			if mode then
+				return `{mode}/{navigator.editing_preset_id:get() or ""}`
+			end
+			return if navigator.loaded:get() then "overview" else "loading"
+		end, function(view: string): Node
+			if view == "loading" then
+				return load_status()
+			elseif view == "overview" then
+				return overview()
+			end
+			return CrewEditor.View {
+				mode = navigator.editor_mode:peek() :: navigator.EditorMode,
+				preset_id = navigator.editing_preset_id:peek(),
+				status = load_status,
+				on_close = navigator.close_crew_editor,
+			}
+		end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 } }),
 	}
 end
 

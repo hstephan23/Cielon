@@ -447,6 +447,14 @@ local Home = ui.component(function(): Node
 		return route.current:get().name == "home"
 	end)
 
+	ui.effect(function()
+		if on_home:get() and navigator.new_kind:get() == "navigator" then
+			navigator.ensure_loaded()
+		else
+			picking_avatar:set(false)
+		end
+	end)
+
 	local drafting = ui.computed(function(): boolean
 		if not on_home:get() then
 			return false
@@ -615,6 +623,17 @@ local Home = ui.component(function(): Node
 						cursor = "pointer",
 						pointer_events = "auto",
 						tooltip = "Change Navigator icon",
+						role = "button",
+						label = "Change Navigator icon",
+						focusable = true,
+						focus = { outline = "$zeron.focus.width", outline_color = "$zeron.focus.ring", outline_offset = "$zeron.focus.offset" },
+						on_key = function(e): boolean
+							if e.key == " " or e.key == "Enter" then
+								picking_avatar:toggle()
+								return true
+							end
+							return false
+						end,
 						on_click = function()
 							picking_avatar:set(not picking_avatar:peek())
 						end,
@@ -776,7 +795,7 @@ local Home = ui.component(function(): Node
 						ds.Button {
 							size = "xs",
 							tone = function()
-								return if picking_avatar:get() then "primary" else "secondary"
+								return if picking_avatar:get() then "secondary" else "ghost"
 							end :: any,
 							on_click = function()
 								picking_avatar:set(not picking_avatar:peek())
@@ -807,7 +826,8 @@ local Home = ui.component(function(): Node
 							size = "xs",
 							tone = "ghost",
 							on_click = function()
-								navigator.open_crew_settings(navigator.new_crew:peek())
+								picking_avatar:set(false)
+								navigator.open_crew_settings(nil)
 							end,
 							ui.row {
 								items = "center",
@@ -820,6 +840,13 @@ local Home = ui.component(function(): Node
 					ui.show(picking_avatar, function()
 						return ui.column {
 							id = "home-avatar-picker",
+							on_key = function(e): boolean
+								if e.key == "Escape" then
+									picking_avatar:set(false)
+									return true
+								end
+								return false
+							end,
 							w = ui.raw(360, "compact floating Navigator avatar picker popover"),
 							p = "$space.3",
 							rounded = "$radius.lg",
