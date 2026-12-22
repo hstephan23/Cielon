@@ -353,11 +353,11 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
         ],
         _ => vec![
             model(
-                "claude-opus-5-5",
-                "Opus 5.5",
+                "claude-opus-5-6",
+                "Opus 5.6",
                 "Best for everyday, complex tasks",
                 FULL_LADDER,
-                vec![context_window("200k"), toggle("fastMode", "Fast Mode")],
+                vec![context_window("1m"), toggle("fastMode", "Fast Mode")],
             ),
             model(
                 "claude-fable-5-1",
@@ -367,9 +367,23 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
                 vec![context_window("200k")],
             ),
             model(
+                "claude-sonnet-5-6",
+                "Sonnet 5.6",
+                "Most efficient for simpler tasks",
+                FULL_LADDER,
+                vec![context_window("1m")],
+            ),
+            model(
+                "claude-opus-5-5",
+                "Opus 5.5",
+                "Previous generation Opus",
+                FULL_LADDER,
+                vec![context_window("1m"), toggle("fastMode", "Fast Mode")],
+            ),
+            model(
                 "claude-sonnet-5-5",
                 "Sonnet 5.5",
-                "Most efficient for simpler tasks",
+                "Previous generation Sonnet",
                 FULL_LADDER,
                 vec![],
             ),
@@ -667,6 +681,10 @@ mod tests {
 
     #[test]
     fn labels_resolve_curated_and_unknown_models() {
+        assert_eq!(model_label("claude-code", "claude-opus-5-6"), "Opus 5.6");
+        assert_eq!(model_label("claude-code", "claude-opus-5-6[1m]"), "Opus 5.6");
+        assert_eq!(model_label("claude-code", "claude-sonnet-5-6"), "Sonnet 5.6");
+        assert_eq!(model_label("claude-code", "claude-sonnet-5-6[1m]"), "Sonnet 5.6");
         assert_eq!(model_label("claude-code", "claude-opus-5"), "Opus 5");
         assert_eq!(model_label("claude-code", "claude-opus-5[1m]"), "Opus 5");
         assert_eq!(model_label("codex", "gpt-5.6-terra"), "GPT-5.6-Terra");

@@ -135,16 +135,23 @@ pub(crate) fn configured_models() -> Vec<Model> {
 pub(crate) fn fallback_models(cli: Option<&str>) -> Vec<Model> {
     let mut models = configured_models();
     models.retain(|model| !too_old_for(&model.id, cli));
+    if !models.iter().any(|model| model.default)
+        && let Some(first_opus) = models.iter_mut().find(|model| model.id.contains("opus"))
+    {
+        first_opus.default = true;
+    }
     models
 }
 
 const MIN_CLI: &[(&str, &str)] = &[
     ("claude-fable-5-2", "2.1.290"),
     ("claude-fable-5-1", "2.1.257"),
+    ("claude-opus-5-6", "2.1.354"),
     ("claude-opus-5-5", "2.1.280"),
     ("claude-opus-5", "2.1.219"),
     ("claude-opus-4-8", "2.1.154"),
     ("claude-opus-4-7", "2.1.111"),
+    ("claude-sonnet-5-6", "2.1.354"),
     ("claude-sonnet-5-5", "2.1.284"),
     ("claude-haiku-5-5", "2.1.293"),
 ];
@@ -422,16 +429,23 @@ pub fn static_models() -> Vec<Model> {
             vec![native_1m_context_window()],
         ),
         model(
+            "claude-opus-5-6",
+            "Opus 5.6",
+            "Best for everyday, complex tasks",
+            FULL_LADDER,
+            vec![native_1m_context_window(), toggle("fastMode", "Fast Mode")],
+        ),
+        model(
             "claude-opus-5-5",
             "Opus 5.5",
-            "Best for everyday, complex tasks",
+            "Previous generation Opus",
             FULL_LADDER,
             vec![native_1m_context_window(), toggle("fastMode", "Fast Mode")],
         ),
         model(
             "claude-opus-4-8",
             "Opus 4.8",
-            "Previous generation Opus",
+            "Older generation Opus",
             FULL_LADDER,
             vec![toggle("fastMode", "Fast Mode")],
         ),
@@ -443,16 +457,23 @@ pub fn static_models() -> Vec<Model> {
             vec![toggle("fastMode", "Fast Mode")],
         ),
         model(
+            "claude-sonnet-5-6",
+            "Sonnet 5.6",
+            "Most efficient for simpler tasks",
+            XHIGH_LADDER,
+            vec![native_1m_context_window()],
+        ),
+        model(
             "claude-sonnet-5-5",
             "Sonnet 5.5",
-            "Most efficient for simpler tasks",
+            "Previous generation Sonnet",
             XHIGH_LADDER,
             vec![],
         ),
         model(
             "claude-sonnet-5",
             "Sonnet 5",
-            "Previous generation Sonnet",
+            "Older generation Sonnet",
             XHIGH_LADDER,
             vec![native_1m_context_window()],
         ),
@@ -472,7 +493,7 @@ pub fn static_models() -> Vec<Model> {
         ),
     ];
     for model in &mut models {
-        model.default = model.id == "claude-opus-5-5";
+        model.default = model.id == "claude-opus-5-6";
     }
     models
 }
@@ -612,11 +633,13 @@ mod tests {
                 "claude-fable-5-2",
                 "claude-fable-5-1",
                 "claude-fable-5",
+                "claude-opus-5-6",
                 "claude-opus-5-5",
                 "claude-opus-5",
                 "claude-opus-4-8",
                 "claude-opus-4-7",
                 "claude-opus-4-6",
+                "claude-sonnet-5-6",
                 "claude-sonnet-5-5",
                 "claude-sonnet-5",
                 "claude-sonnet-4-6",
@@ -765,12 +788,34 @@ mod tests {
             assert!(too_old_for(id, Some(&below)), "{id}");
         }
         let fallback = fallback_models(Some("2.1.285"));
-        for id in ["claude-fable-5-2", "claude-haiku-5-5"] {
+        for id in [
+            "claude-fable-5-2",
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-haiku-5-5",
+        ] {
             assert!(fallback.iter().all(|m| m.id != id), "{id}");
         }
         for id in ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1"] {
             assert!(fallback.iter().any(|m| m.id == id), "{id}");
         }
+        let fallback_defaults: Vec<_> = fallback
+            .iter()
+            .filter(|m| m.default)
+            .map(|m| &*m.id)
+            .collect();
+        assert_eq!(fallback_defaults, ["claude-opus-5-5"]);
+
+        let v354 = fallback_models(Some("2.1.354"));
+        for id in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+            assert!(v354.iter().any(|m| m.id == id), "{id}");
+        }
+        let v354_defaults: Vec<_> = v354
+            .iter()
+            .filter(|m| m.default)
+            .map(|m| &*m.id)
+            .collect();
+        assert_eq!(v354_defaults, ["claude-opus-5-6"]);
     }
 
     #[test]
@@ -855,6 +900,10 @@ mod tests {
         assert!(supports_xhigh("claude-opus-5"));
         assert!(supports_xhigh("claude-opus-5-5"));
         assert!(supports_xhigh("claude-opus-5-5[1m]"));
+        assert!(supports_xhigh("claude-opus-5-6"));
+        assert!(supports_xhigh("claude-opus-5-6[1m]"));
+        assert!(supports_xhigh("claude-sonnet-5-6"));
+        assert!(supports_xhigh("claude-sonnet-5-6[1m]"));
         assert!(supports_xhigh("claude-opus-4-7-20260101"));
         assert!(!supports_xhigh("claude-opus-4-5"));
         assert!(!supports_xhigh("claude-sonnet-4-5"));
@@ -894,5 +943,30 @@ mod tests {
             apply_ultrathink(Some(ReasoningLevel::Max), "do it"),
             "do it"
         );
+    }
+
+    #[test]
+    fn cli_2_1_355_catalog_surfaces_opus_5_6_and_sonnet_5_6_with_curated_metadata() {
+        let response = serde_json::json!({"response": {"models": [
+            {"value": "default", "resolvedModel": "claude-opus-5-6", "displayName": "Default (recommended)", "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+            {"value": "opus", "resolvedModel": "claude-opus-5-6", "displayName": "Opus", "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+            {"value": "fable", "resolvedModel": "claude-fable-5-2", "displayName": "Fable", "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+            {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6", "displayName": "Sonnet", "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+            {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku", "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+        ]}});
+        let models = with_discovered_models_for(static_models(), &response, Some("2.1.355")).unwrap();
+        let opus = models.iter().find(|m| m.id == "claude-opus-5-6").unwrap();
+        assert!(opus.default);
+        assert_eq!(opus.label, "Opus 5.6");
+        assert_eq!(opus.reasoning_levels, FULL_LADDER);
+        assert_eq!(ids_of_options(opus), ["contextWindow", "fastMode"]);
+        assert_eq!(opus.options[0].default_choice, "1m");
+
+        let sonnet = models.iter().find(|m| m.id == "claude-sonnet-5-6").unwrap();
+        assert!(!sonnet.default);
+        assert_eq!(sonnet.label, "Sonnet 5.6");
+        assert_eq!(sonnet.reasoning_levels, XHIGH_LADDER);
+        assert_eq!(ids_of_options(sonnet), ["contextWindow"]);
+        assert_eq!(sonnet.options[0].default_choice, "1m");
     }
 }
