@@ -3845,7 +3845,8 @@
       "title": "添加项目以开始使用",
       "body": "项目是你的一台设备上的文件夹。",
       "action": "添加项目",
-      "headline": "随时随地开始新会话"
+      "headline": "随时随地开始新会话",
+      "navigator_headline": "与舰队一起规划任务"
     },
     "link_notice": {
       "offline_intent": "离线中——恢复连接后将发送消息。",

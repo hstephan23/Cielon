@@ -151,9 +151,9 @@ end
 local navigator_builtins: { any } = {
 	{
 		id = "auto-crew",
-		name = "Auto Crew",
+		name = "Auto Fleet",
 		scope = "builtin",
-		description = "Dynamically picks from connected harnesses with healthy rate-limit headroom; adaptive worktree isolation.",
+		description = "Builds a fleet from connected harnesses with available capacity and isolates worktrees as needed.",
 		requireReviewer = false,
 		crossHarnessReview = true,
 		allowHarnesses = {},
@@ -192,9 +192,9 @@ local navigator_builtins: { any } = {
 	},
 	{
 		id = "cross-review",
-		name = "Cross-Review Crew",
+		name = "Cross-Review Fleet",
 		scope = "builtin",
-		description = "Requires an independent read-only Reviewer on a different harness than the Implementer before landing.",
+		description = "Requires a read-only reviewer on a different harness from the implementer before landing changes.",
 		requireReviewer = true,
 		crossHarnessReview = true,
 		allowHarnesses = {},
@@ -236,9 +236,9 @@ local navigator_builtins: { any } = {
 	},
 	{
 		id = "cloud-parallel",
-		name = "Cloud Parallel Crew",
+		name = "Cloud Parallel Fleet",
 		scope = "builtin",
-		description = "Dispatches heavy parallel implementation and testing onto Cloud sandboxes with verified patch-bundle landing.",
+		description = "Runs implementation and tests in parallel Cloud sandboxes and verifies the patches before landing.",
 		requireReviewer = false,
 		crossHarnessReview = true,
 		allowHarnesses = {},

@@ -60,29 +60,60 @@ export type NavigatorSettings = {
 	presets: { CrewPreset }?,
 }
 
+export type WavingRig = {
+	id: string,
+	body_src: string,
+	hand_src: string,
+	pivot_x: number,
+	pivot_y: number,
+	hand_ratio: number,
+	glow: { number },
+}
+
 export type AvatarSpec = {
 	id: string,
 	label: string,
 	src: string,
+	rig: WavingRig,
 }
 
+-- Both art sets use the same identity. The hand square is half the body's
+-- width and its center meets the cuff at this normalized point in the body.
+local function avatar(id: string, label: string, x: number, y: number, glow: { number }): AvatarSpec
+	local base = `assets/navigator_agents/waving/{id}`
+	return {
+		id = id,
+		label = label,
+		src = `assets/navigator_agents/{id}.png`,
+		rig = {
+			id = id,
+			body_src = `{base}_body.webp`,
+			hand_src = `{base}_hand.webp`,
+			pivot_x = x,
+			pivot_y = y,
+			hand_ratio = 0.5,
+			glow = glow,
+		},
+	}
+end
+
 M.AVATARS = {
-	{ id = "navigator_agent_01_glacier_blue", label = "Glacier Blue", src = "assets/navigator_agents/navigator_agent_01_glacier_blue.png" },
-	{ id = "navigator_agent_02_golden_amber", label = "Golden Amber", src = "assets/navigator_agents/navigator_agent_02_golden_amber.png" },
-	{ id = "navigator_agent_03_lime_mint", label = "Lime Mint", src = "assets/navigator_agents/navigator_agent_03_lime_mint.png" },
-	{ id = "navigator_agent_04_cyberpunk_violet", label = "Cyberpunk Violet", src = "assets/navigator_agents/navigator_agent_04_cyberpunk_violet.png" },
-	{ id = "navigator_agent_05_sakura_pink", label = "Sakura Pink", src = "assets/navigator_agents/navigator_agent_05_sakura_pink.png" },
-	{ id = "navigator_agent_06_coral_sunset", label = "Coral Sunset", src = "assets/navigator_agents/navigator_agent_06_coral_sunset.png" },
-	{ id = "navigator_agent_07_volcanic_ruby", label = "Volcanic Ruby", src = "assets/navigator_agents/navigator_agent_07_volcanic_ruby.png" },
-	{ id = "navigator_agent_08_ocean_teal", label = "Ocean Teal", src = "assets/navigator_agents/navigator_agent_08_ocean_teal.png" },
-	{ id = "navigator_agent_09_cyber_charcoal", label = "Cyber Charcoal", src = "assets/navigator_agents/navigator_agent_09_cyber_charcoal.png" },
-	{ id = "navigator_agent_10_steampunk_bronze", label = "Steampunk Bronze", src = "assets/navigator_agents/navigator_agent_10_steampunk_bronze.png" },
-	{ id = "navigator_agent_11_lavender_sky", label = "Lavender Sky", src = "assets/navigator_agents/navigator_agent_11_lavender_sky.png" },
-	{ id = "navigator_agent_12_forest_moss", label = "Forest Moss", src = "assets/navigator_agents/navigator_agent_12_forest_moss.png" },
-	{ id = "navigator_agent_13_snow_white", label = "Snow White", src = "assets/navigator_agents/navigator_agent_13_snow_white.png" },
-	{ id = "navigator_agent_14_cosmic_navy", label = "Cosmic Navy", src = "assets/navigator_agents/navigator_agent_14_cosmic_navy.png" },
-	{ id = "navigator_agent_15_autumn_amber", label = "Autumn Amber", src = "assets/navigator_agents/navigator_agent_15_autumn_amber.png" },
-	{ id = "navigator_agent_16_matrix_green", label = "Matrix Green", src = "assets/navigator_agents/navigator_agent_16_matrix_green.png" },
+	avatar("navigator_agent_01_glacier_blue", "Glacier Blue", 0.79492, 0.65820, { 0.24, 0.85, 1.00 }),
+	avatar("navigator_agent_02_golden_amber", "Golden Amber", 0.80469, 0.60742, { 1.00, 0.72, 0.18 }),
+	avatar("navigator_agent_03_lime_mint", "Lime Mint", 0.80176, 0.68555, { 0.42, 0.94, 0.56 }),
+	avatar("navigator_agent_04_cyberpunk_violet", "Cyberpunk Violet", 0.78613, 0.67969, { 0.24, 0.88, 1.00 }),
+	avatar("navigator_agent_05_sakura_pink", "Sakura Pink", 0.79688, 0.69922, { 1.00, 0.45, 0.74 }),
+	avatar("navigator_agent_06_coral_sunset", "Coral Sunset", 0.79785, 0.66992, { 1.00, 0.56, 0.36 }),
+	avatar("navigator_agent_07_volcanic_ruby", "Volcanic Ruby", 0.82617, 0.65625, { 1.00, 0.32, 0.24 }),
+	avatar("navigator_agent_08_ocean_teal", "Ocean Teal", 0.79785, 0.62109, { 0.26, 0.92, 0.98 }),
+	avatar("navigator_agent_09_cyber_charcoal", "Cyber Charcoal", 0.80566, 0.62109, { 0.24, 0.82, 1.00 }),
+	avatar("navigator_agent_10_steampunk_bronze", "Steampunk Bronze", 0.78906, 0.68945, { 0.98, 0.68, 0.24 }),
+	avatar("navigator_agent_11_lavender_sky", "Lavender Sky", 0.80176, 0.66992, { 0.86, 0.56, 1.00 }),
+	avatar("navigator_agent_12_forest_moss", "Forest Moss", 0.81055, 0.61523, { 0.44, 0.92, 0.52 }),
+	avatar("navigator_agent_13_snow_white", "Snow White", 0.80273, 0.66211, { 0.45, 0.84, 1.00 }),
+	avatar("navigator_agent_14_cosmic_navy", "Cosmic Navy", 0.79395, 0.64844, { 0.28, 0.86, 1.00 }),
+	avatar("navigator_agent_15_autumn_amber", "Autumn Amber", 0.79590, 0.69336, { 0.98, 0.62, 0.24 }),
+	avatar("navigator_agent_16_matrix_green", "Matrix Green", 0.80469, 0.63770, { 0.24, 1.00, 0.38 }),
 } :: { AvatarSpec }
 
 local AVATAR_BY_ID: { [string]: AvatarSpec } = {}
@@ -108,6 +139,10 @@ function M.avatar_src(avatar_id: string?, seed: string?): string
 	return M.avatar_for(avatar_id, seed).src
 end
 
+function M.waving_rig_for(avatar_id: string?, seed: string?): WavingRig
+	return M.avatar_for(avatar_id, seed).rig
+end
+
 function M.avatar_label(avatar_id: string?): string
 	if not avatar_id or avatar_id == "" or avatar_id == "random" then
 		return "Random"
@@ -116,19 +151,12 @@ function M.avatar_label(avatar_id: string?): string
 	return if spec then spec.label else "Random"
 end
 
-M.BUILTIN_IDS = { "auto-crew", "cross-review", "cloud-parallel" } :: { string }
-
-local BUILTIN_SET: { [string]: boolean } = {}
-for _, id in M.BUILTIN_IDS do
-	BUILTIN_SET[id] = true
-end
-
 local DEFAULT_PRESETS: { CrewPreset } = {
 	{
 		id = "auto-crew",
-		name = "Auto Crew",
+		name = "Auto Fleet",
 		scope = "builtin",
-		description = "Dynamically picks from connected harnesses with healthy rate-limit headroom; adaptive worktree isolation.",
+		description = "Builds a fleet from connected harnesses with available capacity and isolates worktrees as needed.",
 		requireReviewer = false,
 		crossHarnessReview = true,
 		allowHarnesses = {},
@@ -167,9 +195,9 @@ local DEFAULT_PRESETS: { CrewPreset } = {
 	},
 	{
 		id = "cross-review",
-		name = "Cross-Review Crew",
+		name = "Cross-Review Fleet",
 		scope = "builtin",
-		description = "Requires an independent read-only Reviewer on a different harness than the Implementer before landing.",
+		description = "Requires a read-only reviewer on a different harness from the implementer before landing changes.",
 		requireReviewer = true,
 		crossHarnessReview = true,
 		allowHarnesses = {},
@@ -211,9 +239,9 @@ local DEFAULT_PRESETS: { CrewPreset } = {
 	},
 	{
 		id = "cloud-parallel",
-		name = "Cloud Parallel Crew",
+		name = "Cloud Parallel Fleet",
 		scope = "builtin",
-		description = "Dispatches heavy parallel implementation and testing onto Cloud sandboxes with verified patch-bundle landing.",
+		description = "Runs implementation and tests in parallel Cloud sandboxes and verifies the patches before landing.",
 		requireReviewer = false,
 		crossHarnessReview = true,
 		allowHarnesses = {},
@@ -244,6 +272,13 @@ local DEFAULT_PRESETS: { CrewPreset } = {
 		},
 	},
 }
+
+M.BUILTIN_IDS = {} :: { string }
+local BUILTIN_BY_ID: { [string]: CrewPreset } = {}
+for _, preset in DEFAULT_PRESETS do
+	table.insert(M.BUILTIN_IDS, preset.id)
+	BUILTIN_BY_ID[preset.id] = preset
+end
 
 local HARNESS_MARKS: { [string]: string } = {
 	["claude-code"] = "claude",
@@ -287,7 +322,7 @@ M.loading = ui.state("navigator_loading", false)
 M.load_error = ui.state("navigator_load_error", nil :: string?)
 M.saving = ui.state("navigator_saving", false)
 
--- Settings navigation & Crew Editor coordination (shared state avoids circular require)
+-- Settings navigation & Fleet Editor coordination (shared state avoids circular require)
 export type EditorMode = "edit" | "new" | "duplicate"
 M.editor_mode = ui.state("navigator_editor_mode", nil :: EditorMode?)
 M.editor_draft = ui.state("navigator_editor_draft", nil :: CrewPreset?)
@@ -296,7 +331,7 @@ M.settings_tab = ui.state("settings_navigator_tab", "crew")
 
 -- New Chat creation choices (shared between Ribbon Horizon home.luau and composer.luau)
 M.new_kind = ui.persist("navigator_new_kind", "standard" :: "standard" | "navigator")
--- Empty means no selection has been made yet. Explicit Auto Crew and Random are real choices.
+-- Empty means no selection has been made yet. Explicit Auto Fleet and Random are real choices.
 M.new_crew = ui.persist("navigator_new_crew", "")
 M.new_avatar = ui.persist("navigator_new_avatar", "")
 M.new_worker_access = ui.persist("navigator_new_worker_access", "")
@@ -415,7 +450,7 @@ function M.is_quiescent_writable(nav_cfg: any?, board: any?, active_workers: num
 end
 
 function M.is_builtin_id(id: string?): boolean
-	return type(id) == "string" and BUILTIN_SET[id] == true
+	return type(id) == "string" and BUILTIN_BY_ID[id] ~= nil
 end
 
 function M.is_customized_builtin(id: string?): boolean
@@ -441,12 +476,7 @@ function M.preset_by_id(id: string?): CrewPreset?
 			return p
 		end
 	end
-	for _, p in DEFAULT_PRESETS do
-		if p.id == target then
-			return p
-		end
-	end
-	return nil
+	return BUILTIN_BY_ID[target]
 end
 
 function M.slug(name: string): string
@@ -500,7 +530,7 @@ function M.open_new_crew()
 	draft.scope = "profileLocal"
 	local settings = M.settings:peek()
 	draft.requireReviewer = settings ~= nil and settings.defaultRequireReviewer == true
-	-- New crews start with the implementer, scout and reviewer.
+	-- New fleets start with the implementer, scout and reviewer.
 	local starter = {}
 	for _, role in draft.roles or {} do
 		if role.role ~= "integrator" then
@@ -615,8 +645,21 @@ local function has_preset(presets: { CrewPreset }, id: string?): boolean
 end
 
 local function apply_settings(settings: NavigatorSettings, all: { CrewPreset }?, previous: NavigatorSettings?)
-	local presets = if all and #all > 0 then all else merge_all_presets(settings.presets)
 	M.settings:set(settings)
+	local presets = if all and #all > 0 then table.clone(all) else merge_all_presets(settings.presets)
+	-- The engine still supplies legacy built-in labels. Keep the wire snapshot
+	-- intact and only replace stock copy, including on saved role overrides.
+	for i, preset in presets do
+		local builtin = BUILTIN_BY_ID[preset.id]
+		if builtin and preset.name == string.gsub(builtin.name, "Fleet$", "Crew") then
+			local display = table.clone(preset)
+			display.name = builtin.name
+			if not M.is_customized_builtin(preset.id) then
+				display.description = builtin.description
+			end
+			presets[i] = display
+		end
+	end
 	M.presets:set(presets)
 	local selected = M.new_crew:peek()
 	local changed_default = previous and previous.defaultCrewPresetId ~= settings.defaultCrewPresetId

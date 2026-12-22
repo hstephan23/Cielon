@@ -21,7 +21,7 @@ local child_asks = ui.shared("chat.asks", {} :: { [string]: string })
 local child_ask_details = ui.shared("chat.ask_details", {} :: { [string]: any })
 
 local ACCESS_OPTIONS: { { value: string, label: string } } = {
-	{ value = "", label = "Crew default" },
+	{ value = "", label = "Fleet default" },
 	{ value = "inherit", label = "Match Navigator" },
 	{ value = "supervised", label = "Supervised" },
 	{ value = "auto-accept-edits", label = "Auto-accept edits" },
@@ -1347,7 +1347,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 		rounded = "$radius.sm",
 		color = "$text.tertiary",
 		hover = { color = "$text.secondary" },
-		tooltip = "Switch Crew preset",
+		tooltip = "Switch Fleet preset",
 		on_click = function()
 			local next_open = not picking_crew:peek()
 			picking_crew:set(next_open)
@@ -1378,12 +1378,12 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			open = picking_crew,
 			anchor = crew_trigger,
 			placement = { side = "bottom", align = "start", offset = 6 },
-			w = ui.raw(236, "mission crew switcher popover width"),
+			w = ui.raw(236, "mission fleet switcher popover width"),
 			build = function(): Node
 				return ui.column {
 					w_full = true,
 					Menu.Group {
-						heading = "Crew preset",
+						heading = "Fleet preset",
 						ui.each(navigator.presets, function(p: any): Node
 							local pid = p.id
 							return Menu.Row {
@@ -1396,7 +1396,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 									local next_nav: { [string]: any } = if type(cur_nav) == "table" then table.clone(cur_nav) else {}
 									next_nav.crewPresetId = pid
 									picking_crew:set(false)
-									save_navigator_config(cid, next_nav, "Could not switch crew preset")
+									save_navigator_config(cid, next_nav, "Could not switch fleet preset")
 								end,
 							}
 						end, {
@@ -1411,7 +1411,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 					Menu.Group {
 						Menu.Row {
 							icon = "tuning",
-							label = "Configure crews…",
+							label = "Configure fleets…",
 							on_click = function()
 								picking_crew:set(false)
 								navigator.open_crew_settings(snap_peek().preset_id)
@@ -1540,7 +1540,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			gap = "$space.2",
 			px = "$space.3",
 			py = "$space.3",
-			-- Row 1: Navigator avatar + Mission title & single Crew switcher subtitle + right-aligned Configure crew
+			-- Row 1: Navigator avatar + Mission title & single Fleet switcher subtitle + right-aligned Configure fleet
 			ui.row {
 				w_full = true,
 				min_w = 0,
@@ -1570,13 +1570,13 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 					shrink = 0,
 					px = "$zeron.space.tight",
 					gap = "$space.1",
-					tooltip = "Configure crew preset & guardrails",
+					tooltip = "Configure fleet preset & guardrails",
 					on_click = function()
 						navigator.open_crew_settings(snap_peek().preset_id)
 					end,
 					ds.Icon { name = "tuning", size = 12 },
 					ui.text {
-						"Configure crew",
+						"Configure fleet",
 						literal = true,
 						text_size = "$font.size.xs",
 						weight = "$font.weight.medium",
@@ -1892,7 +1892,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			},
 		},
 		ui.div { h = 1, w_full = true, shrink = 0, bg = "$border.subtle" },
-		-- Footer strip: cost rollup + 1-click Open crew in Split
+		-- Footer strip: cost rollup + 1-click Open fleet in Split
 		ui.column {
 			id = "mission-board-footer",
 			w_full = true,
@@ -1936,7 +1936,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 				ui.text {
 					function(): string
 						local n = #snap().crew_ids
-						return if n >= 2 then `Open crew in Split ({n})` else "Open crew in Split"
+						return if n >= 2 then `Open fleet in Split ({n})` else "Open fleet in Split"
 					end,
 					literal = true,
 				},
@@ -1968,7 +1968,7 @@ M.Tab = ui.component(function(_props: { session: any?, key: string?, tab: any? }
 					size = "sm",
 					fill = true,
 					title = "Mission Board",
-					body = "Open a Navigator chat to track its live crew, reviews, worktrees, and landed commits.",
+					body = "Open a Navigator chat to track its live fleet, reviews, worktrees, and landed commits.",
 				}
 			end
 			return ChatMissionView { cid = cid }

@@ -24,6 +24,7 @@ local keys = require("@app/screens/shell/keys")
 local art = require("@app/screens/shell/art")
 local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
+local navigator = require("@account/navigator")
 local cloud = require("@account/cloud")
 local org_cloud = require("@account/org_cloud")
 local locale = require("@ds/locale")
@@ -1139,6 +1140,7 @@ local function Composer(): Node
 			store.open(chat_id)
 			slide_to = chat_id
 			route.open_session(chat_id)
+			local is_nav = navigator.new_kind:peek() == "navigator"
 			sessions
 				.create({
 					id = chat_id,
@@ -1147,6 +1149,8 @@ local function Composer(): Node
 					cloud = true,
 					cloud_scope = plan.cloud_scope,
 					reach = reach:peek(),
+					kind = if is_nav then "navigator" else nil,
+					navigator = if is_nav then navigator.new_config() else nil,
 				})
 				:after(function(made: any)
 					local cwd = if type(made) == "table" then made.cwd else nil
@@ -1177,7 +1181,8 @@ local function Composer(): Node
 		req.project = plan.project
 		req.device = plan.device
 		req.branch = plan.branch
-		local warmed = warm.take()
+		local is_nav = navigator.new_kind:peek() == "navigator"
+		local warmed = if is_nav then nil else warm.take()
 		sessions
 			.create({
 				id = warmed,
@@ -1186,6 +1191,8 @@ local function Composer(): Node
 				branch = plan.branch,
 				cwd = if plan.worktree then nil else plan.cwd,
 				cloud = plan.cloud,
+				kind = if is_nav then "navigator" else nil,
+				navigator = if is_nav then navigator.new_config() else nil,
 			})
 			:after(function(made: any)
 				local id = if plan.cloud and type(made) == "table" then made.id else made
@@ -1446,6 +1453,9 @@ local function Composer(): Node
 				end
 				if math.abs(shared.dock_target:peek() - sizes.target) > 0.01 then
 					shared.dock_target:set(sizes.target)
+				end
+				if math.abs(shared.dock_rest:peek() - sizes.rest) > 0.01 then
+					shared.dock_rest:set(sizes.rest)
 				end
 			end,
 			keep = "chat",
@@ -1897,7 +1907,7 @@ local function Composer(): Node
 		absolute = true,
 		left = 0,
 		right = 0,
-		top = 0,
+		top = ui.raw(Dock.TITLE_H, "match the Home pane below the v2 title bar"),
 		bottom = 0,
 		pointer_events = "none",
 		ui.row {
