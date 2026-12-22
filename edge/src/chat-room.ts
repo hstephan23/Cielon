@@ -37,8 +37,10 @@ import {
   isCommandAuthorKind,
   isHostKind,
   isOrgShareRole,
+  isOwnerDrivenReason,
   isPresenceState,
   isShareMemberRole,
+  providerTosOwnerOnlyError,
   type AclSyncPayload,
   type CommandAuthorKind,
   type CommandAuthorRecord,
@@ -49,6 +51,7 @@ import {
   type HostKind,
   type MessageReaction,
   type OrgShareRole,
+  type OwnerDrivenReason,
   type PresenceMember,
   type PresenceNormalizedRect,
   type PresencePointer,
@@ -131,6 +134,7 @@ interface CachedAclState {
   deleted: boolean;
   revokedUserIds?: string[];
   supportsControlGrants?: boolean;
+  ownerDrivenReason?: OwnerDrivenReason | null;
 }
 
 interface CallerAccess {
@@ -140,6 +144,7 @@ interface CallerAccess {
   orgId?: string;
   ownerUserId: string;
   supportsControlGrants?: boolean;
+  ownerDrivenReason?: OwnerDrivenReason | null;
   activeControlGrant?: ControlGrant | null;
 }
 
@@ -2000,7 +2005,8 @@ export class ChatRoom implements DurableObject {
           aclVersion: access.aclVersion,
           deleted: false,
           revokedUserIds: [],
-          supportsControlGrants: Boolean(access.supportsControlGrants)
+          supportsControlGrants: Boolean(access.supportsControlGrants),
+          ownerDrivenReason: access.ownerDrivenReason ?? null
         } satisfies CachedAclState)
       );
       sql.exec("DELETE FROM acl_members");
@@ -2040,6 +2046,7 @@ export class ChatRoom implements DurableObject {
               orgId: effectiveOrgId,
               ownerUserId: detail.access.ownerUserId,
               supportsControlGrants: Boolean(detail.access.supportsControlGrants),
+              ownerDrivenReason: detail.access.ownerDrivenReason ?? null,
               activeControlGrant: detail.access.activeControlGrant ?? null
             }
           };
@@ -2082,6 +2089,7 @@ export class ChatRoom implements DurableObject {
               orgId: effectiveOrgId,
               ownerUserId: detail.access.ownerUserId,
               supportsControlGrants: Boolean(detail.access.supportsControlGrants),
+              ownerDrivenReason: detail.access.ownerDrivenReason ?? null,
               activeControlGrant: detail.access.activeControlGrant ?? null
             }
           };
@@ -2103,7 +2111,9 @@ export class ChatRoom implements DurableObject {
             frozen: aclState.frozen,
             isShared: true,
             orgId: effectiveOrgId,
-            ownerUserId: owner
+            ownerUserId: owner,
+            supportsControlGrants: Boolean(aclState.supportsControlGrants),
+            ownerDrivenReason: aclState.ownerDrivenReason ?? null
           }
         };
       }
@@ -2140,6 +2150,7 @@ export class ChatRoom implements DurableObject {
             orgId: effectiveOrgId,
             ownerUserId: detail.access.ownerUserId,
             supportsControlGrants: Boolean(detail.access.supportsControlGrants),
+            ownerDrivenReason: detail.access.ownerDrivenReason ?? null,
             activeControlGrant: detail.access.activeControlGrant ?? null
           }
         };
@@ -2167,7 +2178,8 @@ export class ChatRoom implements DurableObject {
         frozen: aclState.frozen,
         isShared: true,
         orgId: effectiveOrgId,
-        ownerUserId: owner
+        ownerUserId: owner,
+        ownerDrivenReason: aclState.ownerDrivenReason ?? null
       }
     };
   }
@@ -2193,7 +2205,8 @@ export class ChatRoom implements DurableObject {
       members,
       revokedUserId,
       revokedUserIds,
-      supportsControlGrants
+      supportsControlGrants,
+      ownerDrivenReason
     } = raw as unknown as Partial<AclSyncPayload>;
     if (
       typeof orgId !== "string" ||
@@ -2234,6 +2247,14 @@ export class ChatRoom implements DurableObject {
     if (typeof revokedUserId === "string" && !revokedList.includes(revokedUserId)) {
       revokedList.push(revokedUserId);
     }
+    const normalizedOwnerDrivenReason: OwnerDrivenReason | null | undefined =
+      ownerDrivenReason === undefined
+        ? undefined
+        : ownerDrivenReason === null
+          ? null
+          : isOwnerDrivenReason(ownerDrivenReason)
+            ? ownerDrivenReason
+            : undefined;
 
     this.ctx.storage.transactionSync(() => {
       if (!owner) setMeta(sql, "owner", ownerUserId);
@@ -2251,7 +2272,8 @@ export class ChatRoom implements DurableObject {
           aclVersion,
           deleted,
           revokedUserIds: revokedList,
-          ...(typeof supportsControlGrants === "boolean" ? { supportsControlGrants } : {})
+          ...(typeof supportsControlGrants === "boolean" ? { supportsControlGrants } : {}),
+          ...(normalizedOwnerDrivenReason !== undefined ? { ownerDrivenReason: normalizedOwnerDrivenReason } : {})
         } satisfies CachedAclState)
       );
       sql.exec("DELETE FROM acl_members");
@@ -2366,7 +2388,14 @@ export class ChatRoom implements DurableObject {
       if (nextRole === "viewer" || nextFrozen) {
         delete sock.relay;
       }
-      if (nextFrozen || deleted || supportsControlGrants === false || nextRole !== "viewer" || (roleChanged && nextRole === "viewer")) {
+      if (
+        nextFrozen ||
+        deleted ||
+        supportsControlGrants === false ||
+        Boolean(normalizedOwnerDrivenReason) ||
+        nextRole !== "viewer" ||
+        (roleChanged && nextRole === "viewer")
+      ) {
         delete sock.activeControlGrant;
       }
       ws.serializeAttachment(sock);
@@ -4261,6 +4290,9 @@ export class ChatRoom implements DurableObject {
     let reservedTurn = false;
     let reservedOrgId: string | undefined;
     if (access.role === "viewer") {
+      if (access.ownerDrivenReason) {
+        return json(providerTosOwnerOnlyError(access.ownerDrivenReason), 403);
+      }
       if (!access.supportsControlGrants) {
         return json({ error: "forbidden", message: "Viewers have read-only access." }, 403);
       }
@@ -4446,7 +4478,8 @@ export class ChatRoom implements DurableObject {
         headSeq: result.headSeq,
         afterSeq,
         count: result.grants.length,
-        supportsControlGrants: result.supportsControlGrants
+        supportsControlGrants: result.supportsControlGrants,
+        ownerDrivenReason: result.ownerDrivenReason
       },
       payload
     );
@@ -4464,7 +4497,8 @@ export class ChatRoom implements DurableObject {
         grants: [],
         headSeq: 0,
         activeGrant: null,
-        supportsControlGrants: false
+        supportsControlGrants: false,
+        ownerDrivenReason: null
       });
     }
     const afterRaw = Number(url.searchParams.get("afterSeq") ?? "0");
@@ -4480,7 +4514,8 @@ export class ChatRoom implements DurableObject {
       grants: result.grants,
       headSeq: result.headSeq,
       activeGrant: result.activeGrant,
-      supportsControlGrants: result.supportsControlGrants
+      supportsControlGrants: result.supportsControlGrants,
+      ownerDrivenReason: result.ownerDrivenReason
     });
   }
 
@@ -4523,6 +4558,7 @@ export class ChatRoom implements DurableObject {
       return json(
         {
           error: result.error ?? "forbidden",
+          ...(result.reason ? { reason: result.reason } : {}),
           ...(result.message ? { message: result.message } : {}),
           ...(result.grant ? { grant: result.grant } : {})
         },
@@ -4577,6 +4613,7 @@ export class ChatRoom implements DurableObject {
       return json(
         {
           error: result.error ?? "forbidden",
+          ...(result.reason ? { reason: result.reason } : {}),
           ...(result.message ? { message: result.message } : {}),
           ...(result.grant ? { grant: result.grant } : {})
         },
@@ -4619,9 +4656,11 @@ export class ChatRoom implements DurableObject {
           ? "dispatch"
           : raw.phase === "check"
             ? "check"
-            : null;
+            : raw.phase === "release"
+              ? "release"
+              : null;
     if (!phase) {
-      return json({ error: "invalid", message: "phase must be reserve, dispatch, or check." }, 400);
+      return json({ error: "invalid", message: "phase must be reserve, dispatch, check, or release." }, 400);
     }
     let commandKind: CommandAuthorKind = "run";
     if (raw.commandKind !== undefined) {
@@ -4633,11 +4672,17 @@ export class ChatRoom implements DurableObject {
     const targetUserId =
       typeof raw.userId === "string" && raw.userId.length > 0 ? raw.userId : callerUserId;
     const isRunner = request.headers.has(RUNNER_DEVICE_HEADER);
-    if (phase === "dispatch") {
-      // Only the session owner (or authenticated host runner) may dispatch & consume a participant's grant.
+    if (phase === "dispatch" || phase === "release") {
+      // Only the session owner (or authenticated host runner) may dispatch/consume or release a participant's grant.
       if (access.role !== "owner" && !isRunner) {
         return json(
-          { error: "forbidden", message: "Only the session host or owner can authorize command dispatch." },
+          {
+            error: "forbidden",
+            message:
+              phase === "release"
+                ? "Only the session host or owner can release a command reservation."
+                : "Only the session host or owner can authorize command dispatch."
+          },
           403
         );
       }
@@ -4653,6 +4698,20 @@ export class ChatRoom implements DurableObject {
         { error: "forbidden", message: "Cannot reserve a command on behalf of another user." },
         403
       );
+    }
+    if (phase === "release") {
+      await callOrgRoom(
+        this.env,
+        orgId,
+        (room) =>
+          room.releaseCommandReservation({
+            chatId,
+            userId: targetUserId,
+            commandId: raw.commandId as string
+          }),
+        { safeToRetry: true }
+      );
+      return json({ allowed: false, released: true }, 200);
     }
     const preExisting = this.readCommandAuthor(raw.commandId);
     if (preExisting) {
