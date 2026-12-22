@@ -157,6 +157,34 @@ impl From<AccessMode> for WorkerAccessPolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NavigatorWritePolicy {
+    /// Read-only while tasks/workers are active or unlanded; unlocks direct write access on the
+    /// target checkout (bounded by the chat's Access pill) once all tasks are landed/quiescent
+    /// with zero active workers.
+    #[default]
+    WhenQuiescent,
+    /// Always strictly read-only — all edits must be delegated to worker chats.
+    ReadOnly,
+}
+
+impl NavigatorWritePolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WhenQuiescent => "whenQuiescent",
+            Self::ReadOnly => "readOnly",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WhenQuiescent => "Writable when quiescent",
+            Self::ReadOnly => "Always read-only",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct NavigatorConfig {
@@ -184,7 +212,10 @@ pub struct NavigatorConfig {
     /// Optional per-chat soft USD budget cap across Navigator + descendant workers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soft_budget_usd: Option<f64>,
-    /// Keep Navigator itself strictly read-only (default `true`).
+    /// Per-chat override for Navigator write-access policy (`None` follows settings default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_policy: Option<NavigatorWritePolicy>,
+    /// Legacy wire flag kept for backwards compatibility (`write_policy` is authoritative).
     #[serde(default = "default_true")]
     pub read_only_navigator: bool,
 }
@@ -204,6 +235,7 @@ impl Default for NavigatorConfig {
             max_retries_per_task: None,
             max_depth: None,
             soft_budget_usd: None,
+            write_policy: None,
             read_only_navigator: true,
         }
     }
@@ -668,6 +700,8 @@ pub struct NavigatorSettings {
     #[serde(default)]
     pub land_mode: LandMode,
     #[serde(default)]
+    pub default_write_policy: NavigatorWritePolicy,
+    #[serde(default)]
     pub presets: Vec<CrewPreset>,
 }
 
@@ -713,6 +747,7 @@ impl Default for NavigatorSettings {
             error_loop_threshold: default_error_loop_threshold(),
             soft_budget_usd: None,
             land_mode: LandMode::Merge,
+            default_write_policy: NavigatorWritePolicy::WhenQuiescent,
             presets: Vec::new(),
         }
     }

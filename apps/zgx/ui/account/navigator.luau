@@ -56,6 +56,7 @@ export type NavigatorSettings = {
 	errorLoopThreshold: number,
 	softBudgetUsd: number?,
 	landMode: string,
+	defaultWritePolicy: ("whenQuiescent" | "readOnly")?,
 	presets: { CrewPreset }?,
 }
 
@@ -329,6 +330,7 @@ local function default_settings(): NavigatorSettings
 		errorLoopThreshold = 4,
 		softBudgetUsd = nil,
 		landMode = "merge",
+		defaultWritePolicy = "whenQuiescent",
 		presets = {},
 	}
 end
@@ -445,6 +447,43 @@ function M.effective_worker_access_policy(nav_cfg: any?, preset: CrewPreset?): s
 		return s.defaultWorkerAccess
 	end
 	return "inherit"
+end
+
+function M.effective_write_policy(nav_cfg: any?): "whenQuiescent" | "readOnly"
+	if type(nav_cfg) == "table" and (nav_cfg.writePolicy == "readOnly" or nav_cfg.writePolicy == "whenQuiescent") then
+		return nav_cfg.writePolicy
+	end
+	local s = M.settings:get()
+	if type(s) == "table" and s.defaultWritePolicy == "readOnly" then
+		return "readOnly"
+	end
+	return "whenQuiescent"
+end
+
+function M.is_quiescent_writable(nav_cfg: any?, board: any?, active_workers: number): boolean
+	if M.effective_write_policy(nav_cfg) == "readOnly" or active_workers > 0 then
+		return false
+	end
+	if type(board) ~= "table" or board.status == "pausedGuardrail" then
+		return false
+	end
+	local tasks = if type(board.tasks) == "table" then board.tasks else {}
+	if #tasks == 0 then
+		return board.status == "completed"
+	end
+	local any_landed = false
+	for _, tk in tasks do
+		if type(tk) == "table" then
+			local st = tk.status
+			if st ~= "landed" and st ~= "failed" and st ~= "cancelled" then
+				return false
+			end
+			if st == "landed" then
+				any_landed = true
+			end
+		end
+	end
+	return board.status == "completed" or any_landed
 end
 
 function M.is_builtin_id(id: string?): boolean

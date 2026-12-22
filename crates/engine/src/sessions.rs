@@ -104,13 +104,16 @@ impl RuntimeConfig {
     }
 
     fn can_route(&self, harness_id: HarnessId, request: &RunRequest) -> bool {
-        self.harness_id == harness_id && self.harness.same_runtime(&self.request, request)
+        self.harness_id == harness_id
+            && self.request.sandbox == request.sandbox
+            && self.harness.same_runtime(&self.request, request)
     }
 
     fn route(&self, harness_id: HarnessId, request: &RunRequest) -> Option<bool> {
         if self.can_route(harness_id, request) {
             Some(false)
         } else if self.harness_id == harness_id
+            && self.request.sandbox == request.sandbox
             && self.harness.reconfigures_in_place(&self.request, request)
         {
             Some(true)
@@ -1390,10 +1393,16 @@ impl SessionsEngine {
         request.disable_native_subagents = false;
         request.code_mode = false;
         request.zeron_mcp_only = false;
+        if let Some((_, _, phase)) = self.inner.navigator_turn_context(chat_id) {
+            request.disable_native_subagents = true;
+            if phase == crate::navigator::NavigatorWritePhase::ReadOnlyDelegated {
+                request.sandbox = zeron_proto::SandboxLevel::ReadOnly;
+            }
+        }
         // A restricted harness may only write inside its checkout. Never
         // widen its sandbox or direct Cargo to an inaccessible directory.
-        let allow_builds =
-            request.auto_approve || request.access == zeron_proto::AccessMode::FullAccess;
+        let allow_builds = request.sandbox != zeron_proto::SandboxLevel::ReadOnly
+            && (request.auto_approve || request.access == zeron_proto::AccessMode::FullAccess);
         let storage = match self.inner.storage.get() {
             Some(s) => {
                 s.for_path(std::path::Path::new(&request.cwd), allow_builds)
@@ -4002,6 +4011,48 @@ impl Inner {
         self.doc_host().and_then(|host| host.workspace().cloned())
     }
 
+    fn navigator_turn_context(
+        &self,
+        chat_id: &str,
+    ) -> Option<(
+        crate::navigator::EffectiveNavigatorConfig,
+        Option<zeron_proto::MissionBoard>,
+        crate::navigator::NavigatorWritePhase,
+    )> {
+        let ws = self.workspace()?;
+        let chat_row = ws.chat(chat_id).ok().flatten()?;
+        if !chat_row.is_navigator() {
+            return None;
+        }
+        let nav_store = self.navigator.get()?;
+        let eff = nav_store.effective(chat_row.navigator.as_deref());
+        let board = self
+            .doc_host()
+            .and_then(|dh| dh.mission_board(chat_id).ok().flatten());
+        let open_children = self
+            .delegations
+            .get()
+            .map(|delegations| {
+                let chats = ws.read_chats().unwrap_or_default();
+                delegations
+                    .held()
+                    .iter()
+                    .filter(|t| {
+                        t.is_open()
+                            && crate::navigator::root_navigator_chat(&chats, &t.parent_chat_id)
+                                .is_some_and(|root| root.id == chat_id)
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        let phase = crate::navigator::navigator_write_phase(
+            eff.write_policy,
+            board.as_ref(),
+            open_children,
+        );
+        Some((eff, board, phase))
+    }
+
     fn note_message(&self, chat_id: &str, text: &str) {
         if zeron_proto::delegation::wake_notice(text).is_some() {
             return;
@@ -6074,8 +6125,11 @@ async fn drive_run(
         side_chats_only,
         harness.wakes_on_background(),
     );
+    let nav_turn_ctx = inner.navigator_turn_context(&chat_id);
     if let Some(reason) = warm.as_ref().and_then(|taken| {
-        if taken.parked.side_chats_only != side_chats_only {
+        if nav_turn_ctx.is_some() {
+            Some("Navigator chat requires live mission instructions and sandbox")
+        } else if taken.parked.side_chats_only != side_chats_only {
             Some("native subagents switched")
         } else if taken.parked.delegation != inner.delegation(&chat_id) {
             Some("background delegation switched")
@@ -6135,19 +6189,11 @@ async fn drive_run(
         let include_managed_external_mcp = setup.include_managed_external_mcp;
         request.system_instructions = setup.system_instructions;
         request.disable_native_subagents = setup.disable_native_subagents;
-        if let Some(ws) = inner.workspace()
-            && let Ok(Some(chat_row)) = ws.chat(&chat_id)
-            && chat_row.is_navigator()
-            && let Some(nav_store) = inner.navigator.get()
-        {
-            let eff = nav_store.effective(chat_row.navigator.as_deref());
+        if let Some((eff, board, phase)) = nav_turn_ctx {
             request.disable_native_subagents = true;
-            if eff.read_only_navigator {
+            if phase == crate::navigator::NavigatorWritePhase::ReadOnlyDelegated {
                 request.sandbox = zeron_proto::SandboxLevel::ReadOnly;
             }
-            let board = inner
-                .doc_host()
-                .and_then(|dh| dh.mission_board(&chat_id).ok().flatten());
             let mut crew_harnesses = Vec::new();
             for info in inner.registry.descriptors() {
                 crew_harnesses.push(crate::navigator::CrewHarnessStatus {
@@ -6164,6 +6210,7 @@ async fn drive_run(
                 &eff,
                 board.as_ref(),
                 &crew_harnesses,
+                phase,
             );
             let combined = match request.system_instructions.take() {
                 Some(existing) if !existing.trim().is_empty() => format!("{existing}{nav_instr}"),

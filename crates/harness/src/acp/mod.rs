@@ -3995,6 +3995,7 @@ impl Harness for AcpHarness {
     }
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
         live.cwd == next.cwd
+            && live.sandbox == next.sandbox
             && live.plan == next.plan
             && live.system_instructions == next.system_instructions
             && live.mcp == next.mcp

@@ -976,6 +976,8 @@ impl Harness for ClaudeHarness {
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
         live.cwd == next.cwd
             && live.auto_approve == next.auto_approve
+            && live.sandbox == next.sandbox
+            && live.system_instructions == next.system_instructions
             && caps_context_at_200k(live) == caps_context_at_200k(next)
             && strictness(permission_mode(next)) <= strictness(permission_mode(live))
     }
@@ -2733,6 +2735,11 @@ mod access_tests {
         assert!(harness.reconfigures_in_place(&auto_planning, &auto));
         assert!(!harness.reconfigures_in_place(&full, &auto));
         assert!(harness.same_runtime(&auto, &request(Supervised, true, false)));
+        let mut read_only = request(FullAccess, false, false);
+        read_only.sandbox = SandboxLevel::ReadOnly;
+        assert!(!harness.same_runtime(&read_only, &full));
+        assert!(!harness.reconfigures_in_place(&read_only, &full));
+        assert!(!harness.reconfigures_in_place(&full, &read_only));
         assert_eq!(harness.access_modes(), &AccessMode::WITH_AUTO);
         assert!(harness.supports_plan());
     }

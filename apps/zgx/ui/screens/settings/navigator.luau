@@ -27,6 +27,7 @@ do
 		{ key = "max_depth", title = "Max Delegation Depth", section = "Guardrails", tab = "guardrails", terms = "depth nested sub navigator delegation" },
 		{ key = "stall_timeout", title = "Stall Watchdog Timeout", section = "Guardrails", tab = "guardrails", terms = "watchdog stall anomaly timeout" },
 		{ key = "soft_budget", title = "Soft Mission Budget (USD)", section = "Guardrails", tab = "guardrails", terms = "budget cost cap usd" },
+		{ key = "write_policy", title = "Navigator Write Access", section = "Guardrails", tab = "guardrails", terms = "navigator write access read only quiescent direct edit" },
 		{ key = "land_mode", title = "Git Landing Style", section = "Guardrails", tab = "guardrails", terms = "land merge squash commit worktree" },
 	}
 	search.index(M.ID, "Navigator", "navigator orchestrator crew mission board depth worktree review", rows)
@@ -50,6 +51,7 @@ local function current(): navigator.NavigatorSettings
 		errorLoopThreshold = 4,
 		softBudgetUsd = nil,
 		landMode = "merge",
+		defaultWritePolicy = "whenQuiescent",
 		presets = {},
 	}
 end
@@ -515,6 +517,7 @@ local GuardrailsTab = ui.component(function(): Node
 	local depth_state = ui.use_state(tostring(current().maxDepth))
 	local stall_state = ui.use_state(tostring(math.floor(current().stallTimeoutSecs / 60)))
 	local budget_state = ui.use_state(if current().softBudgetUsd then tostring(current().softBudgetUsd) else "")
+	local write_policy_state = ui.use_state(current().defaultWritePolicy or "whenQuiescent")
 	local land_state = ui.use_state(current().landMode)
 
 	ui.effect(function()
@@ -524,6 +527,7 @@ local GuardrailsTab = ui.component(function(): Node
 		depth_state:set(tostring(c.maxDepth))
 		stall_state:set(tostring(math.floor(c.stallTimeoutSecs / 60)))
 		budget_state:set(if c.softBudgetUsd then tostring(c.softBudgetUsd) else "")
+		write_policy_state:set(c.defaultWritePolicy or "whenQuiescent")
 		land_state:set(c.landMode)
 	end)
 
@@ -634,6 +638,20 @@ local GuardrailsTab = ui.component(function(): Node
 		ds.Settings.Section {
 			title = "Landing & worktree cleanup",
 			ds.Settings.Group {
+				ds.Settings.Row {
+					label = "Navigator write access",
+					description = "Stays read-only while workers or unlanded tasks are active; unlocks direct edits, tests, and git push once all changes are landed on the target branch.",
+					control = ds.Dropdown {
+						value = write_policy_state :: any,
+						items = {
+							{ value = "whenQuiescent", label = "Writable when quiescent (default)" },
+							{ value = "readOnly", label = "Always read-only" },
+						},
+						on_choose = function(v: string)
+							patch_settings { defaultWritePolicy = v }
+						end,
+					},
+				},
 				ds.Settings.Row {
 					label = "Git landing commit style",
 					description = "How mission_land integrates verified worker branches into your target checkout.",

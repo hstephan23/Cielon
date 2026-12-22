@@ -601,12 +601,14 @@ M.Tab = ui.component(function(_props: { session: any?, key: string?, tab: any? }
 				if nav_cfg then (nav_cfg.crewPresetId or "") else "",
 				if nav_cfg then (nav_cfg.avatar or "") else "",
 				if nav_cfg then (nav_cfg.workerAccess or "") else "",
+				if nav_cfg then (nav_cfg.writePolicy or "") else "",
 				if nav_cfg then tostring(nav_cfg.maxConcurrentWorkers or 0) else "0",
 				if navigator.effective_require_reviewer(nav_cfg, preset) then "1" else "0",
 				if preset then tostring(preset.maxConcurrentWorkers or 0) else "0",
 				if preset then (preset.workerAccess or "") else "",
 				if nav_settings then tostring(nav_settings.maxConcurrentWorkers or 0) else "0",
 				if nav_settings then (nav_settings.defaultWorkerAccess or "") else "",
+				if nav_settings then (nav_settings.defaultWritePolicy or "") else "",
 			}
 
 			local tracked: { [string]: boolean } = {}
@@ -684,6 +686,12 @@ M.Tab = ui.component(function(_props: { session: any?, key: string?, tab: any? }
 
 			local title_by_id: { [string]: string } = {}
 			local active_count = 0
+			local live_children_active = 0
+			for _, c in children_list do
+				if type(c) == "table" and (c.status == "working" or c.status == "connecting" or c.status == "input" or c.status == "approval") then
+					live_children_active += 1
+				end
+			end
 			for _, tk in tasks do
 				if type(tk) == "table" then
 					if type(tk.id) == "string" and tk.id ~= "" then
@@ -695,6 +703,8 @@ M.Tab = ui.component(function(_props: { session: any?, key: string?, tab: any? }
 					end
 				end
 			end
+			local write_policy = navigator.effective_write_policy(nav)
+			local write_unlocked = navigator.is_quiescent_writable(nav, board, math.max(active_count, live_children_active))
 
 			local guardrail_node: Node? = nil
 			if type(board) == "table" and board.status == "pausedGuardrail" then
@@ -822,7 +832,9 @@ M.Tab = ui.component(function(_props: { session: any?, key: string?, tab: any? }
 								access_badge_label,
 								tone = "accent",
 								size = "sm",
-								tooltip = "Navigator orchestrates read-only while workers run with this access policy (scouts and reviewers stay read-only). Click to adjust.",
+								tooltip = if write_policy == "readOnly"
+									then "Strict read-only policy: Navigator always delegates edits while workers run with this access policy (scouts and reviewers stay read-only). Click to adjust."
+									else "Navigator delegates edits while workers run with this access policy (scouts and reviewers stay read-only), and unlocks direct write access once all tasks are landed. Click to adjust.",
 							},
 						},
 					},
@@ -832,6 +844,27 @@ M.Tab = ui.component(function(_props: { session: any?, key: string?, tab: any? }
 						gap = "$space.1",
 						flex_wrap = true,
 						ds.Badge { preset_label, tone = "neutral", size = "sm" },
+						if write_unlocked
+							then ui.div {
+								id = "mission-write-phase",
+								ds.Badge {
+									"Direct write unlocked",
+									tone = "info",
+									size = "sm",
+									tooltip = "All mission tasks are landed with zero active workers — Navigator can now make direct edits, run tests, and commit/push on this branch (bounded by the Access pill).",
+								},
+							}
+							elseif write_policy == "readOnly"
+							then ui.div {
+								id = "mission-write-phase",
+								ds.Badge {
+									"Always read-only",
+									tone = "neutral",
+									size = "sm",
+									tooltip = "Strict read-only policy is enabled in Navigator settings; all writes are delegated to workers.",
+								},
+							}
+							else nil,
 						if eff_threads
 							then ds.Badge { `Max {eff_threads} threads`, tone = "neutral", size = "sm" }
 							else nil,

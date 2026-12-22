@@ -19,8 +19,8 @@ use zeron_rpc::{RpcError, RpcReply, methods, parse_params};
 use super::EngineRpc;
 use crate::navigator::{
     CrewHarnessDetails, CrewHarnessStatus, CrewModelInfo, CrewSnapshot, HeadroomTier,
-    NavigatorStore, apply_guardrail_pause, chat_depth, check_dispatch_guardrails,
-    root_navigator_chat, tree_spent_usd,
+    NavigatorStore, NavigatorWritePhase, apply_guardrail_pause, chat_depth,
+    check_dispatch_guardrails, navigator_write_phase, root_navigator_chat, tree_spent_usd,
 };
 use crate::repos::LandOutcome;
 
@@ -139,6 +139,28 @@ impl EngineRpc {
         self.sessions
             .navigator()
             .unwrap_or_else(|| NavigatorStore::open(self.repos.data_dir()))
+    }
+
+    fn navigator_write_unlocked(
+        &self,
+        root_nav_id: &str,
+        policy: zeron_proto::NavigatorWritePolicy,
+        board: &MissionBoard,
+    ) -> bool {
+        let chats = self.workspace.read_chats().unwrap_or_default();
+        let open_children = self
+            .sessions
+            .delegations()
+            .held()
+            .iter()
+            .filter(|t| {
+                t.is_open()
+                    && root_navigator_chat(&chats, &t.parent_chat_id)
+                        .is_some_and(|root| root.id == root_nav_id)
+            })
+            .count();
+        navigator_write_phase(policy, Some(board), open_children)
+            == NavigatorWritePhase::WritableQuiescent
     }
 
     pub(super) async fn handle_navigator(
@@ -444,6 +466,7 @@ impl EngineRpc {
             max_depth: eff.max_depth,
             soft_budget_usd: eff.soft_budget_usd,
             land_mode: eff.land_mode,
+            write_policy: eff.write_policy,
             cloud_available,
         })
     }
@@ -613,12 +636,20 @@ impl EngineRpc {
                     .set_mission_board(&p.chat_id, &board)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 store.notify_mission_changed(&p.chat_id);
-                return Ok(json!({
+                let write_unlocked = self.navigator_write_unlocked(&p.chat_id, eff.write_policy, &board);
+                let mut reply = json!({
                     "status": "landed",
                     "mode": "inPlace",
                     "commit": head,
                     "hibernated": false,
-                }));
+                    "navigatorWriteUnlocked": write_unlocked,
+                });
+                if write_unlocked {
+                    reply["note"] = json!(
+                        "All mission tasks are now landed on the target branch with no active workers. Direct write and verification access unlocks on your next turn."
+                    );
+                }
+                return Ok(reply);
             }
             let wt_path = wt_path.unwrap();
             let head = self
@@ -679,13 +710,21 @@ impl EngineRpc {
                     .set_mission_board(&p.chat_id, &board)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 store.notify_mission_changed(&p.chat_id);
-                Ok(json!({
+                let write_unlocked = self.navigator_write_unlocked(&p.chat_id, eff.write_policy, &board);
+                let mut reply = json!({
                     "status": "landed",
                     "commit": commit_sha,
                     "diffAdded": diff_added,
                     "diffRemoved": diff_removed,
                     "hibernated": hibernated,
-                }))
+                    "navigatorWriteUnlocked": write_unlocked,
+                });
+                if write_unlocked {
+                    reply["note"] = json!(
+                        "All mission tasks are now landed on the target branch with no active workers. Direct write and verification access unlocks on your next turn."
+                    );
+                }
+                Ok(reply)
             }
             LandOutcome::Conflict { files, details } => {
                 let task = &mut board.tasks[task_idx];

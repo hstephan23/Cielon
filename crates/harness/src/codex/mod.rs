@@ -758,6 +758,8 @@ impl Harness for CodexHarness {
             == (next.effective_access() == zeron_proto::AccessMode::FullAccess);
         live.cwd == next.cwd
             && same_transport
+            && live.sandbox == next.sandbox
+            && live.system_instructions == next.system_instructions
             && live.code_mode == next.code_mode
             && live.zeron_mcp_only == next.zeron_mcp_only
             && (next.model.is_some() || live.model.is_none())
@@ -832,7 +834,7 @@ impl Harness for CodexHarness {
     async fn prewarm(&self, key: &str, mut request: RunRequest) -> Result<(), HarnessError> {
         self.discard_warm(key).await;
         let exe = self.launch_executable().await?;
-        request.sandbox = permissions(run_access(&request), false).1;
+        request.sandbox = effective_permissions(&request, false).1;
         let mut server = spawn_app_server(&exe, &request)?;
         let mut opt_out = true;
         loop {
@@ -981,7 +983,7 @@ impl CodexHarness {
             ));
         }
         let exe = self.launch_executable().await?;
-        request.sandbox = permissions(run_access(&request), title_only).1;
+        request.sandbox = effective_permissions(&request, title_only).1;
         let initialized = warm.is_some();
         let AppServer {
             child,
@@ -3404,6 +3406,13 @@ mod tests {
         zeron_only.zeron_mcp_only = true;
         assert!(!harness.same_runtime(&live, &zeron_only));
         assert!(!harness.reconfigures_in_place(&live, &zeron_only));
+        let mut read_only = run_request(AccessMode::FullAccess, false);
+        read_only.sandbox = SandboxLevel::ReadOnly;
+        assert!(!harness.same_runtime(&read_only, &live));
+        assert!(!harness.reconfigures_in_place(&read_only, &live));
+        assert!(!harness.reconfigures_in_place(&live, &read_only));
+        assert_eq!(effective_permissions(&read_only, false).1, SandboxLevel::ReadOnly);
+        assert_eq!(effective_permissions(&live, false).1, SandboxLevel::DangerFullAccess);
         assert_eq!(harness.access_modes(), &AccessMode::WITH_AUTO);
         assert!(harness.supports_plan());
     }

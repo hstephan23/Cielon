@@ -1183,6 +1183,7 @@ fn navigator_home_and_settings_render_cleanly() {
     app.frames(20);
     assert!(app.find("#settings >> \"Max concurrent workers\"").is_some(), "Guardrails tab rows should render");
     assert!(app.find("#settings >> \"Max delegation depth\"").is_some(), "Max delegation depth row should render");
+    assert!(app.find("#settings >> \"Navigator write access\"").is_some(), "Navigator write access row should render");
     assert!(app.find("#settings >> \"Git landing commit style\"").is_some(), "Landing style row should render");
 
     // Return to Home: stale Reviewer: On override was cleared by Settings Default Crew Preset change
@@ -1291,6 +1292,10 @@ fn navigator_home_and_settings_render_cleanly() {
         app.find("#mission-board-tab >> \"Read-only\"").is_none(),
         "Confusing standalone Read-only badge should be removed"
     );
+    assert!(
+        app.find("#mission-write-phase").is_none(),
+        "Direct write unlocked badge must not appear while mission has active/paused tasks"
+    );
 
     // Long mission goal wraps cleanly within panel width across multiple lines
     let tab_bounds = app.bounds("#mission-board-tab");
@@ -1336,5 +1341,54 @@ fn navigator_home_and_settings_render_cleanly() {
     assert!(
         app.find("#mission-task-t2 >> \"Needs approval\"").is_some(),
         "Task card badge should elevate reactively to Needs approval"
+    );
+
+    // Once all tasks are landed with zero active workers/asks, Mission Board shows Direct write unlocked
+    app.host
+        .shared("chat.asks", zgx_script::Value::Nil)
+        .set(zgx_script::Value::from_json(r#"{}"#).expect("json"));
+    app.host
+        .shared("chat.ask_details", zgx_script::Value::Nil)
+        .set(zgx_script::Value::from_json(r#"{}"#).expect("json"));
+    app.host
+        .shared("chat.session", zgx_script::Value::Nil)
+        .set(
+            zgx_script::Value::from_json(
+                r#"{
+                    "id": "a1",
+                    "state": "idle",
+                    "title": "Fix the build",
+                    "kind": "navigator",
+                    "access": "full-access",
+                    "navigator": {
+                        "crewPresetId": "cross-review",
+                        "avatar": "navigator_agent_04_cyberpunk_violet",
+                        "maxConcurrentWorkers": 6,
+                        "writePolicy": "whenQuiescent"
+                    },
+                    "mission": {
+                        "missionId": "m-test",
+                        "goal": "All changes landed cleanly.",
+                        "wave": 2,
+                        "status": "active",
+                        "updatedAt": "2026-12-21T18:05:00Z",
+                        "tasks": [
+                            {
+                                "id": "t1",
+                                "title": "Implement parser cleanup",
+                                "role": "implementer",
+                                "status": "landed",
+                                "isolation": "worktree"
+                            }
+                        ]
+                    }
+                }"#,
+            )
+            .expect("json"),
+        );
+    app.frames(25);
+    assert!(
+        app.find("#mission-write-phase >> \"Direct write unlocked\"").is_some(),
+        "Quiescent Navigator with all tasks landed should display Direct write unlocked badge"
     );
 }

@@ -10,13 +10,69 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 use zeron_proto::{
     AccessMode, AnomalyKind, Chat, CrewPreset, HarnessId, LandMode, MissionBoard,
-    MissionPauseReason, MissionStatus, NavigatorConfig, NavigatorSettings, WorkerAccessPolicy,
+    MissionPauseReason, MissionStatus, MissionTaskStatus, NavigatorConfig, NavigatorSettings,
+    NavigatorWritePolicy, WorkerAccessPolicy,
 };
 
 use crate::EngineError;
 
 const FILE_NAME: &str = "navigator-settings.json";
 const MAX_STORED_PRESETS: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavigatorWritePhase {
+    /// Strictly read-only while tasks/workers are active or unlanded (or before the mission's
+    /// first changes land). Prevents dirty-tree merge races and preserves delegation-first flow.
+    ReadOnlyDelegated,
+    /// Direct edits, verification builds/tests, and git commit/push are unlocked on the target
+    /// checkout (respecting the chat's Access pill): all tasks are terminal with at least one
+    /// landed task (or completed mission) and zero active workers.
+    WritableQuiescent,
+}
+
+impl NavigatorWritePhase {
+    pub fn is_writable(self) -> bool {
+        matches!(self, Self::WritableQuiescent)
+    }
+}
+
+/// Computes whether a Navigator chat should run read-only or with direct write access unlocked
+/// on the target checkout for the upcoming turn.
+pub fn navigator_write_phase(
+    policy: NavigatorWritePolicy,
+    board: Option<&MissionBoard>,
+    open_children: usize,
+) -> NavigatorWritePhase {
+    if policy == NavigatorWritePolicy::ReadOnly || open_children > 0 {
+        return NavigatorWritePhase::ReadOnlyDelegated;
+    }
+    let Some(board) = board else {
+        return NavigatorWritePhase::ReadOnlyDelegated;
+    };
+    if board.status == MissionStatus::PausedGuardrail {
+        return NavigatorWritePhase::ReadOnlyDelegated;
+    }
+    if board.tasks.is_empty() {
+        return if board.status == MissionStatus::Completed {
+            NavigatorWritePhase::WritableQuiescent
+        } else {
+            NavigatorWritePhase::ReadOnlyDelegated
+        };
+    }
+    if !board.tasks.iter().all(|t| t.status.is_terminal()) {
+        return NavigatorWritePhase::ReadOnlyDelegated;
+    }
+    let has_landed_or_completed = board.status == MissionStatus::Completed
+        || board
+            .tasks
+            .iter()
+            .any(|t| t.status == MissionTaskStatus::Landed);
+    if has_landed_or_completed {
+        NavigatorWritePhase::WritableQuiescent
+    } else {
+        NavigatorWritePhase::ReadOnlyDelegated
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct EffectiveNavigatorConfig {
@@ -29,6 +85,7 @@ pub struct EffectiveNavigatorConfig {
     pub stall_timeout_secs: u64,
     pub error_loop_threshold: u32,
     pub soft_budget_usd: Option<f64>,
+    pub write_policy: NavigatorWritePolicy,
     pub read_only_navigator: bool,
     pub land_mode: LandMode,
 }
@@ -120,6 +177,8 @@ pub struct CrewSnapshot {
     pub max_depth: u8,
     pub soft_budget_usd: Option<f64>,
     pub land_mode: LandMode,
+    #[serde(default)]
+    pub write_policy: NavigatorWritePolicy,
     pub cloud_available: bool,
 }
 
@@ -216,6 +275,9 @@ impl NavigatorStore {
             .and_then(|c| c.soft_budget_usd)
             .or(global.soft_budget_usd)
             .filter(|v| v.is_finite() && *v > 0.0);
+        let write_policy = chat_nav
+            .and_then(|c| c.write_policy)
+            .unwrap_or(global.default_write_policy);
         EffectiveNavigatorConfig {
             crew_preset,
             worker_access,
@@ -226,7 +288,8 @@ impl NavigatorStore {
             stall_timeout_secs: global.stall_timeout_secs,
             error_loop_threshold: global.error_loop_threshold,
             soft_budget_usd,
-            read_only_navigator: true,
+            write_policy,
+            read_only_navigator: write_policy == NavigatorWritePolicy::ReadOnly,
             land_mode: global.land_mode,
         }
     }
@@ -437,14 +500,27 @@ pub fn format_navigator_instructions(
     cfg: &EffectiveNavigatorConfig,
     board: Option<&MissionBoard>,
     harnesses: &[CrewHarnessStatus],
+    phase: NavigatorWritePhase,
 ) -> String {
     let mut out = String::new();
     out.push_str("\n\n<navigator-role>\n");
     out.push_str("You are a Cielon Navigator — an autonomous mission orchestrator.\n");
-    if cfg.read_only_navigator {
-        out.push_str(
-            "EXECUTION BOUNDARY: You are strictly READ-ONLY. You may read files, search code, and inspect git status/diffs locally to plan and verify accurately, but NEVER edit source files or run mutating commands directly. Delegate all code edits and mutating test/build work to worker chats via `create_chat` / `create_chats`.\n",
-        );
+    match (cfg.write_policy, phase) {
+        (_, NavigatorWritePhase::WritableQuiescent) => {
+            out.push_str(
+                "EXECUTION BOUNDARY (QUIESCENT — DIRECT WRITE UNLOCKED): All mission tasks are landed on the target branch with zero active workers. Direct file edits, final verification builds/tests, and git commit/push are unlocked on this checkout (bounded by this chat's Access pill). For substantial new multi-file or parallel work, start a new wave on the Mission Board (`mission_plan`) and delegate to Crew workers via `create_chat` / `create_chats` (read-only protection automatically re-engages while workers run).\n",
+            );
+        }
+        (NavigatorWritePolicy::WhenQuiescent, NavigatorWritePhase::ReadOnlyDelegated) => {
+            out.push_str(
+                "EXECUTION BOUNDARY (DELEGATING — READ-ONLY): You are READ-ONLY while planning or while worker tasks/unlanded branches are active. Read files, search code, and inspect git status/diffs locally to plan and verify accurately, and delegate code edits and mutating test/build work to worker chats via `create_chat` / `create_chats`. Once all mission tasks are landed on the target branch with zero active workers, direct write/verification access unlocks automatically on your next turn.\n",
+            );
+        }
+        (NavigatorWritePolicy::ReadOnly, NavigatorWritePhase::ReadOnlyDelegated) => {
+            out.push_str(
+                "EXECUTION BOUNDARY: You are strictly READ-ONLY. You may read files, search code, and inspect git status/diffs locally to plan and verify accurately, but NEVER edit source files or run mutating commands directly. Delegate all code edits and mutating test/build work to worker chats via `create_chat` / `create_chats`.\n",
+            );
+        }
     }
     out.push_str("OPERATING CADENCE:\n");
     out.push_str(
@@ -640,7 +716,8 @@ mod tests {
             read_only_navigator: false,
             ..Default::default()
         }));
-        assert!(cfg.read_only_navigator);
+        assert_eq!(cfg.write_policy, NavigatorWritePolicy::WhenQuiescent);
+        assert!(!cfg.read_only_navigator);
         for live in [AccessMode::FullAccess, AccessMode::Supervised] {
             assert_eq!(cfg.resolve_worker_access(None, live), live);
             assert_eq!(cfg.resolve_worker_access(Some("tester"), live), live);
@@ -649,9 +726,22 @@ mod tests {
                 AccessMode::Supervised
             );
         }
-        let prompt = format_navigator_instructions(&cfg, None, &[]);
+        let prompt = format_navigator_instructions(
+            &cfg,
+            None,
+            &[],
+            NavigatorWritePhase::ReadOnlyDelegated,
+        );
         assert!(prompt.contains("WorkerAccess=Match Navigator"));
         assert!(prompt.contains("access=Supervised"));
+        assert!(prompt.contains("DELEGATING — READ-ONLY"));
+        let unlocked_prompt = format_navigator_instructions(
+            &cfg,
+            None,
+            &[],
+            NavigatorWritePhase::WritableQuiescent,
+        );
+        assert!(unlocked_prompt.contains("QUIESCENT — DIRECT WRITE UNLOCKED"));
         let mut fixed = store.effective(Some(&NavigatorConfig::default()));
         assert_eq!(
             fixed.resolve_worker_access(None, AccessMode::Supervised),
@@ -723,7 +813,12 @@ mod tests {
             headroom_note: None,
             models: vec![],
         });
-        let text = format_navigator_instructions(&cfg, None, &statuses);
+        let text = format_navigator_instructions(
+            &cfg,
+            None,
+            &statuses,
+            NavigatorWritePhase::ReadOnlyDelegated,
+        );
         for expected in [
             "HARNESS POLICY",
             "codex@device:dev",
@@ -845,5 +940,113 @@ mod tests {
             Some("nav")
         );
         assert!((tree_spent_usd(&chats, "nav") - 0.70).abs() < 1e-6);
+    }
+
+    #[test]
+    fn write_phase_stays_read_only_while_active_and_unlocks_when_quiescent() {
+        let task = |id: &str, status: MissionTaskStatus| MissionTask {
+            id: id.into(),
+            title: id.into(),
+            status,
+            ..Default::default()
+        };
+        let board_with = |status: MissionStatus, tasks: Vec<MissionTask>| MissionBoard {
+            mission_id: "m1".into(),
+            status,
+            tasks,
+            ..Default::default()
+        };
+
+        // Turn 1 (no board or empty active board): stay read-only so work is delegated first.
+        assert_eq!(
+            navigator_write_phase(NavigatorWritePolicy::WhenQuiescent, None, 0),
+            NavigatorWritePhase::ReadOnlyDelegated
+        );
+        assert_eq!(
+            navigator_write_phase(
+                NavigatorWritePolicy::WhenQuiescent,
+                Some(&board_with(MissionStatus::Active, vec![])),
+                0
+            ),
+            NavigatorWritePhase::ReadOnlyDelegated
+        );
+
+        // Any active, planned, reviewing, or unlanded task keeps Navigator read-only.
+        for non_terminal in [
+            MissionTaskStatus::Planned,
+            MissionTaskStatus::Running,
+            MissionTaskStatus::AwaitingInput,
+            MissionTaskStatus::Reviewing,
+            MissionTaskStatus::FixRequested,
+            MissionTaskStatus::Landing,
+        ] {
+            let b = board_with(
+                MissionStatus::Active,
+                vec![task("t1", MissionTaskStatus::Landed), task("t2", non_terminal)],
+            );
+            assert_eq!(
+                navigator_write_phase(NavigatorWritePolicy::WhenQuiescent, Some(&b), 0),
+                NavigatorWritePhase::ReadOnlyDelegated,
+                "status {non_terminal:?} must keep Navigator read-only"
+            );
+        }
+
+        // All tasks landed, but an open child delegation is still running -> stay read-only.
+        let all_landed = board_with(
+            MissionStatus::Active,
+            vec![
+                task("t1", MissionTaskStatus::Landed),
+                task("t2", MissionTaskStatus::Landed),
+            ],
+        );
+        assert_eq!(
+            navigator_write_phase(NavigatorWritePolicy::WhenQuiescent, Some(&all_landed), 1),
+            NavigatorWritePhase::ReadOnlyDelegated
+        );
+
+        // All tasks landed and zero active workers -> direct write unlocked on target branch!
+        assert_eq!(
+            navigator_write_phase(NavigatorWritePolicy::WhenQuiescent, Some(&all_landed), 0),
+            NavigatorWritePhase::WritableQuiescent
+        );
+
+        // Guardrail pause keeps Navigator read-only even if prior tasks landed.
+        let paused = board_with(
+            MissionStatus::PausedGuardrail,
+            vec![task("t1", MissionTaskStatus::Landed)],
+        );
+        assert_eq!(
+            navigator_write_phase(NavigatorWritePolicy::WhenQuiescent, Some(&paused), 0),
+            NavigatorWritePhase::ReadOnlyDelegated
+        );
+
+        // Cancelled-only tasks without Completed status stay read-only; Completed unlocks.
+        let cancelled = board_with(
+            MissionStatus::Active,
+            vec![task("t1", MissionTaskStatus::Cancelled)],
+        );
+        assert_eq!(
+            navigator_write_phase(NavigatorWritePolicy::WhenQuiescent, Some(&cancelled), 0),
+            NavigatorWritePhase::ReadOnlyDelegated
+        );
+        let completed_empty = board_with(MissionStatus::Completed, vec![]);
+        assert_eq!(
+            navigator_write_phase(
+                NavigatorWritePolicy::WhenQuiescent,
+                Some(&completed_empty),
+                0
+            ),
+            NavigatorWritePhase::WritableQuiescent
+        );
+
+        // Strict ReadOnly policy never unlocks direct writes.
+        assert_eq!(
+            navigator_write_phase(NavigatorWritePolicy::ReadOnly, Some(&all_landed), 0),
+            NavigatorWritePhase::ReadOnlyDelegated
+        );
+        assert_eq!(
+            navigator_write_phase(NavigatorWritePolicy::ReadOnly, Some(&completed_empty), 0),
+            NavigatorWritePhase::ReadOnlyDelegated
+        );
     }
 }
