@@ -557,7 +557,7 @@
     "category": "Collaborate",
     "url": "/docs/multiplayer#provider-account-sharing-rules",
     "snippet": "Individual consumer OAuth sessions for Google Antigravity, OpenAI Codex, and Anthropic Claude Code stay owner-driven in accordance with each provider's Terms of…",
-    "text": "Individual consumer OAuth sessions for Google Antigravity, OpenAI Codex, and Anthropic Claude Code stay owner-driven in accordance with each provider's Terms of Service, which prohibit sharing an individual consumer account across multiple users. On those sessions, teammates still have full Viewer access, Team Notes, Catch me up, Follow & Point, and Fork & Propose (running agents on their own subscription and machine). Shared Driver turns require API-key billing, enterprise authentication, or an Org Cloud sandbox: Google Antigravity: GEMINI_API_KEY, enterprise auth (agent-platform / GOOGLE_CLO"
+    "text": "Individual consumer OAuth sessions for Google Antigravity, OpenAI Codex, and Anthropic Claude Code stay owner-driven in accordance with each provider's Terms of Service, which prohibit sharing an individual consumer account across multiple users. On those sessions, teammates still have full Viewer access, Team Notes, Catch me up, Follow & Point, and Fork & Propose (running agents on their own subscription and machine). Shared Driver turns require API-key billing, enterprise authentication, or an Org Cloud sandbox: Google Antigravity: GEMINI_API_KEY, enterprise auth (agent-platform / vertex-ai)"
   },
   {
     "title": "Accountless Teams",

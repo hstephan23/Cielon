@@ -1558,13 +1558,25 @@ impl SessionHandle {
             .is_some_and(|m| m.supports_control_grants)
     }
 
+    pub fn owner_driven_reason(&self) -> Option<String> {
+        self.core
+            .client()
+            .ok()
+            .and_then(|c| c.resolve_chat_meta(&self.core.chat_id))
+            .and_then(|m| m.owner_driven_reason)
+    }
+
     pub fn has_active_control_grant(&self) -> bool {
         self.core
             .client()
             .ok()
             .and_then(|c| c.resolve_chat_meta(&self.core.chat_id))
             .is_some_and(|m| {
-                !m.frozen && !m.archived && m.supports_control_grants && m.has_active_control_grant
+                !m.frozen
+                    && !m.archived
+                    && m.owner_driven_reason.is_none()
+                    && m.supports_control_grants
+                    && m.has_active_control_grant
             })
     }
 

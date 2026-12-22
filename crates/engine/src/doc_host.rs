@@ -57,15 +57,30 @@ const REOPEN_REFRESH_SPACING_MS: i64 = 15_000;
 const REOPEN_REFRESH_DEADLINE_MS: i64 = 20_000;
 const QUIESCE_LEASE: std::time::Duration = std::time::Duration::from_secs(180);
 
-const ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION: &str = "Google Antigravity Terms of Service do not allow sharing an individual Antigravity account across users. Use Team Notes or Fork & Propose onto your own machine, or configure GEMINI_API_KEY / enterprise auth for shared driving.";
-const CODEX_SHARED_DRIVER_TOS_REJECTION: &str = "OpenAI Terms of Use do not allow sharing an individual ChatGPT/Codex account across users. Use Team Notes or Fork & Propose onto your own machine, or configure OPENAI_API_KEY / Org Cloud for shared driving.";
-const CLAUDE_SHARED_DRIVER_TOS_REJECTION: &str = "Anthropic Consumer Terms do not allow sharing an individual Claude account across users. Use Team Notes or Fork & Propose onto your own machine, or configure ANTHROPIC_API_KEY / enterprise auth / Org Cloud for shared driving.";
+pub(crate) const ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION: &str = "Google Antigravity Terms of Service do not allow sharing an individual Antigravity account across users. Use Team Notes or Fork & Propose onto your own machine, or configure GEMINI_API_KEY / enterprise auth for shared driving.";
+pub(crate) const CODEX_SHARED_DRIVER_TOS_REJECTION: &str = "OpenAI Terms of Use do not allow sharing an individual ChatGPT/Codex account across users. Use Team Notes or Fork & Propose onto your own machine, or configure OPENAI_API_KEY / Org Cloud for shared driving.";
+pub(crate) const CLAUDE_SHARED_DRIVER_TOS_REJECTION: &str = "Anthropic Consumer Terms do not allow sharing an individual Claude account across users. Use Team Notes or Fork & Propose onto your own machine, or configure ANTHROPIC_API_KEY / enterprise auth / Org Cloud for shared driving.";
+
+pub(crate) const OWNER_DRIVEN_REASON_ANTIGRAVITY_CONSUMER_OAUTH: &str =
+    "antigravity_consumer_oauth";
+pub(crate) const OWNER_DRIVEN_REASON_CODEX_CONSUMER_OAUTH: &str = "codex_consumer_oauth";
+pub(crate) const OWNER_DRIVEN_REASON_CLAUDE_CONSUMER_OAUTH: &str = "claude_consumer_oauth";
+const SHARED_ANCESTOR_MAX_DEPTH: usize = 16;
 
 fn provider_shared_driver_tos_rejection(harness: HarnessId) -> Option<&'static str> {
     match harness {
         HarnessId::Antigravity => Some(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION),
         HarnessId::Codex => Some(CODEX_SHARED_DRIVER_TOS_REJECTION),
         HarnessId::ClaudeCode => Some(CLAUDE_SHARED_DRIVER_TOS_REJECTION),
+        _ => None,
+    }
+}
+
+fn provider_owner_driven_reason(harness: HarnessId) -> Option<&'static str> {
+    match harness {
+        HarnessId::Antigravity => Some(OWNER_DRIVEN_REASON_ANTIGRAVITY_CONSUMER_OAUTH),
+        HarnessId::Codex => Some(OWNER_DRIVEN_REASON_CODEX_CONSUMER_OAUTH),
+        HarnessId::ClaudeCode => Some(OWNER_DRIVEN_REASON_CLAUDE_CONSUMER_OAUTH),
         _ => None,
     }
 }
@@ -88,6 +103,11 @@ fn read_antigravity_settings_auth_method(path: &Path) -> Option<String> {
 fn saved_antigravity_auth_method(home: &Path) -> Option<String> {
     read_antigravity_settings_auth_method(&home.join("antigravity-cli").join("settings.json"))
         .or_else(|| zeron_harness::acp::antigravity_saved_auth_method(home))
+        .or_else(|| {
+            read_antigravity_settings_auth_method(
+                &home.join("antigravity-acp").join("settings.json"),
+            )
+        })
 }
 
 fn is_non_consumer_antigravity_auth_method(method: &str) -> bool {
@@ -132,18 +152,15 @@ fn antigravity_uses_non_consumer_auth_with_env(
     if host_kind == zeron_proto::SessionHostKind::OrgCloud {
         return true;
     }
-    if env_has_non_empty(request, &env_var, "GEMINI_API_KEY")
-        || env_has_non_empty(request, &env_var, "GOOGLE_CLOUD_PROJECT")
-    {
-        return true;
+    if let Some(method) = home.and_then(saved_antigravity_auth_method) {
+        return is_non_consumer_antigravity_auth_method(&method);
     }
-    home.and_then(saved_antigravity_auth_method)
-        .is_some_and(|method| is_non_consumer_antigravity_auth_method(&method))
+    env_has_non_empty(request, &env_var, "GEMINI_API_KEY")
 }
 
 /// Returns `true` when an Antigravity session is configured with non-consumer
-/// authentication (`GEMINI_API_KEY`, enterprise ADC / `agent-platform`, or Org Cloud)
-/// rather than an individual consumer Google OAuth subscription.
+/// authentication (`GEMINI_API_KEY`, enterprise `agent-platform` / `vertex-ai`,
+/// or Org Cloud) rather than an individual consumer Google OAuth subscription.
 pub(crate) fn antigravity_uses_non_consumer_auth(
     host_kind: zeron_proto::SessionHostKind,
     request: Option<&zeron_proto::RunRequest>,
@@ -242,6 +259,18 @@ pub(crate) fn claude_uses_non_consumer_auth(
     request: Option<&zeron_proto::RunRequest>,
 ) -> bool {
     claude_uses_non_consumer_auth_with_env(host_kind, request, |key| std::env::var(key).ok())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DelegatedOrigin {
+    pub(crate) user_id: String,
+    pub(crate) share_chat_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TurnAuthorRecord {
+    user_id: String,
+    origin_chat_id: Option<String>,
 }
 
 #[cfg(test)]
@@ -512,6 +541,9 @@ struct DocHostInner {
     remote_wake_scans: AtomicUsize,
     #[cfg(test)]
     provider_auth_test_override: Mutex<Option<ProviderAuthTestOverride>>,
+    last_turn_author: Mutex<HashMap<String, TurnAuthorRecord>>,
+    delegated_command_origins: Mutex<HashMap<String, DelegatedOrigin>>,
+    delegated_message_origins: Mutex<HashMap<String, DelegatedOrigin>>,
     tasks: TaskTracker,
     handles: Mutex<HashMap<String, Arc<ChatDocHandle>>>,
     document_loads: AtomicU64,
@@ -2285,6 +2317,9 @@ impl DocHost {
                 remote_wake_scans: AtomicUsize::new(0),
                 #[cfg(test)]
                 provider_auth_test_override: Mutex::new(None),
+                last_turn_author: Mutex::new(HashMap::new()),
+                delegated_command_origins: Mutex::new(HashMap::new()),
+                delegated_message_origins: Mutex::new(HashMap::new()),
                 tasks: TaskTracker::new(),
                 handles: Mutex::new(HashMap::new()),
                 document_loads: AtomicU64::new(0),
@@ -5424,7 +5459,16 @@ impl DocHost {
         chat_id: &str,
         payload: SessionCommandPayload,
     ) -> Result<String, EngineError> {
-        self.queue_command_with_transfers(chat_id, payload, Vec::new())
+        self.queue_command_with_transfers_and_origin(chat_id, payload, Vec::new(), None)
+    }
+
+    pub(crate) fn queue_command_with_origin(
+        &self,
+        chat_id: &str,
+        payload: SessionCommandPayload,
+        origin: Option<DelegatedOrigin>,
+    ) -> Result<String, EngineError> {
+        self.queue_command_with_transfers_and_origin(chat_id, payload, Vec::new(), origin)
     }
 
     pub(crate) fn pending_input(&self, chat_id: &str) -> Result<Option<String>, EngineError> {
@@ -5447,6 +5491,16 @@ impl DocHost {
         payload: SessionCommandPayload,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
     ) -> Result<String, EngineError> {
+        self.queue_command_with_transfers_and_origin(chat_id, payload, transfers, None)
+    }
+
+    pub(crate) fn queue_command_with_transfers_and_origin(
+        &self,
+        chat_id: &str,
+        payload: SessionCommandPayload,
+        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        origin: Option<DelegatedOrigin>,
+    ) -> Result<String, EngineError> {
         self.ensure_writable(chat_id)?;
         tracing::debug!(target: "first_word", chat = %chat_id, "queue command");
         let handle = self.open(chat_id)?;
@@ -5455,10 +5509,16 @@ impl DocHost {
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
         ) && let Some(id) = self.hold_if_needed(chat_id, &payload, &transfers)?
         {
+            if let Some(origin) = origin {
+                lock(&self.inner.delegated_command_origins).insert(id.clone(), origin);
+            }
             self.unarchive_on_send(chat_id);
             return Ok(id);
         }
         let id = new_id();
+        if let Some(origin) = origin {
+            lock(&self.inner.delegated_command_origins).insert(id.clone(), origin);
+        }
         let now = now_ms();
         let based_on = if matches!(payload, SessionCommandPayload::Interrupt {}) {
             let has_pending_prompt = handle.doc.read_commands().ok().is_some_and(|cmds| {
@@ -5642,11 +5702,40 @@ impl DocHost {
         proposal_apply: Option<zeron_proto::QueuedProposalApply>,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
+        self.queue_message_with_config_proposal_id_and_origin(
+            chat_id,
+            text,
+            attachments,
+            hold_for_turn_end,
+            transfers,
+            config,
+            proposal_apply,
+            message_id,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn queue_message_with_config_proposal_id_and_origin(
+        &self,
+        chat_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+        hold_for_turn_end: bool,
+        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        config: Option<zeron_proto::ChatConfig>,
+        proposal_apply: Option<zeron_proto::QueuedProposalApply>,
+        message_id: Option<String>,
+        origin: Option<DelegatedOrigin>,
+    ) -> Result<String, EngineError> {
         self.ensure_writable(chat_id)?;
         let handle = self.open(chat_id)?;
         let id = message_id
             .filter(|id| !id.trim().is_empty())
             .unwrap_or_else(new_id);
+        if let Some(origin) = origin {
+            self.record_delegated_message_origin(&id, origin);
+        }
         let item = QueuedMessage {
             id: id.clone(),
             text: queued_row_text(text, !attachments.is_empty()).to_string(),
@@ -6511,7 +6600,8 @@ impl DocHost {
             return Ok(false);
         }
         let item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
-        self.dispatch_queued(&handle, &item, QueueSend::NextTurn).await?;
+        self.dispatch_queued_inner(&handle, &item, QueueSend::NextTurn, true)
+            .await?;
         Ok(true)
     }
 
@@ -6621,6 +6711,16 @@ impl DocHost {
         item: &QueuedMessage,
         send: QueueSend,
     ) -> Result<(), EngineError> {
+        self.dispatch_queued_inner(handle, item, send, false).await
+    }
+
+    async fn dispatch_queued_inner(
+        &self,
+        handle: &Arc<ChatDocHandle>,
+        item: &QueuedMessage,
+        send: QueueSend,
+        is_wake: bool,
+    ) -> Result<(), EngineError> {
         let Some(sessions) = self.sessions() else {
             return Err(EngineError::Other("sessions engine not wired".into()));
         };
@@ -6634,6 +6734,7 @@ impl DocHost {
             .as_ref()
             .and_then(|(_, cid)| cid.clone())
             .unwrap_or_else(|| message_id.clone());
+        let delegated_origin = lock(&self.inner.delegated_message_origins).remove(&message_id);
         let mut queued_author = handle.take_queued_author(&message_id);
         if queued_author.as_ref().and_then(|(u, _)| u.as_ref()).is_none()
             && let Some(uid) = persisted_meta.as_ref().and_then(|(u, _)| u.clone())
@@ -6642,7 +6743,26 @@ impl DocHost {
             queued_author = Some((Some(uid), name));
         }
         let share = self.org_sync().and_then(|o| o.share_for(chat_id));
-        let mut non_owner_queued_uid: Option<String> = None;
+        let held_preview = lock(&handle.held_sends).get(&item.id).cloned();
+        let queued_harness = if send == QueueSend::Steer
+            && item
+                .config
+                .as_ref()
+                .is_none_or(|cfg| sessions.live_run_matches_config(chat_id, cfg))
+        {
+            sessions.live_harness(chat_id)
+        } else {
+            None
+        }
+        .or_else(|| item.config.as_ref().map(|cfg| cfg.harness))
+        .or_else(|| held_preview.as_ref().and_then(|r| r.harness))
+        .or_else(|| {
+            self.workspace()
+                .and_then(|ws| ws.chat_config(chat_id))
+                .map(|c| c.harness)
+        })
+        .or_else(|| sessions.last_request(chat_id).and_then(|r| r.harness))
+        .unwrap_or_else(|| self.harness_for(chat_id));
         if let Some(share_ref) = share.as_ref() {
             let _ = handle.doc.mark_was_shared();
             if share_ref.frozen {
@@ -6685,7 +6805,6 @@ impl DocHost {
             };
             if let Some(uid) = resolved_uid.as_deref() {
                 if uid != share_ref.owner_user_id {
-                    non_owner_queued_uid = Some(uid.to_owned());
                     let is_permanent_driver = share_ref
                         .members
                         .iter()
@@ -6694,6 +6813,33 @@ impl DocHost {
                             share_ref.org_role == zeron_proto::OrgShareRole::Driver,
                             |member| member.role == zeron_proto::ShareRole::Driver,
                         );
+                    // Reject unauthorized consumer-OAuth provider turns BEFORE consuming a
+                    // temporary `one_turn` control grant via `authorize_command_dispatch`.
+                    if let Some((_, reason)) = self
+                        .provider_shared_driver_rejection(
+                            Some(share_ref),
+                            Some(uid),
+                            queued_harness,
+                            held_preview.as_ref(),
+                        )
+                        .await
+                    {
+                        let _ = handle.doc.clear_queued_meta(&message_id);
+                        lock(&handle.held_sends).remove(&item.id);
+                        self.release_viewer_reservation_on_rejection(
+                            chat_id,
+                            Some(uid),
+                            false,
+                            is_permanent_driver,
+                            &auth_command_id,
+                        )
+                        .await;
+                        return Err(EngineError::PermissionDenied(reason.unwrap_or_else(|| {
+                            provider_shared_driver_tos_rejection(queued_harness)
+                                .unwrap_or(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION)
+                                .into()
+                        })));
+                    }
                     if !is_permanent_driver {
                         if !share_ref.supports_control_grants {
                             let _ = handle.doc.clear_queued_meta(&message_id);
@@ -6735,6 +6881,10 @@ impl DocHost {
                                     queued_author.as_ref().and_then(|(_, n)| n.clone()),
                                     Some(auth_command_id.clone()),
                                 );
+                                if let Some(origin) = delegated_origin {
+                                    lock(&self.inner.delegated_message_origins)
+                                        .insert(message_id, origin);
+                                }
                                 return Err(transient);
                             }
                         };
@@ -6755,6 +6905,43 @@ impl DocHost {
                     };
                     queued_author = Some((Some(uid.to_string()), resolved_name));
                 }
+            } else if let Some(origin) = delegated_origin.as_ref() {
+                if let Some((_, reason)) = self
+                    .provider_shared_driver_rejection(
+                        Some(share_ref),
+                        Some(&origin.user_id),
+                        queued_harness,
+                        held_preview.as_ref(),
+                    )
+                    .await
+                {
+                    let _ = handle.doc.clear_queued_meta(&message_id);
+                    lock(&handle.held_sends).remove(&item.id);
+                    return Err(EngineError::PermissionDenied(reason.unwrap_or_else(|| {
+                        provider_shared_driver_tos_rejection(queued_harness)
+                            .unwrap_or(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION)
+                            .into()
+                    })));
+                }
+            } else if is_wake
+                && let Some((wake_share, wake_origin)) =
+                    self.shared_non_owner_origin_for_chat(chat_id)
+                && let Some((_, reason)) = self
+                    .provider_shared_driver_rejection(
+                        Some(&wake_share),
+                        Some(&wake_origin.user_id),
+                        queued_harness,
+                        held_preview.as_ref(),
+                    )
+                    .await
+            {
+                let _ = handle.doc.clear_queued_meta(&message_id);
+                lock(&handle.held_sends).remove(&item.id);
+                return Err(EngineError::PermissionDenied(reason.unwrap_or_else(|| {
+                    provider_shared_driver_tos_rejection(queued_harness)
+                        .unwrap_or(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION)
+                        .into()
+                })));
             }
         } else {
             // No active share is present. Guard against known non-owner queued work or
@@ -6796,6 +6983,10 @@ impl DocHost {
                             queued_author.as_ref().and_then(|(_, n)| n.clone()),
                             Some(auth_command_id.clone()),
                         );
+                        if let Some(origin) = delegated_origin {
+                            lock(&self.inner.delegated_message_origins)
+                                .insert(message_id, origin);
+                        }
                         return Err(EngineError::Other(
                             "shared access verification temporarily unavailable".into(),
                         ));
@@ -6806,6 +6997,27 @@ impl DocHost {
                     ));
                 }
             }
+            if let Some(origin) = delegated_origin.as_ref()
+                && let Some(origin_share) = self
+                    .org_sync()
+                    .and_then(|o| o.share_for(&origin.share_chat_id))
+                && let Some((_, reason)) = self
+                    .provider_shared_driver_rejection(
+                        Some(&origin_share),
+                        Some(&origin.user_id),
+                        queued_harness,
+                        held_preview.as_ref(),
+                    )
+                    .await
+            {
+                let _ = handle.doc.clear_queued_meta(&message_id);
+                lock(&handle.held_sends).remove(&item.id);
+                return Err(EngineError::PermissionDenied(reason.unwrap_or_else(|| {
+                    provider_shared_driver_tos_rejection(queued_harness)
+                        .unwrap_or(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION)
+                        .into()
+                })));
+            }
         }
         if !self.missing_row_attachments(item).is_empty() {
             handle.record_queued_author_with_command(
@@ -6814,46 +7026,29 @@ impl DocHost {
                 queued_author.as_ref().and_then(|(_, n)| n.clone()),
                 Some(auth_command_id),
             );
+            if let Some(origin) = delegated_origin {
+                lock(&self.inner.delegated_message_origins).insert(message_id, origin);
+            }
             return Err(EngineError::Other(
                 "this message's images are still uploading".into(),
             ));
         }
         let mut attachments = item.attachments.clone();
         let held = lock(&handle.held_sends).remove(&item.id);
-        if let Some(uid) = non_owner_queued_uid.as_deref() {
-            let queued_harness = if send == QueueSend::Steer
-                && item
-                    .config
-                    .as_ref()
-                    .is_none_or(|cfg| sessions.live_run_matches_config(chat_id, cfg))
-            {
-                sessions.live_harness(chat_id)
-            } else {
-                None
-            }
-            .or_else(|| item.config.as_ref().map(|cfg| cfg.harness))
-            .or_else(|| held.as_ref().and_then(|r| r.harness))
-            .or_else(|| {
-                self.workspace()
-                    .and_then(|ws| ws.chat_config(chat_id))
-                    .map(|c| c.harness)
-            })
-            .or_else(|| sessions.last_request(chat_id).and_then(|r| r.harness))
-            .unwrap_or_else(|| self.harness_for(chat_id));
-            if let Some((_, reason)) = self.provider_shared_driver_rejection(
-                share.as_ref(),
-                Some(uid),
-                queued_harness,
-                held.as_ref(),
-            ) {
-                let _ = handle.doc.clear_queued_meta(&message_id);
-                return Err(EngineError::PermissionDenied(reason.unwrap_or_else(|| {
-                    provider_shared_driver_tos_rejection(queued_harness)
-                        .unwrap_or(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION)
-                        .into()
-                })));
-            }
-        }
+        let turn_author_for_dispatch: Option<(Option<&str>, Option<&str>)> = if is_wake {
+            None
+        } else if let Some(origin) = delegated_origin.as_ref() {
+            Some((
+                Some(origin.user_id.as_str()),
+                Some(origin.share_chat_id.as_str()),
+            ))
+        } else if let Some(uid) = queued_author.as_ref().and_then(|(u, _)| u.as_deref()) {
+            Some((Some(uid), None))
+        } else if let Some(share_ref) = share.as_ref() {
+            Some((Some(share_ref.owner_user_id.as_str()), None))
+        } else {
+            Some((None, None))
+        };
         let raw_prompt = if held.is_some() {
             item.text.clone()
         } else {
@@ -6891,6 +7086,11 @@ impl DocHost {
                 .as_ref()
                 .is_none_or(|cfg| sessions.live_run_matches_config(chat_id, cfg))
         {
+            let prev_author = turn_author_for_dispatch.map(|(uid, origin_chat)| {
+                let prev = self.snapshot_turn_author(chat_id);
+                self.record_turn_author(chat_id, uid, origin_chat);
+                prev
+            });
             match sessions
                 .steer_now(
                     chat_id,
@@ -6899,24 +7099,40 @@ impl DocHost {
                     Some(message_id.clone()),
                     now_ms(),
                 )
-                .await?
+                .await
             {
-                SteerOutcome::Accepted => {
+                Ok(SteerOutcome::Accepted) => {
                     let _ = handle.doc.clear_queued_meta(&message_id);
                     return Ok(());
                 }
-                SteerOutcome::DeferredByUpdate => {
+                Ok(SteerOutcome::DeferredByUpdate) => {
+                    if let Some(prev) = prev_author {
+                        self.restore_turn_author(chat_id, prev);
+                    }
                     handle.record_queued_author_with_command(
                         &message_id,
                         queued_author.as_ref().and_then(|(u, _)| u.clone()),
                         queued_author.as_ref().and_then(|(_, n)| n.clone()),
                         Some(auth_command_id),
                     );
+                    if let Some(origin) = delegated_origin {
+                        lock(&self.inner.delegated_message_origins).insert(message_id, origin);
+                    }
                     return Err(EngineError::Other(
                         "agent update pending; the message remains queued".into(),
                     ));
                 }
-                SteerOutcome::NotSteerable => {}
+                Ok(SteerOutcome::NotSteerable) => {
+                    if let Some(prev) = prev_author {
+                        self.restore_turn_author(chat_id, prev);
+                    }
+                }
+                Err(err) => {
+                    if let Some(prev) = prev_author {
+                        self.restore_turn_author(chat_id, prev);
+                    }
+                    return Err(err);
+                }
             }
         }
         if send == QueueSend::Interrupt && sessions.turn_in_flight(chat_id) {
@@ -6949,6 +7165,9 @@ impl DocHost {
         request.resume = None;
         request.attachments = attachments;
         let harness = self.harness_for_request(chat_id, &request);
+        if let Some((uid, origin_chat)) = turn_author_for_dispatch {
+            self.record_turn_author(chat_id, uid, origin_chat);
+        }
         self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id.clone()))
             .await?;
         let _ = handle.doc.clear_queued_meta(&message_id);
@@ -7958,6 +8177,10 @@ impl DocHost {
         true
     }
 
+    pub(crate) fn default_harness(&self) -> HarnessId {
+        self.inner.config.default_harness
+    }
+
     pub(crate) fn harness_for(&self, chat_id: &str) -> HarnessId {
         self.workspace()
             .and_then(|ws| ws.chat_config(chat_id))
@@ -8710,6 +8933,7 @@ impl DocHost {
             ));
         }
         let share = self.org_sync().and_then(|o| o.share_for(chat_id));
+        let delegated_origin = lock(&self.inner.delegated_command_origins).remove(&entry.id);
         let (verified_uid, verified_name, is_owner, is_permanent_driver) =
             if let Some(share_ref) = share.as_ref() {
                 match self
@@ -8779,6 +9003,14 @@ impl DocHost {
         let is_shared_multi =
             Self::is_shared_multi_participant(handle, share.as_ref(), verified_uid.as_deref());
         let speaker = verified_name.clone().or_else(|| verified_uid.clone());
+        let (provider_share, provider_uid) = if let Some(origin) = delegated_origin.as_ref() {
+            let origin_share = share
+                .clone()
+                .or_else(|| self.org_sync().and_then(|o| o.share_for(&origin.share_chat_id)));
+            (origin_share, Some(origin.user_id.clone()))
+        } else {
+            (share.clone(), verified_uid.clone())
+        };
 
         if !matches!(entry.payload, SessionCommandPayload::PostMessage { .. })
             && let Some(message_id) = self.cancelled_by_stop(handle, entry)
@@ -8802,13 +9034,23 @@ impl DocHost {
                 _ => None,
             };
             if let Some(harness) = stopped_harness
-                && let Some(rejected) = self.provider_shared_driver_rejection(
-                    share.as_ref(),
-                    verified_uid.as_deref(),
-                    harness,
-                    None,
-                )
+                && let Some(rejected) = self
+                    .provider_shared_driver_rejection(
+                        provider_share.as_ref(),
+                        provider_uid.as_deref(),
+                        harness,
+                        None,
+                    )
+                    .await
             {
+                self.release_viewer_reservation_on_rejection(
+                    chat_id,
+                    verified_uid.as_deref(),
+                    is_owner,
+                    is_permanent_driver,
+                    &entry.id,
+                )
+                .await;
                 return Ok(rejected);
             }
             if let Some(share_ref) = share.as_ref()
@@ -8852,6 +9094,9 @@ impl DocHost {
                 verified_name.clone(),
                 Some(entry.id.clone()),
             );
+            if let Some(origin) = delegated_origin {
+                lock(&self.inner.delegated_message_origins).insert(message_id.clone(), origin);
+            }
             let queued = handle.doc.read_queue().is_ok_and(|q| q.iter().any(|r| r.id == row.id));
             if !queued && let Err(err) = handle.doc.insert_queued(0, &row) {
                 tracing::warn!(chat = %chat_id, error = %err, "message cancelled by a Stop not kept in the queue");
@@ -8896,12 +9141,23 @@ impl DocHost {
                 request.code_mode = false;
                 request.zeron_mcp_only = false;
                 let harness = self.harness_for_request(chat_id, &request);
-                if let Some(rejected) = self.provider_shared_driver_rejection(
-                    share.as_ref(),
-                    verified_uid.as_deref(),
-                    harness,
-                    Some(&request),
-                ) {
+                if let Some(rejected) = self
+                    .provider_shared_driver_rejection(
+                        provider_share.as_ref(),
+                        provider_uid.as_deref(),
+                        harness,
+                        Some(&request),
+                    )
+                    .await
+                {
+                    self.release_viewer_reservation_on_rejection(
+                        chat_id,
+                        verified_uid.as_deref(),
+                        is_owner,
+                        is_permanent_driver,
+                        &entry.id,
+                    )
+                    .await;
                     return Ok(rejected);
                 }
                 self.resolve_request_attachments(&mut request);
@@ -8997,6 +9253,10 @@ impl DocHost {
                         verified_name.clone(),
                         Some(entry.id.clone()),
                     );
+                    if let Some(origin) = delegated_origin {
+                        lock(&self.inner.delegated_message_origins)
+                            .insert(message_id.clone(), origin);
+                    }
                     self.hold_until_turn_end(
                         handle,
                         message_id,
@@ -9046,6 +9306,15 @@ impl DocHost {
                     ),
                     human_ctx.as_deref(),
                 );
+                if let Some(origin) = delegated_origin.as_ref() {
+                    self.record_turn_author(
+                        chat_id,
+                        Some(&origin.user_id),
+                        Some(&origin.share_chat_id),
+                    );
+                } else {
+                    self.record_turn_author(chat_id, verified_uid.as_deref(), None);
+                }
                 self.dispatch_with_source_context(
                     sessions,
                     chat_id,
@@ -9082,6 +9351,7 @@ impl DocHost {
                     is_owner,
                     is_permanent_driver,
                     is_shared_multi,
+                    delegated_origin,
                 )
                 .await
             }
@@ -9256,17 +9526,37 @@ impl DocHost {
                 request.resume = None;
                 request.attachments = Vec::new();
                 let harness = self.harness_for_request(chat_id, &request);
-                if let Some(rejected) = self.provider_shared_driver_rejection(
-                    share.as_ref(),
-                    verified_uid.as_deref(),
-                    harness,
-                    Some(&request),
-                ) {
+                if let Some(rejected) = self
+                    .provider_shared_driver_rejection(
+                        provider_share.as_ref(),
+                        provider_uid.as_deref(),
+                        harness,
+                        Some(&request),
+                    )
+                    .await
+                {
+                    self.release_viewer_reservation_on_rejection(
+                        chat_id,
+                        verified_uid.as_deref(),
+                        is_owner,
+                        is_permanent_driver,
+                        &entry.id,
+                    )
+                    .await;
                     return Ok(rejected);
                 }
                 if let Err(err) = handle.doc.resolve_input(request_id, answers) {
                     tracing::warn!(chat = %chat_id, request = %request_id, error = %err,
                         "orphaned input resolve failed");
+                }
+                if let Some(origin) = delegated_origin.as_ref() {
+                    self.record_turn_author(
+                        chat_id,
+                        Some(&origin.user_id),
+                        Some(&origin.share_chat_id),
+                    );
+                } else {
+                    self.record_turn_author(chat_id, verified_uid.as_deref(), None);
                 }
                 self.dispatch_with_source_context(sessions, chat_id, harness, request, None)
                     .await?;
@@ -9432,7 +9722,7 @@ impl DocHost {
     }
 
     #[cfg(test)]
-    fn set_provider_auth_test_override(
+    pub(crate) fn set_provider_auth_test_override(
         &self,
         antigravity_home: Option<std::path::PathBuf>,
         user_home: Option<std::path::PathBuf>,
@@ -9446,7 +9736,7 @@ impl DocHost {
     }
 
     #[cfg(test)]
-    fn set_antigravity_auth_test_override(
+    pub(crate) fn set_antigravity_auth_test_override(
         &self,
         home: Option<std::path::PathBuf>,
         env: std::collections::BTreeMap<String, String>,
@@ -9454,7 +9744,315 @@ impl DocHost {
         self.set_provider_auth_test_override(home, None, env);
     }
 
-    fn provider_shared_driver_rejection(
+    pub(crate) fn record_turn_author(
+        &self,
+        chat_id: &str,
+        user_id: Option<&str>,
+        origin_chat_id: Option<&str>,
+    ) {
+        if let Some(uid) = user_id.map(str::trim).filter(|u| !u.is_empty()) {
+            lock(&self.inner.last_turn_author).insert(
+                chat_id.to_owned(),
+                TurnAuthorRecord {
+                    user_id: uid.to_owned(),
+                    origin_chat_id: origin_chat_id
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                },
+            );
+        } else if let Some(owner) = self
+            .org_sync()
+            .and_then(|o| o.current_user_id())
+            .filter(|u| !u.trim().is_empty())
+        {
+            lock(&self.inner.last_turn_author).insert(
+                chat_id.to_owned(),
+                TurnAuthorRecord {
+                    user_id: owner,
+                    origin_chat_id: None,
+                },
+            );
+        } else {
+            lock(&self.inner.last_turn_author).remove(chat_id);
+        }
+    }
+
+    fn snapshot_turn_author(&self, chat_id: &str) -> Option<TurnAuthorRecord> {
+        lock(&self.inner.last_turn_author).get(chat_id).cloned()
+    }
+
+    fn restore_turn_author(&self, chat_id: &str, previous: Option<TurnAuthorRecord>) {
+        let mut map = lock(&self.inner.last_turn_author);
+        match previous {
+            Some(record) => {
+                map.insert(chat_id.to_owned(), record);
+            }
+            None => {
+                map.remove(chat_id);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_turn_author(&self, chat_id: &str) -> Option<String> {
+        lock(&self.inner.last_turn_author)
+            .get(chat_id)
+            .map(|r| r.user_id.clone())
+    }
+
+    pub(crate) fn record_delegated_message_origin(
+        &self,
+        message_id: &str,
+        origin: DelegatedOrigin,
+    ) {
+        lock(&self.inner.delegated_message_origins).insert(message_id.to_owned(), origin);
+    }
+
+    /// Walks `chat_id` and its ancestor chain (up to `SHARED_ANCESTOR_MAX_DEPTH` hops
+    /// via workspace `parent_chat_id` and any delegated `origin_chat_id`) to detect if
+    /// the chat or an ancestor is shared AND the active originating turn author is a
+    /// non-owner.
+    pub(crate) fn shared_non_owner_origin_for_chat(
+        &self,
+        chat_id: &str,
+    ) -> Option<(zeron_proto::ShareSummary, DelegatedOrigin)> {
+        let org = self.org_sync()?;
+        let workspace = self.workspace();
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut current = Some(chat_id.to_owned());
+        let mut nearest_author: Option<TurnAuthorRecord> = None;
+        let mut found_share: Option<zeron_proto::ShareSummary> = None;
+
+        for _ in 0..SHARED_ANCESTOR_MAX_DEPTH {
+            let Some(cid) = current.take() else {
+                break;
+            };
+            if cid.is_empty() || !visited.insert(cid.clone()) {
+                break;
+            }
+            let author_rec = lock(&self.inner.last_turn_author).get(&cid).cloned();
+            if nearest_author.is_none()
+                && let Some(rec) = author_rec.as_ref()
+            {
+                nearest_author = Some(rec.clone());
+            }
+            if found_share.is_none()
+                && let Some(share) = org.share_for(&cid)
+            {
+                found_share = Some(share);
+            }
+            if found_share.is_none()
+                && let Some(origin_cid) = author_rec
+                    .as_ref()
+                    .and_then(|r| r.origin_chat_id.as_deref())
+                && let Some(share) = org.share_for(origin_cid)
+            {
+                found_share = Some(share);
+            }
+            if nearest_author.is_some() && found_share.is_some() {
+                break;
+            }
+            let parent_from_ws = workspace
+                .as_ref()
+                .and_then(|ws| ws.chat(&cid).ok().flatten())
+                .and_then(|c| c.parent_chat_id);
+            current = parent_from_ws.or_else(|| author_rec.and_then(|r| r.origin_chat_id));
+        }
+
+        let share = found_share?;
+        let author = nearest_author?;
+        if author.user_id == share.owner_user_id {
+            return None;
+        }
+        let share_chat_id = share.chat_id.clone();
+        Some((
+            share,
+            DelegatedOrigin {
+                user_id: author.user_id,
+                share_chat_id,
+            },
+        ))
+    }
+
+    pub(crate) async fn provider_has_non_consumer_auth(
+        &self,
+        host_kind: zeron_proto::SessionHostKind,
+        harness: HarnessId,
+        request: Option<&zeron_proto::RunRequest>,
+    ) -> bool {
+        if host_kind == zeron_proto::SessionHostKind::OrgCloud {
+            return true;
+        }
+        if provider_shared_driver_tos_rejection(harness).is_none() {
+            return true;
+        }
+        let non_consumer_local = {
+            #[cfg(test)]
+            {
+                if let Some(probe) = lock(&self.inner.provider_auth_test_override).clone() {
+                    match harness {
+                        HarnessId::Antigravity => antigravity_uses_non_consumer_auth_with_env(
+                            host_kind,
+                            request,
+                            probe.antigravity_home.as_deref(),
+                            |key| probe.env.get(key).cloned(),
+                        ),
+                        HarnessId::Codex => codex_uses_non_consumer_auth_with_env(
+                            host_kind,
+                            request,
+                            probe.user_home.as_deref(),
+                            |key| probe.env.get(key).cloned(),
+                        ),
+                        HarnessId::ClaudeCode => claude_uses_non_consumer_auth_with_env(
+                            host_kind,
+                            request,
+                            |key| probe.env.get(key).cloned(),
+                        ),
+                        _ => true,
+                    }
+                } else {
+                    match harness {
+                        HarnessId::Antigravity => {
+                            let home = zeron_harness::acp::antigravity_home().ok();
+                            antigravity_uses_non_consumer_auth(host_kind, request, home.as_deref())
+                        }
+                        HarnessId::Codex => {
+                            let home = crate::repos::user_home_dir();
+                            codex_uses_non_consumer_auth(host_kind, request, home.as_deref())
+                        }
+                        HarnessId::ClaudeCode => claude_uses_non_consumer_auth(host_kind, request),
+                        _ => true,
+                    }
+                }
+            }
+            #[cfg(not(test))]
+            {
+                match harness {
+                    HarnessId::Antigravity => {
+                        let home = zeron_harness::acp::antigravity_home().ok();
+                        antigravity_uses_non_consumer_auth(host_kind, request, home.as_deref())
+                    }
+                    HarnessId::Codex => {
+                        let home = crate::repos::user_home_dir();
+                        codex_uses_non_consumer_auth(host_kind, request, home.as_deref())
+                    }
+                    HarnessId::ClaudeCode => claude_uses_non_consumer_auth(host_kind, request),
+                    _ => true,
+                }
+            }
+        };
+        if non_consumer_local {
+            return true;
+        }
+        if host_kind == zeron_proto::SessionHostKind::PersonalCloud
+            && let Some(sessions) = self.sessions()
+            && sessions
+                .registry()
+                .has_cloud_vault_credential(harness)
+                .await
+        {
+            return true;
+        }
+        false
+    }
+
+    pub(crate) async fn owner_driven_reason_for_chat(
+        &self,
+        host_kind: zeron_proto::SessionHostKind,
+        harness: HarnessId,
+    ) -> Option<&'static str> {
+        if host_kind == zeron_proto::SessionHostKind::OrgCloud {
+            return None;
+        }
+        let reason = provider_owner_driven_reason(harness)?;
+        if self
+            .provider_has_non_consumer_auth(host_kind, harness, None)
+            .await
+        {
+            None
+        } else {
+            Some(reason)
+        }
+    }
+
+    pub(crate) async fn provider_agent_delegation_rejection(
+        &self,
+        parent_chat_id: &str,
+        target_harness: HarnessId,
+    ) -> Option<String> {
+        let rejection_msg = provider_shared_driver_tos_rejection(target_harness)?;
+        let (share, _origin) = self.shared_non_owner_origin_for_chat(parent_chat_id)?;
+        if self
+            .provider_has_non_consumer_auth(share.host_kind, target_harness, None)
+            .await
+        {
+            return None;
+        }
+        Some(rejection_msg.to_owned())
+    }
+
+    pub(crate) async fn provider_delegation_rejection_for_command(
+        &self,
+        child_chat_id: &str,
+        payload: &SessionCommandPayload,
+        origin: Option<&DelegatedOrigin>,
+    ) -> Option<String> {
+        let harness = match payload {
+            SessionCommandPayload::Run { request, .. } => {
+                self.harness_for_request(child_chat_id, request)
+            }
+            SessionCommandPayload::Steer { .. } => self
+                .sessions()
+                .and_then(|s| {
+                    s.live_harness(child_chat_id)
+                        .or_else(|| s.last_request(child_chat_id).and_then(|r| r.harness))
+                })
+                .unwrap_or_else(|| self.harness_for(child_chat_id)),
+            _ => return None,
+        };
+        let rejection_msg = provider_shared_driver_tos_rejection(harness)?;
+        if let Some(origin) = origin {
+            let share = self.org_sync().and_then(|o| {
+                o.share_for(&origin.share_chat_id)
+                    .or_else(|| o.share_for(child_chat_id))
+            });
+            if let Some(share) = share
+                && origin.user_id != share.owner_user_id
+                && !self
+                    .provider_has_non_consumer_auth(share.host_kind, harness, None)
+                    .await
+            {
+                return Some(rejection_msg.to_owned());
+            }
+            return None;
+        }
+        self.provider_agent_delegation_rejection(child_chat_id, harness)
+            .await
+    }
+
+    async fn release_viewer_reservation_on_rejection(
+        &self,
+        chat_id: &str,
+        verified_uid: Option<&str>,
+        is_owner: bool,
+        is_permanent_driver: bool,
+        command_id: &str,
+    ) {
+        if is_owner || is_permanent_driver {
+            return;
+        }
+        let Some(uid) = verified_uid else {
+            return;
+        };
+        let Some(org) = self.org_sync().filter(|o| o.has_edge()) else {
+            return;
+        };
+        org.release_command_reservation(chat_id, uid, command_id)
+            .await;
+    }
+
+    async fn provider_shared_driver_rejection(
         &self,
         share: Option<&zeron_proto::ShareSummary>,
         verified_uid: Option<&str>,
@@ -9466,46 +10064,10 @@ impl DocHost {
         if verified_uid == Some(share.owner_user_id.as_str()) {
             return None;
         }
-        #[cfg(test)]
-        if let Some(probe) = lock(&self.inner.provider_auth_test_override).clone() {
-            let non_consumer = match harness {
-                HarnessId::Antigravity => antigravity_uses_non_consumer_auth_with_env(
-                    share.host_kind,
-                    request,
-                    probe.antigravity_home.as_deref(),
-                    |key| probe.env.get(key).cloned(),
-                ),
-                HarnessId::Codex => codex_uses_non_consumer_auth_with_env(
-                    share.host_kind,
-                    request,
-                    probe.user_home.as_deref(),
-                    |key| probe.env.get(key).cloned(),
-                ),
-                HarnessId::ClaudeCode => claude_uses_non_consumer_auth_with_env(
-                    share.host_kind,
-                    request,
-                    |key| probe.env.get(key).cloned(),
-                ),
-                _ => true,
-            };
-            if non_consumer {
-                return None;
-            }
-            return Some((SessionCommandStatus::Rejected, Some(rejection_msg.into())));
-        }
-        let non_consumer = match harness {
-            HarnessId::Antigravity => {
-                let home = zeron_harness::acp::antigravity_home().ok();
-                antigravity_uses_non_consumer_auth(share.host_kind, request, home.as_deref())
-            }
-            HarnessId::Codex => {
-                let home = crate::repos::user_home_dir();
-                codex_uses_non_consumer_auth(share.host_kind, request, home.as_deref())
-            }
-            HarnessId::ClaudeCode => claude_uses_non_consumer_auth(share.host_kind, request),
-            _ => true,
-        };
-        if non_consumer {
+        if self
+            .provider_has_non_consumer_auth(share.host_kind, harness, request)
+            .await
+        {
             return None;
         }
         Some((SessionCommandStatus::Rejected, Some(rejection_msg.into())))
@@ -9527,6 +10089,7 @@ impl DocHost {
         is_owner: bool,
         is_permanent_driver: bool,
         is_shared_multi: bool,
+        delegated_origin: Option<DelegatedOrigin>,
     ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
         let chat_id = &handle.chat_id;
         let steer_request = sessions
@@ -9540,12 +10103,31 @@ impl DocHost {
                     .map(|req| self.harness_for_request(chat_id, req))
             })
             .unwrap_or_else(|| self.harness_for(chat_id));
-        if let Some(rejected) = self.provider_shared_driver_rejection(
-            share,
-            verified_uid.as_deref(),
-            steer_harness,
-            steer_request.as_ref(),
-        ) {
+        let (provider_share, provider_uid) = if let Some(origin) = delegated_origin.as_ref() {
+            let origin_share = share
+                .cloned()
+                .or_else(|| self.org_sync().and_then(|o| o.share_for(&origin.share_chat_id)));
+            (origin_share, Some(origin.user_id.clone()))
+        } else {
+            (share.cloned(), verified_uid.clone())
+        };
+        if let Some(rejected) = self
+            .provider_shared_driver_rejection(
+                provider_share.as_ref(),
+                provider_uid.as_deref(),
+                steer_harness,
+                steer_request.as_ref(),
+            )
+            .await
+        {
+            self.release_viewer_reservation_on_rejection(
+                chat_id,
+                verified_uid.as_deref(),
+                is_owner,
+                is_permanent_driver,
+                command_id,
+            )
+            .await;
             return Ok(rejected);
         }
         let raw_prompt = self.resolve_prompt_attachments(prompt);
@@ -9588,6 +10170,9 @@ impl DocHost {
                 verified_name,
                 Some(command_id.to_owned()),
             );
+            if let Some(origin) = delegated_origin {
+                lock(&self.inner.delegated_message_origins).insert(id.clone(), origin);
+            }
             self.hold_until_turn_end(
                 handle,
                 &id,
@@ -9651,6 +10236,16 @@ impl DocHost {
             &Self::format_speaker_prompt(&raw_prompt, speaker.as_deref(), is_shared_multi),
             human_ctx.as_deref(),
         );
+        let prev_author = self.snapshot_turn_author(chat_id);
+        if let Some(origin) = delegated_origin.as_ref() {
+            self.record_turn_author(
+                chat_id,
+                Some(&origin.user_id),
+                Some(&origin.share_chat_id),
+            );
+        } else {
+            self.record_turn_author(chat_id, verified_uid.as_deref(), None);
+        }
         match sessions
             .steer_now(
                 chat_id,
@@ -9659,16 +10254,17 @@ impl DocHost {
                 effective_message_id.clone(),
                 issued_at,
             )
-            .await?
+            .await
         {
-            SteerOutcome::Accepted => {
+            Ok(SteerOutcome::Accepted) => {
                 handle.queue_paused.store(false, Ordering::Release);
                 Ok((SessionCommandStatus::Applied, None))
             }
-            SteerOutcome::NotSteerable => {
+            Ok(SteerOutcome::NotSteerable) => {
                 if let Some(rejected) =
                     self.enforce_and_record_navigator_steer_fallback(sessions, chat_id)?
                 {
+                    self.restore_turn_author(chat_id, prev_author);
                     return Ok(rejected);
                 }
                 if let Some(mid) = effective_message_id.as_deref() {
@@ -9684,6 +10280,7 @@ impl DocHost {
                     .last_request(chat_id)
                     .or_else(|| self.request_from_chat_row(chat_id, &harness_prompt));
                 let Some(mut request) = request else {
+                    self.restore_turn_author(chat_id, prev_author);
                     return Ok((
                         SessionCommandStatus::Rejected,
                         Some("no live run and no prior run config".into()),
@@ -9707,7 +10304,8 @@ impl DocHost {
                     Some("queued as new turn".into()),
                 ))
             }
-            SteerOutcome::DeferredByUpdate => {
+            Ok(SteerOutcome::DeferredByUpdate) => {
+                self.restore_turn_author(chat_id, prev_author);
                 if let Some(rejected) =
                     self.enforce_and_record_navigator_steer_fallback(sessions, chat_id)?
                 {
@@ -9720,6 +10318,9 @@ impl DocHost {
                     verified_name,
                     Some(command_id.to_owned()),
                 );
+                if let Some(origin) = delegated_origin {
+                    lock(&self.inner.delegated_message_origins).insert(id.clone(), origin);
+                }
                 self.hold_until_turn_end(
                     handle,
                     &id,
@@ -9734,6 +10335,10 @@ impl DocHost {
                     SessionCommandStatus::Applied,
                     Some("held until the agent update finishes".into()),
                 ))
+            }
+            Err(err) => {
+                self.restore_turn_author(chat_id, prev_author);
+                Err(err)
             }
         }
     }
@@ -12268,8 +12873,8 @@ mod m3_co_driving_tests {
                         .split('?')
                         .next()
                         .unwrap_or("/");
-                    let (status, body) = if let Some(cmd_id) =
-                        path.strip_prefix("/chat2/c-shared/command-authors/")
+                    let (status, body) = if let Some(rest) = path.strip_prefix("/chat2/")
+                        && let Some((_, cmd_id)) = rest.split_once("/command-authors/")
                         && let Some(val) = authors.get(cmd_id)
                     {
                         ("200 OK", val.to_string())
@@ -12311,6 +12916,7 @@ mod m3_co_driving_tests {
             role: ShareRole::Owner,
             members,
             supports_control_grants: true,
+            owner_driven_reason: None,
         }
     }
 
@@ -12753,6 +13359,7 @@ mod m3_co_driving_tests {
             role,
             members: Vec::new(),
             supports_control_grants: true,
+            owner_driven_reason: None,
         };
 
         // 1. Seed Viewer -> open -> connects as Ready + read-only
@@ -13155,6 +13762,7 @@ mod m3_co_driving_tests {
             role: zeron_proto::ShareRole::Owner,
             members: vec![],
             supports_control_grants: true,
+            owner_driven_reason: None,
         }]);
         let handle = core.doc_host.open(chat_id).unwrap();
 
@@ -13415,6 +14023,7 @@ mod m3_co_driving_tests {
             role: zeron_proto::ShareRole::Owner,
             members: vec![],
             supports_control_grants: true,
+            owner_driven_reason: None,
         }]);
         let handle = core.doc_host.open(chat_id).unwrap();
         let binding = zeron_proto::QueuedProposalApply {
@@ -13712,6 +14321,7 @@ mod m3_co_driving_tests {
                 created_at: 1,
             }],
             supports_control_grants,
+            owner_driven_reason: None,
         };
         let handle = core.doc_host.open(chat_id).unwrap();
 
@@ -14250,6 +14860,7 @@ mod m3_co_driving_tests {
                 created_at: 1,
             }],
             supports_control_grants: true,
+            owner_driven_reason: None,
         };
         core.org_sync.seed_shares_for_test(vec![share]);
         let handle = core.doc_host.open(chat_id).unwrap();
@@ -14615,6 +15226,7 @@ mod m3_co_driving_tests {
                 created_at: 1,
             }],
             supports_control_grants: true,
+            owner_driven_reason: None,
         };
         core.org_sync.seed_shares_for_test(vec![share.clone()]);
         let handle = core.doc_host.open(chat_id).unwrap();
@@ -14880,7 +15492,8 @@ mod m3_co_driving_tests {
             no_env,
         ));
 
-        // Explicit oauth-personal in antigravity-acp/settings.json -> false.
+        // Explicit oauth-personal in antigravity-acp/settings.json -> false even with
+        // stray GEMINI_API_KEY or GOOGLE_CLOUD_PROJECT in env (Bug 2).
         let oauth_acp_home = tempfile::tempdir().unwrap();
         let acp_dir = oauth_acp_home.path().join("antigravity-acp");
         std::fs::create_dir_all(&acp_dir).unwrap();
@@ -14895,9 +15508,21 @@ mod m3_co_driving_tests {
             Some(oauth_acp_home.path()),
             no_env,
         ));
+        assert!(!antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(oauth_acp_home.path()),
+            |k| (k == "GEMINI_API_KEY").then(|| "AIza-stray-key".into()),
+        ));
+        assert!(!antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(oauth_acp_home.path()),
+            |k| (k == "GOOGLE_CLOUD_PROJECT").then(|| "stray-gcp-proj".into()),
+        ));
 
-        // Explicit oauth-personal in antigravity-cli/settings.json fails closed even if
-        // a stale antigravity-acp/settings.json has gemini-api-key.
+        // Explicit oauth-personal / oauth-business in antigravity-cli/settings.json fails closed
+        // even if a stale antigravity-acp/settings.json has gemini-api-key OR env has GEMINI_API_KEY.
         let oauth_cli_home = tempfile::tempdir().unwrap();
         let cli_dir = oauth_cli_home.path().join("antigravity-cli");
         let stale_acp_dir = oauth_cli_home.path().join("antigravity-acp");
@@ -14917,7 +15542,18 @@ mod m3_co_driving_tests {
             SessionHostKind::Local,
             Some(&base_req),
             Some(oauth_cli_home.path()),
-            no_env,
+            |k| (k == "GEMINI_API_KEY").then(|| "AIza-stray-key".into()),
+        ));
+        std::fs::write(
+            cli_dir.join("settings.json"),
+            r#"{"auth": {"type": "oauth-business"}}"#,
+        )
+        .unwrap();
+        assert!(!antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&base_req),
+            Some(oauth_cli_home.path()),
+            |k| (k == "GEMINI_API_KEY").then(|| "AIza-stray-key".into()),
         ));
 
         // Blank GEMINI_API_KEY does not count.
@@ -14932,7 +15568,8 @@ mod m3_co_driving_tests {
             no_env,
         ));
 
-        // GEMINI_API_KEY in request.env -> true.
+        // When settings.json has no auth method, GEMINI_API_KEY in request.env or process env -> true,
+        // but bare GOOGLE_CLOUD_PROJECT alone MUST return false (Bug 2).
         let mut key_req = dummy_run_req("/tmp", "hello");
         key_req
             .env
@@ -14948,13 +15585,18 @@ mod m3_co_driving_tests {
             Some(&key_req),
             Some(empty_home.path()),
         ));
+        assert!(!antigravity_uses_non_consumer_auth_with_env(
+            SessionHostKind::Local,
+            Some(&key_req),
+            Some(oauth_acp_home.path()),
+            no_env,
+        ));
 
-        // GOOGLE_CLOUD_PROJECT in request.env or process env -> true.
         let mut gcp_req = dummy_run_req("/tmp", "hello");
         gcp_req
             .env
             .insert("GOOGLE_CLOUD_PROJECT".into(), "my-enterprise-proj".into());
-        assert!(antigravity_uses_non_consumer_auth_with_env(
+        assert!(!antigravity_uses_non_consumer_auth_with_env(
             SessionHostKind::Local,
             Some(&gcp_req),
             Some(empty_home.path()),
@@ -14966,7 +15608,7 @@ mod m3_co_driving_tests {
             Some(empty_home.path()),
             |k| (k == "GEMINI_API_KEY").then(|| "AIza-env-key".into()),
         ));
-        assert!(antigravity_uses_non_consumer_auth_with_env(
+        assert!(!antigravity_uses_non_consumer_auth_with_env(
             SessionHostKind::Local,
             Some(&base_req),
             Some(empty_home.path()),
@@ -15065,6 +15707,8 @@ mod m3_co_driving_tests {
             "cmd-driver-steer-live",
             "cmd-driver-post",
             "cmd-driver-run-personal-cloud",
+            "cmd-driver-run-stray-env-with-oauth",
+            "cmd-driver-run-bare-gcp",
             "cmd-driver-run-api-key-env",
             "cmd-driver-steer-api-key-env",
             "cmd-driver-run-settings-key",
@@ -15389,11 +16033,75 @@ mod m3_co_driving_tests {
         assert_eq!(reason.as_deref(), Some(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION));
         assert!(prompts.lock().unwrap().is_empty());
 
-        // 7. Local Antigravity thread WITH host GEMINI_API_KEY allows non-owner Driver Run & Steer.
+        // 7a. Explicit oauth-personal in settings.json MUST stay blocked even when host env
+        //     has stray GEMINI_API_KEY or GOOGLE_CLOUD_PROJECT (Bug 2).
         core.org_sync
             .seed_shares_for_test(vec![shared_summary(&core.device_id, true, members.clone())]);
         core.doc_host.set_antigravity_auth_test_override(
             Some(consumer_home.path().to_path_buf()),
+            std::collections::BTreeMap::from([
+                ("GEMINI_API_KEY".into(), "AIza-stray-host-key".into()),
+                ("GOOGLE_CLOUD_PROJECT".into(), "stray-proj".into()),
+            ]),
+        );
+        let driver_stray_env = SessionCommandEntry {
+            id: "cmd-driver-run-stray-env-with-oauth".into(),
+            payload: SessionCommandPayload::Run {
+                request: agy_req("Driver with stray env over oauth-personal"),
+                message_id: "msg-driver-stray-env".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 106,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_stray_env)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 7b. Bare GOOGLE_CLOUD_PROJECT without enterprise settings.json MUST stay blocked (Bug 2).
+        let empty_home = tempfile::tempdir().unwrap();
+        core.doc_host.set_antigravity_auth_test_override(
+            Some(empty_home.path().to_path_buf()),
+            std::collections::BTreeMap::from([("GOOGLE_CLOUD_PROJECT".into(), "bare-gcp".into())]),
+        );
+        let driver_bare_gcp = SessionCommandEntry {
+            id: "cmd-driver-run-bare-gcp".into(),
+            payload: SessionCommandPayload::Run {
+                request: agy_req("Driver with bare GOOGLE_CLOUD_PROJECT"),
+                message_id: "msg-driver-bare-gcp".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 106,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, reason) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &driver_bare_gcp)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Rejected);
+        assert_eq!(reason.as_deref(), Some(ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 7c. Local Antigravity thread WITH host GEMINI_API_KEY and no OAuth settings.json
+        //     allows non-owner Driver Run & Steer.
+        core.doc_host.set_antigravity_auth_test_override(
+            Some(empty_home.path().to_path_buf()),
             std::collections::BTreeMap::from([(
                 "GEMINI_API_KEY".into(),
                 "AIza-host-configured".into(),
@@ -17299,6 +18007,940 @@ mod m3_co_driving_tests {
             .await
             .unwrap();
         assert_eq!(status, SessionCommandStatus::Rejected);
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    struct MockProviderVaultEnv {
+        enabled: Arc<std::sync::Mutex<HashSet<HarnessId>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::registry::RunEnvironment for MockProviderVaultEnv {
+        async fn prepare(
+            &self,
+            _harness: HarnessId,
+            _chat_id: Option<&str>,
+            _request: &mut RunRequest,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn has_cloud_vault_credential(&self, harness: HarnessId) -> bool {
+            self.enabled.lock().unwrap().contains(&harness)
+        }
+    }
+
+    #[tokio::test]
+    async fn personal_cloud_providers_respect_cloud_vault_api_keys() {
+        let mut authors = HashMap::new();
+        for cmd_id in [
+            "cmd-pc-agy-vault",
+            "cmd-pc-codex-vault",
+            "cmd-pc-claude-vault",
+            "cmd-pc-agy-no-vault",
+            "cmd-pc-codex-no-vault",
+            "cmd-pc-claude-no-vault",
+        ] {
+            authors.insert(
+                cmd_id.into(),
+                serde_json::json!({
+                    "commandId": cmd_id,
+                    "authorUserId": "u-alice",
+                    "role": "driver",
+                    "createdAt": 100
+                }),
+            );
+        }
+        let (addr, server) = spawn_author_edge_stub(authors).await;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("device-id"), "cloud-personal-1").unwrap();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::<(HarnessId, String)>::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let registry = Arc::new(HarnessRegistry::new());
+        let enabled = Arc::new(std::sync::Mutex::new(HashSet::from([
+            HarnessId::Antigravity,
+            HarnessId::Codex,
+            HarnessId::ClaudeCode,
+        ])));
+        registry.set_run_environment(Arc::new(MockProviderVaultEnv {
+            enabled: enabled.clone(),
+        }));
+        for id in [HarnessId::Antigravity, HarnessId::Codex, HarnessId::ClaudeCode] {
+            registry.register(Arc::new(ConfigurableCaptureHarness {
+                id,
+                prompts: prompts.clone(),
+                notify: notify.clone(),
+                gate: None,
+            }));
+        }
+
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("cloud-personal-1")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Antigravity,
+            Some(edge),
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+
+        let empty_home = tempfile::tempdir().unwrap();
+        core.doc_host.set_provider_auth_test_override(
+            Some(empty_home.path().to_path_buf()),
+            Some(empty_home.path().to_path_buf()),
+            std::collections::BTreeMap::new(),
+        );
+        let cwd = root.path().to_string_lossy().into_owned();
+        core.workspace
+            .create_chat("c-pc", None, Some(&core.device_id), None, Some(cwd.clone()))
+            .unwrap();
+        let members = vec![
+            ShareMember {
+                user_id: "u-owner".into(),
+                role: ShareRole::Owner,
+                invited_by: "u-owner".into(),
+                created_at: 1,
+            },
+            ShareMember {
+                user_id: "u-alice".into(),
+                role: ShareRole::Driver,
+                invited_by: "u-owner".into(),
+                created_at: 2,
+            },
+        ];
+        let mut share = shared_summary(&core.device_id, false, members);
+        share.chat_id = "c-pc".into();
+        share.root_chat_id = "c-pc".into();
+        share.host_kind = SessionHostKind::PersonalCloud;
+        core.org_sync.seed_shares_for_test(vec![share]);
+        let handle = core.doc_host.open("c-pc").unwrap();
+
+        // 1. Fresh PersonalCloud with Vault API keys configured -> allowed on turn 1 before
+        //    settings/auth files exist, and owner_driven_reason_for_chat is None on PersonalCloud
+        //    while STILL stamped on Local!
+        for (harness, expected_local_reason, cmd_id) in [
+            (
+                HarnessId::Antigravity,
+                OWNER_DRIVEN_REASON_ANTIGRAVITY_CONSUMER_OAUTH,
+                "cmd-pc-agy-vault",
+            ),
+            (
+                HarnessId::Codex,
+                OWNER_DRIVEN_REASON_CODEX_CONSUMER_OAUTH,
+                "cmd-pc-codex-vault",
+            ),
+            (
+                HarnessId::ClaudeCode,
+                OWNER_DRIVEN_REASON_CLAUDE_CONSUMER_OAUTH,
+                "cmd-pc-claude-vault",
+            ),
+        ] {
+            assert_eq!(
+                core.doc_host
+                    .owner_driven_reason_for_chat(SessionHostKind::PersonalCloud, harness)
+                    .await,
+                None
+            );
+            assert_eq!(
+                core.doc_host
+                    .owner_driven_reason_for_chat(SessionHostKind::Local, harness)
+                    .await,
+                Some(expected_local_reason)
+            );
+            core.workspace
+                .set_chat_config(
+                    "c-pc",
+                    &zeron_proto::ChatConfig {
+                        harness,
+                        model: Some("model-1".into()),
+                        reasoning: None,
+                        unrecognized_reasoning: None,
+                        unrecognized_sandbox: None,
+                        model_options: Default::default(),
+                        sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                        access: AccessMode::FullAccess,
+                        plan: false,
+                    },
+                )
+                .unwrap();
+            let mut req = dummy_run_req(&cwd, "Turn 1 on fresh PersonalCloud");
+            req.harness = Some(harness);
+            let cmd = SessionCommandEntry {
+                id: cmd_id.into(),
+                payload: SessionCommandPayload::Run {
+                    request: req,
+                    message_id: format!("msg-{cmd_id}"),
+                },
+                issued_by: "remote-driver-dev".into(),
+                issued_at: 100,
+                based_on: None,
+                expires_at: None,
+                status: SessionCommandStatus::Pending,
+                resolution: None,
+                author_user_id: Some("u-alice".into()),
+                verified_by_edge: None,
+            };
+            let (status, _) = core
+                .doc_host
+                .execute(&core.sessions, &handle, &cmd)
+                .await
+                .unwrap();
+            assert_eq!(status, SessionCommandStatus::Applied, "{harness:?}");
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while prompts.lock().unwrap().is_empty() {
+                    notify.notified().await;
+                }
+                while core.sessions.turn_in_flight("c-pc") {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            prompts.lock().unwrap().clear();
+        }
+
+        // 2. PersonalCloud WITHOUT Vault API keys -> fail closed across all three providers!
+        enabled.lock().unwrap().clear();
+        for (harness, expected_reason, expected_msg, cmd_id) in [
+            (
+                HarnessId::Antigravity,
+                OWNER_DRIVEN_REASON_ANTIGRAVITY_CONSUMER_OAUTH,
+                ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION,
+                "cmd-pc-agy-no-vault",
+            ),
+            (
+                HarnessId::Codex,
+                OWNER_DRIVEN_REASON_CODEX_CONSUMER_OAUTH,
+                CODEX_SHARED_DRIVER_TOS_REJECTION,
+                "cmd-pc-codex-no-vault",
+            ),
+            (
+                HarnessId::ClaudeCode,
+                OWNER_DRIVEN_REASON_CLAUDE_CONSUMER_OAUTH,
+                CLAUDE_SHARED_DRIVER_TOS_REJECTION,
+                "cmd-pc-claude-no-vault",
+            ),
+        ] {
+            assert_eq!(
+                core.doc_host
+                    .owner_driven_reason_for_chat(SessionHostKind::PersonalCloud, harness)
+                    .await,
+                Some(expected_reason)
+            );
+            core.workspace
+                .set_chat_config(
+                    "c-pc",
+                    &zeron_proto::ChatConfig {
+                        harness,
+                        model: Some("model-1".into()),
+                        reasoning: None,
+                        unrecognized_reasoning: None,
+                        unrecognized_sandbox: None,
+                        model_options: Default::default(),
+                        sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                        access: AccessMode::FullAccess,
+                        plan: false,
+                    },
+                )
+                .unwrap();
+            let mut req = dummy_run_req(&cwd, "No vault key");
+            req.harness = Some(harness);
+            let cmd = SessionCommandEntry {
+                id: cmd_id.into(),
+                payload: SessionCommandPayload::Run {
+                    request: req,
+                    message_id: format!("msg-{cmd_id}"),
+                },
+                issued_by: "remote-driver-dev".into(),
+                issued_at: 101,
+                based_on: None,
+                expires_at: None,
+                status: SessionCommandStatus::Pending,
+                resolution: None,
+                author_user_id: Some("u-alice".into()),
+                verified_by_edge: None,
+            };
+            let (status, reason) = core
+                .doc_host
+                .execute(&core.sessions, &handle, &cmd)
+                .await
+                .unwrap();
+            assert_eq!(status, SessionCommandStatus::Rejected);
+            assert_eq!(reason.as_deref(), Some(expected_msg));
+            assert!(prompts.lock().unwrap().is_empty());
+        }
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn dispatch_queued_and_run_reject_consumer_oauth_before_consuming_one_turn_grant_and_release_reservation() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let auth_calls = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let auth_calls_srv = auth_calls.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let calls = auth_calls_srv.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let header_end = loop {
+                        let n = socket.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let header_str = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+                    let req_line = header_str.lines().next().unwrap_or("");
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("GET");
+                    let path = parts.next().unwrap_or("/");
+                    let content_len = header_str
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while raw.len() < header_end + content_len {
+                        let n = socket.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                    }
+                    let (status_line, body) = if method == "GET" && path.contains("/command-authors/") {
+                        let cmd_id = path.rsplit('/').next().unwrap_or_default();
+                        let (uid, role) = if cmd_id.contains("driver") {
+                            ("u-driver", "driver")
+                        } else {
+                            ("u-viewer", "driver")
+                        };
+                        (
+                            "200 OK",
+                            serde_json::json!({
+                                "author": {
+                                    "commandId": cmd_id,
+                                    "authorUserId": uid,
+                                    "role": role,
+                                    "createdAt": 100
+                                }
+                            })
+                            .to_string(),
+                        )
+                    } else if method == "POST" && path.ends_with("/control-grants/authorize-command") {
+                        let req_body: serde_json::Value =
+                            serde_json::from_slice(&raw[header_end..header_end + content_len])
+                                .unwrap_or_default();
+                        let phase = req_body["phase"].as_str().unwrap_or_default().to_owned();
+                        calls.lock().unwrap().push(req_body);
+                        let resp = if phase == "release" {
+                            serde_json::json!({ "allowed": false, "released": true })
+                        } else {
+                            serde_json::json!({ "allowed": true })
+                        };
+                        ("200 OK", resp.to_string())
+                    } else {
+                        ("404 Not Found", "{}".to_string())
+                    };
+                    let wire = format!(
+                        "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(wire.as_bytes()).await;
+                });
+            }
+        });
+
+        let root = tempfile::tempdir().unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("host-dev")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Antigravity,
+            Some(edge),
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+
+        let consumer_home = tempfile::tempdir().unwrap();
+        let cli_dir = consumer_home.path().join("antigravity-cli");
+        std::fs::create_dir_all(&cli_dir).unwrap();
+        std::fs::write(
+            cli_dir.join("settings.json"),
+            r#"{"auth": {"type": "oauth-personal"}}"#,
+        )
+        .unwrap();
+        core.doc_host.set_provider_auth_test_override(
+            Some(consumer_home.path().to_path_buf()),
+            Some(consumer_home.path().to_path_buf()),
+            std::collections::BTreeMap::new(),
+        );
+
+        let cwd = root.path().to_string_lossy().into_owned();
+        let chat_id = "c-grant-release";
+        core.workspace
+            .create_chat(chat_id, None, Some(&core.device_id), None, Some(cwd.clone()))
+            .unwrap();
+        let mut share = shared_summary(
+            &core.device_id,
+            true,
+            vec![
+                ShareMember {
+                    user_id: "u-owner".into(),
+                    role: ShareRole::Owner,
+                    invited_by: "u-owner".into(),
+                    created_at: 1,
+                },
+                ShareMember {
+                    user_id: "u-viewer".into(),
+                    role: ShareRole::Viewer,
+                    invited_by: "u-owner".into(),
+                    created_at: 2,
+                },
+                ShareMember {
+                    user_id: "u-driver".into(),
+                    role: ShareRole::Driver,
+                    invited_by: "u-owner".into(),
+                    created_at: 3,
+                },
+            ],
+        );
+        share.chat_id = chat_id.into();
+        share.root_chat_id = chat_id.into();
+        core.org_sync.seed_shares_for_test(vec![share]);
+        let handle = core.doc_host.open(chat_id).unwrap();
+
+        // Verify Bug 3 across Antigravity, Codex, and Claude Code!
+        for (tag, harness, expected_msg) in [
+            ("agy", HarnessId::Antigravity, ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION),
+            ("codex", HarnessId::Codex, CODEX_SHARED_DRIVER_TOS_REJECTION),
+            ("claude", HarnessId::ClaudeCode, CLAUDE_SHARED_DRIVER_TOS_REJECTION),
+        ] {
+            core.workspace
+                .set_chat_config(
+                    chat_id,
+                    &zeron_proto::ChatConfig {
+                        harness,
+                        model: Some("model-1".into()),
+                        reasoning: None,
+                        unrecognized_reasoning: None,
+                        unrecognized_sandbox: None,
+                        model_options: Default::default(),
+                        sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                        access: AccessMode::FullAccess,
+                        plan: false,
+                    },
+                )
+                .unwrap();
+
+            // 1. dispatch_queued rejects BEFORE authorize_command_dispatch(phase="dispatch") and sends phase="release".
+            let msg_q = format!("msg-q-{tag}");
+            let cmd_q = format!("cmd-q-{tag}");
+            let q_item = QueuedMessage::new(&msg_q, "queued viewer prompt", "remote-viewer-dev");
+            handle.record_queued_author_with_command(
+                &msg_q,
+                Some("u-viewer".into()),
+                Some("Viewer".into()),
+                Some(cmd_q.clone()),
+            );
+            let err = core
+                .doc_host
+                .dispatch_queued(&handle, &q_item, QueueSend::NextTurn)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, EngineError::PermissionDenied(ref m) if m == expected_msg),
+                "{tag}: unexpected error: {err:?}"
+            );
+            {
+                let calls = auth_calls.lock().unwrap();
+                assert!(
+                    calls.iter().all(|c| c["phase"] != "dispatch"),
+                    "{tag}: dispatch_queued MUST NOT burn one_turn grant before rejecting: {calls:?}"
+                );
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0]["phase"], "release");
+                assert_eq!(calls[0]["commandId"], cmd_q);
+                assert_eq!(calls[0]["userId"], "u-viewer");
+            }
+            auth_calls.lock().unwrap().clear();
+
+            // 2. Run from viewer rejects and sends phase="release".
+            let mut req = dummy_run_req(&cwd, "viewer run");
+            req.harness = Some(harness);
+            let cmd_run = format!("cmd-run-{tag}");
+            let viewer_run = SessionCommandEntry {
+                id: cmd_run.clone(),
+                payload: SessionCommandPayload::Run {
+                    request: req.clone(),
+                    message_id: format!("msg-run-{tag}"),
+                },
+                issued_by: "remote-viewer-dev".into(),
+                issued_at: 101,
+                based_on: None,
+                expires_at: None,
+                status: SessionCommandStatus::Pending,
+                resolution: None,
+                author_user_id: Some("u-viewer".into()),
+                verified_by_edge: None,
+            };
+            let (status, reason) = core
+                .doc_host
+                .execute(&core.sessions, &handle, &viewer_run)
+                .await
+                .unwrap();
+            assert_eq!(status, SessionCommandStatus::Rejected);
+            assert_eq!(reason.as_deref(), Some(expected_msg));
+            {
+                let calls = auth_calls.lock().unwrap();
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0]["phase"], "release");
+                assert_eq!(calls[0]["commandId"], cmd_run);
+            }
+            auth_calls.lock().unwrap().clear();
+
+            // 3. Steer from viewer rejects and sends phase="release".
+            let cmd_steer = format!("cmd-steer-{tag}");
+            let viewer_steer = SessionCommandEntry {
+                id: cmd_steer.clone(),
+                payload: SessionCommandPayload::Steer {
+                    prompt: "viewer steer".into(),
+                    message_id: Some(format!("msg-steer-{tag}")),
+                },
+                issued_by: "remote-viewer-dev".into(),
+                issued_at: 102,
+                based_on: None,
+                expires_at: None,
+                status: SessionCommandStatus::Pending,
+                resolution: None,
+                author_user_id: Some("u-viewer".into()),
+                verified_by_edge: None,
+            };
+            let (status, reason) = core
+                .doc_host
+                .execute(&core.sessions, &handle, &viewer_steer)
+                .await
+                .unwrap();
+            assert_eq!(status, SessionCommandStatus::Rejected);
+            assert_eq!(reason.as_deref(), Some(expected_msg));
+            {
+                let calls = auth_calls.lock().unwrap();
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0]["phase"], "release");
+                assert_eq!(calls[0]["commandId"], cmd_steer);
+            }
+            auth_calls.lock().unwrap().clear();
+
+            // 4. Permanent Driver rejection does NOT call phase="release".
+            let driver_run = SessionCommandEntry {
+                id: format!("cmd-driver-{tag}"),
+                payload: SessionCommandPayload::Run {
+                    request: req,
+                    message_id: format!("msg-driver-{tag}"),
+                },
+                issued_by: "remote-driver-dev".into(),
+                issued_at: 103,
+                based_on: None,
+                expires_at: None,
+                status: SessionCommandStatus::Pending,
+                resolution: None,
+                author_user_id: Some("u-driver".into()),
+                verified_by_edge: None,
+            };
+            let (status, reason) = core
+                .doc_host
+                .execute(&core.sessions, &handle, &driver_run)
+                .await
+                .unwrap();
+            assert_eq!(status, SessionCommandStatus::Rejected);
+            assert_eq!(reason.as_deref(), Some(expected_msg));
+            assert!(auth_calls.lock().unwrap().is_empty());
+        }
+
+        core.shutdown().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn delegated_provider_command_and_wake_preserve_non_owner_origin_but_allow_owner() {
+        let mut authors = HashMap::new();
+        authors.insert(
+            "cmd-alice-nav".into(),
+            serde_json::json!({
+                "commandId": "cmd-alice-nav",
+                "authorUserId": "u-alice",
+                "role": "driver",
+                "createdAt": 100
+            }),
+        );
+        let (addr, server) = spawn_author_edge_stub(authors).await;
+
+        let root = tempfile::tempdir().unwrap();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::<(HarnessId, String)>::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let registry = Arc::new(HarnessRegistry::new());
+        for id in [
+            HarnessId::Mock,
+            HarnessId::Antigravity,
+            HarnessId::Codex,
+            HarnessId::ClaudeCode,
+        ] {
+            registry.register(Arc::new(ConfigurableCaptureHarness {
+                id,
+                prompts: prompts.clone(),
+                notify: notify.clone(),
+                gate: None,
+            }));
+        }
+
+        let edge = crate::EdgeConfig::with_static_token(format!("http://{addr}"), "tok-1")
+            .with_device("host-dev")
+            .with_org(Some("org-1".into()));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Mock,
+            Some(edge),
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+
+        let consumer_home = tempfile::tempdir().unwrap();
+        let cli_dir = consumer_home.path().join("antigravity-cli");
+        std::fs::create_dir_all(&cli_dir).unwrap();
+        std::fs::write(
+            cli_dir.join("settings.json"),
+            r#"{"auth": {"type": "oauth-personal"}}"#,
+        )
+        .unwrap();
+        core.doc_host.set_provider_auth_test_override(
+            Some(consumer_home.path().to_path_buf()),
+            Some(consumer_home.path().to_path_buf()),
+            std::collections::BTreeMap::new(),
+        );
+
+        let cwd = root.path().to_string_lossy().into_owned();
+        core.workspace
+            .create_chat("nav-root", None, Some(&core.device_id), None, Some(cwd.clone()))
+            .unwrap();
+        core.workspace
+            .set_chat_config(
+                "nav-root",
+                &zeron_proto::ChatConfig {
+                    harness: HarnessId::Mock,
+                    model: Some("mock-1".into()),
+                    reasoning: None,
+                    unrecognized_reasoning: None,
+                    unrecognized_sandbox: None,
+                    model_options: Default::default(),
+                    sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                    access: AccessMode::FullAccess,
+                    plan: false,
+                },
+            )
+            .unwrap();
+        for (worker_id, harness) in [
+            ("worker-agy", HarnessId::Antigravity),
+            ("worker-codex", HarnessId::Codex),
+            ("worker-claude", HarnessId::ClaudeCode),
+        ] {
+            core.workspace
+                .create_chat_hosted_with_kind(
+                    worker_id,
+                    None,
+                    Some(&core.device_id),
+                    None,
+                    Some(zeron_proto::ChatConfig {
+                        harness,
+                        model: Some("m-1".into()),
+                        reasoning: None,
+                        unrecognized_reasoning: None,
+                        unrecognized_sandbox: None,
+                        model_options: Default::default(),
+                        sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                        access: AccessMode::FullAccess,
+                        plan: false,
+                    }),
+                    Some(cwd.clone()),
+                    Some("nav-root".into()),
+                    Some(zeron_proto::ChildKind::Subagent),
+                    zeron_proto::ChatKind::Standard,
+                    None,
+                )
+                .unwrap();
+        }
+
+        let mut share = shared_summary(
+            &core.device_id,
+            true,
+            vec![
+                ShareMember {
+                    user_id: "u-owner".into(),
+                    role: ShareRole::Owner,
+                    invited_by: "u-owner".into(),
+                    created_at: 1,
+                },
+                ShareMember {
+                    user_id: "u-alice".into(),
+                    role: ShareRole::Driver,
+                    invited_by: "u-owner".into(),
+                    created_at: 2,
+                },
+            ],
+        );
+        share.chat_id = "nav-root".into();
+        share.root_chat_id = "nav-root".into();
+        core.org_sync.seed_shares_for_test(vec![share]);
+
+        let nav_handle = core.doc_host.open("nav-root").unwrap();
+
+        // 1. Non-owner Driver Alice runs a turn on shared Mock Navigator -> records last_turn_author.
+        let alice_nav_run = SessionCommandEntry {
+            id: "cmd-alice-nav".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(&cwd, "Alice asks navigator to delegate"),
+                message_id: "msg-alice-nav".into(),
+            },
+            issued_by: "remote-driver-dev".into(),
+            issued_at: 100,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: Some("u-alice".into()),
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &nav_handle, &alice_nav_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        assert_eq!(
+            core.doc_host.last_turn_author("nav-root").as_deref(),
+            Some("u-alice")
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("nav-root") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        // 2. Synthetic deliver_wake MUST preserve Alice as last_turn_author (never reset to owner!).
+        assert!(
+            core.doc_host
+                .deliver_wake("nav-root", "delegated-wake-1", "Child task finished")
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            core.doc_host.last_turn_author("nav-root").as_deref(),
+            Some("u-alice")
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("nav-root") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        // 3. Locally-queued delegated commands on Antigravity, Codex, AND ClaudeCode children
+        //    with Alice's origin MUST be rejected even though issued_by == local_device_id!
+        let origin = DelegatedOrigin {
+            user_id: "u-alice".into(),
+            share_chat_id: "nav-root".into(),
+        };
+        for (worker_id, harness, expected_msg) in [
+            ("worker-agy", HarnessId::Antigravity, ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION),
+            ("worker-codex", HarnessId::Codex, CODEX_SHARED_DRIVER_TOS_REJECTION),
+            ("worker-claude", HarnessId::ClaudeCode, CLAUDE_SHARED_DRIVER_TOS_REJECTION),
+        ] {
+            let worker_handle = core.doc_host.open(worker_id).unwrap();
+            let mut req = dummy_run_req(&cwd, "Delegated task");
+            req.harness = Some(harness);
+            assert_eq!(
+                core.doc_host
+                    .provider_delegation_rejection_for_command(
+                        worker_id,
+                        &SessionCommandPayload::Run {
+                            request: req.clone(),
+                            message_id: format!("msg-slot-{worker_id}"),
+                        },
+                        Some(&origin),
+                    )
+                    .await
+                    .as_deref(),
+                Some(expected_msg)
+            );
+            let cmd_id = format!("cmd-local-delegated-{worker_id}");
+            lock(&core.doc_host.inner.delegated_command_origins)
+                .insert(cmd_id.clone(), origin.clone());
+            let local_delegated_entry = SessionCommandEntry {
+                id: cmd_id,
+                payload: SessionCommandPayload::Run {
+                    request: req,
+                    message_id: format!("msg-local-delegated-{worker_id}"),
+                },
+                issued_by: core.device_id.clone(),
+                issued_at: 102,
+                based_on: None,
+                expires_at: None,
+                status: SessionCommandStatus::Pending,
+                resolution: None,
+                author_user_id: None,
+                verified_by_edge: None,
+            };
+            let (status, reason) = core
+                .doc_host
+                .execute(&core.sessions, &worker_handle, &local_delegated_entry)
+                .await
+                .unwrap();
+            assert_eq!(status, SessionCommandStatus::Rejected);
+            assert_eq!(reason.as_deref(), Some(expected_msg));
+            assert!(prompts.lock().unwrap().is_empty());
+        }
+
+        // 4. Owner runs a turn on nav-root -> last_turn_author updates to u-owner;
+        //    previously captured Alice origin STILL rejects, while Owner's own delegated tasks succeed!
+        let owner_nav_run = SessionCommandEntry {
+            id: "cmd-owner-nav".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(&cwd, "Owner prompts navigator"),
+                message_id: "msg-owner-nav".into(),
+            },
+            issued_by: core.device_id.clone(),
+            issued_at: 103,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (status, _) = core
+            .doc_host
+            .execute(&core.sessions, &nav_handle, &owner_nav_run)
+            .await
+            .unwrap();
+        assert_eq!(status, SessionCommandStatus::Applied);
+        assert_eq!(
+            core.doc_host.last_turn_author("nav-root").as_deref(),
+            Some("u-owner")
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while core.sessions.turn_in_flight("nav-root") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        assert_eq!(
+            core.doc_host.shared_non_owner_origin_for_chat("nav-root"),
+            None
+        );
+        for (worker_id, harness, expected_msg) in [
+            ("worker-agy", HarnessId::Antigravity, ANTIGRAVITY_SHARED_DRIVER_TOS_REJECTION),
+            ("worker-codex", HarnessId::Codex, CODEX_SHARED_DRIVER_TOS_REJECTION),
+            ("worker-claude", HarnessId::ClaudeCode, CLAUDE_SHARED_DRIVER_TOS_REJECTION),
+        ] {
+            let worker_handle = core.doc_host.open(worker_id).unwrap();
+            let mut req = dummy_run_req(&cwd, "Delegated task");
+            req.harness = Some(harness);
+            // Previously queued Alice wave with explicit origin is STILL rejected even after Owner ran!
+            assert_eq!(
+                core.doc_host
+                    .provider_delegation_rejection_for_command(
+                        worker_id,
+                        &SessionCommandPayload::Run {
+                            request: req.clone(),
+                            message_id: format!("msg-stale-alice-{worker_id}"),
+                        },
+                        Some(&origin),
+                    )
+                    .await
+                    .as_deref(),
+                Some(expected_msg)
+            );
+            // Owner's own new delegated wave has no non-owner origin and SUCCEEDS!
+            assert_eq!(
+                core.doc_host
+                    .provider_delegation_rejection_for_command(
+                        worker_id,
+                        &SessionCommandPayload::Run {
+                            request: req.clone(),
+                            message_id: format!("msg-owner-{worker_id}"),
+                        },
+                        None,
+                    )
+                    .await,
+                None
+            );
+            let owner_worker_run = SessionCommandEntry {
+                id: format!("cmd-owner-{worker_id}"),
+                payload: SessionCommandPayload::Run {
+                    request: req,
+                    message_id: format!("msg-owner-run-{worker_id}"),
+                },
+                issued_by: core.device_id.clone(),
+                issued_at: 104,
+                based_on: None,
+                expires_at: None,
+                status: SessionCommandStatus::Pending,
+                resolution: None,
+                author_user_id: None,
+                verified_by_edge: None,
+            };
+            let (status, _) = core
+                .doc_host
+                .execute(&core.sessions, &worker_handle, &owner_worker_run)
+                .await
+                .unwrap();
+            assert_eq!(status, SessionCommandStatus::Applied);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while prompts.lock().unwrap().is_empty() {
+                    notify.notified().await;
+                }
+                while core.sessions.turn_in_flight(worker_id) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(prompts.lock().unwrap()[0].0, harness);
+            prompts.lock().unwrap().clear();
+        }
 
         core.shutdown().await;
         server.abort();

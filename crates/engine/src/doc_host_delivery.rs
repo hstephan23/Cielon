@@ -582,6 +582,7 @@ mod tests {
             role: zeron_proto::ShareRole::Driver,
             members: Vec::new(),
             supports_control_grants: true,
+            owner_driven_reason: None,
         }]);
 
         // Pre-seed a stale remote-wake job to prove deliver() retires it without

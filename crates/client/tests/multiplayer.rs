@@ -113,6 +113,7 @@ fn sample_share(chat_id: &str, role: ShareRole, frozen: bool) -> ShareSummary {
             },
         ],
         supports_control_grants: false,
+        owner_driven_reason: None,
     }
 }
 

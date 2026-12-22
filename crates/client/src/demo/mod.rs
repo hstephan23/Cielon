@@ -1326,6 +1326,7 @@ impl DemoHost {
                 },
             ],
             supports_control_grants: true,
+            owner_driven_reason: None,
         };
 
         let local_viewer_share = ShareSummary {
@@ -1370,6 +1371,7 @@ impl DemoHost {
                 },
             ],
             supports_control_grants: true,
+            owner_driven_reason: None,
         };
 
         let mut mp = crate::write(&client.multiplayer);

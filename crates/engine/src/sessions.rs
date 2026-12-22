@@ -631,6 +631,10 @@ impl SessionsEngine {
         self.inner.navigator.get().cloned()
     }
 
+    pub(crate) fn registry(&self) -> &Arc<HarnessRegistry> {
+        &self.inner.registry
+    }
+
     pub fn delegations(&self) -> crate::delegation::Delegations {
         self.inner
             .delegations

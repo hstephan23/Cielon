@@ -482,6 +482,13 @@ impl CredentialBroker {
         self.grant_within(provider, GRANT_SLACK, None).await
     }
 
+    /// Returns `true` when the Cloud Vault currently provides a valid grant for
+    /// `provider`, reusing the in-memory run cache when fresh and failing closed
+    /// on `NotConnected` or `Unavailable`.
+    pub async fn has_provider_configured(&self, provider: VaultProvider) -> bool {
+        matches!(self.grant_for_run(provider).await, GrantOutcome::Granted(_))
+    }
+
     async fn grant_for_run(&self, provider: VaultProvider) -> GrantOutcome {
         self.grant_within(provider, GRANT_SLACK, Some(RUN_REVALIDATE))
             .await
@@ -2232,6 +2239,36 @@ impl crate::registry::RunEnvironment for CredentialBroker {
         CredentialBroker::credential(self, harness).await
     }
 
+    async fn has_cloud_vault_credential(&self, harness: HarnessId) -> bool {
+        match harness {
+            HarnessId::Antigravity => {
+                CredentialBroker::has_provider_configured(self, VaultProvider::GeminiKey).await
+            }
+            HarnessId::Codex => {
+                // Only API-key billing qualifies, and codex_home() prefers VaultProvider::Codex
+                // (consumer ChatGPT OAuth) whenever connected or unavailable. Require Codex OAuth
+                // to be explicitly NotConnected before allowing VaultProvider::OpenaiKey.
+                matches!(
+                    self.grant_for_run(VaultProvider::Codex).await,
+                    GrantOutcome::NotConnected(_)
+                ) && CredentialBroker::has_provider_configured(self, VaultProvider::OpenaiKey).await
+            }
+            HarnessId::ClaudeCode => {
+                // Only API-key billing qualifies, and prepare_claude_grant() prefers
+                // VaultProvider::Claude (consumer Claude OAuth) and native logins before
+                // falling back to VaultProvider::AnthropicKey.
+                !self.claude_native_login()
+                    && matches!(
+                        self.grant_for_run(VaultProvider::Claude).await,
+                        GrantOutcome::NotConnected(_)
+                    )
+                    && CredentialBroker::has_provider_configured(self, VaultProvider::AnthropicKey)
+                        .await
+            }
+            _ => false,
+        }
+    }
+
     async fn record_usage(
         &self,
         _harness: HarnessId,
@@ -3658,6 +3695,200 @@ mod tests {
         assert_eq!(lock(&seen).len(), 1);
 
         broker.shutdown();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn has_provider_configured_reports_api_keys_and_fails_closed_on_consumer_oauth() {
+        use crate::registry::RunEnvironment as _;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Per-provider stub mode: "granted" | "missing" | "unavailable"
+        let modes = Arc::new(Mutex::new(HashMap::<String, String>::from([(
+            VaultProvider::GeminiKey.as_str().into(),
+            "granted".into(),
+        )])));
+        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let modes_srv = modes.clone();
+        let reqs_srv = requests.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let modes = modes_srv.clone();
+                let reqs = reqs_srv.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let header_end = loop {
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+                    let content_len = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while raw.len() < header_end + content_len {
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                    }
+                    let req_body: Value =
+                        serde_json::from_slice(&raw[header_end..header_end + content_len])
+                            .unwrap_or_default();
+                    let provider = req_body["provider"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                    lock(&reqs).push(provider.clone());
+                    let cur = lock(&modes)
+                        .get(&provider)
+                        .cloned()
+                        .unwrap_or_else(|| "missing".into());
+                    let (status, payload) = match cur.as_str() {
+                        "granted" => (
+                            "200 OK",
+                            json!({
+                                "provider": provider,
+                                "accessToken": format!("tok-{provider}"),
+                                "expiresAt": crate::now_ms() + 3_600_000,
+                                "generation": 1
+                            })
+                            .to_string(),
+                        ),
+                        "missing" => (
+                            "404 Not Found",
+                            json!({ "error": "not_connected", "message": "not set" }).to_string(),
+                        ),
+                        _ => (
+                            "500 Internal Server Error",
+                            json!({ "error": "server_error", "message": "down" }).to_string(),
+                        ),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let edge_url = format!("http://{addr}");
+        let make_broker = |dir: &Path| {
+            let identity = Arc::new(crate::runner::RunnerIdentity::generate_for_test(
+                "org-1",
+                "user-1",
+                "cloud-personal-1",
+                &edge_url,
+            ));
+            let config = BrokerConfig {
+                data_dir: dir.join("data"),
+                home: dir.join("home"),
+                github_api: edge_url.clone(),
+                claude_config_dir: dir.join("home/.claude"),
+                claude_config_file: dir.join("home/.claude.json"),
+                claude_env_login: false,
+                codex_env_login: false,
+                github_repo: None,
+                agents: AgentPaths::under(&dir.join("home")),
+                env_logins: BTreeSet::new(),
+                install_missing: false,
+            };
+            CredentialBroker::new(
+                config,
+                identity,
+                Arc::new(zeron_rpc::StaticToken("tok-1".into())),
+            )
+        };
+
+        // 1. Antigravity: GeminiKey granted -> true, cached on second call; non-gated harness -> false.
+        let dir1 = tempfile::tempdir().unwrap();
+        let broker1 = make_broker(dir1.path());
+        assert!(broker1.has_provider_configured(VaultProvider::GeminiKey).await);
+        assert!(broker1.has_cloud_vault_credential(HarnessId::Antigravity).await);
+        assert!(!broker1.has_cloud_vault_credential(HarnessId::Mock).await);
+        assert_eq!(lock(&requests).len(), 1, "second call should hit in-memory grant cache");
+        broker1.shutdown();
+
+        // 2. Codex: OpenaiKey WITHOUT Codex OAuth -> true; WITH Codex OAuth (consumer) -> false!
+        *lock(&modes) = HashMap::from([
+            (VaultProvider::Codex.as_str().into(), "missing".into()),
+            (VaultProvider::OpenaiKey.as_str().into(), "granted".into()),
+        ]);
+        let dir2 = tempfile::tempdir().unwrap();
+        let broker2 = make_broker(dir2.path());
+        assert!(broker2.has_cloud_vault_credential(HarnessId::Codex).await);
+        broker2.shutdown();
+
+        *lock(&modes) = HashMap::from([
+            (VaultProvider::Codex.as_str().into(), "granted".into()),
+            (VaultProvider::OpenaiKey.as_str().into(), "granted".into()),
+        ]);
+        let dir3 = tempfile::tempdir().unwrap();
+        let broker3 = make_broker(dir3.path());
+        assert!(
+            !broker3.has_cloud_vault_credential(HarnessId::Codex).await,
+            "connected VaultProvider::Codex (consumer OAuth) must fail closed even when OpenaiKey exists"
+        );
+        broker3.shutdown();
+
+        // 3. ClaudeCode: AnthropicKey WITHOUT Claude OAuth -> true; WITH Claude OAuth -> false!
+        *lock(&modes) = HashMap::from([
+            (VaultProvider::Claude.as_str().into(), "missing".into()),
+            (VaultProvider::AnthropicKey.as_str().into(), "granted".into()),
+        ]);
+        let dir4 = tempfile::tempdir().unwrap();
+        let broker4 = make_broker(dir4.path());
+        assert!(broker4.has_cloud_vault_credential(HarnessId::ClaudeCode).await);
+        broker4.shutdown();
+
+        *lock(&modes) = HashMap::from([
+            (VaultProvider::Claude.as_str().into(), "granted".into()),
+            (VaultProvider::AnthropicKey.as_str().into(), "granted".into()),
+        ]);
+        let dir5 = tempfile::tempdir().unwrap();
+        let broker5 = make_broker(dir5.path());
+        assert!(
+            !broker5.has_cloud_vault_credential(HarnessId::ClaudeCode).await,
+            "connected VaultProvider::Claude (consumer OAuth) must fail closed even when AnthropicKey exists"
+        );
+        broker5.shutdown();
+
+        // 4. NotConnected / Unavailable -> false (fail closed) across all three providers.
+        *lock(&modes) = HashMap::from([
+            (VaultProvider::GeminiKey.as_str().into(), "unavailable".into()),
+            (VaultProvider::Codex.as_str().into(), "missing".into()),
+            (VaultProvider::OpenaiKey.as_str().into(), "unavailable".into()),
+            (VaultProvider::Claude.as_str().into(), "missing".into()),
+            (VaultProvider::AnthropicKey.as_str().into(), "missing".into()),
+        ]);
+        let dir6 = tempfile::tempdir().unwrap();
+        let broker6 = make_broker(dir6.path());
+        assert!(!broker6.has_cloud_vault_credential(HarnessId::Antigravity).await);
+        assert!(!broker6.has_cloud_vault_credential(HarnessId::Codex).await);
+        assert!(!broker6.has_cloud_vault_credential(HarnessId::ClaudeCode).await);
+        broker6.shutdown();
+
         server.abort();
     }
 }
