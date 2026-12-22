@@ -1,4 +1,11 @@
-import { AUTH_USER_HEADER, PREVIEW_CHAT_ID_HEADER, USER_ID_HEADER, type Env } from "./env";
+import {
+  AUTH_USER_HEADER,
+  PREVIEW_CHAT_ID_HEADER,
+  PREVIEW_PUBLISHER_HEADER,
+  PREVIEW_SIGN_IN_HEADER,
+  USER_ID_HEADER,
+  type Env
+} from "./env";
 import { isPurged, PURGE_PATH, purgedResponse, wipeRoom } from "./room-purge";
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -18,8 +25,7 @@ type Attachment = {
   userId?: string;
 };
 
-export const PREVIEW_PUBLISHER_HEADER = "x-zeron-preview-publisher";
-export const PREVIEW_SIGN_IN_HEADER = "x-zeron-preview-sign-in";
+export { PREVIEW_PUBLISHER_HEADER, PREVIEW_SIGN_IN_HEADER };
 const DEVICE_LIMIT = 16;
 const SIGN_IN_DEVICE_LIMIT = 64;
 

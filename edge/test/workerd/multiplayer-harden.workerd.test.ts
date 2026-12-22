@@ -678,7 +678,20 @@ describe("Pre-M4 Hardening Pass", () => {
         [AUTH_ORG_ADMIN_HEADER]: "1",
         [USER_ID_HEADER]: "spoof-user",
         [AUTH_USER_HEADER]: "spoof-auth-user",
-        [AUTH_ORG_HEADER]: "spoof-org"
+        [AUTH_ORG_HEADER]: "spoof-org",
+        "x-zeron-auth-user": "legacy-spoof-auth-user",
+        "x-zeron-user-id": "legacy-spoof-user",
+        "x-zeron-auth-org": "legacy-spoof-org",
+        "x-zeron-auth-org-admin": "1",
+        "x-zeron-room-kind": "workspace",
+        "x-zeron-runner-device": "legacy-runner",
+        "x-zeron-runner-account": "legacy-acc",
+        "x-zeron-runner-epoch": "999",
+        "x-zeron-peer-grant": "{}",
+        "x-zeron-preview-chat-id": "legacy-chat",
+        "x-zeron-preview-publisher": "1",
+        "x-zeron-preview-sign-in": "1",
+        "x-zeron-org-features": "{}"
       }
     });
 
@@ -696,7 +709,20 @@ describe("Pre-M4 Hardening Pass", () => {
       RUNNER_ACCOUNT_HEADER,
       RUNNER_EPOCH_HEADER,
       AUTH_ORG_ADMIN_HEADER,
-      USER_ID_HEADER
+      USER_ID_HEADER,
+      "x-zeron-auth-user",
+      "x-zeron-user-id",
+      "x-zeron-auth-org",
+      "x-zeron-auth-org-admin",
+      "x-zeron-room-kind",
+      "x-zeron-runner-device",
+      "x-zeron-runner-account",
+      "x-zeron-runner-epoch",
+      "x-zeron-peer-grant",
+      "x-zeron-preview-chat-id",
+      "x-zeron-preview-publisher",
+      "x-zeron-preview-sign-in",
+      "x-zeron-org-features"
     ]) {
       expect(capturedHeaders!.get(h), h).toBeNull();
     }

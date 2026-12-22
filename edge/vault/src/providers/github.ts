@@ -236,7 +236,7 @@ export const fetchGithubProfile = async (accessToken: string, fetchFn: FetchFn):
     headers: {
       accept: "application/vnd.github+json",
       authorization: `Bearer ${accessToken}`,
-      "user-agent": "zeron-vault",
+      "user-agent": "cielon-vault",
       "x-github-api-version": "2022-11-28"
     }
   });

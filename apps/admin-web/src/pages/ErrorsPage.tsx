@@ -162,6 +162,26 @@ function FacetSelect(props: FacetSelectProps) {
   );
 }
 
+const ERRORS_SPLIT_AUTO_SAVE_ID = "cielon-admin-errors-split-v2";
+const LEGACY_ERRORS_SPLIT_STORAGE_KEY = "ui-sdk-resizable:zeron-admin-errors-split-v2";
+
+const errorsSplitStorage = {
+  getItem(key: string): string | null {
+    try {
+      return window.localStorage.getItem(key) ?? window.localStorage.getItem(LEGACY_ERRORS_SPLIT_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  },
+  setItem(key: string, value: string): void {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch {
+      // Ignore storage errors
+    }
+  },
+};
+
 export function ErrorsPage(props: ErrorsPageProps) {
   const [isMobile, setIsMobile] = createSignal(
     typeof window !== "undefined" ? window.matchMedia("(max-width: 960px)").matches : false,
@@ -594,7 +614,7 @@ export function ErrorsPage(props: ErrorsPageProps) {
                 />
               }
             >
-              <Resizable autoSaveId="zeron-admin-errors-split-v2">
+              <Resizable autoSaveId={ERRORS_SPLIT_AUTO_SAVE_ID} storage={errorsSplitStorage}>
                 <ResizablePanel id="ledger" defaultSize={40} minSize={28}>
                   <IssueList
                     issues={props.issues}

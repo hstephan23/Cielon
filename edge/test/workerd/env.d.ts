@@ -30,6 +30,7 @@ declare module "cloudflare:test" {
     ORG_CATALOG_ACCESS?: string;
     ADMIN_TOKEN: string;
     ADMIN_ACCESS?: string;
+    CIELON_SUPERADMIN?: string;
     ZERON_SUPERADMIN?: string;
     ADMIN_SESSION_SECRET?: string;
     WORKOS_API_KEY?: string;

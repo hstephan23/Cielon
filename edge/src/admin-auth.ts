@@ -105,7 +105,7 @@ export interface AdminActor {
   readonly userId: string;
   readonly email: string;
   readonly name: string | null;
-  /** Listed in ZERON_SUPERADMIN: may delete user accounts. Never true for the operator token. */
+  /** Listed in CIELON_SUPERADMIN (or legacy ZERON_SUPERADMIN): may delete user accounts. Never true for the operator token. */
   readonly superadmin: boolean;
 }
 
@@ -243,7 +243,12 @@ export const parseAdminAccess = (raw: string | undefined): string[] =>
     .map((s) => s.trim())
     .filter(Boolean);
 
-/** Whether `ADMIN_ACCESS` (or `ZERON_SUPERADMIN`) references any WorkOS organization ids (`org_…`). */
+/** Resolve the superadmin allowlist, preferring `CIELON_SUPERADMIN` with `ZERON_SUPERADMIN` fallback. */
+export const superadminAccessList = (
+  env: Pick<Env, "CIELON_SUPERADMIN" | "ZERON_SUPERADMIN">
+): string | undefined => env.CIELON_SUPERADMIN ?? env.ZERON_SUPERADMIN;
+
+/** Whether `ADMIN_ACCESS` (or `CIELON_SUPERADMIN` / legacy `ZERON_SUPERADMIN`) references any WorkOS organization ids (`org_…`). */
 export const adminAccessUsesOrgs = (...raws: (string | undefined)[]): boolean =>
   raws.some((raw) => parseAdminAccess(raw).some((entry) => entry.startsWith("org_")));
 
@@ -256,18 +261,24 @@ type AdminIdentity = {
 
 /**
  * ADMIN_ACCESS: who may open admin.cielon.dev (all maintainers).
- * ZERON_SUPERADMIN: the smaller group that may also delete user accounts.
+ * CIELON_SUPERADMIN (or legacy ZERON_SUPERADMIN): the smaller group that may
+ * also delete user accounts.
  * Both take the same entries (email, @domain, user_ id, org_ id, *), and a
  * superadmin is always an admin. Fail-closed when a list is unset outside
  * `AUTH_MODE=dev`. Exact-address and `@domain` rules require
  * `emailVerified === true`; `user_` and `org_` rules don't depend on it.
  */
-export const isAdminAllowed = (env: Pick<Env, "ADMIN_ACCESS" | "ZERON_SUPERADMIN" | "AUTH_MODE">, identity: AdminIdentity): boolean =>
+export const isAdminAllowed = (
+  env: Pick<Env, "ADMIN_ACCESS" | "CIELON_SUPERADMIN" | "ZERON_SUPERADMIN" | "AUTH_MODE">,
+  identity: AdminIdentity
+): boolean =>
   matchesAccessList(env.ADMIN_ACCESS, env.AUTH_MODE, identity) ||
-  (parseAdminAccess(env.ZERON_SUPERADMIN).length > 0 && isSuperadmin(env, identity));
+  (parseAdminAccess(superadminAccessList(env)).length > 0 && isSuperadmin(env, identity));
 
-export const isSuperadmin = (env: Pick<Env, "ADMIN_ACCESS" | "ZERON_SUPERADMIN" | "AUTH_MODE">, identity: AdminIdentity): boolean =>
-  matchesAccessList(env.ZERON_SUPERADMIN, env.AUTH_MODE, identity);
+export const isSuperadmin = (
+  env: Pick<Env, "ADMIN_ACCESS" | "CIELON_SUPERADMIN" | "ZERON_SUPERADMIN" | "AUTH_MODE">,
+  identity: AdminIdentity
+): boolean => matchesAccessList(superadminAccessList(env), env.AUTH_MODE, identity);
 
 const matchesAccessList = (raw: string | undefined, authMode: string, identity: AdminIdentity): boolean => {
   const entries = parseAdminAccess(raw);
@@ -315,7 +326,7 @@ export const verifyAdminAllowedLive = async (
       readonly email: string;
       readonly name: string | null;
       readonly orgIds: readonly string[];
-      /** Listed in ZERON_SUPERADMIN, judged against the same live identity. */
+      /** Listed in CIELON_SUPERADMIN (or legacy ZERON_SUPERADMIN), judged against the same live identity. */
       readonly superadmin: boolean;
     }
   | { readonly allowed: false; readonly status: 403 | 503; readonly reason: "forbidden" | "upstream_unavailable" }
@@ -336,7 +347,7 @@ export const verifyAdminAllowedLive = async (
       return { allowed: false, status: 503, reason: "upstream_unavailable" };
     }
 
-    const usesOrgs = adminAccessUsesOrgs(env.ADMIN_ACCESS, env.ZERON_SUPERADMIN);
+    const usesOrgs = adminAccessUsesOrgs(env.ADMIN_ACCESS, superadminAccessList(env));
     const live = { userId: identity.userId, email: liveEmail, emailVerified: liveEmailVerified, orgIds: [] };
     // Without org rules, a non-superadmin answer here is final. With them, an
     // admin may still be a superadmin through an org, so look orgs up first.
@@ -594,7 +605,7 @@ export const checkAdminCsrf = (request: Request, url: URL, actor: AdminActor): b
   if (request.method === "GET" || request.method === "HEAD") return true;
   const origin = request.headers.get("origin");
   if (origin && origin === url.origin) return true;
-  if (request.headers.get("x-zeron-admin") === "1") return true;
+  if (request.headers.get("x-cielon-admin") === "1" || request.headers.get("x-zeron-admin") === "1") return true;
   return false;
 };
 
@@ -953,7 +964,7 @@ export const handleAdminAuthRoute = async (
     }
 
     let orgIds: string[] = [];
-    if (adminAccessUsesOrgs(env.ADMIN_ACCESS, env.ZERON_SUPERADMIN)) {
+    if (adminAccessUsesOrgs(env.ADMIN_ACCESS, superadminAccessList(env))) {
       try {
         const orgs = await listOrgs(env.WORKOS_API_KEY, exchanged.user.id);
         orgIds = orgs.map((o) => o.organizationId);

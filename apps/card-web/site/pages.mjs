@@ -135,7 +135,7 @@ export function renderEmbedTest(members, urls) {
   <label><input id="mobile" type="checkbox" /> phone column (375)</label>
 </div>
 <article class="post" id="post">
-  <header><i></i><div><b>Cielon</b> <span>@zeron · 1m</span></div></header>
+  <header><i></i><div><b>Cielon</b> <span>@cielon · 1m</span></div></header>
   <p id="text">My Cielon member card.</p>
   <div class="frame"><iframe id="player" title="Member card" allow="autoplay" sandbox="allow-scripts allow-same-origin"></iframe></div>
 </article>

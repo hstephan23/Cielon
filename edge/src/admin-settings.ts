@@ -492,15 +492,18 @@ export const handleAdminSettingsApi = async (
               }))
           }
         : null;
+    const botPayload =
+      filteredBotInfo ?? {
+        configured: false,
+        installations: [],
+        error: botInfo && !botInfo.ok ? botInfo.message : undefined
+      };
     return json({
       chatgpt,
       github,
-      zeronBot:
-        filteredBotInfo ?? {
-          configured: false,
-          installations: [],
-          error: botInfo && !botInfo.ok ? botInfo.message : undefined
-        },
+      cielonBot: botPayload,
+      // Legacy alias preserved for backward compatibility.
+      zeronBot: botPayload,
       boatVm: {
         configured: Boolean(env.BOAT_API_KEY),
         apiBase: env.BOAT_API_BASE ?? "https://boat.dev/api/v1"

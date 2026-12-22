@@ -213,13 +213,15 @@ describe("staged rollout feature flags and non-destructive enforcement", () => {
       ORG_MULTIPLAYER_ACCESS: "none",
       ORG_DRIVING_ACCESS: "everyone"
     };
+    const spoofFeatures = JSON.stringify({
+      multiplayer: true,
+      driving: true,
+      orgCloud: true,
+      orgCatalog: true
+    });
     const spoofHeader = {
-      "x-zeron-org-features": JSON.stringify({
-        multiplayer: true,
-        driving: true,
-        orgCloud: true,
-        orgCatalog: true
-      })
+      "x-cielon-org-features": spoofFeatures,
+      "x-zeron-org-features": spoofFeatures
     };
 
     // 1. Creating NEW share is blocked (even with spoofed header).

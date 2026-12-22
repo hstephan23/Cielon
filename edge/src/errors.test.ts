@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { isAdminAllowed, isSuperadmin, signCookiePayload, verifyCookiePayload } from "./admin-auth";
+import { checkAdminCsrf, isAdminAllowed, isSuperadmin, signCookiePayload, verifyCookiePayload } from "./admin-auth";
 import {
   buildFtsQuery,
   CloudflareInternalDurableObjectError,
@@ -1065,20 +1065,41 @@ describe("admin WorkOS authorization (ADMIN_ACCESS)", () => {
     expect(isAdminAllowed(env, { userId: "user_6", email: "@cielon.dev", emailVerified: true })).toBe(false);
   });
 
-  it("admits ZERON_SUPERADMIN members as admins, and only them as superadmins", () => {
-    const env = { AUTH_MODE: "workos", ADMIN_ACCESS: "@cielon.dev", ZERON_SUPERADMIN: "founder@cielon.dev, user_wing" };
+  it("admits CIELON_SUPERADMIN (and legacy ZERON_SUPERADMIN) members as admins, and only them as superadmins", () => {
     const founder = { userId: "user_1", email: "Founder@cielon.dev", emailVerified: true };
     const wing = { userId: "user_wing", email: "wing@elsewhere.io" };
     const maintainer = { userId: "user_2", email: "maintainer@cielon.dev", emailVerified: true };
-    expect(isSuperadmin(env, founder)).toBe(true);
-    expect(isSuperadmin(env, wing)).toBe(true);
-    expect(isAdminAllowed(env, wing)).toBe(true);
-    expect(isSuperadmin(env, maintainer)).toBe(false);
-    expect(isAdminAllowed(env, maintainer)).toBe(true);
+    for (const env of [
+      { AUTH_MODE: "workos", ADMIN_ACCESS: "@cielon.dev", CIELON_SUPERADMIN: "founder@cielon.dev, user_wing" },
+      { AUTH_MODE: "workos", ADMIN_ACCESS: "@cielon.dev", ZERON_SUPERADMIN: "founder@cielon.dev, user_wing" }
+    ]) {
+      expect(isSuperadmin(env, founder)).toBe(true);
+      expect(isSuperadmin(env, wing)).toBe(true);
+      expect(isAdminAllowed(env, wing)).toBe(true);
+      expect(isSuperadmin(env, maintainer)).toBe(false);
+      expect(isAdminAllowed(env, maintainer)).toBe(true);
+      // An unverified email never matches an email rule, as for ADMIN_ACCESS.
+      expect(isSuperadmin(env, { ...founder, emailVerified: false })).toBe(false);
+    }
+    // CIELON_SUPERADMIN takes precedence over legacy ZERON_SUPERADMIN when both are configured.
+    const both = {
+      AUTH_MODE: "workos",
+      ADMIN_ACCESS: "@cielon.dev",
+      CIELON_SUPERADMIN: "user_wing",
+      ZERON_SUPERADMIN: "founder@cielon.dev"
+    };
+    expect(isSuperadmin(both, wing)).toBe(true);
+    expect(isSuperadmin(both, founder)).toBe(false);
     expect(isSuperadmin({ AUTH_MODE: "workos", ADMIN_ACCESS: "@cielon.dev" }, founder)).toBe(false);
     expect(isSuperadmin({ AUTH_MODE: "dev" }, maintainer)).toBe(true);
-    // An unverified email never matches an email rule, as for ADMIN_ACCESS.
-    expect(isSuperadmin(env, { ...founder, emailVerified: false })).toBe(false);
+  });
+
+  it("accepts both x-cielon-admin and legacy x-zeron-admin CSRF headers", () => {
+    const url = new URL("https://admin.cielon.dev/api/users/u1/delete");
+    const actor = { via: "workos" as const, userId: "u1", email: "founder@cielon.dev", name: null, superadmin: true };
+    expect(checkAdminCsrf(new Request(url, { method: "POST", headers: { "x-cielon-admin": "1" } }), url, actor)).toBe(true);
+    expect(checkAdminCsrf(new Request(url, { method: "POST", headers: { "x-zeron-admin": "1" } }), url, actor)).toBe(true);
+    expect(checkAdminCsrf(new Request(url, { method: "POST" }), url, actor)).toBe(false);
   });
 
   it("signs and verifies session cookies with tamper detection and domain separation", async () => {

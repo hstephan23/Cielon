@@ -1,6 +1,6 @@
 # Self-Hosted Cielon Installer (macOS & Windows)
 
-This Cloudflare Worker serves the signed-in team install page (`/`) with an OS switcher, verified Ruby (`/install.rb`) and PowerShell (`/install.ps1`) installers, signed update feeds (`/updates/manifest.json` and `/updates/manifest-windows-x86_64.json`), and authenticated DMG/setup/update downloads backed by a private R2 bucket and a service binding to your self-hosted `zeron-edge` Worker.
+This Cloudflare Worker serves the signed-in team install page (`/`) with an OS switcher, verified Ruby (`/install.rb`) and PowerShell (`/install.ps1`) installers, signed update feeds (`/updates/manifest.json` and `/updates/manifest-windows-x86_64.json`), and authenticated DMG/setup/update downloads backed by a private R2 bucket and a service binding to your self-hosted `cielon-edge` Worker.
 
 ## Publishing via GitHub Actions
 

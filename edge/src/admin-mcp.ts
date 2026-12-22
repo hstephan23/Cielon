@@ -46,15 +46,15 @@ import {
 } from "./admin-settings";
 import type { Env } from "./env";
 import {
+  CIELON_PAGE_BASE_HTML,
+  CIELON_PAGE_GUIDE_MD,
   lintPageHtml,
-  PAGES_KIT_VERSION,
-  ZERON_PAGE_BASE_HTML,
-  ZERON_PAGE_GUIDE_MD
+  PAGES_KIT_VERSION
 } from "./pages-kit";
 import type { ReviewDepth } from "./pr-review-grade";
 
 const SERVER_INFO = {
-  name: "zeron-admin",
+  name: "cielon-admin",
   version: "1.2.0"
 } as const;
 
@@ -66,7 +66,7 @@ const MAX_BODY_BYTES = 5 * 1024 * 1024; // 5 MiB (supports up to 3.5 MB HTML pag
 const MCP_INSTRUCTIONS = [
   "Cielon Admin MCP server for admin.cielon.dev: (1) querying and triaging production/staging errors and crashes, (2) authoring, versioning, and sharing Cielon Pages, and (3) syncing GitHub PRs via Cielon Bot, triggering Durable Object AI PR reviews with on-demand Boat.dev VM testing, posting PR comments/reviews, and managing admin settings.",
   "For errors: start with get_error_stats or list_error_issues, inspect details with get_error_issue / get_error_event, and triage with update_error_issue.",
-  "For pages: ALWAYS call get_pages_guide first before building HTML so your page uses the standardized Cielon Pages Kit (zeron-page.css / zeron-page.js) and editorial craft.",
+  "For pages: ALWAYS call get_pages_guide first before building HTML so your page uses the standardized Cielon Pages Kit (cielon-page.css / cielon-page.js) and editorial craft.",
   "For PR reviews: sync_pull_requests pulls PRs via Cielon Bot into D1; list_pull_requests / get_pull_request inspect PRs and diffs; trigger_pr_review starts an async Durable Object review harness (with optional Boat.dev VM testing); get_pr_review polls live stage progress, findings, dropped false positives, and Boat VM logs; post_pr_comment and submit_pr_review post directly to GitHub."
 ].join(" ");
 
@@ -962,12 +962,12 @@ const executeTool = async (
     return {
       result: toolOk({
         kitVersion: PAGES_KIT_VERSION,
-        cssUrl: `${pubOrigin}/kit/${PAGES_KIT_VERSION}/zeron-page.css`,
-        jsUrl: `${pubOrigin}/kit/${PAGES_KIT_VERSION}/zeron-page.js`,
+        cssUrl: `${pubOrigin}/kit/${PAGES_KIT_VERSION}/cielon-page.css`,
+        jsUrl: `${pubOrigin}/kit/${PAGES_KIT_VERSION}/cielon-page.js`,
         guideUrl: `${pubOrigin}/kit/${PAGES_KIT_VERSION}/guide.md`,
         publicPagesOrigin: pubOrigin,
-        guide: ZERON_PAGE_GUIDE_MD,
-        baseHtml: ZERON_PAGE_BASE_HTML
+        guide: CIELON_PAGE_GUIDE_MD,
+        baseHtml: CIELON_PAGE_BASE_HTML
       })
     };
   }

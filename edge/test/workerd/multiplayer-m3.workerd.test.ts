@@ -542,7 +542,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     expect(hostConn.status).toBe(101);
 
     // Viewer, outsider, missing chatId, wrong device, and non-owner role=host are all refused (403),
-    // even if sending a forged x-zeron-peer-grant header!
+    // even if sending a forged x-cielon-peer-grant header!
     const forgedGrantHeader = JSON.stringify({
       userId: viewerId,
       orgId,
@@ -578,7 +578,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
       (await dialDevice(`/org/${orgId}/device/${personalDevice}/ws?role=host&chatId=${personalChat}`, driverTok)).status
     ).toBe(403);
 
-    // Owner client strips any forged x-zeron-peer-grant header and never attaches peerUserId/peerGrant.
+    // Owner client strips any forged x-cielon-peer-grant header and never attaches peerUserId/peerGrant.
     const ownerClient = await dialDevice(`/org/${orgId}/device/${personalDevice}/ws?role=client`, ownerTok, {
       [PEER_GRANT_HEADER]: forgedGrantHeader
     });
@@ -599,7 +599,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
     expect(ownerAtHost.header.peerGrant).toBeUndefined();
     ownerClient.ws!.close();
 
-    // Driver connects with forged x-zeron-peer-grant header AND forged binary frame peerGrant.
+    // Driver connects with forged x-cielon-peer-grant header AND forged binary frame peerGrant.
     // Worker strips the HTTP header, stamps the genuine grant, and DeviceRoom overwrites the frame header.
     const driverConn = await dialDevice(
       `/org/${orgId}/device/${personalDevice}/ws?role=client&chatId=${personalChat}`,
@@ -779,7 +779,7 @@ describe("Milestone 3 — Live Co-Driving, Tiered Host Boundaries & Session Prev
       (await dialPreview(`/preview/chat/${chatId}/ws?device=v1&role=publisher`, viewerTok)).status
     ).toBe(403);
 
-    // Viewer forging internal headers (x-zeron-preview-publisher / x-zeron-preview-chat-id / x-zeron-user-id)
+    // Viewer forging internal headers (x-cielon-preview-publisher / x-cielon-preview-chat-id / x-cielon-user-id)
     // has them stripped by Worker; viewer cannot publish catalog and gets closed 1008 if attempted.
     const viewerSpoofed = await dialPreview(
       `/preview/chat/${chatId}/ws?device=v-spoof`,

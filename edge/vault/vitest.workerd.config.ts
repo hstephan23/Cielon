@@ -1,8 +1,8 @@
 import { defineConfig } from "vitest/config";
 import { cloudflareTest } from "@cloudflare/vitest-pool-workers";
 
-const TEST_KEK = "emVyb24tdmF1bHQtd29ya2VyZC10ZXN0LWtlay0zMmI=";
-const TEST_KEK_PREVIOUS = "emVyb24tdmF1bHQtcHJldmlvdXMtdGVzdC1rZWstMzI=";
+const TEST_KEK = btoa("cielon-vault-workerd-test-kek-32");
+const TEST_KEK_PREVIOUS = btoa("cielon-vault-previous-test-kek32");
 
 const pem = (label: string, der: ArrayBuffer | Uint8Array): string => {
   const bytes = der instanceof Uint8Array ? der : new Uint8Array(der);
@@ -39,7 +39,7 @@ export default defineConfig(async () => {
             GITHUB_APP_CLIENT_ID: "Iv1.testclient",
             GITHUB_APP_CLIENT_SECRET: "test-client-secret",
             GITHUB_APP_PRIVATE_KEY: appKey.privateKey,
-            GITHUB_APP_SLUG: "zeron-test",
+            GITHUB_APP_SLUG: "cielon-test",
             TEST_GITHUB_APP_PUBLIC_KEY: appKey.publicKey
           }
         }

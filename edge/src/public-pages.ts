@@ -7,7 +7,7 @@
  *   version history.
  * - Private and nonexistent pages return the exact same 404 response (no
  *   existence oracle).
- * - Renders a clean, standalone Zeron viewer chrome around a strictly
+ * - Renders a clean, standalone Cielon viewer chrome around a strictly
  *   sandboxed iframe (`/r/<slug>`).
  */
 import { pageAssetKey, pageBlobKey, publicPagesOrigin, serveSandboxedPageHtml } from "./admin-pages";
@@ -53,7 +53,7 @@ const formatPublicDate = (ms: number): string => {
   }
 };
 
-const ZERON_MARK_SVG = `<svg width="16" height="16" viewBox="0 0 780 780" fill="currentColor" aria-hidden="true" style="display:block;flex:none"><path d="M712.74,292.00 C690.84,212.77 643.13,144.67 578.34,100.15 C513.56,55.64 436.03,37.68 359.94,49.58 C283.85,61.48 214.29,102.43 163.99,164.94 C113.68,227.45 86.00,307.34 86.00,390.00 C86.00,472.66 113.68,552.55 163.99,615.06 C214.29,677.57 283.85,718.52 359.94,730.42 C436.03,742.32 513.56,724.36 578.34,679.85 C643.13,635.33 690.84,567.23 712.74,488.00 L563.87,488.00 C544.67,527.73 514.34,559.09 477.68,577.13 C441.01,595.17 400.09,598.86 361.37,587.63 C322.65,576.40 288.33,550.88 263.81,515.10 C239.30,479.31 226.00,435.30 226.00,390.00 C226.00,344.70 239.30,300.69 263.81,264.90 C288.33,229.12 322.65,203.60 361.37,192.37 C400.09,181.14 441.01,184.83 477.68,202.87 C514.34,220.91 544.67,252.27 563.87,292.00 Z"/></svg>`;
+const CIELON_MARK_SVG = `<svg width="16" height="16" viewBox="0 0 780 780" fill="currentColor" aria-hidden="true" style="display:block;flex:none"><path d="M712.74,292.00 C690.84,212.77 643.13,144.67 578.34,100.15 C513.56,55.64 436.03,37.68 359.94,49.58 C283.85,61.48 214.29,102.43 163.99,164.94 C113.68,227.45 86.00,307.34 86.00,390.00 C86.00,472.66 113.68,552.55 163.99,615.06 C214.29,677.57 283.85,718.52 359.94,730.42 C436.03,742.32 513.56,724.36 578.34,679.85 C643.13,635.33 690.84,567.23 712.74,488.00 L563.87,488.00 C544.67,527.73 514.34,559.09 477.68,577.13 C441.01,595.17 400.09,598.86 361.37,587.63 C322.65,576.40 288.33,550.88 263.81,515.10 C239.30,479.31 226.00,435.30 226.00,390.00 C226.00,344.70 239.30,300.69 263.81,264.90 C288.33,229.12 322.65,203.60 361.37,192.37 C400.09,181.14 441.01,184.83 477.68,202.87 C514.34,220.91 544.67,252.27 563.87,292.00 Z"/></svg>`;
 
 const SHELL_SECURITY_HEADERS: Record<string, string> = {
   "content-type": "text/html; charset=utf-8",
@@ -84,7 +84,7 @@ const renderNotFoundHtml = (): string => `<!doctype html>
 </head>
 <body>
   <div class="card">
-    <a class="brand" href="https://cielon.dev" rel="noopener noreferrer">${ZERON_MARK_SVG}<span>Cielon</span></a>
+    <a class="brand" href="https://cielon.dev" rel="noopener noreferrer">${CIELON_MARK_SVG}<span>Cielon</span></a>
     <h1>Page not found</h1>
     <p>This link may have expired, moved, or is no longer publicly shared.</p>
   </div>
@@ -173,7 +173,7 @@ const renderPublicViewerHtml = (page: PublicPageRow): string => {
   <div class="shell" id="shell">
     <header class="bar">
       <div class="bar-left">
-        <a class="brand" href="https://cielon.dev" rel="noopener noreferrer" aria-label="Cielon">${ZERON_MARK_SVG}<span>Cielon</span></a>
+        <a class="brand" href="https://cielon.dev" rel="noopener noreferrer" aria-label="Cielon">${CIELON_MARK_SVG}<span>Cielon</span></a>
         <span class="sep" aria-hidden="true"></span>
         <span class="title">${safeTitle}</span>
       </div>
@@ -206,7 +206,7 @@ const renderPublicViewerHtml = (page: PublicPageRow): string => {
       var zenExitBtn = document.getElementById("zenExitBtn");
       var theme = "dark";
       try {
-        var saved = localStorage.getItem("zeron-page-theme");
+        var saved = localStorage.getItem("cielon-page-theme") || localStorage.getItem("zeron-page-theme");
         if (saved === "light" || saved === "dark") theme = saved;
       } catch (_) {}
       function applyTheme(next) {
@@ -214,7 +214,7 @@ const renderPublicViewerHtml = (page: PublicPageRow): string => {
         root.dataset.theme = next;
         if (themeBtn) themeBtn.title = next === "light" ? "Switch to dark mode" : "Switch to light mode";
         if (frame && frame.contentWindow) {
-          try { frame.contentWindow.postMessage({ type: "zeron-page-theme", theme: next, hostToggle: true }, "*"); } catch (_) {}
+          try { frame.contentWindow.postMessage({ type: "cielon-page-theme", theme: next, hostToggle: true }, "*"); } catch (_) {}
         }
       }
       applyTheme(theme);
@@ -222,14 +222,14 @@ const renderPublicViewerHtml = (page: PublicPageRow): string => {
         frame.addEventListener("load", function(){ applyTheme(theme); });
       }
       window.addEventListener("message", function(e){
-        if (frame && e.source === frame.contentWindow && e.data && e.data.type === "zeron-page-ready") {
+        if (frame && e.source === frame.contentWindow && e.data && (e.data.type === "cielon-page-ready" || e.data.type === "zeron-page-ready")) {
           applyTheme(theme);
         }
       });
       if (themeBtn) {
         themeBtn.addEventListener("click", function(){
           var next = theme === "light" ? "dark" : "light";
-          try { localStorage.setItem("zeron-page-theme", next); } catch (_) {}
+          try { localStorage.setItem("cielon-page-theme", next); } catch (_) {}
           applyTheme(next);
         });
       }
@@ -401,7 +401,7 @@ export const handlePublicPagesHost = async (
     });
   }
 
-  // GET /:slug — clean public Zeron viewer shell
+  // GET /:slug — clean public Cielon viewer shell
   if (parts.length === 1 && parts[0]) {
     let slug: string;
     try {

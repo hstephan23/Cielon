@@ -12,7 +12,7 @@ const adminEnv = {
   WORKOS_API_KEY: "sk_test",
   ADMIN_SESSION_SECRET: SESSION_SECRET,
   ADMIN_ACCESS: "@cielon.dev",
-  ZERON_SUPERADMIN: "founder@cielon.dev"
+  CIELON_SUPERADMIN: "founder@cielon.dev"
 };
 const sessionHeaders = async (email: string) => {
   const userId = `user_${email.split("@")[0]}`;
@@ -29,7 +29,7 @@ const sessionHeaders = async (email: string) => {
   };
   return {
     cookie: `__Host-zeron_admin=${await signCookiePayload(`explicit:${SESSION_SECRET}`, session, "admin_session")}`,
-    "x-zeron-admin": "1",
+    "x-cielon-admin": "1",
     "content-type": "application/json"
   };
 };
@@ -128,7 +128,7 @@ describe("admin account deletion", () => {
     adminHeaders = await sessionHeaders("founder@cielon.dev");
   });
 
-  it("is limited to ZERON_SUPERADMIN: maintainers and the operator token are refused", async () => {
+  it("is limited to CIELON_SUPERADMIN (with ZERON_SUPERADMIN legacy alias): maintainers and the operator token are refused", async () => {
     const userId = newId("user");
     const email = `${newId("doomed")}@example.net`;
     await workosControl("__users", { id: userId, email });

@@ -13,7 +13,7 @@ const MAX_CLAIM_BODY = 1024;
 const PAGE_PATH = /^\/(?:@|%40|c\/)/i;
 const PAGE_NAME = /^\/(?:@|%40|c\/)([^/]*)(?:\/(player|card\.png))?\/?$/i;
 
-const X_SITE = "@zeron";
+const X_SITE = "@cielon";
 
 const PAGE_SOURCES = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'";
 export const PAGE_CSP = `${PAGE_SOURCES}; frame-ancestors 'self'`;

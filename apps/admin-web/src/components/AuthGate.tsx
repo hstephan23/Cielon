@@ -1,6 +1,6 @@
 import { Show } from "solid-js";
 import { isStagingOrLocalHost } from "../format";
-import { ZeronMark } from "../icons";
+import { CielonMark } from "../icons";
 import type { AuthMeResponse } from "../types";
 
 interface AuthGateProps {
@@ -14,7 +14,7 @@ export function AuthGate(props: AuthGateProps) {
     <div class="auth-shell">
       <div class="auth-panel">
         <div class="auth-brand">
-          <ZeronMark height={16} class="auth-brand-mark" />
+          <CielonMark height={16} class="auth-brand-mark" />
           <span class="auth-brand-wordmark">Cielon</span>
           <Show
             when={envLabel}
