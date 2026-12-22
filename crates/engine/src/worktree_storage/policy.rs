@@ -695,17 +695,36 @@ impl Storage {
 }
 
 fn compiler_exe() -> Option<PathBuf> {
-    if !cfg!(unix) {
-        return None;
+    #[cfg(not(unix))]
+    {
+        None
     }
-    [
-        crate::repos::home_dir().join(".cargo/bin/sccache"),
-        PathBuf::from("/opt/homebrew/bin/sccache"),
-        PathBuf::from("/usr/local/bin/sccache"),
-        PathBuf::from("/usr/bin/sccache"),
-    ]
-    .into_iter()
-    .find(|path| path.is_file())
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let is_exec = |path: &Path| {
+            fs::metadata(path).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+        };
+        if let Some(path_env) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_env) {
+                if !dir.is_absolute() {
+                    continue;
+                }
+                let candidate = dir.join("sccache");
+                if is_exec(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        [
+            PathBuf::from("/opt/homebrew/bin/sccache"),
+            PathBuf::from("/usr/local/bin/sccache"),
+            crate::repos::home_dir().join(".cargo/bin/sccache"),
+            PathBuf::from("/usr/bin/sccache"),
+        ]
+        .into_iter()
+        .find(|path| is_exec(path))
+    }
 }
 
 #[cfg(test)]

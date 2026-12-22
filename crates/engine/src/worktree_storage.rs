@@ -82,6 +82,8 @@ struct Entry {
     revision: String,
     #[serde(default)]
     foreign_use: bool,
+    #[serde(default)]
+    ephemeral: bool,
 }
 
 #[derive(Default)]
@@ -350,7 +352,7 @@ impl Storage {
             branch.to_owned(),
             base.to_owned(),
         );
-        tokio::task::spawn_blocking(move || s.track_force(&r, &p, &b, &start))
+        tokio::task::spawn_blocking(move || s.track_force(&r, &p, &b, &start, true))
             .await
             .map_err(|e| EngineError::Other(e.to_string()))?
             .map_err(error)
@@ -412,24 +414,51 @@ impl Storage {
         if !self.settings()?.enabled {
             return Ok(());
         }
-        self.track_force(repo, path, branch, base).map(|_| ())
+        self.track_force(repo, path, branch, base, false)
+            .map(|_| ())
     }
 
-    fn track_force(&self, repo: &Path, path: &Path, branch: &str, base: &str) -> Result<String> {
+    fn mark_ephemeral(&self, id: &str) -> Result<()> {
+        let _gate = self.gate(id)?;
+        let mut e = self.get(id)?;
+        if !e.ephemeral {
+            e.ephemeral = true;
+            self.save(&mut e)?;
+        }
+        Ok(())
+    }
+
+    fn track_force(
+        &self,
+        repo: &Path,
+        path: &Path,
+        branch: &str,
+        base: &str,
+        ephemeral: bool,
+    ) -> Result<String> {
         if let Some(existing_id) = self.find_exact(path)? {
+            if ephemeral {
+                self.mark_ephemeral(&existing_id)?;
+            }
             return Ok(existing_id);
         }
-        let e = Entry::created(repo, path, branch, base, self.owner())?;
+        let mut e = Entry::created(repo, path, branch, base, self.owner())?;
+        e.ephemeral = ephemeral;
         private_dir(&self.0.root)?;
-        let _lock = self.gate(&e.id)?;
-        self.lease_file(&e)?;
-        let path_str = e.path.to_str().context("Invalid worktree path")?;
-        let inserted = self.db()?.execute(
-            "INSERT OR IGNORE INTO tasks VALUES(?,?,?)",
-            params![e.id, path_str, serde_json::to_string(&e)?],
-        )?;
+        let inserted = {
+            let _lock = self.gate(&e.id)?;
+            self.lease_file(&e)?;
+            let path_str = e.path.to_str().context("Invalid worktree path")?;
+            self.db()?.execute(
+                "INSERT OR IGNORE INTO tasks VALUES(?,?,?)",
+                params![e.id, path_str, serde_json::to_string(&e)?],
+            )?
+        };
         if inserted == 0 {
             if let Some(existing_id) = self.find_exact(&e.path)? {
+                if ephemeral {
+                    self.mark_ephemeral(&existing_id)?;
+                }
                 return Ok(existing_id);
             }
             bail!("Worktree path already registered but existing ID could not be resolved");
@@ -576,12 +605,25 @@ impl Storage {
             e.foreign_use = true;
             self.save(&mut e)?;
         }
-        if own
-            && build
-            && self.settings()?.enabled
-            && let Err(err) = self.build_env(&mut e, &resolved, &mut launch.env)
-        {
-            tracing::warn!(%err, "Leaving build paths unchanged");
+        if own && build {
+            let settings = self.settings()?;
+            if settings.enabled {
+                if let Err(err) = self.build_env(&mut e, &resolved, &settings, &mut launch.env) {
+                    tracing::warn!(%err, "Leaving build paths unchanged");
+                }
+            } else if e.ephemeral {
+                match cargo_config_info(&resolved) {
+                    Ok(info) => {
+                        if !info.has_include
+                            && !info.has_wrapper
+                            && let Err(err) = self.compiler_env(&e, &mut launch.env)
+                        {
+                            tracing::warn!(%err, "Leaving compiler cache unchanged");
+                        }
+                    }
+                    Err(err) => tracing::warn!(%err, "Leaving compiler cache unchanged"),
+                }
+            }
         }
         Ok(launch)
     }
@@ -597,41 +639,16 @@ impl Storage {
         &self,
         e: &mut Entry,
         cwd: &Path,
+        settings: &Settings,
         env: &mut BTreeMap<String, String>,
     ) -> Result<()> {
         ensure!(file_id(&e.path)? == e.identity, "Worktree identity changed");
         if std::env::var_os("CARGO_BUILD_BUILD_DIR").is_some() {
             return Ok(());
         }
-        let mut configs: Vec<_> = cwd.ancestors().map(|p| p.join(".cargo")).collect();
-        configs.push(
-            std::env::var_os("CARGO_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| crate::repos::home_dir().join(".cargo")),
-        );
-        let mut wrapper = false;
-        for dir in configs {
-            for name in ["config", "config.toml"] {
-                let p = dir.join(name);
-                if p.try_exists()? {
-                    let metadata = p.symlink_metadata()?;
-                    ensure!(
-                        metadata.is_file() && metadata.len() <= 1_048_576,
-                        "Unsupported Cargo configuration"
-                    );
-                    let config = fs::read_to_string(p)?.parse::<toml::Value>()?;
-                    if config.get("include").is_some() {
-                        return Ok(());
-                    }
-                    if let Some(build) = config.get("build") {
-                        if build.get("build-dir").is_some() {
-                            return Ok(());
-                        }
-                        wrapper |= build.get("rustc-wrapper").is_some()
-                            || build.get("rustc-workspace-wrapper").is_some();
-                    }
-                }
-            }
+        let info = cargo_config_info(cwd)?;
+        if info.has_include || info.has_build_dir {
+            return Ok(());
         }
         let path = self.allocation(e, e.generation);
         private_dir(&self.0.root.join("builds"))?;
@@ -659,9 +676,51 @@ impl Storage {
                 .context("Invalid cache path")?
                 .into(),
         );
-        if !wrapper && self.settings()?.compiler_cache {
+        if !info.has_wrapper && (settings.compiler_cache || e.ephemeral) {
             self.compiler_env(e, env)?;
         }
         Ok(())
     }
+}
+
+#[derive(Default)]
+struct CargoConfigInfo {
+    has_include: bool,
+    has_build_dir: bool,
+    has_wrapper: bool,
+}
+
+fn cargo_config_info(cwd: &Path) -> Result<CargoConfigInfo> {
+    let mut configs: Vec<_> = cwd.ancestors().map(|p| p.join(".cargo")).collect();
+    configs.push(
+        std::env::var_os("CARGO_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::repos::home_dir().join(".cargo")),
+    );
+    let mut info = CargoConfigInfo::default();
+    for dir in configs {
+        for name in ["config", "config.toml"] {
+            let p = dir.join(name);
+            if p.try_exists()? {
+                let metadata = p.symlink_metadata()?;
+                ensure!(
+                    metadata.is_file() && metadata.len() <= 1_048_576,
+                    "Unsupported Cargo configuration"
+                );
+                let config = fs::read_to_string(p)?.parse::<toml::Value>()?;
+                if config.get("include").is_some() {
+                    info.has_include = true;
+                    return Ok(info);
+                }
+                if let Some(build) = config.get("build") {
+                    if build.get("build-dir").is_some() {
+                        info.has_build_dir = true;
+                    }
+                    info.has_wrapper |= build.get("rustc-wrapper").is_some()
+                        || build.get("rustc-workspace-wrapper").is_some();
+                }
+            }
+        }
+    }
+    Ok(info)
 }

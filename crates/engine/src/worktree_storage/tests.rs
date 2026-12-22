@@ -604,13 +604,15 @@ async fn register_ephemeral_returns_existing_id_when_worktree_already_registered
 
     // Re-registering an already-tracked worktree (as happens when global worktree storage
     // is enabled during `create_worktree` + `create_navigator_worktree`) MUST return the
-    // existing managed ID instead of failing the UNIQUE(path) constraint.
+    // existing managed ID instead of failing the UNIQUE(path) constraint and mark it ephemeral.
+    assert!(!f.entry().ephemeral);
     let again = f
         .storage
         .register_ephemeral(&f.repo, &f.tree, "zeron/task", "main")
         .await
         .expect("duplicate register_ephemeral should succeed");
     assert_eq!(again, existing_id);
+    assert!(f.entry().ephemeral);
 
     // A second ephemeral registration also returns the exact same ID.
     let third = f
@@ -677,4 +679,306 @@ async fn reclaim_ephemeral_by_id_requires_clean_merged_exact_path_and_never_forc
     let restored = f.storage.restore_ephemeral(&f.tree).await.unwrap();
     assert_eq!(restored, f.tree);
     assert!(f.tree.exists());
+}
+
+static COMPILER_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct EnvGuard {
+    saved: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
+}
+
+impl EnvGuard {
+    fn new() -> Self {
+        Self { saved: Vec::new() }
+    }
+
+    fn set(&mut self, key: impl AsRef<std::ffi::OsStr>, value: impl AsRef<std::ffi::OsStr>) {
+        let key = key.as_ref().to_os_string();
+        if !self.saved.iter().any(|(k, _)| k == &key) {
+            self.saved.push((key.clone(), std::env::var_os(&key)));
+        }
+        unsafe { std::env::set_var(&key, value) };
+    }
+
+    fn clear_compiler_overrides(&mut self) {
+        let keys: Vec<_> = std::env::vars_os()
+            .filter_map(|(k, _)| {
+                let s = k.to_string_lossy();
+                (s.starts_with("SCCACHE_")
+                    || s.starts_with("AWS_")
+                    || matches!(
+                        s.as_ref(),
+                        "RUSTC_WRAPPER"
+                            | "RUSTC_WORKSPACE_WRAPPER"
+                            | "CARGO_BUILD_RUSTC_WRAPPER"
+                            | "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"
+                            | "CARGO_BUILD_BUILD_DIR"
+                    ))
+                .then_some(k)
+            })
+            .collect();
+        for key in keys {
+            if !self.saved.iter().any(|(k, _)| k == &key) {
+                self.saved.push((key.clone(), std::env::var_os(&key)));
+            }
+            unsafe { std::env::remove_var(&key) };
+        }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (key, prev) in self.saved.iter().rev() {
+            match prev {
+                Some(v) => unsafe { std::env::set_var(key, v) },
+                None => unsafe { std::env::remove_var(key) },
+            }
+        }
+    }
+}
+
+fn create_stub_sccache(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin_dir = dir.join("stub-bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let stub = bin_dir.join("sccache");
+    fs::write(&stub, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    stub
+}
+
+#[tokio::test]
+async fn ephemeral_worktree_gets_sccache_env_when_storage_disabled_and_non_ephemeral_does_not() {
+    let _lock = COMPILER_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let stub = create_stub_sccache(&root);
+    let stub_dir = stub.parent().unwrap();
+    let cargo_home = root.join("cargo-home");
+    fs::create_dir_all(&cargo_home).unwrap();
+
+    let mut env_guard = EnvGuard::new();
+    env_guard.clear_compiler_overrides();
+    env_guard.set("CARGO_HOME", &cargo_home);
+    let mut new_path = std::ffi::OsString::from(stub_dir);
+    if let Some(existing) = std::env::var_os("PATH") {
+        new_path.push(":");
+        new_path.push(existing);
+    }
+    env_guard.set("PATH", &new_path);
+
+    let repo = root.join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join("source"), "first").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "base"]);
+
+    let storage = Storage::new(&root, "test");
+    Fixture::attach(
+        &storage,
+        &root,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+
+    // Track a regular (non-ephemeral) worktree while enabled, then disable storage (default).
+    storage
+        .configure(Settings {
+            enabled: true,
+            compiler_cache: false,
+            ..Default::default()
+        })
+        .unwrap();
+    let regular_tree = root.join("trees/repo/regular");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "cielon/regular",
+            regular_tree.to_str().unwrap(),
+            "main",
+        ],
+    );
+    storage
+        .track(&repo, &regular_tree, "cielon/regular", "main")
+        .unwrap();
+    storage.configure(Settings::default()).unwrap();
+    assert_eq!(storage.settings().unwrap(), Settings::default());
+
+    // Register two ephemeral worktrees while storage is disabled (enabled: false, compiler_cache: false).
+    let eph1 = root.join("trees/repo/eph1");
+    let eph2 = root.join("trees/repo/eph2");
+    for (tree, branch) in [(&eph1, "cielon/eph1"), (&eph2, "cielon/eph2")] {
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                branch,
+                tree.to_str().unwrap(),
+                "main",
+            ],
+        );
+        storage
+            .register_ephemeral(&repo, tree, branch, "main")
+            .await
+            .unwrap();
+    }
+
+    // Non-ephemeral worktree with enabled=false gets NO build or sccache env vars.
+    let regular_launch = storage.for_path(&regular_tree, true).await.unwrap();
+    assert!(
+        regular_launch.env.is_empty(),
+        "non-ephemeral worktree with disabled storage should not receive build/sccache env: {:?}",
+        regular_launch.env
+    );
+
+    // Ephemeral worktrees with enabled=false DO receive sccache env vars and do NOT set CARGO_BUILD_BUILD_DIR.
+    let launch1 = storage.for_path(&eph1, true).await.unwrap();
+    let launch2 = storage.for_path(&eph2, true).await.unwrap();
+    for launch in [&launch1, &launch2] {
+        assert!(!launch.env.contains_key("CARGO_BUILD_BUILD_DIR"));
+        assert_eq!(
+            launch.env.get("RUSTC_WRAPPER").map(String::as_str),
+            Some(stub.to_str().unwrap())
+        );
+        for key in [
+            "SCCACHE_DIR",
+            "SCCACHE_CONF",
+            "SCCACHE_SERVER_UDS",
+            "SCCACHE_CACHE_SIZE",
+        ] {
+            assert!(
+                launch.env.get(key).is_some_and(|v| !v.is_empty()),
+                "missing {key} in {:?}",
+                launch.env
+            );
+        }
+    }
+    // Both ephemeral worktrees share the exact same sccache directory and daemon socket.
+    assert_eq!(launch1.env["SCCACHE_DIR"], launch2.env["SCCACHE_DIR"]);
+    assert_eq!(
+        launch1.env["SCCACHE_SERVER_UDS"],
+        launch2.env["SCCACHE_SERVER_UDS"]
+    );
+    assert!(
+        !root.join("worktree-storage/builds").exists(),
+        "builds/ dir must not be created when settings.enabled == false"
+    );
+
+    // When storage is enabled with compiler_cache=false, ephemeral worktrees get BOTH build dir and sccache,
+    // and hibernating cleans up the allocation cleanly.
+    drop(launch1);
+    drop(launch2);
+    storage
+        .configure(Settings {
+            enabled: true,
+            compiler_cache: false,
+            ..Default::default()
+        })
+        .unwrap();
+    let enabled_launch = storage.for_path(&eph1, true).await.unwrap();
+    assert!(enabled_launch.env.contains_key("CARGO_BUILD_BUILD_DIR"));
+    assert_eq!(
+        enabled_launch.env.get("RUSTC_WRAPPER").map(String::as_str),
+        Some(stub.to_str().unwrap())
+    );
+    let alloc_dir = PathBuf::from(&enabled_launch.env["CARGO_BUILD_BUILD_DIR"])
+        .parent()
+        .unwrap()
+        .to_owned();
+    assert!(alloc_dir.is_dir());
+    drop(enabled_launch);
+
+    assert!(storage.hibernate_ephemeral(&eph1, true).await.unwrap());
+    assert!(!alloc_dir.exists());
+    let restored = storage.restore_ephemeral(&eph1).await.unwrap();
+    assert_eq!(restored, eph1);
+    let after_restore = storage.for_path(&eph1, true).await.unwrap();
+    assert!(after_restore.env.contains_key("CARGO_BUILD_BUILD_DIR"));
+}
+
+#[tokio::test]
+async fn cargo_config_rustc_wrapper_takes_precedence_for_ephemeral_worktrees() {
+    let _lock = COMPILER_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let stub = create_stub_sccache(&root);
+    let stub_dir = stub.parent().unwrap();
+    let cargo_home = root.join("cargo-home");
+    fs::create_dir_all(&cargo_home).unwrap();
+
+    let mut env_guard = EnvGuard::new();
+    env_guard.clear_compiler_overrides();
+    env_guard.set("CARGO_HOME", &cargo_home);
+    let mut new_path = std::ffi::OsString::from(stub_dir);
+    if let Some(existing) = std::env::var_os("PATH") {
+        new_path.push(":");
+        new_path.push(existing);
+    }
+    env_guard.set("PATH", &new_path);
+
+    let repo = root.join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join("source"), "first").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "base"]);
+
+    let storage = Storage::new(&root, "test");
+    Fixture::attach(
+        &storage,
+        &root,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+
+    let tree = root.join("trees/repo/wrapped");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "cielon/wrapped",
+            tree.to_str().unwrap(),
+            "main",
+        ],
+    );
+    fs::create_dir_all(tree.join(".cargo")).unwrap();
+    fs::write(
+        tree.join(".cargo/config.toml"),
+        "[build]\nrustc-wrapper = \"custom-wrapper\"\n",
+    )
+    .unwrap();
+    storage
+        .register_ephemeral(&repo, &tree, "cielon/wrapped", "main")
+        .await
+        .unwrap();
+
+    // With default settings (enabled=false), .cargo/config.toml rustc-wrapper must NOT be overridden.
+    let launch_disabled = storage.for_path(&tree, true).await.unwrap();
+    assert!(
+        launch_disabled.env.is_empty(),
+        "expected .cargo/config.toml rustc-wrapper to prevent sccache override: {:?}",
+        launch_disabled.env
+    );
+    drop(launch_disabled);
+
+    // With enabled=true, CARGO_BUILD_BUILD_DIR is still set, but RUSTC_WRAPPER is NOT overridden.
+    storage
+        .configure(Settings {
+            enabled: true,
+            compiler_cache: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let launch_enabled = storage.for_path(&tree, true).await.unwrap();
+    assert!(launch_enabled.env.contains_key("CARGO_BUILD_BUILD_DIR"));
+    assert!(!launch_enabled.env.contains_key("RUSTC_WRAPPER"));
+    assert!(!launch_enabled.env.contains_key("SCCACHE_DIR"));
 }
