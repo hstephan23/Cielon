@@ -3551,6 +3551,7 @@ impl OrgSync {
         });
     }
 
+    #[cfg(test)]
     fn purge_inbox_chat(&self, chat_id: &str) {
         self.purge_inbox_chat_and_children(chat_id, &[]);
     }
