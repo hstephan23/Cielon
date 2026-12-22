@@ -223,6 +223,9 @@ impl Service {
         Ok(json!({ "models": list, "supported": zeron_voice::cpu_supported() }))
     }
     fn start(&mut self, args: &Json) -> Result<Json, String> {
+        if crate::voice_session::is_live() {
+            return Err("voice_active".into());
+        }
         let dir = self.dir(args)?;
         if !zeron_voice::cpu_supported() {
             return Err(zeron_voice::CPU_UNSUPPORTED.into());
@@ -425,6 +428,39 @@ struct Dictation {
     levels: zgx_script::Shared,
     wake: zgx::task::LatestSender<()>,
 }
+
+thread_local! {
+    static ACTIVE_INSTANCES: RefCell<Vec<std::rc::Weak<Dictation>>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn cancel_active() {
+    ACTIVE_INSTANCES.with(|instances| {
+        let mut list = instances.borrow_mut();
+        list.retain(|weak| {
+            let Some(me) = weak.upgrade() else {
+                return false;
+            };
+            let active = {
+                let service = me.service.borrow();
+                service.session.is_some()
+                    || service.waiting.is_some()
+                    || service.asking.is_some()
+            };
+            if active {
+                me.lease.borrow_mut().take();
+                me.service.borrow_mut().cancel();
+                me.publish();
+            }
+            true
+        });
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn start_error_for_test() -> Result<(), String> {
+    let mut service = Service::new(None);
+    service.start(&json!({})).map(|_| ())
+}
 impl Dictation {
     fn publish(&self) {
         let now = json_value(&self.service.borrow().state);
@@ -462,6 +498,17 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         service: RefCell::new(Service::new(models)),
         lease: RefCell::default(),
         wake,
+    });
+    let registered = Rc::downgrade(&me);
+    ACTIVE_INSTANCES.with(|instances| {
+        instances.borrow_mut().push(registered.clone());
+    });
+    cx.on_closed(move || {
+        ACTIVE_INSTANCES.with(|instances| {
+            instances
+                .borrow_mut()
+                .retain(|w| !w.ptr_eq(&registered) && w.strong_count() > 0);
+        });
     });
     let weak = Rc::downgrade(&me);
     host.async_action("dictation.call", move |asked: Value| {
@@ -1039,5 +1086,46 @@ mod tests {
         assert_eq!(text(&editor), "Hello there正在");
         editor.set_composition("正在", None, &[]);
         assert!(EditorLease::new(editor.clone()).is_none());
+    }
+    #[test]
+    fn cancel_active_stops_recording_but_leaves_downloads_running() {
+        let (s, _events, cancelled, _) = service();
+        let (wake, _work) = zgx::task::latest::<()>();
+        let runtime = zgx::reactive::Runtime::new();
+        let host = zgx_script::ScriptHost::new(
+            &runtime,
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/dictation_fixture.luau"),
+        );
+        let shared = host.shared("dictation", Value::Nil);
+        let levels = host.shared("dictation_levels", Value::Nil);
+        let inst = Rc::new(Dictation {
+            service: RefCell::new(s),
+            lease: RefCell::default(),
+            shared,
+            levels,
+            wake,
+        });
+        let weak = Rc::downgrade(&inst);
+        ACTIVE_INSTANCES.with(|list| list.borrow_mut().push(weak.clone()));
+        cancel_active();
+        assert!(cancelled.get());
+        assert_eq!(inst.service.borrow().state["phase"], "cancelled");
+
+        // Now attach a download job with no active recording; cancel_active must not touch it.
+        let dl_cancel = Arc::new(AtomicBool::new(false));
+        let (_tell, events) = mpsc::channel();
+        {
+            let mut svc = inst.service.borrow_mut();
+            svc.download = Some(DownloadJob {
+                cancel: dl_cancel.clone(),
+                events,
+            });
+            svc.state = json!({"phase":"downloading", "bytes":0, "total":10});
+        }
+        cancel_active();
+        assert!(!dl_cancel.load(Ordering::Acquire));
+        assert_eq!(inst.service.borrow().state["phase"], "downloading");
+
+        ACTIVE_INSTANCES.with(|list| list.borrow_mut().retain(|w| !w.ptr_eq(&weak)));
     }
 }

@@ -4,6 +4,7 @@ use serde_json::{Value as Json, json};
 
 const SIDEBAR: &str = "screens%2Fshell%2Fsidebar.luau%3A%3Ashell_sidebar_";
 const VIEW: &str = "screens%2Fshell%2Fview.luau%3A%3Ashell_";
+const PREFS: &str = "screens%2Fsettings%2Fprefs.luau%3A%3Asettings_";
 
 fn carried(settings: &Json) -> Vec<(String, Json)> {
     let mut out = Vec::new();
@@ -37,6 +38,14 @@ fn carried(settings: &Json) -> Vec<(String, Json)> {
     }
     if let Some(shut) = settings["sidebarCollapsed"].as_bool() {
         out.push((format!("{VIEW}collapsed.json"), json!(shut)));
+    }
+    for (from, to) in [
+        ("codexVoice", "codex_voice"),
+        ("codexVoiceDevice", "codex_voice_device"),
+    ] {
+        if let Some(value) = settings[from].as_str().filter(|s| !s.is_empty()) {
+            out.push((format!("{PREFS}{to}.json"), json!(value)));
+        }
     }
     out
 }
@@ -97,6 +106,45 @@ mod tests {
         carry_into(dir.path(), &json!({ "sidebarSort": "created", "sidebarCompact": false }));
         assert_eq!(read(dir.path(), "sort"), json!("updated"));
         assert_eq!(read(dir.path(), "compact"), json!(false));
+    }
+
+    #[test]
+    fn codex_voice_prefs_carry_without_overwriting_existing_values() {
+        let dir = tempfile::tempdir().unwrap();
+        carry_into(
+            dir.path(),
+            &json!({
+                "codexVoice": "ember",
+                "codexVoiceDevice": "fedora-box",
+            }),
+        );
+        let voice_file = dir.path().join(format!("{PREFS}codex_voice.json"));
+        let device_file = dir.path().join(format!("{PREFS}codex_voice_device.json"));
+        assert_eq!(
+            serde_json::from_slice::<Json>(&std::fs::read(&voice_file).unwrap()).unwrap(),
+            json!("ember")
+        );
+        assert_eq!(
+            serde_json::from_slice::<Json>(&std::fs::read(&device_file).unwrap()).unwrap(),
+            json!("fedora-box")
+        );
+
+        // Existing local values stay intact and empty/null values are ignored
+        let dir2 = tempfile::tempdir().unwrap();
+        let existing_voice = dir2.path().join(format!("{PREFS}codex_voice.json"));
+        std::fs::write(&existing_voice, "\"juniper\"").unwrap();
+        carry_into(
+            dir2.path(),
+            &json!({
+                "codexVoice": "ember",
+                "codexVoiceDevice": "",
+            }),
+        );
+        assert_eq!(
+            serde_json::from_slice::<Json>(&std::fs::read(&existing_voice).unwrap()).unwrap(),
+            json!("juniper")
+        );
+        assert!(!dir2.path().join(format!("{PREFS}codex_voice_device.json")).exists());
     }
 
     #[test]

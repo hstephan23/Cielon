@@ -233,10 +233,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
     host.action("sound.play", |kind| {
-        let Some(data) = sound_bytes(text(&kind).as_str()) else {
-            return;
-        };
-        std::thread::spawn(move || play(data));
+        play_sound(text(&kind).as_str());
     });
     host.async_action("wallpaper.keep", |args| {
         let path = args.field("path").map(text).unwrap_or_default();
@@ -420,7 +417,16 @@ static PACK_SOUNDS: &[(&str, &[u8])] = &[
     ("pebble/done", include_bytes!("../sounds/pebble-done.wav")),
     ("pebble/request", include_bytes!("../sounds/pebble-request.wav")),
     ("pebble/attention", include_bytes!("../sounds/pebble-attention.wav")),
+    ("voice/start", include_bytes!("../sounds/voice-start.wav")),
+    ("voice/end", include_bytes!("../sounds/voice-end.wav")),
 ];
+
+pub(crate) fn play_sound(kind: &str) {
+    let Some(data) = sound_bytes(kind) else {
+        return;
+    };
+    std::thread::spawn(move || play(data));
+}
 
 fn sound_bytes(kind: &str) -> Option<&'static [u8]> {
     let key = kind.strip_prefix("rounded/").unwrap_or(kind);
