@@ -226,7 +226,9 @@ fn the_sidebars_headers_keep_their_height_through_a_toggle() {
                 continue;
             }
             for head in ["Pinned", "Projects"] {
-                let target = zgx_script::driver::parse(&format!("#shell-sidebar >> \"{head}\"")).unwrap();
+                // The Projects radio moves behind the edge as the sidebar closes.
+                // Measure the section header inside the list throughout the animation.
+                let target = zgx_script::driver::parse(&format!("#sidebar >> role:button \"{head}\"")).unwrap();
                 app.ui.prepare_frame();
                 let found = zgx_script::driver::find_all(&app.ui, &app.handle, &target).unwrap_or_default();
                 let Some(&id) = found.first() else {

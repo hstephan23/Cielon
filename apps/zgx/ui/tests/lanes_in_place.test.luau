@@ -385,6 +385,11 @@ test("a side chat's tab has the sidebar's menu for its chat: rename, copy, archi
 	app:set_state("test_menu_pick", "Archive")
 	app:command("tab_menu_pick")
 	app:frames(20)
+	expect(calls(app)).never.to_contain("archive:side-a")
+	app:command("side_rests")
+	app:frames(20)
+	app:command("tab_menu_pick")
+	app:frames(20)
 	expect(calls(app)).to_contain("archive:side-a")
 end)
 

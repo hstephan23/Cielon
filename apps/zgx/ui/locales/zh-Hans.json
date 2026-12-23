@@ -454,6 +454,12 @@
       "devices": "设备",
       "sessions": "会话",
       "navigators": "导航员",
+      "needs_you": "需要你处理",
+      "running": "进行中",
+      "recent": "最近",
+      "active": "{n} 个活跃",
+      "review": "审核",
+      "reply": "回复",
       "new_navigator": "新建导航员",
       "new_chat_in": "在 {name} 中新建对话",
       "new_chat_in_on": "在 {device} 上的 {name} 中新建对话",
@@ -498,6 +504,7 @@
         "projects_first": "项目优先",
         "empty_projects": "空项目",
         "separate_navigators": "独立显示导航员",
+        "compact_navigators": "紧凑显示导航员",
         "lens": "侧边栏视图",
         "activity": "动态",
         "activity_settings": "动态设置…"
@@ -3020,7 +3027,7 @@
     "activity": {
       "title": "动态",
       "terms": "动态 收件箱 侧边栏 进行中 休眠 稍后 归档 自动归档 闲置",
-      "description": "把需要你处理的会话放在一个列表里，最新的在最上面。进行中、休眠和已归档的会话收起在列表末尾。",
+      "description": "优先显示需要你处理的会话，然后是进行中和最近的会话。休眠和已归档的会话收起在列表末尾。",
       "view": {
         "label": "动态侧边栏",
         "description": "以动态方式显示侧边栏，而不是按项目或设备分组。也可以在侧边栏的 … 菜单中开启。",
@@ -3028,8 +3035,8 @@
       },
       "list_section": "动态",
       "working": {
-        "label": "将进行中的会话收进“进行中”",
-        "description": "代理运行时，或在等待会唤醒它的后台任务时，会话移入“进行中”；完成或需要你时，回到列表顶部。",
+        "label": "单独显示进行中的会话",
+        "description": "在“进行中”里显示正在工作或等待后台任务的会话。关闭后，它们会与最近的会话一起显示。",
         "terms": "运行 代理 分组"
       },
       "sleep": {

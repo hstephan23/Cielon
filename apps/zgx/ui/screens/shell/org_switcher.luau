@@ -10,6 +10,7 @@ local auth = require("@account/auth")
 local store = require("@app/screens/settings/store")
 local native_identity = require("@app/screens/settings/native_identity")
 local streamer = require("@app/screens/shell/streamer")
+local sharing = require("@app/screens/shell/sidebar_sharing")
 
 local M = {}
 
@@ -451,19 +452,6 @@ function M.View(): Node
 				}
 			end),
 			ui.show(function(): boolean
-				local o = store.org:get()
-				return not streamer.active:get() and o ~= nil and o.role ~= nil
-			end, function(): Node
-				return ds.Badge {
-					function(): string
-						local o = store.org:get()
-						return role_label(if o then o.role else nil)
-					end,
-					size = "sm",
-					tone = "neutral",
-				}
-			end),
-			ui.show(function(): boolean
 				return not streamer.active:get() and #store.pending_invitations:get() > 0
 			end, function(): Node
 				return ds.Badge {
@@ -488,6 +476,19 @@ function M.View(): Node
 		},
 	}
 
+	local function scope(value: string, icon: Icon.Name): Node
+		return Menu.Row {
+			label = locale.t(`multiplayer.filter.{value}`),
+			icon = icon,
+			checked = function(): boolean
+				return sharing.filter:get() == value
+			end,
+			on_click = function()
+				sharing.filter:set(value)
+				open:set(false)
+			end,
+		}
+	end
 	local menu = ui.menu(Menu.panel {
 		open = open,
 		anchor = trigger,
@@ -512,6 +513,20 @@ function M.View(): Node
 			}),
 			ui.each(store.orgs, org_row, { key = org_key }),
 		},
+		ui.show(function(): boolean
+			return not streamer.active:get() and next(sharing.by_id:get()) ~= nil
+		end, ui.column {
+			id = "sharing-filter",
+			w_full = true,
+			Menu.Rule(),
+			Menu.Group {
+				heading = locale.s("multiplayer.filter.label"),
+				scope("all", "chat-round-line"),
+				scope("direct", "inbox"),
+				scope("mine", "users-group-rounded"),
+				scope("org", "global"),
+			},
+		}),
 		ui.show(function(): boolean
 			return #store.pending_invitations:get() > 0
 		end, ui.column {

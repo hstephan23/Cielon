@@ -108,7 +108,21 @@ local function navigator_avatar_src(c: Session): string
 	return `assets/navigator_agents/{slug}.png`
 end
 
-function M.mark(cur: () -> Session, strong: () -> boolean): Node
+function M.needs_you(kind: status.Kind?): boolean
+	return kind == "approval" or kind == "input" or kind == "plan" or kind == "failed" or kind == "limited"
+end
+
+local function navigator_ink(c: Session): string?
+	if M.needs_you(c.status) then
+		return "$zeron.tone.warning.ink"
+	end
+	if c.status == "working" or c.status == "connecting" or c.status == "waiting" or (c.subagents or 0) > 0 then
+		return "$zeron.tone.info.ink"
+	end
+	return nil
+end
+
+function M.mark(cur: () -> Session, strong: () -> boolean, sidebar: boolean?): Node
 	local function registry(): string
 		local c = cur()
 		local h = c.harness or ""
@@ -118,6 +132,9 @@ function M.mark(cur: () -> Session, strong: () -> boolean): Node
 		return if c.agent_icon then `{h}\0icon` else h
 	end
 	local function navigator_ring(): string
+		if sidebar then
+			return navigator_ink(cur()) or "$border.subtle"
+		end
 		local st = cur().status
 		if st == "approval" or st == "input" or st == "failed" or st == "limited" or st == "working" or st == "connecting" then
 			return `$zeron.status.{st}`
@@ -140,19 +157,32 @@ function M.mark(cur: () -> Session, strong: () -> boolean): Node
 					if src == "" then
 						return ui.div {}
 					end
-					local side = ui.raw(24, "center the Captain with three points of clearance in the 30pt lead slot")
+					local side = ui.raw(24, "the Captain portrait inside the activity ring")
+					local ring = if sidebar then 28 else side
 					return ui.div {
 						ref = ui.use_context("session_navigator_mark"),
-						w = side,
-						h = side,
+						relative = true,
+						w = ring,
+						h = ring,
 						shrink = 0,
 						items = "center",
 						justify = "center",
 						rounded = "$radius.full",
 						border = 1,
 						border_color = navigator_ring,
-						overflow = "hidden",
+						overflow = if sidebar then "visible" else "hidden",
 						ui.image { src = src, w = side, h = side, shrink = 0, fit = "cover", rounded = "$radius.full" },
+						if sidebar then ui.show(function(): boolean
+							return navigator_ink(cur()) ~= nil
+						end, ui.div {
+							class = "navigator-presence",
+							absolute = true, right = -1, bottom = -1,
+							w = 8, h = 8, rounded = "$radius.full",
+							border = 1, border_color = "$zeron.inset.bg",
+							bg = function(): string
+								return navigator_ink(cur()) or "$border.subtle"
+							end,
+						}) else nil,
 					}
 				end),
 			},
@@ -228,6 +258,46 @@ function M.standing(cur: () -> Session): Node
 	end)
 end
 
+-- One readable status per mission. A request always takes precedence over its crew count.
+function M.sidebar_standing(cur: () -> Session): Node
+	return ui.presence(function(): string
+		local c = cur()
+		if M.needs_you(c.status) then
+			return c.status :: string
+		end
+		if c.kind == "navigator" and navigator_ink(c) then
+			return if (c.subagents or 0) > 0 then "working" else c.status :: string
+		end
+		return "ordinary"
+	end, function(key: string): Node
+		if key == "ordinary" then
+			return M.standing(cur)
+		end
+		local kind = key :: status.Kind
+		local info = status.KINDS[kind]
+		return ui.div {
+			label = info.long,
+			tooltip = info.long,
+			ui.text {
+				function(): string
+					if kind == "working" then
+						return locale.s("ds.sidebar.active", { n = math.max(1, cur().subagents or 0) })
+					elseif kind == "input" then
+						return locale.s("ds.sidebar.reply")
+					elseif kind == "approval" or kind == "plan" then
+						return locale.s("ds.sidebar.review")
+					end
+					return info.label
+				end,
+				literal = true,
+				text_size = "$font.size.xs",
+				color = if M.needs_you(kind) then "$zeron.tone.warning.ink" else "$text.tertiary",
+				tabular = true,
+			},
+		}
+	end)
+end
+
 function M.corner_button(key: string, icon: Icon.Name, on_click: (() -> ())?, args: { [string]: any }?): Node
 	local button: icon_button.Props = {
 		icon = icon,
@@ -242,6 +312,8 @@ end
 
 export type CornerProps = {
 	cur: () -> Session,
+	standing: Node?,
+	center: (() -> boolean)?,
 	hovered: State<boolean>,
 	jump: (() -> number?)?,
 	action: Node?,
@@ -255,6 +327,7 @@ function M.Corner(props: CornerProps): Node
 	end
 	local action = props.action
 	local action_shown = props.action_shown
+	local center = props.center
 	local function can_act(): boolean
 		return action ~= nil and (action_shown == nil or action_shown())
 	end
@@ -263,6 +336,9 @@ function M.Corner(props: CornerProps): Node
 		relative = true,
 		min_w = 16,
 		h = 16,
+		y = if center then function(): number
+			return if center() then (M.TALL - M.SLOT) / 2 else 0
+		end else nil,
 		items = "end",
 		justify = "center",
 		ui.div {
@@ -270,7 +346,7 @@ function M.Corner(props: CornerProps): Node
 				return if (can_act() and hovered:get()) or jump() ~= nil then 0 else 1
 			end,
 			pointer_events = "none",
-			M.standing(props.cur),
+			props.standing or M.standing(props.cur),
 		},
 		ui.show(
 			function(): boolean
@@ -528,7 +604,7 @@ function M.pager_says(whole: () -> boolean, more: () -> number): () -> string
 	end
 end
 
-function M.header_words(name: () -> string, count: () -> string, folded: () -> boolean, trail: Node?, trail_shown: (() -> boolean)?, sub: boolean?): Node
+function M.header_words(name: () -> string, count: () -> string, show_count: () -> boolean, trail: Node?, trail_shown: (() -> boolean)?, sub: boolean?): Node
 	return M.line(
 		FadeText {
 			name,
@@ -541,7 +617,7 @@ function M.header_words(name: () -> string, count: () -> string, folded: () -> b
 			shrink = 0,
 			items = "center",
 			ui.show(function(): boolean
-				return folded() and not (trail_shown ~= nil and trail_shown())
+				return show_count() and not (trail_shown ~= nil and trail_shown())
 			end, M.hint(count)),
 			if trail and trail_shown then ui.show(trail_shown, trail) else trail,
 		}
@@ -552,6 +628,7 @@ export type SectionProps = {
 	title: string | Message | () -> string,
 	open: (() -> boolean)?,
 	count: (() -> number)?,
+	always_count: boolean?,
 	on_toggle: (() -> ())?,
 	id: string?,
 	frame: { [string]: any }?,
@@ -586,7 +663,7 @@ function M.Section(props: SectionProps): Node
 		},
 		if foldable and props.count
 			then ui.show(function(): boolean
-				return not (open :: () -> boolean)() and not trailing()
+				return (props.always_count == true or not (open :: () -> boolean)()) and not trailing()
 			end, ui.row {
 				shrink = 0,
 				pr = if trail then "$space.1" else nil,
@@ -613,7 +690,7 @@ function M.tile(inside: Node, badge: (() -> status.Kind?)?, hue: string?, src: s
 		relative = true,
 		w = 18,
 		h = 18,
-		Tile { hue = hue, inside = inside, size = 18, src = src, emoji = emoji, project = project },
+		Tile { hue = hue, inside = inside, size = 18, src = src, emoji = emoji, project = project, fallback = if project then inside else nil },
 		if badge
 			then ui.presence(badge, function(kind: status.Kind): Node
 				return ui.div { absolute = true, right = -3, top = -3, status.StatusDot { kind = kind, size = 8 } }
@@ -862,6 +939,7 @@ export type HeaderProps = {
 	icon: Icon.Name?,
 	lead: ((badge: () -> status.Kind?) -> Node)?,
 	count: () -> number,
+	always_count: boolean?,
 	open: () -> boolean,
 	on_toggle: () -> (),
 	pressing: (() -> status.Kind?)?,
@@ -906,7 +984,9 @@ function M.Header(props: HeaderProps): Node
 			function(): string
 				return tostring(props.count())
 			end,
-			folded,
+			function(): boolean
+				return props.always_count == true or folded()
+			end,
 			props.trail,
 			if props.trail
 				then function(): boolean

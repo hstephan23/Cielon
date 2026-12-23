@@ -9,6 +9,7 @@ seen:set({
 	sort = options.sort:peek(),
 	empty_projects = options.details.empty_projects:peek(),
 	compact = options.compact:peek(),
+	compact_navigators = options.details.compact_navigators:peek(),
 	archived = options.details.archived:peek(),
 	harness = options.details.harness:peek(),
 	project_icon = options.details.project_icon:peek(),

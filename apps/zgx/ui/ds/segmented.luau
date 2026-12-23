@@ -3,13 +3,11 @@ export type Props = {
 	value: State<any>,
 	options: { Option },
 	segment: number?,
+	size: ("sm" | "md")?,
 	fill: boolean?,
 	id: string?,
 	label: Label?,
 }
-
-local H = 26
-local TRACK_RADIUS = "$radius.md"
 
 local motion = require("@self/motion")
 local control = require("@self/control")
@@ -30,6 +28,8 @@ local recipe = ui.variants {
 }
 
 return ui.component(function(props: Props): Node
+	local height = if props.size == "md" then 32 else 26
+	local radius = if props.size == "md" then "$radius.xl" else "$radius.md"
 	local value = props.value
 	local fixed = props.segment
 	local PAD = ui.theme.get("zeron.space.hair") :: number
@@ -158,7 +158,7 @@ return ui.component(function(props: Props): Node
 		role = "radiogroup",
 		id = props.id,
 		label = props.label,
-		h = H,
+		h = height,
 		shrink = 0,
 		w_full = props.fill or nil,
 		w = if props.fill
@@ -181,8 +181,8 @@ return ui.component(function(props: Props): Node
 		end, function(): Node
 			return ui.div {
 				id = if props.id then `{props.id}-thumb` else nil,
-				h = H - PAD * 2,
-				rounded = ui.raw(control.nest(TRACK_RADIUS, PAD), "the track's corner less the thumb's inset: concentric"),
+				h = height - PAD * 2,
+				rounded = ui.raw(control.nest(radius, PAD), "the track's corner less the thumb's inset: concentric"),
 				bg = "$zeron.segmented.thumb",
 				pointer_events = "none",
 				w = thumb_w,
@@ -191,6 +191,6 @@ return ui.component(function(props: Props): Node
 		end, { absolute = true, left = PAD, top = PAD, pointer_events = "none" }),
 		table.unpack(segments),
 	}
-	control.contain(track, { radius = TRACK_RADIUS, inset = "$zeron.space.hair" })
+	control.contain(track, { radius = radius, inset = "$zeron.space.hair" })
 	return ui.row(track)
 end)

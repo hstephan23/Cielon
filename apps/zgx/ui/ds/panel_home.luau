@@ -656,6 +656,7 @@ function M.Lanes(props: LanesProps): Node
 				h = M.LANE_H,
 				SessionRow.Header {
 					trail = plus,
+					always_count = g.kind == "project",
 					tree = tree_of(now),
 					sub = #(first.path or {}) > 0,
 					gap = M.LANE_H - SessionRow.SLOT,
@@ -673,11 +674,7 @@ function M.Lanes(props: LanesProps): Node
 					end,
 					lead = function(badge: () -> any): Node
 						if g.kind == "project" then
-							return SessionRow.tile(ui.text {
-								string.upper(string.sub(g.name, 1, 1)),
-								text_size = "$font.size.xs",
-								weight = "$font.weight.semibold",
-							}, badge, g.hue or "gray", g.src, g.emoji, g.project)
+							return SessionRow.tile(Icon { name = "folder", size = 16, color = "$text.secondary" }, badge, g.hue or "gray", g.src, g.emoji, g.project)
 						end
 						return SessionRow.tile(Icon { name = if g.here then "laptop" elseif g.cloud then "cloud" else "remote-server", size = 12 }, badge)
 					end,

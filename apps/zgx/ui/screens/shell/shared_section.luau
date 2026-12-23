@@ -13,7 +13,6 @@ local boundary = require("@app/screens/shell/boundary")
 local streamer = require("@app/screens/shell/streamer")
 local ds = require("@ds")
 local ContextMenu = require("@ds/context_menu")
-local badge = require("@ds/badge")
 local SessionRow = require("@ds/session_row")
 local People = require("@ds/people")
 local Tooltip = require("@ds/tooltip")
@@ -71,13 +70,6 @@ local function role_label(role: string): any
 		return locale.t("multiplayer.role.driver")
 	end
 	return locale.t("multiplayer.role.viewer")
-end
-
-local function role_tone(role: string): badge.Tone
-	if role == "driver" then
-		return "success"
-	end
-	return "neutral"
 end
 
 local chats_by_id = ui.computed(function(): { [string]: sessions.Chat }
@@ -159,7 +151,7 @@ local function share_standing(share: multiplayer.ShareSummary): Node
 		local row = current:get()
 		return row.status ~= nil or (row.time ~= nil and #multiplayer.presence_for(chat_id) == 0)
 	end, function(): Node
-		return SessionRow.standing(function(): SessionRow.Session
+		return SessionRow.sidebar_standing(function(): SessionRow.Session
 			return current:get()
 		end)
 	end)
@@ -226,9 +218,86 @@ function M.OwnerBadge(id: string): Node
 	}
 end
 
-function M.View(has_local: () -> boolean): Node
+function M.Inbox(): Node
+	local function has_org(): boolean
+		if not auth.signed_in:get() then
+			return false
+		end
+		local acc: any = auth.account:get()
+		return type(acc) == "table" and type(acc.organization_id) == "string" and acc.organization_id ~= ""
+	end
+
+	return ui.show(has_org, function(): Node
+		return ui.button {
+			id = "shared-inbox-btn",
+			w_full = true,
+			h = ui.raw(SessionRow.SLOT, "matches sidebar row height"),
+			pl = 0,
+			pr = "$space.2",
+			rounded = "$radius.lg",
+			cursor = "pointer",
+			bg = "#00000000",
+			border = 0,
+			hover = { bg = "$hover" },
+			active = { bg = "$pressed" },
+			focus = { outline = 0, border = 0 },
+			label = locale.t("multiplayer.inbox.button"),
+			on_click = function()
+				local inbox: any = boundary.load("@app/screens/shell/inbox")
+				if inbox and inbox.open then
+					inbox.open()
+				end
+			end,
+			ui.row {
+				w_full = true,
+				h_full = true,
+				items = "center",
+				gap = 0,
+				ui.div {
+					w = ui.raw(SessionRow.SLOT, "matches sidebar lead slot"),
+					h = ui.raw(SessionRow.SLOT, "matches sidebar lead slot"),
+					shrink = 0,
+					items = "center",
+					justify = "center",
+					color = "$text.secondary",
+					ds.Icon { name = "inbox", size = 15 },
+				},
+				ui.text {
+					locale.t("multiplayer.inbox.button"),
+					text_size = "$font.size.md",
+					color = "$text.primary",
+				},
+				ui.div { grow = 1 },
+				ui.show(function(): boolean
+					return multiplayer.unread_count:get() > 0
+				end, ui.div {
+					id = "shared-inbox-badge",
+					ds.Badge {
+						function(): string
+							local n = multiplayer.unread_count:get()
+							return if n > 999 then "999+" else tostring(n)
+						end,
+						tone = "accent",
+						look = "soft",
+						size = "sm",
+					},
+				}),
+			},
+		}
+	end)
+end
+
+function M.View(has_local: () -> boolean, compact: State<boolean>, area: Ref): Node
 	local expanded = ui.use_state(true)
 	local list_height = ui.use_state(0)
+	local last_filter = sharing.filter:peek()
+	ui.effect(function()
+		local filter = sharing.filter:get()
+		if last_filter ~= filter then
+			last_filter = filter
+			expanded:set(true)
+		end
+	end)
 
 	ui.effect(function()
 		local shares = multiplayer.sidebar_shares:get()
@@ -258,11 +327,20 @@ function M.View(has_local: () -> boolean): Node
 			return settings_store.photo_file(raw)
 		end
 
+		local function show_split(): boolean
+			local focused_id = splits.focused:get()
+			return (hovered:get() or multiplayer.has_open_door(share.chat_id))
+				and focused_id ~= nil and focused_id ~= share.chat_id and splits.can_take(share.chat_id)
+		end
+		local function host(): string
+			local resolved = host_label(share)
+			return if type(resolved) == "string" then resolved else resolved:get()
+		end
 		local row_button = ui.button {
 			id = `shared-row-{share.chat_id}`,
 			w_full = true,
 			px = "$space.2",
-			py = "$space.2",
+			py = "$zeron.space.tight",
 			rounded = "$radius.md",
 			cursor = "pointer",
 			label = share.title or locale.t("multiplayer.shared.untitled"),
@@ -288,11 +366,11 @@ function M.View(has_local: () -> boolean): Node
 			end,
 			ui.row {
 				w_full = true,
-				items = "start",
+				items = "center",
 				gap = "$space.2",
 				min_w = 0,
 				ui.div {
-					pt = "$zeron.space.hair",
+					tooltip = Tooltip { host },
 					shrink = 0,
 					ds.Avatar {
 						seed = share.owner_user_id,
@@ -314,8 +392,7 @@ function M.View(has_local: () -> boolean): Node
 							if share.title and share.title ~= "" then share.title else locale.t("multiplayer.shared.untitled"),
 							grow = 1,
 							min_w = 0,
-							text_size = "$font.size.sm",
-							weight = "$font.weight.medium",
+							text_size = "$font.size.md",
 							color = "$text.primary",
 						},
 						ui.show(function(): boolean
@@ -342,8 +419,17 @@ function M.View(has_local: () -> boolean): Node
 							}
 						end),
 						share_standing(share),
+						ui.text {
+							role_label(share.role),
+							shrink = 0,
+							text_size = "$font.size.xs",
+							color = if share.role == "driver" then "$zeron.tone.success.ink" else "$text.tertiary",
+						},
+						ui.show(show_split, ui.div { shrink = 0, w = 16 }),
 					},
-					ui.row {
+					ui.show(function(): boolean
+						return not compact:get() or share.frozen == true or multiplayer.has_open_door(share.chat_id)
+					end, ui.row {
 						w_full = true,
 						items = "center",
 						gap = "$space.2",
@@ -356,13 +442,7 @@ function M.View(has_local: () -> boolean): Node
 							color = "$text.tertiary",
 							ds.Icon { name = host_icon(share.host_kind), size = 11 },
 							ds.FadeText {
-								function(): string
-									local resolved = host_label(share)
-									if type(resolved) == "table" and resolved.get then
-										return resolved:get()
-									end
-									return tostring(resolved)
-								end,
+								host,
 								literal = true,
 								min_w = 0,
 								shrink = 1,
@@ -395,19 +475,6 @@ function M.View(has_local: () -> boolean): Node
 								},
 							}
 						end),
-						if share.role == "owner"
-							then ui.text {
-								role_label(share.role),
-								shrink = 0,
-								text_size = "$font.size.xs",
-								color = "$text.tertiary",
-							}
-							else ds.Badge {
-								role_label(share.role),
-								tone = role_tone(share.role),
-								look = "soft",
-								size = "sm",
-							},
 						if share.frozen
 							then ds.Badge {
 								locale.t("multiplayer.shared.frozen_pill"),
@@ -416,14 +483,10 @@ function M.View(has_local: () -> boolean): Node
 								size = "sm",
 							}
 							else nil,
-					},
+					}),
 				},
 			},
 		}
-		local function can_quick_split(): boolean
-			local focused_id = splits.focused:get()
-			return focused_id ~= nil and focused_id ~= share.chat_id and splits.can_take(share.chat_id)
-		end
 		local row_shell = ui.row {
 			relative = true,
 			w_full = true,
@@ -431,9 +494,7 @@ function M.View(has_local: () -> boolean): Node
 				hovered:set(over)
 			end,
 			row_button,
-			ui.show(function(): boolean
-				return (hovered:get() or multiplayer.has_open_door(share.chat_id)) and can_quick_split()
-			end, function(): Node
+			ui.show(show_split, function(): Node
 				return ui.div {
 					absolute = true,
 					right = "$space.1",
@@ -477,214 +538,145 @@ function M.View(has_local: () -> boolean): Node
 		}
 	end
 
-	local function has_org(): boolean
-		if not auth.signed_in:get() then
-			return false
-		end
-		local acc: any = auth.account:get()
-		return type(acc) == "table" and type(acc.organization_id) == "string" and acc.organization_id ~= ""
-	end
-
 	local function has_shared_section(): boolean
 		local st = multiplayer.state:get()
 		return #multiplayer.sidebar_shares:get() > 0 or st == "loading" or st == "disconnected" or st == "failed"
 	end
 
 	return ui.show(function(): boolean
-		return not streamer.active:get() and (has_org() or has_shared_section())
+		return not streamer.active:get() and has_shared_section()
 	end, ui.column {
+		id = "shared-section",
 		w_full = true,
+		pb = "$space.2",
 		gap = "$zeron.space.hair",
-		ui.show(has_org, function(): Node
-			return ui.button {
-				id = "shared-inbox-btn",
+		ui.show(function(): boolean
+			return sharing.filter:get() ~= "all"
+		end, function(): Node
+			return ds.Button {
+				id = "sharing-filter-clear",
 				w_full = true,
-				h = ui.raw(SessionRow.SLOT, "matches sidebar row height"),
-				pl = 0,
-				pr = "$space.2",
-				rounded = "$radius.lg",
-				cursor = "pointer",
-				bg = "#00000000",
-				border = 0,
-				hover = { bg = "$hover" },
-				active = { bg = "$pressed" },
-				focus = { outline = 0, border = 0 },
-				label = locale.t("multiplayer.inbox.button"),
-				on_click = function()
-					local inbox: any = boundary.load("@app/screens/shell/inbox")
-					if inbox and inbox.open then
-						inbox.open()
-					end
-				end,
-				ui.row {
-					w_full = true,
-					h_full = true,
-					items = "center",
-					gap = 0,
-					ui.div {
-						w = ui.raw(SessionRow.SLOT, "matches sidebar lead slot"),
-						h = ui.raw(SessionRow.SLOT, "matches sidebar lead slot"),
-						shrink = 0,
-						items = "center",
-						justify = "center",
-						color = "$text.secondary",
-						ds.Icon { name = "inbox", size = 15 },
-					},
-					ui.text {
-						locale.t("multiplayer.inbox.button"),
-						text_size = "$font.size.md",
-						color = "$text.primary",
-					},
-					ui.div { grow = 1 },
-					ui.show(function(): boolean
-						return multiplayer.unread_count:get() > 0
-					end, ui.div {
-						id = "shared-inbox-badge",
-						ds.Badge {
-							function(): string
-								local n = multiplayer.unread_count:get()
-								return if n > 999 then "999+" else tostring(n)
-							end,
-							tone = "accent",
-							look = "soft",
-							size = "sm",
-						},
-					}),
-				},
+				tone = "secondary",
+				size = "sm",
+				on_click = function() sharing.filter:set("all") end,
+				ui.text { function(): string
+					return locale.s(`multiplayer.filter.{sharing.filter:get()}`)
+				end, grow = 1, text_size = "$font.size.sm" },
+				ds.Icon { name = "close", size = 12 },
 			}
 		end),
-		ui.show(has_shared_section, ui.column {
-			id = "shared-section",
-			w_full = true,
-			pb = "$space.2",
-			gap = "$zeron.space.hair",
-			ui.show(function(): boolean
-				return #multiplayer.sidebar_shares:get() > 0
-			end, ui.div {
-				id = "sharing-filter", w_full = true, shrink = 0,
-				ds.Select {
-					value = sharing.filter :: any,
-					name = locale.t("multiplayer.filter.label"),
-					size = "sm", w_full = true,
-					options = {
-						{ value = "all", label = locale.t("multiplayer.filter.all"), icon = "chat-round-line" },
-						{ value = "direct", label = locale.t("multiplayer.filter.direct"), icon = "inbox" },
-						{ value = "mine", label = locale.t("multiplayer.filter.mine"), icon = "users-group-rounded" },
-						{ value = "org", label = locale.t("multiplayer.filter.org"), icon = "global" },
-					},
-					on_change = function() expanded:set(true) end,
-				},
-			}),
-			ui.show(function(): boolean
-				return #sharing.separate:get() > 0
-			end, SessionRow.Section {
-				title = locale.t("multiplayer.shared.title"),
-				open = function(): boolean
-					return expanded:get()
-				end,
-				on_toggle = function()
-					expanded:toggle()
-				end,
-				count = function(): number
-					return #sharing.separate:get()
-				end,
-				frame = {
-					id = "shared-section-toggle",
-					w_full = true,
-					role = "button",
-					label = locale.t("multiplayer.shared.title"),
-					focusable = true,
-				},
-			}),
-			ui.column {
+		ui.show(function(): boolean
+			return #sharing.separate:get() > 0
+		end, SessionRow.Section {
+			title = locale.t("multiplayer.shared.title"),
+			open = function(): boolean
+				return expanded:get()
+			end,
+			on_toggle = function()
+				expanded:toggle()
+			end,
+			count = function(): number
+				return #sharing.separate:get()
+			end,
+			frame = {
+				id = "shared-section-toggle",
 				w_full = true,
-				gap = "$zeron.space.hair",
-				ui.presence(function(): string?
-					local st = multiplayer.state:get()
-					return if st == "disconnected" or st == "failed" then st else nil
-				end, function(st: string): Node
-					local is_failed = st == "failed"
-					return ui.row {
-						id = "shared-state-notice",
-						w_full = true,
-						items = "center",
-						gap = "$space.2",
-						px = "$space.2",
-						py = "$space.1",
-						rounded = "$radius.md",
-						bg = if is_failed then "$zeron.tone.danger.wash" else "$zeron.tone.warning.wash",
-						border = 1,
-						border_color = if is_failed then "$zeron.tone.danger.edge" else "$zeron.tone.warning.edge",
-						ui.div {
-							shrink = 0,
-							color = if is_failed then "$zeron.tone.danger.ink" else "$zeron.tone.warning.ink",
-							ds.Icon { name = if is_failed then "danger-triangle" else "wifi-off", size = 14 },
-						},
-						ds.FadeText {
-							if is_failed
-								then locale.t("multiplayer.shared.failed_notice")
-								else locale.t("multiplayer.shared.disconnected_notice"),
-							grow = 1,
-							min_w = 0,
-							text_size = "$font.size.xs",
-							color = "$text.secondary",
-						},
-						ds.Button {
-							id = "shared-retry-btn",
-							size = "xs",
-							tone = "secondary",
-							on_click = function()
-								multiplayer.retry_shares()
-							end,
-							locale.t("common.retry"),
-						},
-					}
-				end),
-				ui.show(function(): boolean
-					return multiplayer.state:get() == "loading"
-				end, function(): Node
-					return ui.row {
-						id = "shared-state-loading",
-						w_full = true,
-						items = "center",
-						gap = "$space.2",
-						px = "$space.2",
-						py = "$space.1",
-						ds.ProgressRing { size = 12, tone = "neutral", label = locale.t("multiplayer.shared.loading") },
-						ui.text {
-							locale.t("multiplayer.shared.loading"),
-							text_size = "$font.size.xs",
-							color = "$text.tertiary",
-						},
-					}
-				end),
-				ui.show(function(): boolean
-					return expanded:get() and #sharing.separate:get() > 0
-				end, ui.scroll {
-					id = "shared-list", w_full = true,
-					h = function(): number
-						return math.min(list_height:get(), 192)
-					end,
-					fade = { 8, 8 }, fade_overflow = true,
-					ui.each(sharing.separate, share_row, {
-						w_full = true, shrink = 0, gap = "$zeron.space.hair",
-						on_resize = function(size: { w: number, h: number })
-							if math.abs(list_height:peek() - size.h) >= 0.5 then list_height:set(size.h) end
-						end,
-						key = function(share: multiplayer.ShareSummary): string
-							return `{share.chat_id}:{share.acl_version}:{tostring(share.frozen)}:{share.role}:{share.org_role}:{share.title or ""}`
-						end,
-					}),
-				}),
-				ui.show(function(): boolean
-					return sharing.filter:get() ~= "all" and multiplayer.state:get() == "ready"
-						and #sharing.separate:get() == 0 and not has_local()
-				end, ui.text {
-					id = "shared-empty-filter", locale.t("multiplayer.shared.empty_filter"),
-					wrap = true, px = "$space.2", py = "$space.1", text_size = "$font.size.xs", color = "$text.tertiary",
-				}),
+				role = "button",
+				label = locale.t("multiplayer.shared.title"),
+				focusable = true,
 			},
 		}),
+		ui.column {
+			w_full = true,
+			gap = "$zeron.space.hair",
+			ui.presence(function(): string?
+				local st = multiplayer.state:get()
+				return if st == "disconnected" or st == "failed" then st else nil
+			end, function(st: string): Node
+				local is_failed = st == "failed"
+				return ui.row {
+					id = "shared-state-notice",
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					px = "$space.2",
+					py = "$space.1",
+					rounded = "$radius.md",
+					bg = if is_failed then "$zeron.tone.danger.wash" else "$zeron.tone.warning.wash",
+					border = 1,
+					border_color = if is_failed then "$zeron.tone.danger.edge" else "$zeron.tone.warning.edge",
+					ui.div {
+						shrink = 0,
+						color = if is_failed then "$zeron.tone.danger.ink" else "$zeron.tone.warning.ink",
+						ds.Icon { name = if is_failed then "danger-triangle" else "wifi-off", size = 14 },
+					},
+					ds.FadeText {
+						if is_failed
+							then locale.t("multiplayer.shared.failed_notice")
+							else locale.t("multiplayer.shared.disconnected_notice"),
+						grow = 1,
+						min_w = 0,
+						text_size = "$font.size.xs",
+						color = "$text.secondary",
+					},
+					ds.Button {
+						id = "shared-retry-btn",
+						size = "xs",
+						tone = "secondary",
+						on_click = function()
+							multiplayer.retry_shares()
+						end,
+						locale.t("common.retry"),
+					},
+				}
+			end),
+			ui.show(function(): boolean
+				return multiplayer.state:get() == "loading"
+			end, function(): Node
+				return ui.row {
+					id = "shared-state-loading",
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					px = "$space.2",
+					py = "$space.1",
+					ds.ProgressRing { size = 12, tone = "neutral", label = locale.t("multiplayer.shared.loading") },
+					ui.text {
+						locale.t("multiplayer.shared.loading"),
+						text_size = "$font.size.xs",
+						color = "$text.tertiary",
+					},
+				}
+			end),
+			ui.show(function(): boolean
+				return expanded:get() and #sharing.separate:get() > 0
+			end, ui.scroll {
+				id = "shared-list", w_full = true,
+				h = function(): number
+					local height = math.min(list_height:get(), 192)
+					if not has_local() then return height end
+					local room = (area.height or 0) * 0.4 - SessionRow.TITLE
+					return math.min(height, math.max(SessionRow.SLOT + 2, room))
+				end,
+				fade = { 8, 8 }, fade_overflow = true,
+				ui.each(sharing.separate, share_row, {
+					w_full = true, shrink = 0, gap = "$zeron.space.hair",
+					on_resize = function(size: { w: number, h: number })
+						if math.abs(list_height:peek() - size.h) >= 0.5 then list_height:set(size.h) end
+					end,
+					key = function(share: multiplayer.ShareSummary): string
+						return `{share.chat_id}:{share.acl_version}:{tostring(share.frozen)}:{share.role}:{share.org_role}:{share.title or ""}`
+					end,
+				}),
+			}),
+			ui.show(function(): boolean
+				return sharing.filter:get() ~= "all" and multiplayer.state:get() == "ready"
+					and #sharing.separate:get() == 0 and not has_local()
+			end, ui.text {
+				id = "shared-empty-filter", locale.t("multiplayer.shared.empty_filter"),
+				wrap = true, px = "$space.2", py = "$space.1", text_size = "$font.size.xs", color = "$text.tertiary",
+			}),
+		},
 	})
 end
 

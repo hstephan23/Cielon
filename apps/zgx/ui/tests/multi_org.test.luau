@@ -27,11 +27,12 @@ test("multi-org: sidebar org switcher switches orgs, accepts invites, and create
 	local app = mount_signed_in()
 	app:command("settings_stub.add_pending_invite")
 	expect(app:has('#shell-sidebar >> #sidebar-org-switcher >> "Analytical Engines"')).to_be(true)
-	expect(app:has('#shell-sidebar >> #sidebar-org-switcher >> "Admin"')).to_be(true)
+	expect(app:has('#shell-sidebar >> #sidebar-org-switcher >> "Admin"')).to_be(false)
 
 	-- Open dropdown: fetches pending invitations and shows Create organization action.
 	app:click("#sidebar-org-switcher")
 	app:frames(20)
+	expect(app:has('"Admin"')).to_be(true)
 	expect(app:has('"Babbage Foundry"')).to_be(true)
 	expect(app:has('"Create organization…"')).to_be(true)
 

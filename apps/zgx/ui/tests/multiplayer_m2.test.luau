@@ -91,6 +91,10 @@ test("multiplayer-m2: shared sidebar shows host metadata, org tags, deduplicates
 
 	expect(app:has("#shell-sidebar >> #shared-section")).to_be(true)
 	expect(app:has("#shared-filter-pills")).to_be(false)
+	expect(app:has('#shared-row-sh_org_cloud_driver >> "Driver"')).to_be(true)
+	expect(app:has('#shared-row-sh_org_cloud_driver >> "Org Cloud"')).to_be(false)
+	app:set_state("screens/shell/sidebar.luau::shell_sidebar_compact", false)
+	app:frames(30)
 	expect(app:has('#shell-sidebar >> #shared-row-sh_org_cloud_driver >> "Org auth refactor"')).to_be(true)
 	expect(app:has('#shell-sidebar >> #shared-row-sh_org_cloud_driver >> "Org Cloud"')).to_be(true)
 	expect(app:has('#shell-sidebar >> #shared-row-sh_org_cloud_driver >> "Driver"')).to_be(true)
@@ -375,6 +379,7 @@ end)
 
 test("multiplayer-m2: local share UUID host_device_id resolves to device name or falls back to Local", function()
 	local app = mount_signed_in(true)
+	app:set_state("screens/shell/sidebar.luau::shell_sidebar_compact", false)
 	app:command("multiplayer_stub.seed_uuid_local_shares")
 	app:frames(20)
 

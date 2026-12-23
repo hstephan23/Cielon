@@ -54,6 +54,7 @@ local shared = {
 		empty_projects = ui.persist("shell_sidebar_show_empty_projects", false),
 		keep_active = ui.persist("shell_sidebar_keep_active", true),
 		separate_navigators = ui.persist("shell_sidebar_separate_navigators", true),
+		compact_navigators = ui.persist("shell_sidebar_compact_navigators", false),
 	},
 	expanded = ui.state("shell_sidebar_expanded", {} :: { [string]: boolean }),
 	project = ui.persist("shell_sidebar_project", nil :: string?),
@@ -1817,6 +1818,9 @@ M.Sidebar = ui.component(function(props: Props): Node
 		user = user,
 		top = props.top,
 		card = card,
+		new_selected = function(): boolean
+			return route.current:get().name == "home"
+		end,
 		on_new = function(project: string?, device: string?)
 			route.new_chat(if device then project else checkout_here(project), if device then device_named(device, project) else nil)
 		end,
@@ -1872,24 +1876,32 @@ M.Sidebar = ui.component(function(props: Props): Node
 				return if section then section.OwnerBadge(id) else ui.div {}
 			end)
 		end,
+		workspace = if props.island then nil else ui.show(auth.signed_in, function(): Node?
+			local switcher: any = boundary.load("@app/screens/shell/org_switcher")
+			return if switcher then switcher.View() else nil
+		end),
+		inbox = if props.island then nil else ui.show(function(): boolean
+			return not streamer.active:get() and auth.signed_in:get()
+		end, function(): Node?
+			local shared_sec: any = boundary.load("@app/screens/shell/shared_section")
+			return if shared_sec then shared_sec.Inbox() else nil
+		end),
 		notice = if props.island
 			then nil
 			else ui.column {
 				w_full = true,
 				gap = "$zeron.list.gap",
-				ui.show(auth.signed_in, function(): Node?
-					local switcher: any = boundary.load("@app/screens/shell/org_switcher")
-					return if switcher then switcher.View() else nil
-				end),
 				project_filter(),
 				filter_notice(),
-				ui.show(function(): boolean
-					return not streamer.active:get() and auth.signed_in:get()
-				end, function(): Node?
-					local shared_sec: any = boundary.load("@app/screens/shell/shared_section")
-					return if shared_sec then shared_sec.View(has_local) else nil
-				end),
 			},
+		shared_chats = if props.island then nil else function(area: Ref): Node
+			return ui.show(function(): boolean
+				return not streamer.active:get() and auth.signed_in:get()
+			end, function(): Node?
+				local shared_sec: any = boundary.load("@app/screens/shell/shared_section")
+				return if shared_sec then shared_sec.View(has_local, shared.compact, area) else nil
+			end)
+		end,
 		tip = if props.island then nil else foot_notes(),
 		offset = if props.island then nil else shared.offset,
 		folded = if props.island then nil else shared.folded,

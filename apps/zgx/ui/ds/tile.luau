@@ -3,6 +3,7 @@ export type Props = {
 	hue: (string | () -> string?)?,
 	size: number?,
 	inside: Node?,
+	fallback: Node?,
 	src: (string | () -> string?)?,
 	emoji: (string | () -> string?)?,
 	project: (string | () -> string?)?,
@@ -89,6 +90,9 @@ local function tile(props: Props): Node
 		}
 	end
 	local function hued(): Node
+		if props.fallback then
+			return ui.div { w = size, h = size, items = "center", justify = "center", props.fallback }
+		end
 		local hue = props.hue
 		local function initial(): string
 			local name = control.text(props.label) or ""

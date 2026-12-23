@@ -454,6 +454,12 @@
       "devices": "Devices",
       "sessions": "Sessions",
       "navigators": "Navigators",
+      "needs_you": "Needs you",
+      "running": "Running",
+      "recent": "Recent",
+      "active": "{n} active",
+      "review": "Review",
+      "reply": "Reply",
       "new_navigator": "New Navigator",
       "new_chat_in": "New chat in {name}",
       "new_chat_in_on": "New chat in {name} on {device}",
@@ -498,6 +504,7 @@
         "projects_first": "Projects first",
         "empty_projects": "Empty projects",
         "separate_navigators": "Separate Navigators",
+        "compact_navigators": "Compact Navigators",
         "lens": "Sidebar view",
         "activity": "Activity",
         "activity_settings": "Activity settings…"
@@ -3020,7 +3027,7 @@
     "activity": {
       "title": "Activity",
       "terms": "activity inbox sidebar working sleep asleep snooze archive auto-archive idle",
-      "description": "One list of the chats that need you, the latest at the top. Working, asleep and archived chats fold away at its end.",
+      "description": "See requests for your attention first, followed by running and recent chats. Asleep and archived chats stay at the bottom.",
       "view": {
         "label": "Activity sidebar",
         "description": "Show the sidebar as Activity instead of grouped by project or device. Also in the sidebar's … menu.",
@@ -3028,8 +3035,8 @@
       },
       "list_section": "Activity",
       "working": {
-        "label": "Fold working chats into Working",
-        "description": "A chat moves into Working while its agent runs, or waits on work that will wake it, and comes back to the top when it's done or needs you.",
+        "label": "Group running chats",
+        "description": "Show chats that are working or waiting on background tasks in Running. Turn this off to keep them in Recent.",
         "terms": "running agent shelf"
       },
       "sleep": {

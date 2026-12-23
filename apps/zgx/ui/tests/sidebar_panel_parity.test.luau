@@ -21,13 +21,13 @@ type Row = { h: number, inside: string }
 local function row(app: any, scope: string, label: string, title: string?): Row?
 	local tree = app:tree(`{scope} >> role:button "{label}"`)
 	local h: number? = nil
-	local left = 0
+	local left, right = 0, 0
 	local parts: { string } = {}
 	for line in tree:gmatch("[^\n]+") do
 		local x, w, hh = line:match(" (%-?%d+),%-?%d+ (%d+)x(%d+)")
 		if h == nil then
 			if x then
-				h, left = tonumber(hh), tonumber(x) :: number
+				h, left, right = tonumber(hh), tonumber(x) :: number, tonumber(w) :: number
 			end
 		elseif x and (tonumber(w) :: number) > 0 then
 			local at = (tonumber(x) :: number) - left
@@ -35,7 +35,10 @@ local function row(app: any, scope: string, label: string, title: string?): Row?
 			local hidden = line:find(" hidden", 1, true) ~= nil
 			if words then
 				local time = words == "now" or words:match("^%d+[smhdw]$") ~= nil
-				if words ~= title and not time and not hidden then
+				if not hidden and words:match("^%d+$") then
+					-- Projects have different totals in each pane. Compare their right insets.
+					table.insert(parts, `count@{right - at - (tonumber(w) :: number)}`)
+				elseif words ~= title and not time and not hidden then
 					table.insert(parts, `"{words}"@{at}`)
 				end
 			elseif line:find(" img ", 1, true) then

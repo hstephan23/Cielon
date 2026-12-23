@@ -333,9 +333,9 @@ test("sidebar-mp-polish: Archived shelf right-click context menu restores and de
 	expect(app:has("#shared-list >> #shared-row-z1")).to_be(false)
 
 	-- Under "Shared by me" filter, the archived owned share stays available on the Archived shelf without false empty state.
-	app:click('#sharing-filter >> role:button "Filter by sharing"')
+	app:click("#sidebar-org-switcher")
 	app:frames(16)
-	app:click('role:menuitem "Shared by me"')
+	app:click('#sharing-filter >> role:checkbox "Shared by me"')
 	app:frames(20)
 	expect(app:has("#sidebar-empty")).to_be(false)
 	expect(app:has(`{SIDE} >> "Archived"`)).to_be(true)
