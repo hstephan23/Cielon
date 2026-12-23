@@ -134,6 +134,54 @@ local nav_items = ui.computed(function(): { NavEntry }
 	return out
 end)
 
+local MAX_RAIL_NAVIGATORS = 4
+
+local function is_live_nav(entry: NavEntry): boolean
+	if entry.active_crew > 0 then
+		return true
+	end
+	local u = if entry.status then (URGENCY[entry.status] or 99) else 99
+	return u <= 6
+end
+
+local rail_nav_view = ui.computed(function(): { items: { NavEntry }, overflow: number }
+	local all = nav_items:get()
+	if #all <= MAX_RAIL_NAVIGATORS then
+		return { items = all, overflow = 0 }
+	end
+	local s = route.chat:get()
+	local active_sid = if s.name == "session" then s.session else nil
+	local deck: any = boundary.load("@app/screens/chat/horizon_deck")
+	local open_nav = if deck and deck.active_nav_id then deck.active_nav_id:get() else nil
+
+	local pinned: { NavEntry } = {}
+	local pinned_ids: { [string]: boolean } = {}
+	for _, entry in all do
+		if is_live_nav(entry) or entry.id == active_sid or entry.id == open_nav then
+			table.insert(pinned, entry)
+			pinned_ids[entry.id] = true
+		end
+	end
+	for _, entry in all do
+		if #pinned >= MAX_RAIL_NAVIGATORS then
+			break
+		end
+		if not pinned_ids[entry.id] then
+			table.insert(pinned, entry)
+			pinned_ids[entry.id] = true
+		end
+	end
+	return { items = pinned, overflow = math.max(0, #all - #pinned) }
+end)
+
+local visible_nav_items = ui.computed(function(): { NavEntry }
+	return rail_nav_view:get().items
+end)
+
+local nav_overflow_count = ui.computed(function(): number
+	return rail_nav_view:get().overflow
+end)
+
 local project_items = ui.computed(function(): { ProjEntry }
 	local now = sessions.now:get()
 	local all_p = now.projects or {}
@@ -609,12 +657,12 @@ M.Rail = ui.component(function(props: { top: (() -> number)?, hidden: (() -> boo
 						gap = "$space.2",
 						py = "$zeron.space.hair",
 						ui.show(function(): boolean
-							return #nav_items:get() > 0
+							return #visible_nav_items:get() > 0
 						end, ui.column {
 							w_full = true,
 							items = "center",
 							gap = "$space.1",
-							ui.each(nav_items, function(item: NavEntry, _i: number, row: State<NavEntry>): Node
+							ui.each(visible_nav_items, function(item: NavEntry, _i: number, row: State<NavEntry>): Node
 								return navigator_orb(item, row)
 							end, {
 								key = function(item: NavEntry): string
@@ -623,6 +671,47 @@ M.Rail = ui.component(function(props: { top: (() -> number)?, hidden: (() -> boo
 								w_full = true,
 								items = "center",
 								gap = "$space.1",
+							}),
+							ui.show(function(): boolean
+								return nav_overflow_count:get() > 0
+							end, ui.button {
+								id = "constellation-nav-overflow",
+								w = ui.raw(34, "constellation navigator overflow pill"),
+								h = ui.raw(22, "constellation navigator overflow pill"),
+								shrink = 0,
+								items = "center",
+								justify = "center",
+								rounded = "$radius.full",
+								cursor = "pointer",
+								bg = "$zeron.selected.flat.bg",
+								border = 1,
+								border_color = "$border.subtle",
+								color = "$text.secondary",
+								hover = { bg = "$hover", color = "$text.primary" },
+								active = { bg = "$pressed" },
+								focus = control.ring,
+								label = function(): string
+									return `{nav_overflow_count:get()} more Navigators`
+								end,
+								tooltip = ds.Tooltip {
+									function(): string
+										local n = nav_overflow_count:get()
+										return `{n} more {if n == 1 then "Navigator" else "Navigators"} · Open sidebar`
+									end,
+								},
+								tooltip_placement = { side = "right", align = "center", offset = 6 },
+								on_click = function()
+									M.open_drawer()
+								end,
+								ui.text {
+									function(): string
+										return `+{nav_overflow_count:get()}`
+									end,
+									literal = true,
+									text_size = ui.raw(10, "navigator overflow badge count"),
+									weight = "$font.weight.semibold",
+									tabular = true,
+								},
 							}),
 						}),
 						ui.show(function(): boolean

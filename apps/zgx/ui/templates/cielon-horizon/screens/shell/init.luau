@@ -56,10 +56,16 @@ return function(): Node
 	local collapsed = ui.computed(function(): boolean
 		return not constellation.pinned:get() or view.collapsed:get() or not fit.current:get().sidebar
 	end)
+	local settings_collapsed = ui.computed(function(): boolean
+		return view.collapsed:get() or not fit.current:get().sidebar
+	end)
 	local drawer_collapsed = ui.computed(function(): boolean
 		return constellation.pinned:get() or not constellation.drawer_open:get()
 	end)
 	local bar_collapsed = ui.computed(function(): boolean
+		if route.current:get().name == "settings" then
+			return settings_collapsed:get()
+		end
 		if constellation.pinned:get() then
 			return collapsed:get()
 		end
@@ -157,7 +163,11 @@ return function(): Node
 		end
 	end
 	runs["shell.toggle_sidebar"] = function()
-		constellation.toggle_drawer()
+		if route.current:peek().name == "settings" then
+			view.collapsed:set(not view.collapsed:peek())
+		else
+			constellation.toggle_drawer()
+		end
 	end
 	runs["shell.toggle_files"] = function()
 		local name = route.chat:peek().name
@@ -444,7 +454,7 @@ return function(): Node
 						return false
 					end,
 					boundary.screen(boundary.named("shell.boundary.screen.settings"), "@app/screens/shell/settings", function(settings): Node
-						return settings.View({ inset = true, collapsed = collapsed :: any })
+						return settings.View({ inset = true, collapsed = settings_collapsed :: any })
 					end),
 				}
 			)

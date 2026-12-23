@@ -95,8 +95,8 @@ M.Picker = ui.component(function(props: Props): Node
 			},
 			ui.show(checked, ui.row {
 				absolute = true,
-				right = if avatar then 0 else "$space.2",
-				bottom = if avatar then 0 else "$space.1",
+				right = if avatar then 0 else ui.raw(8, "inset check badge inside random choice"),
+				bottom = if avatar then 0 else ui.raw(4, "inset check badge inside random choice"),
 				w = 14,
 				h = 14,
 				items = "center",

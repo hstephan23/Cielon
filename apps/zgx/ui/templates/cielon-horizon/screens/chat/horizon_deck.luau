@@ -35,7 +35,7 @@ fn fill(input: FillInput) -> vec4<f32> {
 	let p = input.p;
 	let sz = input.size;
 	let glow = input.params[0].rgb;
-	let span_half = max(input.params[0].w, 0.32);
+	let span_half = max(input.params[0].w, 0.06);
 	let ink = input.params[1].rgb;
 	let arc_r = max(input.params[2].x, 120.0);
 	let arc_cy = input.params[2].y;
@@ -77,10 +77,11 @@ fn fill(input: FillInput) -> vec4<f32> {
 	let d_inner = abs(dist - (arc_r - 10.0));
 	let inner_line = (1.0 - smoothstep(0.32, 1.05, d_inner)) * inner_fade;
 
-	let tick_step = 0.022;
-	let tick_pos = angle / tick_step;
+	let tick_spacing = 13.0;
+	let arc_len = angle * dist;
+	let tick_pos = arc_len / tick_spacing;
 	let tick_idx = round(tick_pos);
-	let tick_d = abs(tick_pos - tick_idx) * tick_step * dist;
+	let tick_d = abs(tick_pos - tick_idx) * tick_spacing;
 	let is_major = 1.0 - step(0.5, abs(tick_idx - floor(tick_idx / 4.0) * 4.0));
 	let tick_half = mix(2.4, 4.6, is_major);
 	let tick_rad = 1.0 - smoothstep(tick_half - 0.55, tick_half + 0.55, d_main);
@@ -247,6 +248,11 @@ type ArcLayout = {
 }
 
 -- Overlap-free orbital geometry across all viewport widths (400px..3000px).
+-- Keeps the celestial horizon curve gentle so outer stations never drop past the deck floor.
+local DECK_H = 114
+local ZENITH_Y = 34
+local MAX_ARC_DROP = 20
+
 local function compute_arc_layout(raw_w: number, station_count: number): ArcLayout
 	local w = math.max(raw_w, 340)
 	local compact = w < 780
@@ -256,7 +262,8 @@ local function compute_arc_layout(raw_w: number, station_count: number): ArcLayo
 	local gap = if compact then 6 else 10
 	local d1 = cap_half + st_half + gap
 	local d2 = st_w + gap
-	local wing = if compact then 68 else 96
+	-- Reserve clear room on the right for the control pill (+N, split/solo, fold) and matching left margin.
+	local wing = if compact then 116 else 132
 	local usable = math.max(0, w * 0.5 - wing - st_half)
 
 	local max_pairs = 0
@@ -281,15 +288,17 @@ local function compute_arc_layout(raw_w: number, station_count: number): ArcLayo
 	local leftmost_edge = if left_count > 0
 		then w * 0.5 - (d1 + (left_count - 1) * d2) - st_half
 		else w * 0.5 - cap_half
-	local show_left_caption = leftmost_edge >= 176
+	-- Left caption sits at x=16 with max_w=160 -> right edge 176; require >= 192 for clean gap.
+	local show_left_caption = leftmost_edge >= 192
 
-	local arc_r = math.clamp(w * 0.64, 300, 720)
-	local zenith_y = 36
+	local max_dx = if max_pairs > 0 then d1 + (max_pairs - 1) * d2 else 160
+	local min_r_for_drop = (max_dx * max_dx) / (2 * MAX_ARC_DROP) + MAX_ARC_DROP * 0.5
+	local arc_r = math.max(w * 1.15, min_r_for_drop, 560)
 	return {
 		w = w,
 		arc_r = arc_r,
-		arc_cy = zenith_y + arc_r,
-		zenith_y = zenith_y,
+		arc_cy = ZENITH_Y + arc_r,
+		zenith_y = ZENITH_Y,
 		st_w = st_w,
 		d1 = d1,
 		d2 = d2,
@@ -672,7 +681,7 @@ M.Deck = ui.component(function(): Node
 			return
 		end
 		local l = arc_layout:peek()
-		local span_half = math.clamp((l.w * 0.44) / l.arc_r, 0.34, 0.78)
+		local span_half = math.clamp((l.w * 0.44) / l.arc_r, 0.06, 0.78)
 		local g = st.glow or { 0.28, 0.86, 1.0 }
 		anime.utils.set(node, {
 			shaderParam0 = g[1],
@@ -682,7 +691,7 @@ M.Deck = ui.component(function(): Node
 			shaderParam8 = l.arc_r,
 			shaderParam9 = l.arc_cy,
 			shaderParam10 = l.zenith_y,
-			shaderParam11 = 10,
+			shaderParam11 = 9,
 			shaderParam12 = if st.has_alert then 1 else 0,
 		})
 	end
@@ -1106,7 +1115,7 @@ M.Deck = ui.component(function(): Node
 		left = function(): number
 			return math.floor(arc_layout:get().w * 0.5 - 52)
 		end,
-		top = ui.raw(16, "captain zenith perched on arc crest"),
+		top = ui.raw(14, "captain zenith perched on arc crest"),
 		w = ui.raw(104, "centered captain zenith slot"),
 		items = "center",
 		gap = "$zeron.space.hair",
@@ -1223,12 +1232,12 @@ M.Deck = ui.component(function(): Node
 					deck_w:set(size.w)
 				end
 			end,
-			-- Orbital Arc stage (96pt)
+			-- Orbital Arc stage (bounded height so outer stations never spill behind the chat card)
 			ui.div {
 				w_full = true,
-				h = ui.raw(96, "orbital horizon deck height"),
+				h = ui.raw(DECK_H, "orbital horizon deck height"),
 				relative = true,
-				overflow = "visible",
+				overflow = "hidden",
 				-- WGSL Celestial Horizon backdrop
 				ui.div {
 					ref = backdrop_ref,
@@ -1240,13 +1249,14 @@ M.Deck = ui.component(function(): Node
 					pointer_events = "none",
 					aria_hidden = true,
 					bg_shader = DECK_SHADER,
-					shader_params = { { 0.28, 0.86, 1.0, 0.62 }, "$text.primary", { 460, 496, 36, 10 }, { 0, 0, 0, 0 } },
+					shader_params = { { 0.28, 0.86, 1.0, 0.26 }, "$text.primary", { 1100, 1134, 34, 9 }, { 0, 0, 0, 0 } },
 					on_mount = sync_shader,
 				},
 				-- Left-wing subtle mission title & policy caption (auto-hides when stations extend near edge)
 				ui.column {
+					id = "horizon-deck-caption",
 					absolute = true,
-					left = "$space.4",
+					left = ui.raw(16, "left wing caption inset"),
 					top = ui.raw(14, "left wing caption"),
 					max_w = ui.raw(160, "keep clear of orbiting stations"),
 					gap = "$zeron.space.hair",
@@ -1451,8 +1461,9 @@ M.Deck = ui.component(function(): Node
 				}),
 				-- Right-wing floating control pill (overflow count, Solo/Split fleet, Fold deck)
 				ui.row {
+					id = "horizon-deck-controls",
 					absolute = true,
-					right = "$space.4",
+					right = ui.raw(16, "right wing deck controls inset"),
 					top = ui.raw(12, "right wing deck controls"),
 					items = "center",
 					gap = "$zeron.space.hair",

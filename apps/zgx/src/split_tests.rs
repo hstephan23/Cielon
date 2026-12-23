@@ -653,16 +653,56 @@ fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
     assert!(app.find("#horizon-alert-bar").is_some(), "live worker approval surfaces inline alert bar");
     assert!(app.find("#horizon-overflow-tasks").is_some(), "8 tasks show overflow count pill");
 
-    // Verify zero horizontal overlap between Captain and all visible orbiting stations across widths.
+    // Verify zero horizontal overlap between Captain, visible orbiting stations,
+    // left caption, and right controls, plus strict vertical containment inside the deck
+    // (no station may bleed down into the chat stage below).
     for width in [1240., 960., 760., 600.] {
         app.ui.scene.borrow_mut().resize(width, 820.);
         app.frames(25);
+        let deck = app.bounds("#horizon-fleet-deck");
+        let page = app.bounds("#shell-page");
+        let alert = app.bounds("#horizon-alert-bar");
+        let stage_bottom = if alert.height > 1. { alert.y } else { page.y };
+        let controls = app.bounds("#horizon-deck-controls");
+        assert!(
+            controls.x > deck.x + deck.width * 0.65,
+            "at {width}px: right-wing controls must dock on the right edge (deck={deck:?}, controls={controls:?})"
+        );
+        assert!(
+            controls.x + controls.width <= deck.x + deck.width + 1.0,
+            "at {width}px: right-wing controls overflowed right edge (deck={deck:?}, controls={controls:?})"
+        );
+
         let cap = app.bounds("#horizon-deck-captain");
-        let mut rects = vec![("captain".to_string(), cap)];
+        assert!(
+            cap.y >= deck.y - 0.5 && cap.y + cap.height <= stage_bottom + 1.0,
+            "at {width}px: captain ({cap:?}) bled outside deck stage (deck_y={}, stage_bottom={stage_bottom})",
+            deck.y
+        );
+        let mut rects = vec![
+            ("captain".to_string(), cap),
+            ("controls".to_string(), controls),
+        ];
+        if app.shown("#horizon-deck-caption") {
+            let caption = app.bounds("#horizon-deck-caption");
+            if caption.width > 1. {
+                assert!(
+                    caption.x >= deck.x + 10. && caption.x < deck.x + 40.,
+                    "at {width}px: left caption inset wrong (deck={deck:?}, caption={caption:?})"
+                );
+                rects.push(("caption".to_string(), caption));
+            }
+        }
         for tid in ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"] {
             let sel = format!("#horizon-station-{tid}");
             if app.find(&sel).is_some() {
-                rects.push((tid.to_string(), app.bounds(&sel)));
+                let r = app.bounds(&sel);
+                assert!(
+                    r.y >= deck.y - 0.5 && r.y + r.height <= stage_bottom + 1.0,
+                    "at {width}px: station {tid} ({r:?}) bled outside deck stage (deck_y={}, stage_bottom={stage_bottom})",
+                    deck.y
+                );
+                rects.push((tid.to_string(), r));
             }
         }
         for i in 0..rects.len() {
@@ -688,6 +728,109 @@ fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
     app.frames(40);
     assert!(app.find("#horizon-solo-captain").is_none(), "returned to solo captain");
     assert!(app.find("#horizon-fleet-deck").is_some(), "horizon deck still mounted");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_constellation_rail_caps_idle_navigators_with_overflow_pill() {
+    let root = scratch("horizon-rail-cap");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let live = compose(&t, "cielon-horizon");
+    let mut app = mount_at(&live.join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("navigator_chats"));
+    app.frames(25);
+
+    // Inject 7 Navigators: 1 actively working + 6 idle/done -> rail caps to 4 and shows +3 pill.
+    let avatars = [
+        "navigator_agent_01_glacier_blue",
+        "navigator_agent_02_golden_amber",
+        "navigator_agent_03_lime_mint",
+        "navigator_agent_04_cyberpunk_violet",
+        "navigator_agent_05_sakura_pink",
+        "navigator_agent_06_coral_sunset",
+        "navigator_agent_07_volcanic_ruby",
+    ];
+    let mut chats = Vec::new();
+    for (idx, avatar) in avatars.iter().enumerate() {
+        let i = idx + 1;
+        let status = if i == 1 { "working" } else { "done" };
+        chats.push(serde_json::json!({
+            "id": format!("nav-cap-{i}"),
+            "title": format!("Navigator Mission {i}"),
+            "kind": "navigator",
+            "status": status,
+            "updated": 1_700_000_000 + (10 - i),
+            "navigator_avatar": avatar
+        }));
+    }
+    let now = serde_json::json!({
+        "projects": [],
+        "chats": chats,
+        "children": {},
+        "archived": [],
+        "devices": [],
+        "places": { "pinned": [], "sections": [] }
+    });
+    app.host
+        .set_state("sessions", zgx_script::Value::from_json(&now.to_string()).unwrap())
+        .unwrap();
+    app.frames(30);
+
+    let visible_count = (1..=7)
+        .filter(|i| app.find(&format!("#constellation-nav-nav-cap-{i}")).is_some())
+        .count();
+    assert_eq!(visible_count, 4, "rail should cap idle Navigators to 4 visible orbs");
+    assert!(app.find("#constellation-nav-nav-cap-1").is_some(), "active working Navigator must stay visible");
+    assert!(app.find("#constellation-nav-overflow").is_some(), "overflow pill must appear for hidden Navigators");
+
+    // Clicking the +3 overflow pill opens the full Sidebar drawer.
+    app.click("#constellation-nav-overflow");
+    app.frames(35);
+    assert!(app.bounds("#shell-sidebar").width > 200., "clicking +N overflow opens full sidebar drawer");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_settings_shows_nav_and_toggles_cleanly() {
+    let root = scratch("horizon-settings");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let live = compose(&t, "cielon-horizon");
+    let mut app = mount_at(&live.join("shell_fixture.luau"), &root.join("state"));
+    app.frames(35);
+
+    // Open Settings from the Constellation Rail while sidebar is unpinned (default in Horizon).
+    app.click("#constellation-settings");
+    app.frames(40);
+    assert!(app.find("#shell-settings").is_some(), "settings view must mount");
+    let nav = app.bounds("#settings-nav");
+    assert!(
+        nav.width > 180.,
+        "settings navigation sidebar must open at full width even when Constellation Rail is unpinned: {nav:?}"
+    );
+
+    // Navigate across settings pages cleanly.
+    app.click("#settings-nav >> \"Appearance\"");
+    app.frames(35);
+    assert!(app.find("#settings-page").is_some());
+    app.click("#settings-nav >> \"Navigator\"");
+    app.frames(35);
+    assert!(app.find("#settings-page").is_some());
+
+    // Toggling the sidebar command while in Settings collapses and restores #settings-nav.
+    assert!(app.host.run_command("shell.toggle_sidebar"));
+    app.frames(40);
+    assert!(
+        app.bounds("#settings-nav").width < 1.,
+        "toggling sidebar in settings should collapse #settings-nav"
+    );
+    assert!(app.host.run_command("shell.toggle_sidebar"));
+    app.frames(40);
+    assert!(
+        app.bounds("#settings-nav").width > 180.,
+        "toggling sidebar again in settings should restore #settings-nav"
+    );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 

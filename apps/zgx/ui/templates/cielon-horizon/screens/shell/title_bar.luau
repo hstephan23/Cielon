@@ -320,7 +320,13 @@ return function(props: Props): Node
 		pointer_events = "none",
 		ds.TitleBar {
 			collapsed = props.collapsed,
-			on_toggle = constellation.toggle_drawer,
+			on_toggle = function()
+				if route.current:peek().name == "settings" then
+					shell_view.collapsed:set(not shell_view.collapsed:peek())
+				else
+					constellation.toggle_drawer()
+				end
+			end,
 			island = function(): boolean
 				return true
 			end,
