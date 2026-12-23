@@ -3619,6 +3619,14 @@ for raw in sys.stdin:
         send({"jsonrpc": "2.0", "id": mid, "result": {
             "sessionId": "s-1532",
             "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "gemini-4-neon",
+                "options": [
+                    {"value": "gemini-4-neon", "name": "Gemini Neon"}
+                ]
+            }, {
                 "id": "mode",
                 "category": "mode",
                 "type": "select",
@@ -3657,6 +3665,7 @@ for raw in sys.stdin:
     // 1. Auto access without explicit GEMINI_HOME: unmodified `antigravity acp`
     //    (no --app-data-dir, no --gemini-dir, no --dangerously-skip-permissions, no proxy/SSH env).
     let mut req = request("hello world");
+    req.model = None;
     req.access = AccessMode::Auto;
     req.auto_approve = false;
     req.system_instructions = Some("<zeron_cli>test</zeron_cli>".into());
@@ -3685,6 +3694,7 @@ for raw in sys.stdin:
     //    still with no `--app-data-dir`, proxy, or SSH spoofing.
     let explicit_home = dir.path().join("explicit-gemini");
     let mut req_full = request("hello full");
+    req_full.model = None;
     req_full.access = AccessMode::FullAccess;
     req_full.auto_approve = false;
     req_full.env.insert(
@@ -7292,5 +7302,177 @@ for raw in sys.stdin:
                 if msg == "5-hour limit reached (resets 2026-12-23T01:10:35Z)"
         )),
         "expected formatted -32003 quota error in {events:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_degraded_resume_without_models_errors_before_prompt_and_preserves_session_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let prompt_marker = dir.path().join("prompt-called");
+    let script = write_executable_script(
+        &dir,
+        "fake-agy-degraded-resume.py",
+        &format!(
+            r#"#!/usr/bin/env python3
+import json, pathlib, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{
+                "protocolVersion": 1,
+                "agentInfo": {{"name": "Antigravity ACP Server", "version": "1.6.2"}},
+                "agentCapabilities": {{
+                    "loadSession": True,
+                    "sessionCapabilities": {{"resume": {{}}}},
+                }},
+            }},
+        }})
+    elif method == "session/resume":
+        # Mirrors Antigravity 1.6.2 when loadCodeAssist/FetchAvailableModels fails with 503:
+        # session/resume returns mode options without any model options or availableModels.
+        send({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{
+                "sessionId": msg["params"]["sessionId"],
+                "modes": {{"currentModeId": "yolo"}},
+                "configOptions": [{{
+                    "id": "mode",
+                    "category": "mode",
+                    "type": "select",
+                    "currentValue": "yolo",
+                    "options": [{{"value": "yolo", "name": "YOLO"}}],
+                }}],
+            }},
+        }})
+    elif method == "session/prompt":
+        pathlib.Path({marker:?}).write_text("called")
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
+"#,
+            marker = prompt_marker.display().to_string(),
+        ),
+    );
+
+    let harness = AcpHarness::antigravity().with_executable(&script);
+    let mut req = request("why was your implementer OpenAI and not Gemini");
+    req.model = Some("gemini-4-neon".into());
+    req.reasoning = Some(ReasoningLevel::XHigh);
+    req.resume = Some("7f02ba3a-5006-4bd8-8faf-7b9fa1b7be1f".into());
+    let (controls, _steer, _token) = controls();
+    let events = run_to_end(&harness, req, controls).await;
+
+    assert!(
+        !prompt_marker.exists(),
+        "must not send session/prompt to a degraded Antigravity process with empty models"
+    );
+    assert_eq!(events.len(), 1, "expected only setup Done error: {events:?}");
+    match &events[0] {
+        AgentEvent::Done {
+            status: DoneStatus::Errored,
+            error: Some(err),
+            session_id,
+            ..
+        } => {
+            assert!(
+                err.contains("Antigravity could not load available models"),
+                "unexpected error: {err}"
+            );
+            assert_eq!(
+                session_id.as_deref(),
+                Some("7f02ba3a-5006-4bd8-8faf-7b9fa1b7be1f"),
+                "must preserve resumed session_id for the next retry"
+            );
+        }
+        other => panic!("expected setup DoneStatus::Errored, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_executor_unknown_placeholder_model_chunk_errors_and_closes_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_executable_script(
+        &dir,
+        "fake-agy-executor-placeholder.py",
+        r#"#!/usr/bin/env python3
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "Antigravity ACP Server", "version": "1.6.2"},
+                "agentCapabilities": {},
+            },
+        })
+    elif method == "session/new":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": "agy-m535",
+                "configOptions": [{
+                    "id": "model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "gemini-4-neon",
+                    "options": [{"value": "gemini-4-neon", "name": "Gemini Neon"}],
+                }],
+            },
+        })
+    elif method == "session/prompt":
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "agy-m535",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {
+                        "type": "text",
+                        "text": "\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found\n",
+                    },
+                },
+            },
+        })
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+"#,
+    );
+
+    let harness = AcpHarness::antigravity().with_executable(&script);
+    let mut req = request("hi");
+    req.model = Some("gemini-4-neon".into());
+    // Keep steer sender alive to prove run_session closes the poisoned ACP process on its own.
+    let (controls, _keep_steer_open, _token) = controls();
+    let events = run_to_end(&harness, req, controls).await;
+    let done = dones(&events);
+    assert_eq!(done.len(), 1, "{events:?}");
+    assert_eq!(done[0].0, DoneStatus::Errored, "{events:?}");
+    let err = done[0].1.as_deref().unwrap_or_default();
+    assert!(
+        err.contains("Antigravity could not load available models")
+            && err.contains("MODEL_PLACEHOLDER_M535"),
+        "unexpected error: {err}"
     );
 }

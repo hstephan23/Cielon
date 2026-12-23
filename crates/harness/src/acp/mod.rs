@@ -4160,6 +4160,7 @@ struct ConfigRules {
     effort_in_model_id: bool,
     effort_values: fn(Option<ReasoningLevel>, Option<&str>) -> Vec<&'static str>,
     access: AccessMode,
+    expects_model_catalog: bool,
 }
 
 fn initialize_params(harness: HarnessId) -> Value {
@@ -4425,34 +4426,67 @@ fn first_class_model_change(
     Ok(Some(requested.to_owned()))
 }
 
+const ANTIGRAVITY_EMPTY_MODELS_ERROR: &str =
+    "Antigravity could not load available models from its backend (temporary service outage — try again)";
+
+fn antigravity_server_identified(init: &Value) -> bool {
+    init.get("agentInfo")
+        .and_then(|info| info.get("name"))
+        .and_then(Value::as_str)
+        .is_some_and(|name| name.to_ascii_lowercase().contains("antigravity"))
+}
+
 fn validate_config_model_selection(
     session_response: &Value,
     requested: Option<&str>,
     model_options: &serde_json::Map<String, Value>,
+    expects_model_catalog: bool,
 ) -> Result<(), HarnessError> {
-    let Some(requested) = requested else {
-        return Ok(());
-    };
-    let Some(option) = session_response
+    let model_option = session_response
         .get("configOptions")
         .and_then(Value::as_array)
         .and_then(|options| {
             options.iter().find(|option| {
                 option.get("type").and_then(Value::as_str) == Some("select")
                     && option.get("category").and_then(Value::as_str) == Some("model")
+                    && option.get("id").and_then(Value::as_str) != Some("provider")
             })
-        })
-    else {
-        return Ok(());
-    };
-    let available: Vec<&str> = option
-        .get("options")
-        .and_then(Value::as_array)
+        });
+    let available: Vec<&str> = model_option
+        .and_then(|option| option.get("options").and_then(Value::as_array))
         .map(Vec::as_slice)
         .unwrap_or_default()
         .iter()
         .filter_map(|choice| choice.get("value").and_then(Value::as_str))
+        .filter(|value| !value.is_empty())
         .collect();
+    let has_first_class_models = session_response
+        .get("models")
+        .and_then(|models| models.get("availableModels"))
+        .and_then(Value::as_array)
+        .is_some_and(|models| {
+            models.iter().any(|model| {
+                model
+                    .get("modelId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty())
+            })
+        });
+    let structured_response = expects_model_catalog
+        || session_response.get("configOptions").is_some()
+        || session_response.get("models").is_some()
+        || session_response.get("modes").is_some();
+    if structured_response && available.is_empty() && !has_first_class_models {
+        return Err(HarnessError::Protocol(
+            ANTIGRAVITY_EMPTY_MODELS_ERROR.into(),
+        ));
+    }
+    let Some(requested) = requested else {
+        return Ok(());
+    };
+    if available.is_empty() {
+        return Ok(());
+    }
     let window = model_options.get("contextWindow").and_then(Value::as_str);
     if pick_model_value(requested, &available, window).is_some() {
         return Ok(());
@@ -4461,6 +4495,77 @@ fn validate_config_model_selection(
         "agent does not advertise requested model {requested}; available models: {}",
         available.join(", ")
     )))
+}
+
+#[derive(Default)]
+struct AntigravityExecutorErrorTracker {
+    seq: u64,
+    text: String,
+    non_error_activity: bool,
+}
+
+impl AntigravityExecutorErrorTracker {
+    const MAX_BYTES: usize = 512;
+
+    fn reset_if_needed(&mut self, seq: u64) {
+        if self.seq != seq {
+            self.seq = seq;
+            self.text.clear();
+            self.non_error_activity = false;
+        }
+    }
+
+    fn observe(&mut self, seq: u64, event: &AgentEvent) {
+        self.reset_if_needed(seq);
+        if self.non_error_activity {
+            return;
+        }
+        match event {
+            AgentEvent::TextDelta { text } => {
+                if self.text.len().saturating_add(text.len()) > Self::MAX_BYTES {
+                    self.non_error_activity = true;
+                    self.text.clear();
+                } else {
+                    self.text.push_str(text);
+                }
+            }
+            AgentEvent::ReasoningDelta { .. }
+            | AgentEvent::ToolCall { .. }
+            | AgentEvent::ToolResult { .. } => {
+                self.non_error_activity = true;
+                self.text.clear();
+            }
+            _ => {}
+        }
+    }
+
+    fn take_executor_model_error(&mut self, seq: u64) -> Option<String> {
+        self.reset_if_needed(seq);
+        if self.non_error_activity {
+            return None;
+        }
+        let detail = antigravity_executor_model_error(&self.text)?.to_owned();
+        self.text.clear();
+        Some(detail)
+    }
+}
+
+fn antigravity_executor_model_error(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') {
+        return None;
+    }
+    let body = trimmed
+        .strip_prefix('⚠')
+        .map(str::trim_start)
+        .unwrap_or(trimmed);
+    if body.starts_with("failed to construct executor: unknown model key MODEL_PLACEHOLDER_")
+        && body.ends_with(": model not found")
+    {
+        Some(body)
+    } else {
+        None
+    }
 }
 
 fn is_model_config_option(session_response: &Value, config_id: &str) -> bool {
@@ -6106,6 +6211,7 @@ async fn select_session_config(
             &session_response,
             requested_model.as_deref(),
             &request.model_options,
+            rules.expects_model_catalog,
         )?;
     }
     if let Some(model) = first_class_model_change(&session_response, requested_model.as_deref())? {
@@ -6288,17 +6394,19 @@ async fn run_session(session: Session) {
         turn_control.enable_generation_scoped_stop();
     }
     let request_input = std::sync::Arc::new(request_input);
-    let rules = ConfigRules {
-        harness,
-        effort_in_model_id,
-        effort_values,
-        access,
-    };
 
     let setup = async {
         let init = client
             .request("initialize", run_initialize_params(harness, access))
             .await?;
+        let rules = ConfigRules {
+            harness,
+            effort_in_model_id,
+            effort_values,
+            access,
+            expects_model_catalog: harness == HarnessId::Antigravity
+                && antigravity_server_identified(&init),
+        };
         let steer_ext = steering_supported(&init);
         let init_commands = scan_available_commands(&init);
         let inline_images =
@@ -6357,7 +6465,7 @@ async fn run_session(session: Session) {
             devin_selection.clone(),
         )
         .await?;
-        Ok::<(String, bool, bool, bool, bool, Vec<SlashCommand>, Value, Option<String>), HarnessError>((
+        Ok::<(String, bool, bool, bool, bool, Vec<SlashCommand>, Value, Option<String>, ConfigRules), HarnessError>((
             session_id,
             steer_ext,
             inline_images,
@@ -6366,6 +6474,7 @@ async fn run_session(session: Session) {
             init_commands,
             session_options,
             recovered_prompt,
+            rules,
         ))
     };
     let mut setup_exit = None;
@@ -6428,6 +6537,7 @@ async fn run_session(session: Session) {
         init_commands,
         mut session_options,
         recovered_prompt,
+        rules,
     ) = match res {
         Ok(v) => v,
         Err(e) => {
@@ -6642,6 +6752,7 @@ async fn run_session(session: Session) {
     let mut current_prompt_tools: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     let mut closed_tools = ClosedTools::default();
+    let mut antigravity_executor_errors = AntigravityExecutorErrorTracker::default();
     const BUSY_RECENT: Duration = Duration::from_secs(3);
     const CANCEL_FLUSH: Duration = Duration::from_secs(2);
     let mut cancel_flush_deadline: Option<tokio::time::Instant> = None;
@@ -7027,6 +7138,9 @@ async fn run_session(session: Session) {
                                         break;
                                     }
                                 }
+                                if harness == HarnessId::Antigravity && !predecessor_still_active {
+                                    antigravity_executor_errors.observe(prompt_seq, &ev);
+                                }
                                 if !send(&event_tx, ev).await {
                                     consumer_gone = true;
                                     break;
@@ -7193,12 +7307,24 @@ async fn run_session(session: Session) {
                     // Any superseded RPC that never answered before the replacement
                     // completed must not pin quiet!() false forever.
                     superseded_prompts.clear();
-                    let (status, mut error) = stop_outcome(&res, interrupted || stopped);
+                    let (mut status, mut error) = stop_outcome(&res, interrupted || stopped);
                     if !interrupted
                         && auth_method.is_some()
                         && res.as_ref().is_err_and(is_auth_required)
                     {
                         error = Some(not_signed_in(agent_name));
+                    }
+                    let mut antigravity_model_poisoned = false;
+                    if harness == HarnessId::Antigravity
+                        && status == DoneStatus::Completed
+                        && !interrupted
+                        && !stopped
+                        && let Some(detail) =
+                            antigravity_executor_errors.take_executor_model_error(prompt_seq)
+                    {
+                        status = DoneStatus::Errored;
+                        error = Some(format!("{ANTIGRAVITY_EMPTY_MODELS_ERROR}: {detail}"));
+                        antigravity_model_poisoned = true;
                     }
                     done_current = true;
                     completed_turn_gen = turn_gen;
@@ -7219,6 +7345,7 @@ async fn run_session(session: Session) {
                         break 'main;
                     }
                     if interrupted
+                        || antigravity_model_poisoned
                         || ((res.is_err() || (replacement_rejected && had_unconfirmed_cutover))
                             && !stopped)
                     {
@@ -7490,6 +7617,9 @@ async fn run_session(session: Session) {
                                     break 'main;
                                 }
                             }
+                        }
+                        if harness == HarnessId::Antigravity && !predecessor_still_active {
+                            antigravity_executor_errors.observe(prompt_seq, &ev);
                         }
                         if !send(&event_tx, ev).await {
                             break 'main;
@@ -10825,8 +10955,130 @@ mod tests {
         assert_eq!(unknown, "unknown-model");
         assert_eq!(level, None);
         assert!(
-            validate_config_model_selection(&session, Some(&unknown), &Default::default()).is_err()
+            validate_config_model_selection(
+                &session,
+                Some(&unknown),
+                &Default::default(),
+                true,
+            )
+            .is_err()
         );
+    }
+
+    #[test]
+    fn antigravity_empty_model_catalog_fails_with_backend_outage_error() {
+        let mode_only = json!({
+            "sessionId": "s-1",
+            "modes": {"currentModeId": "yolo"},
+            "configOptions": [{
+                "id": "mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "yolo",
+                "options": [{"value": "yolo", "name": "YOLO"}]
+            }]
+        });
+        let empty_model_option = json!({
+            "sessionId": "s-2",
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "options": []
+            }]
+        });
+        let empty_first_class = json!({
+            "sessionId": "s-3",
+            "models": {"availableModels": []}
+        });
+        let bare_real_server = json!({"sessionId": "s-4"});
+
+        for (response, requested, expects_catalog) in [
+            (&mode_only, Some("gemini-4-neon"), false),
+            (&mode_only, None, false),
+            (&empty_model_option, Some("gemini-4-neon"), false),
+            (&empty_model_option, None, false),
+            (&empty_first_class, Some("gemini-4-neon"), false),
+            (&bare_real_server, Some("gemini-4-neon"), true),
+            (&bare_real_server, None, true),
+        ] {
+            let err = validate_config_model_selection(
+                response,
+                requested,
+                &Default::default(),
+                expects_catalog,
+            )
+            .expect_err("degraded empty model catalog must fail setup");
+            assert_eq!(err.to_string(), format!("harness protocol error: {ANTIGRAVITY_EMPTY_MODELS_ERROR}"));
+        }
+
+        // Minimal test stub without structured fields or Antigravity agentInfo stays allowed.
+        assert!(
+            validate_config_model_selection(
+                &bare_real_server,
+                Some("gemini-4-neon"),
+                &Default::default(),
+                false,
+            )
+            .is_ok()
+        );
+
+        // Non-empty first-class models without a model configOption stays allowed.
+        let first_class_only = json!({
+            "sessionId": "s-5",
+            "models": {
+                "currentModelId": "gemini-4-neon-high",
+                "availableModels": [{"modelId": "gemini-4-neon-high", "name": "Gemini Neon (High)"}]
+            }
+        });
+        assert!(
+            validate_config_model_selection(
+                &first_class_only,
+                Some("gemini-4-neon-high"),
+                &Default::default(),
+                true,
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn antigravity_executor_model_error_tracker_matches_only_pure_executor_failure() {
+        let mut tracker = AntigravityExecutorErrorTracker::default();
+        tracker.observe(
+            1,
+            &AgentEvent::TextDelta {
+                text: "\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found\n".into(),
+            },
+        );
+        assert_eq!(
+            tracker.take_executor_model_error(1).as_deref(),
+            Some("failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found")
+        );
+
+        // Quoting the error inside an actual multi-line explanation must not match.
+        tracker.observe(
+            2,
+            &AgentEvent::TextDelta {
+                text: "Here is why you saw:\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found".into(),
+            },
+        );
+        assert_eq!(tracker.take_executor_model_error(2), None);
+
+        // Any thinking or tool activity disqualifies the turn as an executor construction error.
+        tracker.observe(
+            3,
+            &AgentEvent::ReasoningDelta {
+                text: "checking logs".into(),
+            },
+        );
+        tracker.observe(
+            3,
+            &AgentEvent::TextDelta {
+                text: "⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found".into(),
+            },
+        );
+        assert_eq!(tracker.take_executor_model_error(3), None);
     }
 
     #[test]
