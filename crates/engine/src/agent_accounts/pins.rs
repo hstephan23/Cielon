@@ -241,9 +241,13 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
         windows: Vec<cielon_proto::AgentUsageWindow>,
         plan_label: Option<String>,
     ) {
-        MuseRunEnvironment(self.0.clone())
-            .record_usage(harness, credential, windows, plan_label)
-            .await;
+        if harness == HarnessId::Muse {
+            MuseRunEnvironment(self.0.clone())
+                .record_usage(harness, credential, windows, plan_label)
+                .await;
+            return;
+        }
+        self.0.record_acp_plan_usage(harness, windows, plan_label);
     }
 }
 

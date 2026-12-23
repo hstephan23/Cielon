@@ -666,18 +666,10 @@ pub(crate) fn map_update_with_kinds(
             let commands = parse_commands(update.get("availableCommands"));
             vec![AgentEvent::AvailableCommands { commands }]
         }
-        "usage_update" => {
-            let tokens = update.get("used").and_then(Value::as_u64);
-            let window = ["max", "limit", "size", "contextWindow", "context_window"]
-                .iter()
-                .find_map(|key| update.get(*key).and_then(Value::as_u64))
-                .filter(|n| *n > 0);
-            if tokens.is_some() || window.is_some() {
-                vec![AgentEvent::ContextUsage { tokens, window }]
-            } else {
-                Vec::new()
-            }
-        }
+        "usage_update" => super::usage::context_usage_from_update(update)
+            .into_iter()
+            .collect(),
+        "token_usage" => Vec::new(),
         "current_mode_update" | "config_option_update" | "session_info_update" => Vec::new(),
         _ => Vec::new(),
     }

@@ -3381,6 +3381,92 @@ impl AgentAccounts {
         *lock(&self.inner.antigravity_probe) = None;
     }
 
+    pub(crate) fn record_acp_plan_usage(
+        &self,
+        harness: HarnessId,
+        windows: Vec<AgentUsageWindow>,
+        plan_label: Option<String>,
+    ) {
+        let plan_label = plan_label.filter(|l| !l.trim().is_empty());
+        if windows.is_empty() && plan_label.is_none() {
+            return;
+        }
+        let now = now_ms();
+        match harness {
+            HarnessId::Antigravity => {
+                let mut guard = lock(&self.inner.antigravity_probe);
+                let prev = guard.clone();
+                let prev_usage = prev.as_ref().and_then(|p| p.usage.clone());
+                let merged_windows = if windows.is_empty() {
+                    prev_usage.as_ref().map(|u| u.windows.clone()).unwrap_or_default()
+                } else {
+                    windows
+                };
+                let merged_plan = plan_label.or_else(|| prev_usage.and_then(|u| u.plan_label));
+                let has_windows = !merged_windows.is_empty();
+                let checked_at = if has_windows {
+                    Instant::now()
+                } else {
+                    // Keep the probe stale when only a tier label arrived so the next
+                    // account listing still runs `agy usage --json` for quota bars.
+                    Instant::now()
+                        .checked_sub(ANTIGRAVITY_PROBE_TTL)
+                        .unwrap_or_else(Instant::now)
+                };
+                let fetched_at = if has_windows {
+                    Some(now)
+                } else {
+                    prev.as_ref().and_then(|p| p.fetched_at)
+                };
+                *guard = Some(CachedAntigravityProbe {
+                    checked_at,
+                    fetched_at,
+                    signed_in: true,
+                    email: prev.and_then(|p| p.email),
+                    usage: Some(UsageSnapshot {
+                        windows: merged_windows,
+                        plan_label: merged_plan,
+                        codex_reset_credits: None,
+                    }),
+                    error: None,
+                });
+            }
+            HarnessId::Grok | HarnessId::Devin | HarnessId::Registry(_) => {
+                let account_key = match harness {
+                    HarnessId::Grok => self.detect_grok().map(|d| d.account_key),
+                    HarnessId::Devin => self.detect_devin().map(|d| d.account_key),
+                    HarnessId::Registry(_) => Some("acp".to_owned()),
+                    _ => None,
+                };
+                let Some(account_key) = account_key else {
+                    return;
+                };
+                let mut usage = lock(&self.inner.usage);
+                let key = usage_key(harness, &account_key);
+                let entry = usage.entry(key).or_default();
+                let prev_usage = entry.usage.clone();
+                let merged_windows = if windows.is_empty() {
+                    prev_usage.as_ref().map(|u| u.windows.clone()).unwrap_or_default()
+                } else {
+                    windows
+                };
+                let merged_plan = plan_label.or_else(|| prev_usage.and_then(|u| u.plan_label));
+                let credentials = entry.credentials.clone().unwrap_or_default();
+                entry.record(
+                    Ok(UsageSnapshot {
+                        windows: merged_windows,
+                        plan_label: merged_plan,
+                        codex_reset_credits: None,
+                    }),
+                    credentials,
+                    now,
+                );
+                self.persist_usage(&usage);
+            }
+            _ => {}
+        }
+    }
+
     async fn sign_out_antigravity(&self) -> Result<(), EngineError> {
         let acp = self
             .acp_harness(HarnessId::Antigravity)
@@ -3432,8 +3518,17 @@ impl AgentAccounts {
         let now = now_ms();
         match acp.antigravity_usage_json().await {
             Ok(body) => {
-                let email = usage::antigravity_usage_email(&body);
-                let parsed = usage::antigravity_cli_usage_snapshot(&body);
+                let email = usage::antigravity_usage_email(&body)
+                    .or_else(|| cached.as_ref().and_then(|c| c.email.clone()));
+                let mut parsed = usage::antigravity_cli_usage_snapshot(&body);
+                if let Some(ref mut snap) = parsed
+                    && snap.plan_label.is_none()
+                {
+                    snap.plan_label = cached
+                        .as_ref()
+                        .and_then(|c| c.usage.as_ref())
+                        .and_then(|u| u.plan_label.clone());
+                }
                 let entry = CachedAntigravityProbe {
                     checked_at: Instant::now(),
                     fetched_at: parsed.as_ref().map(|_| now),

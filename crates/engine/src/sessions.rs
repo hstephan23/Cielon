@@ -7805,13 +7805,12 @@ async fn drive_run(
         {
             let credential = lock(&inner.runs)
                 .get(&chat_id)
-                .and_then(|h| h.credential.clone());
-            if let Some(credential) = credential {
-                inner
-                    .registry
-                    .record_plan_usage(harness_id, &credential, windows.clone(), plan_label.clone())
-                    .await;
-            }
+                .and_then(|h| h.credential.clone())
+                .unwrap_or_default();
+            inner
+                .registry
+                .record_plan_usage(harness_id, &credential, windows.clone(), plan_label.clone())
+                .await;
             continue;
         }
         if let AgentEvent::ContextUsage { tokens, window } = &event {

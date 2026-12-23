@@ -21,6 +21,7 @@ pub fn antigravity(body: &serde_json::Value) -> Option<(Vec<AgentUsageWindow>, O
         let name = group
             .get("displayName")
             .or_else(|| group.get("display_name"))
+            .or_else(|| group.get("name"))
             .and_then(|v| v.as_str())
             .unwrap_or_default();
         let (group_rank, group_label) = antigravity_group(name);
@@ -80,6 +81,7 @@ fn antigravity_span(bucket: &serde_json::Value) -> (u8, String) {
             let name = bucket
                 .get("displayName")
                 .or_else(|| bucket.get("display_name"))
+                .or_else(|| bucket.get("name"))
                 .and_then(|n| n.as_str())
                 .map(|n| n.trim_end_matches(" Remaining").trim_end_matches(" Limit").trim())
                 .filter(|n| !n.is_empty())
@@ -196,6 +198,186 @@ pub fn parse_when(value: Option<&serde_json::Value>) -> Option<DateTime<Utc>> {
     }
 }
 
+/// Parses an ACP `quota/status` response or `quota/status_update` notification
+/// (`{ "pools": [...] }`) into Cielon usage windows in the Agent's display order.
+/// Returns `None` if `pools` is missing or not an array; returns `Some(vec![])`
+/// for an empty or un-metered snapshot (e.g. API-key sessions).
+pub fn acp_quota(body: &serde_json::Value) -> Option<Vec<AgentUsageWindow>> {
+    let pools = body.get("pools")?.as_array()?;
+    let mut windows = Vec::new();
+    let multi_pool = pools.len() > 1;
+    for pool in pools {
+        let pool_id = pool
+            .get("poolId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or_default();
+        let pool_label = pool
+            .get("label")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let generic_pool = pool_label
+            .as_deref()
+            .map(|l| l.to_ascii_lowercase())
+            .is_none_or(|l| matches!(l.as_str(), "plan" | "plan usage" | "usage" | "default"))
+            && matches!(pool_id, "" | "plan" | "default");
+        let Some(meters) = pool.get("meters").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for meter in meters {
+            let Some(used_fraction) = acp_meter_used_fraction(meter) else {
+                continue;
+            };
+            let meter_label = acp_meter_label(meter);
+            let label = match pool_label.as_deref() {
+                Some(prefix) if multi_pool || !generic_pool => {
+                    combine_acp_quota_label(prefix, &meter_label)
+                }
+                _ => meter_label,
+            };
+            windows.push(AgentUsageWindow {
+                label,
+                used_fraction,
+                resets_at: parse_when(meter.get("resetsAt")),
+            });
+        }
+    }
+    Some(windows)
+}
+
+fn acp_meter_used_fraction(meter: &serde_json::Value) -> Option<f32> {
+    if let Some(pct) = meter.get("usedPercent").and_then(|v| v.as_f64())
+        && pct.is_finite()
+    {
+        return Some((pct / 100.0).clamp(0.0, 1.0) as f32);
+    }
+    if let Some(limit) = meter.get("limit").and_then(|v| v.as_f64())
+        && limit.is_finite()
+        && limit > 0.0
+    {
+        if let Some(used) = meter.get("used").and_then(|v| v.as_f64())
+            && used.is_finite()
+        {
+            return Some((used / limit).clamp(0.0, 1.0) as f32);
+        }
+        if let Some(remaining) = meter.get("remaining").and_then(|v| v.as_f64())
+            && remaining.is_finite()
+        {
+            return Some((1.0 - remaining / limit).clamp(0.0, 1.0) as f32);
+        }
+    }
+    if meter.get("status").and_then(|v| v.as_str()) == Some("exceeded") {
+        return Some(1.0);
+    }
+    None
+}
+
+fn acp_meter_label(meter: &serde_json::Value) -> String {
+    if let Some(label) = meter
+        .get("label")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return label.to_owned();
+    }
+    if let Some(window) = meter
+        .get("window")
+        .and_then(|v| v.as_str())
+        .and_then(iso8601_window_label)
+    {
+        return window;
+    }
+    let id = meter
+        .get("meterId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default();
+    match id.to_ascii_lowercase().as_str() {
+        "five_hour" | "5h" | "session" => "Session".to_owned(),
+        "daily" | "day" | "1d" => "Day".to_owned(),
+        "seven_day" | "weekly" | "week" | "7d" => "Week".to_owned(),
+        "monthly" | "month" | "30d" => "Month".to_owned(),
+        "" => "Limit".to_owned(),
+        other => {
+            let pretty = other.replace(['_', '-'], " ");
+            let mut chars = pretty.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => "Limit".to_owned(),
+            }
+        }
+    }
+}
+
+fn iso8601_window_label(raw: &str) -> Option<String> {
+    let s = raw.trim().to_ascii_uppercase();
+    let rest = s.strip_prefix('P')?;
+    if rest.is_empty() {
+        return None;
+    }
+    match rest {
+        "T5H" => return Some("Session".to_owned()),
+        "1D" | "T24H" => return Some("Day".to_owned()),
+        "7D" | "1W" | "T168H" => return Some("Week".to_owned()),
+        "1M" | "30D" | "31D" => return Some("Month".to_owned()),
+        _ => {}
+    }
+    let (date_part, time_part) = match rest.split_once('T') {
+        Some((d, t)) => (d, t),
+        None => (rest, ""),
+    };
+    let mut parts = Vec::new();
+    let mut parse_segment = |segment: &str, is_time: bool| -> Option<()> {
+        let mut num = String::new();
+        for ch in segment.chars() {
+            if ch.is_ascii_digit() {
+                num.push(ch);
+            } else {
+                let n: u64 = num.parse().ok()?;
+                num.clear();
+                let unit = match (is_time, ch) {
+                    (false, 'Y') => "y",
+                    (false, 'M') => "mo",
+                    (false, 'W') => "w",
+                    (false, 'D') => "d",
+                    (true, 'H') => "h",
+                    (true, 'M') => "m",
+                    (true, 'S') => "s",
+                    _ => return None,
+                };
+                if n > 0 {
+                    parts.push(format!("{n}{unit}"));
+                }
+            }
+        }
+        num.is_empty().then_some(())
+    };
+    parse_segment(date_part, false)?;
+    parse_segment(time_part, true)?;
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+fn combine_acp_quota_label(pool_label: &str, meter_label: &str) -> String {
+    let pool_lower = pool_label.to_ascii_lowercase();
+    let meter_lower = meter_label.to_ascii_lowercase();
+    if meter_lower.is_empty() || meter_lower == "quota" || meter_lower == "limit" {
+        return pool_label.to_owned();
+    }
+    if meter_lower == pool_lower || meter_lower.starts_with(&format!("{pool_lower} ")) {
+        return meter_label.to_owned();
+    }
+    if pool_lower.contains("weekly") && matches!(meter_lower.as_str(), "week" | "weekly" | "weekly limit") {
+        return pool_label.to_owned();
+    }
+    if pool_lower == "plan usage" || pool_lower == "plan" {
+        return meter_label.to_owned();
+    }
+    format!("{pool_label} {meter_label}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,5 +431,117 @@ mod tests {
         assert_eq!(plan, None);
         assert_eq!(antigravity(&serde_json::json!({ "error": "x" })), None);
         assert_eq!(antigravity(&serde_json::json!({ "groups": [] })), Some((Vec::new(), None)));
+    }
+
+    #[test]
+    fn antigravity_accepts_cli_1_6_name_fields_on_groups_and_buckets() {
+        let body = serde_json::json!({
+            "groups": [
+                {
+                    "name": "Gemini Models",
+                    "buckets": [
+                        { "id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 0.56875, "reset_time": "2026-12-27T03:10:04Z" },
+                        { "id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 0.89135, "reset_time": "2026-12-23T01:10:35Z" }
+                    ]
+                },
+                {
+                    "name": "Claude and GPT models",
+                    "buckets": [
+                        { "id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 1 },
+                        { "id": "3p-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 1 }
+                    ]
+                }
+            ]
+        });
+        let (windows, plan) = antigravity(&body).unwrap();
+        let labels: Vec<&str> = windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Gemini Session", "Gemini Week", "Claude & GPT Session", "Claude & GPT Week"]
+        );
+        assert!((windows[0].used_fraction - (1.0 - 0.89135)).abs() < 1e-5);
+        assert!((windows[1].used_fraction - (1.0 - 0.56875)).abs() < 1e-5);
+        assert_eq!(windows[2].used_fraction, 0.0);
+        assert_eq!(plan, None);
+    }
+
+    #[test]
+    fn acp_quota_maps_pools_meters_iso_windows_and_skips_unmetered_balances() {
+        let claude_like = serde_json::json!({
+            "pools": [
+                {
+                    "poolId": "plan",
+                    "label": "Plan usage",
+                    "state": "exhausted",
+                    "meters": [
+                        { "meterId": "five_hour", "label": "5-hour limit", "usedPercent": 100, "window": "PT5H", "resetsAt": "2026-10-06T18:00:00Z", "status": "exceeded" },
+                        { "meterId": "seven_day", "label": "Weekly limit", "usedPercent": 64, "window": "P7D", "resetsAt": "2026-10-09T09:00:00Z", "status": "ok" }
+                    ]
+                },
+                {
+                    "poolId": "seven_day_opus",
+                    "label": "Opus weekly",
+                    "state": "available",
+                    "meters": [
+                        { "meterId": "seven_day", "usedPercent": 20, "window": "P7D" }
+                    ]
+                },
+                {
+                    "poolId": "extra_usage",
+                    "label": "Extra usage",
+                    "state": "available",
+                    "meters": [
+                        { "meterId": "monthly_cap", "label": "Monthly spend limit", "used": 12.4, "limit": 50, "unit": "USD", "resetsAt": "2026-11-01T00:00:00Z" }
+                    ]
+                },
+                {
+                    "poolId": "disabled_pool",
+                    "label": "Org cap",
+                    "state": "unavailable",
+                    "meters": []
+                }
+            ]
+        });
+        let windows = acp_quota(&claude_like).unwrap();
+        let labels: Vec<&str> = windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["5-hour limit", "Weekly limit", "Opus weekly", "Extra usage Monthly spend limit"]
+        );
+        assert_eq!(windows[0].used_fraction, 1.0);
+        assert!((windows[1].used_fraction - 0.64).abs() < 1e-6);
+        assert!((windows[2].used_fraction - 0.20).abs() < 1e-6);
+        assert!((windows[3].used_fraction - 0.248).abs() < 1e-5);
+        assert_eq!(windows[0].resets_at.unwrap().to_rfc3339(), "2026-10-06T18:00:00+00:00");
+
+        let codex_like = serde_json::json!({
+            "pools": [
+                {
+                    "poolId": "codex",
+                    "state": "available",
+                    "meters": [
+                        { "meterId": "primary", "usedPercent": 42, "window": "PT5H" },
+                        { "meterId": "secondary", "usedPercent": 17, "window": "P7D" }
+                    ]
+                },
+                {
+                    "poolId": "credits",
+                    "label": "Credits",
+                    "state": "available",
+                    "meters": [
+                        { "meterId": "balance", "remaining": 118.5, "unit": "credits" },
+                        { "meterId": "spend_cap", "label": "Monthly spend limit", "used": 31.5, "limit": 150, "unit": "credits", "window": "P1M" }
+                    ]
+                }
+            ]
+        });
+        let codex_windows = acp_quota(&codex_like).unwrap();
+        let labels: Vec<&str> = codex_windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(labels, ["Session", "Week", "Credits Monthly spend limit"]);
+        assert!((codex_windows[0].used_fraction - 0.42).abs() < 1e-6);
+        assert!((codex_windows[2].used_fraction - 0.21).abs() < 1e-6);
+
+        assert_eq!(acp_quota(&serde_json::json!({ "pools": [] })), Some(Vec::new()));
+        assert_eq!(acp_quota(&serde_json::json!({ "error": "nope" })), None);
     }
 }

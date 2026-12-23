@@ -6918,3 +6918,379 @@ for raw in sys.stdin:
         "all three steers must confirm in FIFO order: {events:?}"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn acp_token_usage_capability_and_dedup_with_setup_context_and_quota() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_executable_script(
+        &dir,
+        "acp-v1-39",
+        r#"#!/usr/bin/env python3
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method is None:
+        continue
+    if method == "initialize":
+        caps = msg.get("params", {}).get("clientCapabilities", {})
+        assert caps.get("session", {}).get("tokenUsage") == {}, f"missing tokenUsage cap: {caps}"
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": True,
+                    "quota": {},
+                },
+            },
+        })
+    elif method == "session/new":
+        # Emit restored/initial context + historical cumulativeUsage during setup.
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-v39",
+                "update": {
+                    "sessionUpdate": "usage_update",
+                    "used": 10000,
+                    "size": 200000,
+                    "cost": {"amount": 0.25, "currency": "USD"},
+                    "cumulativeUsage": {
+                        "totalTokens": 50000,
+                        "inputTokens": 45000,
+                        "outputTokens": 5000,
+                        "cachedReadTokens": 30000,
+                    },
+                },
+            },
+        })
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s-v39"}})
+    elif method == "quota/status":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "pools": [{
+                    "poolId": "plan",
+                    "label": "Plan usage",
+                    "state": "available",
+                    "meters": [
+                        {"meterId": "five_hour", "label": "5-hour limit", "usedPercent": 35, "window": "PT5H"},
+                        {"meterId": "seven_day", "label": "Weekly limit", "usedPercent": 12, "window": "P7D"},
+                    ],
+                }],
+            },
+        })
+    elif method == "session/prompt":
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-v39",
+                "update": {
+                    "sessionUpdate": "token_usage",
+                    "model": "claude-opus-5-6",
+                    "usage": {
+                        "totalTokens": 12000,
+                        "inputTokens": 11000,
+                        "outputTokens": 1000,
+                        "cachedReadTokens": 8000,
+                        "thoughtTokens": 400,
+                    },
+                },
+            },
+        })
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-v39",
+                "update": {
+                    "sessionUpdate": "usage_update",
+                    "used": 22000,
+                    "size": 200000,
+                    "cost": {"amount": 0.30, "currency": "USD"},
+                    "cumulativeUsage": {
+                        "totalTokens": 62000,
+                        "inputTokens": 56000,
+                        "outputTokens": 6000,
+                        "cachedReadTokens": 38000,
+                    },
+                },
+            },
+        })
+        # Push a live quota update mid-turn.
+        send({
+            "jsonrpc": "2.0",
+            "method": "quota/status_update",
+            "params": {
+                "pools": [{
+                    "poolId": "plan",
+                    "label": "Plan usage",
+                    "state": "available",
+                    "meters": [
+                        {"meterId": "five_hour", "label": "5-hour limit", "usedPercent": 40, "window": "PT5H"},
+                    ],
+                }],
+            },
+        })
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-v39",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}},
+            },
+        })
+        # Even if a transitional server still repeats PromptResponse.usage, it must not double-count.
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "stopReason": "end_turn",
+                "usage": {"totalTokens": 12000, "inputTokens": 11000, "outputTokens": 1000},
+            },
+        })
+"#,
+    );
+
+    let harness = AcpHarness::grok().with_executable(&script);
+
+    // Direct ACP quota_status probe works cleanly.
+    let probed = harness
+        .quota_status()
+        .await
+        .expect("quota_status succeeds")
+        .expect("quota supported");
+    assert_eq!(probed.len(), 2);
+    assert_eq!(probed[0].label, "5-hour limit");
+    assert!((probed[0].used_fraction - 0.35).abs() < 1e-6);
+
+    let (controls, steer_tx, _token) = controls();
+    drop(steer_tx);
+    let mut stream = harness.run(request("hi"), controls).await.unwrap();
+    let mut events = Vec::new();
+    while let Some(item) = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("turn completed")
+    {
+        events.push(item.expect("event"));
+    }
+
+    // Setup ContextUsage (10000/200000) AND live turn ContextUsage (22000/200000) both arrive.
+    let contexts: Vec<(Option<u64>, Option<u64>)> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ContextUsage { tokens, window } => Some((*tokens, *window)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        contexts,
+        vec![(Some(10000), Some(200000)), (Some(22000), Some(200000))]
+    );
+
+    // Exactly ONE ApiUsage event for the single token_usage call (no double-count from cumulativeUsage or PromptResponse.usage).
+    let api_usages: Vec<(&str, cielon_proto::ApiUsage)> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ApiUsage { model, usage } => Some((model.as_str(), *usage)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(api_usages.len(), 1, "expected 1 ApiUsage, got {api_usages:?}");
+    assert_eq!(api_usages[0].0, "claude-opus-5-6");
+    assert_eq!(api_usages[0].1.input, 3000);
+    assert_eq!(api_usages[0].1.cache_read, 8000);
+    assert_eq!(api_usages[0].1.output, 1000);
+
+    // PlanUsage includes the pushed quota/status_update (40%).
+    let plan_usages: Vec<&[cielon_proto::AgentUsageWindow]> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::PlanUsage { windows, .. } => Some(windows.as_slice()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        plan_usages
+            .iter()
+            .any(|ws| ws.iter().any(|w| w.label == "5-hour limit" && (w.used_fraction - 0.40).abs() < 1e-6)),
+        "expected pushed quota/status_update PlanUsage, got {plan_usages:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_turn_usage_streams_deltas_reconciles_prompt_response_and_formats_quota_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_executable_script(
+        &dir,
+        "antigravity",
+        r#"#!/usr/bin/env python3
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+turns = 0
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method is None:
+        continue
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "_meta": {"antigravity": {"tier": True, "turnUsage": True}},
+                },
+            },
+        })
+    elif method == "session/new":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": "agy-u1",
+                "_meta": {"antigravity": {"tier": {"id": "g1-ultra-tier", "name": "Google AI Ultra"}}},
+            },
+        })
+    elif method == "session/prompt":
+        turns += 1
+        if turns == 1:
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "agy-u1",
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": 12432,
+                        "size": 1048576,
+                        "_meta": {"antigravity": {"turnUsage": {
+                            "inputTokens": 12195, "outputTokens": 237,
+                            "cachedReadTokens": 0, "cachedWriteTokens": 0,
+                            "thoughtTokens": 158, "totalTokens": 12432
+                        }}},
+                    },
+                },
+            })
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "agy-u1",
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": 12501,
+                        "size": 1048576,
+                        "_meta": {"antigravity": {"turnUsage": {
+                            "inputTokens": 14670, "outputTokens": 274,
+                            "cachedReadTokens": 9989, "cachedWriteTokens": 0,
+                            "thoughtTokens": 192, "totalTokens": 24933
+                        }}},
+                    },
+                },
+            })
+            send({
+                "jsonrpc": "2.0",
+                "id": mid,
+                "result": {
+                    "stopReason": "end_turn",
+                    "usage": {
+                        "inputTokens": 14670, "outputTokens": 274,
+                        "cachedReadTokens": 9989, "cachedWriteTokens": 0,
+                        "thoughtTokens": 192, "totalTokens": 24933
+                    },
+                },
+            })
+        else:
+            send({
+                "jsonrpc": "2.0",
+                "id": mid,
+                "error": {
+                    "code": -32003,
+                    "message": "5-hour limit reached",
+                    "data": {"poolId": "plan", "meterId": "five_hour", "resetsAt": "2026-12-23T01:10:35Z"},
+                },
+            })
+"#,
+    );
+
+    let harness = AcpHarness::antigravity().with_executable(&script);
+    let (controls, steer_tx, _token) = controls();
+    let mut steer_tx = Some(steer_tx);
+    let mut req = request("turn 1");
+    req.model = Some("gemini-4-neon".into());
+    let mut stream = harness.run(req, controls).await.unwrap();
+    let mut events = Vec::new();
+    while let Some(item) = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("events settled")
+    {
+        let ev = item.expect("event");
+        if matches!(ev, AgentEvent::Done { status: DoneStatus::Completed, .. })
+            && let Some(tx) = steer_tx.take()
+        {
+            tx.send(SteerMessage::text("turn 2")).await.unwrap();
+            events.push(ev);
+            continue;
+        }
+        let finished_err = matches!(ev, AgentEvent::Done { status: DoneStatus::Errored, .. });
+        events.push(ev);
+        if finished_err {
+            break;
+        }
+    }
+
+    // Tier plan label emitted on setup.
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::PlanUsage { windows, plan_label: Some(label) }
+            if windows.is_empty() && label == "Google AI Ultra"
+    )));
+
+    // Two per-step ApiUsage deltas sum to the exact turn total (no double-count at PromptResponse).
+    let api_usages: Vec<cielon_proto::ApiUsage> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ApiUsage { usage, .. } => Some(*usage),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(api_usages.len(), 2, "expected 2 step deltas, got {api_usages:?}");
+    let mut summed = cielon_proto::ApiUsage::default();
+    for u in api_usages {
+        summed.add_usage(u);
+    }
+    assert_eq!(summed.input, 14670);
+    assert_eq!(summed.cache_read, 9989);
+    assert_eq!(summed.output, 274);
+    assert_eq!(summed.tokens(), 24933);
+
+    // Turn 2 Quota exceeded (-32003) formats cleanly with resetsAt.
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Done { status: DoneStatus::Errored, error: Some(msg), .. }
+                if msg == "5-hour limit reached (resets 2026-12-23T01:10:35Z)"
+        )),
+        "expected formatted -32003 quota error in {events:?}"
+    );
+}

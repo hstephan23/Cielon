@@ -675,12 +675,14 @@ pub(super) fn antigravity_usage_email(body: &serde_json::Value) -> Option<String
         }
         None
     };
-    extract(body).or_else(|| {
-        ["account", "user", "profile", "data"]
-            .iter()
-            .filter_map(|key| body.get(*key))
-            .find_map(extract)
-    })
+    extract(body)
+        .or_else(|| body.pointer("/command/data").and_then(extract))
+        .or_else(|| {
+            ["account", "user", "profile", "data", "command"]
+                .iter()
+                .filter_map(|key| body.get(*key))
+                .find_map(extract)
+        })
 }
 
 fn antigravity_plan_label(body: &serde_json::Value) -> Option<String> {
@@ -733,12 +735,14 @@ fn antigravity_plan_label(body: &serde_json::Value) -> Option<String> {
         }
         None
     };
-    extract(body).or_else(|| {
-        ["account", "data", "usage", "user"]
-            .iter()
-            .filter_map(|key| body.get(*key))
-            .find_map(extract)
-    })
+    extract(body)
+        .or_else(|| body.pointer("/command/data").and_then(extract))
+        .or_else(|| {
+            ["account", "data", "usage", "user", "command"]
+                .iter()
+                .filter_map(|key| body.get(*key))
+                .find_map(extract)
+        })
 }
 
 fn antigravity_cli_group(name: &str) -> (u8, String) {
@@ -905,17 +909,17 @@ fn antigravity_reset_when(item: &serde_json::Value) -> Option<DateTime<Utc>> {
 
 pub(super) fn antigravity_cli_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnapshot> {
     let plan_label = antigravity_plan_label(body);
-    if let Some((windows, tier_plan)) = cielon_proto::plan_usage::antigravity(body) {
-        return Some(UsageSnapshot {
-            windows,
-            plan_label: tier_plan.or(plan_label),
-            codex_reset_credits: None,
-        });
-    }
-    for container_key in ["quota", "data", "usage", "account"] {
-        if let Some(nested) = body.get(container_key)
-            && let Some((windows, tier_plan)) = cielon_proto::plan_usage::antigravity(nested)
-        {
+    let containers = [
+        Some(body),
+        body.pointer("/command/data"),
+        body.get("command"),
+        body.get("quota"),
+        body.get("data"),
+        body.get("usage"),
+        body.get("account"),
+    ];
+    for container in containers.into_iter().flatten() {
+        if let Some((windows, tier_plan)) = cielon_proto::plan_usage::antigravity(container) {
             return Some(UsageSnapshot {
                 windows,
                 plan_label: tier_plan.or(plan_label),
@@ -939,19 +943,11 @@ pub(super) fn antigravity_cli_usage_snapshot(body: &serde_json::Value) -> Option
     let items: Option<&Vec<serde_json::Value>> = body
         .as_array()
         .or_else(|| {
-            ARRAY_KEYS
-                .iter()
-                .find_map(|key| body.get(*key).and_then(|v| v.as_array()))
-        })
-        .or_else(|| {
-            ["quota", "data", "usage", "account"]
-                .iter()
-                .filter_map(|key| body.get(*key))
-                .find_map(|nested| {
-                    ARRAY_KEYS
-                        .iter()
-                        .find_map(|key| nested.get(*key).and_then(|v| v.as_array()))
-                })
+            containers.into_iter().flatten().find_map(|nested| {
+                ARRAY_KEYS
+                    .iter()
+                    .find_map(|key| nested.get(*key).and_then(|v| v.as_array()))
+            })
         });
 
     let Some(items) = items else {
@@ -1076,6 +1072,47 @@ mod antigravity_tests {
 
         assert!(antigravity_cli_usage_snapshot(&serde_json::json!({ "quotas": [] })).is_some());
         assert!(antigravity_cli_usage_snapshot(&serde_json::json!({ "error": "nope" })).is_none());
+
+        // Real `agy usage --json` 1.6.2 envelope wraps groups under `command.data` with `name`.
+        let agy_1_6 = serde_json::json!({
+            "conversation_id": "",
+            "status": "SUCCESS",
+            "response": "Gemini Models\tWeekly Limit Remaining\t57%\t2026-12-27T03:10:04Z\n",
+            "duration_seconds": 0,
+            "num_turns": 0,
+            "usage": { "input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 0 },
+            "command": {
+                "name": "usage",
+                "data": {
+                    "description": "Within each group, models share a weekly limit and a 5-hour limit.",
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                { "id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 0.56875, "reset_time": "2026-12-27T03:10:04Z" },
+                                { "id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 0.89135, "reset_time": "2026-12-23T01:10:35Z" }
+                            ]
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                { "id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 1 },
+                                { "id": "3p-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 1 }
+                            ]
+                        }
+                    ]
+                }
+            }
+        });
+        let snap = antigravity_cli_usage_snapshot(&agy_1_6).expect("agy 1.6 usage envelope parses");
+        let labels: Vec<&str> = snap.windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Gemini Session", "Gemini Week", "Claude & GPT Session", "Claude & GPT Week"]
+        );
+        assert!((snap.windows[0].used_fraction - (1.0 - 0.89135)).abs() < 1e-5);
+        assert!((snap.windows[1].used_fraction - (1.0 - 0.56875)).abs() < 1e-5);
+        assert_eq!(snap.windows[2].used_fraction, 0.0);
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod permission;
 mod subagent;
 mod subagent_devin;
 mod system_message;
+mod usage;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -37,6 +38,9 @@ use child::Child;
 use normalize::{map_update_with_kinds, parse_commands, preferred_allow_option};
 use subagent::SubagentTracker;
 use subagent_devin::DevinTracker;
+use usage::usage_from_object;
+#[cfg(test)]
+use usage::usage_events_from_value;
 
 const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
 const DEFAULT_MODEL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -2155,6 +2159,63 @@ impl AcpHarness {
         parse_antigravity_usage_output(output.status.success(), &stdout, &stderr)
     }
 
+    /// Queries account quota via the standard ACP `quota/status` method when
+    /// the agent advertises `agentCapabilities.quota`. Returns `Ok(None)` when
+    /// the agent does not advertise quota support.
+    pub async fn quota_status(
+        &self,
+    ) -> Result<Option<Vec<cielon_proto::AgentUsageWindow>>, HarnessError> {
+        let home = crate::executable::home_dir().map(|p| p.to_string_lossy().into_owned());
+        let (_guards, mut child, _stderr, sign_in_prompted) = self
+            .spawn_agent(
+                home.as_deref(),
+                false,
+                &[],
+                None,
+                &Default::default(),
+                None,
+            )
+            .await?;
+        let (client, mut incoming) = match (child.stdin.take(), child.stdout.take()) {
+            (Some(stdin), Some(stdout)) => {
+                client_with_sign_in_prompt(stdin, stdout, self.spec.id, &sign_in_prompted)
+            }
+            _ => {
+                child.shutdown(self.kill_grace).await;
+                return Err(HarnessError::Protocol("agent child has no stdio".into()));
+            }
+        };
+        let flow = async {
+            let init = client
+                .request("initialize", initialize_params(self.spec.id))
+                .await?;
+            if !usage::supports_quota(&init) {
+                return Ok(None);
+            }
+            let resp = request_draining(
+                &client,
+                &mut incoming,
+                AccessMode::FullAccess,
+                "quota/status",
+                json!({}),
+            )
+            .await?;
+            Ok(cielon_proto::plan_usage::acp_quota(&resp))
+        };
+        let flow = unless_sign_in_prompted(flow, &sign_in_prompted, self.spec.display_name);
+        let result = tokio::time::timeout(ANTIGRAVITY_USAGE_TIMEOUT, flow).await;
+        client.close_stdin_for_teardown();
+        child.shutdown(self.kill_grace).await;
+        match result {
+            Ok(outcome) => outcome,
+            Err(_) => Err(HarnessError::Protocol(format!(
+                "{} quota status did not finish within {}s",
+                self.spec.display_name,
+                ANTIGRAVITY_USAGE_TIMEOUT.as_secs()
+            ))),
+        }
+    }
+
     pub async fn sign_out(&self) -> Result<(), HarnessError> {
         if self.spec.id == HarnessId::Antigravity
             && self
@@ -4103,6 +4164,7 @@ fn initialize_params(harness: HarnessId) -> Value {
     let mut capabilities = json!({
         "fs": { "readTextFile": false, "writeTextFile": false },
         "terminal": false,
+        "session": { "tokenUsage": {} },
     });
     if harness == HarnessId::Devin {
         capabilities["_meta"] = json!({ "cognition.ai/subagentSupport": true });
@@ -4546,188 +4608,56 @@ fn session_update_events(
     params: &Value,
     session_id: &str,
     subagents: &mut SubagentObserver,
+    usage_tracker: &mut usage::AcpUsageTracker,
+    active_model: Option<&str>,
+    emitted_acp_quota: &mut bool,
 ) -> Vec<AgentEvent> {
+    if method == "quota/status_update" {
+        if let Some(windows) = cielon_proto::plan_usage::acp_quota(params)
+            && (!windows.is_empty() || *emitted_acp_quota)
+        {
+            *emitted_acp_quota = !windows.is_empty();
+            return vec![AgentEvent::PlanUsage {
+                windows,
+                plan_label: None,
+            }];
+        }
+        return Vec::new();
+    }
     if params.get("sessionId").and_then(Value::as_str) != Some(session_id) {
         return Vec::new();
     }
     let update = params.get("update").unwrap_or(&Value::Null);
     match method {
-        "session/update" => match subagents {
-            SubagentObserver::Devin(tracker) => tracker.map(update),
-            SubagentObserver::Grok {
-                tracker,
-                tool_kinds,
-            } => {
-                tracker.observe(update);
-                map_update_with_kinds(update, tool_kinds)
+        "session/update" => {
+            let kind = update
+                .get("sessionUpdate")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if kind == "token_usage" {
+                return usage_tracker.observe_token_usage(update, active_model);
             }
-        },
+            let mut events = match subagents {
+                SubagentObserver::Devin(tracker) => tracker.map(update),
+                SubagentObserver::Grok {
+                    tracker,
+                    tool_kinds,
+                } => {
+                    tracker.observe(update);
+                    map_update_with_kinds(update, tool_kinds)
+                }
+            };
+            if kind == "usage_update" {
+                events.extend(usage_tracker.observe_usage_update(update, active_model));
+            }
+            events
+        }
         "_x.ai/session_notification" => {
             subagents.observe(update);
             Vec::new()
         }
         _ => Vec::new(),
     }
-}
-
-pub(super) fn usage_from_object(
-    usage: &Value,
-    fallback_model: Option<&str>,
-    always_api: bool,
-) -> Option<AgentEvent> {
-    if !usage.is_object() {
-        return None;
-    }
-    let count = |keys: &[&str]| {
-        keys.iter()
-            .find_map(|k| usage.get(*k))
-            .and_then(Value::as_u64)
-    };
-    let input = count(&[
-        "inputTokens",
-        "input_tokens",
-        "promptTokens",
-        "prompt_tokens",
-        "promptTokenCount",
-        "prompt_token_count",
-    ]);
-    let output = count(&[
-        "outputTokens",
-        "output_tokens",
-        "completionTokens",
-        "completion_tokens",
-        "candidatesTokenCount",
-        "candidates_token_count",
-    ]);
-    let cache_read = count(&[
-        "cachedReadTokens",
-        "cacheReadTokens",
-        "cache_read_input_tokens",
-        "cache_read_tokens",
-        "cachedInputTokens",
-        "cached_input_tokens",
-        "cachedTokens",
-        "cached_tokens",
-        "cachedContentTokenCount",
-        "cached_prompt_tokens",
-    ]);
-    let cache_write = count(&[
-        "cachedWriteTokens",
-        "cacheWriteTokens",
-        "cache_creation_input_tokens",
-        "cache_write_tokens",
-        "cacheCreationInputTokens",
-    ]);
-    let acp_thoughts = count(&["thoughtTokens"]);
-    let gemini_thoughts = count(&["thoughtsTokenCount", "thoughts_token_count"]);
-    let thoughts = acp_thoughts.or(gemini_thoughts);
-    let total_tokens = count(&[
-        "totalTokens",
-        "total_tokens",
-        "totalTokenCount",
-        "total_token_count",
-    ]);
-    let cost_nanos = ["costUsd", "costUSD", "cost_usd"]
-        .iter()
-        .find_map(|k| usage.get(*k))
-        .map(crate::api_usage::nanos)
-        .filter(|&n| n > 0)
-        .or_else(|| {
-            usage
-                .get("cost")
-                .and_then(|c| c.get("amount").or_else(|| c.get("usd")).or(Some(c)))
-                .map(crate::api_usage::nanos)
-                .filter(|&n| n > 0)
-        })
-        .unwrap_or(0);
-    let has_rich =
-        cache_read.is_some() || cache_write.is_some() || thoughts.is_some() || cost_nanos > 0;
-    let raw_in = input.unwrap_or(0);
-    let read = cache_read.unwrap_or(0);
-    let write = cache_write.unwrap_or(0);
-    let cached = read.saturating_add(write);
-    let raw_out = output.unwrap_or(0);
-    let raw_thoughts = thoughts.unwrap_or(0);
-    if raw_in == 0 && raw_out == 0 && raw_thoughts == 0 && cached == 0 {
-        return None;
-    }
-    // Resolve whether `inputTokens` already includes cached tokens (OpenAI/Gemini
-    // raw style) vs is disjoint (Antigravity ACP / Anthropic style), and whether
-    // `outputTokens` already includes `thoughtTokens` (ACP style) vs excludes it
-    // (raw Gemini `candidatesTokenCount` + `thoughtsTokenCount`).
-    let (uncached, total_output) = match total_tokens.filter(|&t| t > 0) {
-        Some(t) => {
-            let inclusive_in_out = raw_in.saturating_add(raw_out);
-            let disjoint_in_out = raw_in.saturating_add(cached).saturating_add(raw_out);
-            let inclusive_in_out_thoughts = inclusive_in_out.saturating_add(raw_thoughts);
-            let disjoint_in_out_thoughts = disjoint_in_out.saturating_add(raw_thoughts);
-            let tie_prefers_gemini_thoughts =
-                gemini_thoughts.is_some() && raw_thoughts > 0 && raw_thoughts == cached;
-            if cached <= raw_in && inclusive_in_out == t {
-                (raw_in - cached, raw_out)
-            } else if cached > 0 && disjoint_in_out == t && !tie_prefers_gemini_thoughts {
-                (raw_in, raw_out)
-            } else if cached <= raw_in && raw_thoughts > 0 && inclusive_in_out_thoughts == t {
-                (raw_in - cached, raw_out.saturating_add(raw_thoughts))
-            } else if cached > 0 && raw_thoughts > 0 && disjoint_in_out_thoughts == t {
-                (raw_in, raw_out.saturating_add(raw_thoughts))
-            } else {
-                let disjoint = cached > raw_in || inclusive_in_out_thoughts < t;
-                let uncached = if disjoint { raw_in } else { raw_in - cached };
-                let prompt_total = if disjoint {
-                    raw_in.saturating_add(cached)
-                } else {
-                    raw_in
-                };
-                let out = if prompt_total.saturating_add(raw_out) >= t {
-                    raw_out
-                } else {
-                    raw_out
-                        .saturating_add(raw_thoughts)
-                        .min(t.saturating_sub(prompt_total))
-                };
-                (uncached, out)
-            }
-        }
-        None => {
-            let uncached = if cached <= raw_in {
-                raw_in - cached
-            } else {
-                raw_in
-            };
-            let out = if gemini_thoughts.is_some() || raw_thoughts > raw_out {
-                raw_out.saturating_add(raw_thoughts)
-            } else {
-                raw_out
-            };
-            (uncached, out)
-        }
-    };
-    let explicit_model = usage
-        .get("model")
-        .or_else(|| usage.get("modelId"))
-        .or_else(|| usage.get("model_id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|m| !m.is_empty());
-    let model = explicit_model.or_else(|| fallback_model.map(str::trim).filter(|m| !m.is_empty()));
-    if always_api || has_rich || explicit_model.is_some() {
-        return crate::api_usage::event(
-            model.unwrap_or_default(),
-            cielon_proto::ApiUsage {
-                input: uncached,
-                cache_read: read,
-                cache_write: write,
-                output: total_output,
-                cost_nanos,
-                ..Default::default()
-            },
-        );
-    }
-    Some(AgentEvent::Usage {
-        input_tokens: raw_in,
-        output_tokens: total_output,
-    })
 }
 
 const ANTIGRAVITY_ACCOUNT_VERIFY_REFUSAL: &str = "Verify your account to continue";
@@ -4870,42 +4800,13 @@ pub fn parse_antigravity_usage_output(
     }
 }
 
-fn usage_events_from_value(resp: &Value, active_model: Option<&str>) -> Vec<AgentEvent> {
-    let Some(usage) = resp.get("usage").or_else(|| resp.get("_meta")) else {
-        return Vec::new();
-    };
-    let count = |keys: &[&str]| {
-        keys.iter()
-            .find_map(|k| usage.get(*k))
-            .and_then(Value::as_u64)
-    };
-    let input = count(&["inputTokens", "input_tokens"]);
-    let output = count(&["outputTokens", "output_tokens"]);
-    let mut events = Vec::new();
-    let resp_model = resp
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .or(active_model);
-    if let Some(ev @ AgentEvent::ApiUsage { .. }) = usage_from_object(usage, resp_model, false) {
-        events.push(ev);
-    }
-    if input.is_some() || output.is_some() {
-        events.push(AgentEvent::Usage {
-            input_tokens: input.unwrap_or(0),
-            output_tokens: output.unwrap_or(0),
-        });
-    }
-    events
-}
-
-fn usage_events_from_response(
+fn reconcile_response_usage(
     res: &Result<Value, HarnessError>,
     active_model: Option<&str>,
+    usage_tracker: &mut usage::AcpUsageTracker,
 ) -> Vec<AgentEvent> {
     match res.as_ref() {
-        Ok(resp) => usage_events_from_value(resp, active_model),
+        Ok(resp) => usage_tracker.reconcile_prompt_response(resp, active_model),
         Err(_) => Vec::new(),
     }
 }
@@ -4930,7 +4831,13 @@ fn stop_outcome(
             ),
             _ => (DoneStatus::Completed, None),
         },
-        Err(e) => (DoneStatus::Errored, Some(e.to_string())),
+        Err(e) => {
+            let formatted = match e {
+                HarnessError::Protocol(msg) => usage::format_quota_exceeded_error(msg),
+                _ => None,
+            };
+            (DoneStatus::Errored, Some(formatted.unwrap_or_else(|| e.to_string())))
+        }
     }
 }
 
@@ -5800,11 +5707,15 @@ async fn request_draining_with(
     on_page: Option<&(dyn Fn(String) + Send + Sync)>,
 ) -> Result<Value, HarnessError> {
     let loading_session = matches!(method, "session/new" | "session/load" | "session/resume");
+    let track_setup_usage =
+        loading_session || matches!(method, "session/set_config_option" | "session/set_model");
     let requested_session = params
         .get("sessionId")
         .and_then(Value::as_str)
         .map(str::to_owned);
     let mut metadata = VecDeque::new();
+    let mut latest_usage_update: Option<(Option<String>, Value)> = None;
+    let mut latest_quota_status: Option<Value> = None;
     let mut handle_incoming = |inc| match inc {
         Incoming::Request { id, method, params } if method == "elicitation/create" && on_page.is_some() => {
             if let Some(on_page) = on_page {
@@ -5819,6 +5730,22 @@ async fn request_draining_with(
             } else {
                 handle_server_request_unattended(client, id, &method, &params, access);
             }
+        }
+        Incoming::Notification { method, params }
+            if track_setup_usage && method == "quota/status_update" =>
+        {
+            latest_quota_status = Some(params);
+        }
+        Incoming::Notification { method, params }
+            if track_setup_usage
+                && method == "session/update"
+                && params["update"]["sessionUpdate"].as_str() == Some("usage_update") =>
+        {
+            let sid = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            latest_usage_update = Some((sid, params["update"].clone()));
         }
         Incoming::Notification { method, params }
             if loading_session
@@ -5882,6 +5809,20 @@ async fn request_draining_with(
                 }
                 _ => {}
             }
+        }
+        if let Some((sid, update)) = latest_usage_update
+            && sid.as_deref() == id.as_deref()
+        {
+            if !response.is_object() {
+                response = json!({});
+            }
+            response["_cielonSetupUsageUpdate"] = update;
+        }
+        if let Some(quota) = latest_quota_status {
+            if !response.is_object() {
+                response = json!({});
+            }
+            response["_cielonSetupQuotaStatus"] = quota;
         }
         response
     })
@@ -6166,7 +6107,7 @@ async fn select_session_config(
         )?;
     }
     if let Some(model) = first_class_model_change(&session_response, requested_model.as_deref())? {
-        control_request(
+        let response = control_request(
             client,
             incoming,
             rules.access,
@@ -6180,6 +6121,11 @@ async fn select_session_config(
         .map_err(|error| {
             HarnessError::Protocol(format!("agent rejected model switch to {model}: {error}"))
         })?;
+        for key in ["_cielonSetupUsageUpdate", "_cielonSetupQuotaStatus"] {
+            if let Some(v) = response.get(key) {
+                session_response[key] = v.clone();
+            }
+        }
         if let Some(models) = session_response.get_mut("models") {
             models["currentModelId"] = Value::String(model);
         }
@@ -6228,6 +6174,11 @@ async fn select_session_config(
             .await
             {
                 Ok(response) => {
+                    for key in ["_cielonSetupUsageUpdate", "_cielonSetupQuotaStatus"] {
+                        if let Some(v) = response.get(key) {
+                            options_snapshot[key] = v.clone();
+                        }
+                    }
                     if let Some(options) = response.get("configOptions") {
                         options_snapshot["configOptions"] = options.clone();
                     } else if let Some(value) = payload.get("value")
@@ -6351,6 +6302,7 @@ async fn run_session(session: Session) {
         let inline_images =
             init["agentCapabilities"]["promptCapabilities"]["image"].as_bool() == Some(true);
         let native_system_prompt = antigravity_supports_system_prompt_append(&init, harness);
+        let quota_supported = usage::supports_quota(&init);
 
         let mut authenticated = false;
         let (session_id, session_response, recovered_prompt) = loop {
@@ -6403,11 +6355,12 @@ async fn run_session(session: Session) {
             devin_selection.clone(),
         )
         .await?;
-        Ok::<(String, bool, bool, bool, Vec<SlashCommand>, Value, Option<String>), HarnessError>((
+        Ok::<(String, bool, bool, bool, bool, Vec<SlashCommand>, Value, Option<String>), HarnessError>((
             session_id,
             steer_ext,
             inline_images,
             native_system_prompt,
+            quota_supported,
             init_commands,
             session_options,
             recovered_prompt,
@@ -6469,6 +6422,7 @@ async fn run_session(session: Session) {
         steer_ext,
         inline_images,
         native_system_prompt,
+        quota_supported,
         init_commands,
         mut session_options,
         recovered_prompt,
@@ -6544,6 +6498,56 @@ async fn run_session(session: Session) {
         child.shutdown(kill_grace).await;
         return;
     }
+
+    let mut usage_tracker = usage::AcpUsageTracker::default();
+    let mut emitted_acp_quota = false;
+    if let Some(setup_usage) = session_options.get("_cielonSetupUsageUpdate").cloned()
+        && let Some(ev) = usage_tracker.observe_setup_usage_update(&setup_usage)
+        && !send(&event_tx, ev).await
+    {
+        client.close_stdin_for_teardown();
+        child.shutdown(kill_grace).await;
+        return;
+    }
+    let mut setup_tier = (harness == HarnessId::Antigravity)
+        .then(|| usage::antigravity_tier_label(&session_options))
+        .flatten();
+    if let Some(setup_quota) = session_options.get("_cielonSetupQuotaStatus").cloned()
+        && let Some(windows) = cielon_proto::plan_usage::acp_quota(&setup_quota)
+        && !windows.is_empty()
+    {
+        emitted_acp_quota = true;
+        if !send(
+            &event_tx,
+            AgentEvent::PlanUsage {
+                windows,
+                plan_label: setup_tier.take(),
+            },
+        )
+        .await
+        {
+            client.close_stdin_for_teardown();
+            child.shutdown(kill_grace).await;
+            return;
+        }
+    }
+    if let Some(tier) = setup_tier.take()
+        && !send(
+            &event_tx,
+            AgentEvent::PlanUsage {
+                windows: Vec::new(),
+                plan_label: Some(tier),
+            },
+        )
+        .await
+    {
+        client.close_stdin_for_teardown();
+        child.shutdown(kill_grace).await;
+        return;
+    }
+    let mut quota_status_call: Option<BoxFuture<'static, Result<Value, HarnessError>>> =
+        (quota_supported && !emitted_acp_quota)
+            .then(|| client.request_now("quota/status", json!({})));
 
     let mut subagents = if harness == HarnessId::Devin {
         SubagentObserver::Devin(DevinTracker::default())
@@ -6722,12 +6726,15 @@ async fn run_session(session: Session) {
                             prompt_instructions.acknowledge_sent(true);
                         }
                         if let Ok(ref resp) = outcome {
-                            for usage in usage_events_from_value(resp, request.model.as_deref()) {
+                            for usage in usage_tracker
+                                .reconcile_prompt_response(resp, request.model.as_deref())
+                            {
                                 if !send(&event_tx, usage).await {
                                     break $main;
                                 }
                             }
                         }
+                        usage_tracker.begin_turn();
                         pending_steer_cutover = Some(PendingSteerCutover {
                             predecessor_rpc_id: prev_rpc_id,
                             predecessor_settled: true,
@@ -6808,6 +6815,38 @@ async fn run_session(session: Session) {
             },
             _ = tokio::time::sleep_until(exit_drain_deadline.unwrap_or_else(tokio::time::Instant::now)),
                 if exit_drain_deadline.is_some() => break 'main,
+
+            quota_res = async { quota_status_call.as_mut().expect("guarded by if").await },
+                if quota_status_call.is_some() =>
+            {
+                quota_status_call = None;
+                match quota_res {
+                    Ok(resp) => {
+                        if let Some(windows) = cielon_proto::plan_usage::acp_quota(&resp)
+                            && !windows.is_empty()
+                        {
+                            emitted_acp_quota = true;
+                            if !send(
+                                &event_tx,
+                                AgentEvent::PlanUsage {
+                                    windows,
+                                    plan_label: None,
+                                },
+                            )
+                            .await
+                            {
+                                break 'main;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::debug!(
+                            target: "cielon_harness::acp",
+                            "quota/status failed (ignored per ACP spec): {e}"
+                        );
+                    }
+                }
+            },
 
             res = async { turn.as_mut().expect("guarded by if").await }, if turn.is_some() => {
                 turn = None;
@@ -6916,8 +6955,15 @@ async fn run_session(session: Session) {
                             let opens_tool = update_opens_tool(&method, &params);
                             let predecessor_still_active =
                                 pending_steer_cutover.is_some_and(|c| !c.predecessor_settled);
-                            let events =
-                                session_update_events(&method, &params, &session_id, &mut subagents);
+                            let events = session_update_events(
+                                &method,
+                                &params,
+                                &session_id,
+                                &mut subagents,
+                                &mut usage_tracker,
+                                request.model.as_deref(),
+                                &mut emitted_acp_quota,
+                            );
                             for ev in events {
                                 let attributable = match &ev {
                                     AgentEvent::ToolCall { id, .. } => {
@@ -7065,8 +7111,8 @@ async fn run_session(session: Session) {
                                     prompt_instructions.acknowledge_sent(true);
                                 }
                                 if let Ok(ref resp) = outcome {
-                                    for usage in
-                                        usage_events_from_value(resp, request.model.as_deref())
+                                    for usage in usage_tracker
+                                        .reconcile_prompt_response(resp, request.model.as_deref())
                                     {
                                         if !send(&event_tx, usage).await {
                                             consumer_gone = true;
@@ -7074,6 +7120,7 @@ async fn run_session(session: Session) {
                                         }
                                     }
                                 }
+                                usage_tracker.begin_turn();
                             }
                             if !consumer_gone
                                 && let Some(cutover) = pending_steer_cutover.as_mut()
@@ -7121,11 +7168,16 @@ async fn run_session(session: Session) {
                 {
                     break 'main;
                 }
-                for usage in usage_events_from_response(&res, request.model.as_deref()) {
+                for usage in reconcile_response_usage(
+                    &res,
+                    request.model.as_deref(),
+                    &mut usage_tracker,
+                ) {
                     if !send(&event_tx, usage).await {
                         break 'main;
                     }
                 }
+                usage_tracker.begin_turn();
                 let stopped = std::mem::take(&mut stopping);
                 queued_steers.retain(|p| !is_stopped_steer(p.turn_gen, stopped_through_gen));
                 let preempted = std::mem::take(&mut preempt_sent)
@@ -7257,18 +7309,20 @@ async fn run_session(session: Session) {
                     if params.get("sessionId").and_then(Value::as_str).is_some_and(|id| id != session_id) {
                         continue;
                     }
-                    let boilerplate = method == "session/update"
-                        && matches!(
-                            params
-                                .get("update")
-                                .and_then(|u| u.get("sessionUpdate"))
-                                .and_then(Value::as_str),
-                            Some("available_commands_update")
-                                | Some("config_option_update")
-                                | Some("current_mode_update")
-                                | Some("usage_update")
-                                | Some("session_info_update")
-                        );
+                    let boilerplate = method == "quota/status_update"
+                        || (method == "session/update"
+                            && matches!(
+                                params
+                                    .get("update")
+                                    .and_then(|u| u.get("sessionUpdate"))
+                                    .and_then(Value::as_str),
+                                Some("available_commands_update")
+                                    | Some("config_option_update")
+                                    | Some("current_mode_update")
+                                    | Some("usage_update")
+                                    | Some("token_usage")
+                                    | Some("session_info_update")
+                            ));
                     if !boilerplate {
                         last_update_at = tokio::time::Instant::now();
                     }
@@ -7364,8 +7418,15 @@ async fn run_session(session: Session) {
                         }
                     }
                     let opens_tool = update_opens_tool(&method, &params);
-                    let events =
-                        session_update_events(&method, &params, &session_id, &mut subagents);
+                    let events = session_update_events(
+                        &method,
+                        &params,
+                        &session_id,
+                        &mut subagents,
+                        &mut usage_tracker,
+                        request.model.as_deref(),
+                        &mut emitted_acp_quota,
+                    );
                     let mut saw_turn_progress = false;
                     let mut cutover_confirmed_now = false;
                     for ev in events {
@@ -7581,14 +7642,15 @@ async fn run_session(session: Session) {
                                 prompt_instructions.acknowledge_sent(true);
                             }
                             if let Ok(ref resp) = outcome {
-                                for usage in
-                                    usage_events_from_value(resp, request.model.as_deref())
+                                for usage in usage_tracker
+                                    .reconcile_prompt_response(resp, request.model.as_deref())
                                 {
                                     if !send(&event_tx, usage).await {
                                         break 'main;
                                     }
                                 }
                             }
+                            usage_tracker.begin_turn();
                         }
                         if !stopping
                             && !interrupted
@@ -7614,7 +7676,11 @@ async fn run_session(session: Session) {
                             AgentEvent::AssistantMessageCompleted { assistant_message_id: prev },
                         )
                         .await;
-                        for usage in usage_events_from_response(&res, request.model.as_deref()) {
+                        for usage in reconcile_response_usage(
+                            &res,
+                            request.model.as_deref(),
+                            &mut usage_tracker,
+                        ) {
                             let _ = send(&event_tx, usage).await;
                         }
                         let (status, error) = stop_outcome(&res, interrupted);
@@ -7672,8 +7738,15 @@ async fn run_session(session: Session) {
                                         continue;
                                     }
                                     let opens_tool = update_opens_tool(&method, &params);
-                                    let events =
-                                        session_update_events(&method, &params, &session_id, &mut subagents);
+                                    let events = session_update_events(
+                                        &method,
+                                        &params,
+                                        &session_id,
+                                        &mut subagents,
+                                        &mut usage_tracker,
+                                        request.model.as_deref(),
+                                        &mut emitted_acp_quota,
+                                    );
                                     for ev in events {
                                         track_open_tools(&ev, opens_tool, &mut open_tools, &mut closed_tools);
                                         if let AgentEvent::ToolResult { id, .. } = &ev {
@@ -7955,6 +8028,7 @@ async fn run_session(session: Session) {
                 }
                 superseded_prompts.clear();
                 pending_steer_cutover = None;
+                usage_tracker.begin_turn();
                 carried_over_tools.extend(open_tools.drain());
                 current_prompt_tools.clear();
                 done_current = true;

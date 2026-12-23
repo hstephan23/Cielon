@@ -628,6 +628,108 @@ elif mode == "unsupported":
 
 #[cfg(unix)]
 #[tokio::test]
+async fn antigravity_tier_and_acp_plan_usage_merge_with_cli_1_6_command_data() {
+    if !ensure_clean_antigravity_env(
+        "agent_accounts::provider_tests::antigravity_tier_and_acp_plan_usage_merge_with_cli_1_6_command_data",
+    ) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let cli = script(
+        tmp.path(),
+        "antigravity",
+        r#"#!/usr/bin/env python3
+import json, sys
+
+assert sys.argv[1:] == ["usage", "--json"]
+print(json.dumps({
+    "conversation_id": "",
+    "status": "SUCCESS",
+    "command": {
+        "name": "usage",
+        "data": {
+            "groups": [
+                {
+                    "name": "Gemini Models",
+                    "buckets": [
+                        {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 0.8},
+                        {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 0.6}
+                    ]
+                }
+            ]
+        }
+    }
+}))
+"#,
+    );
+
+    let (accounts, _) = accounts_with(tmp.path(), ProbeEndpoints::default());
+    accounts.override_cli(HarnessId::Antigravity, cli);
+
+    // Live ACP session/new emits Antigravity tier before any CLI probe ran.
+    accounts.record_acp_plan_usage(
+        HarnessId::Antigravity,
+        Vec::new(),
+        Some("Google AI Ultra".into()),
+    );
+
+    // Listing still probes `agy usage --json` (because no windows were cached yet),
+    // parses `command.data.groups`, and preserves the live ACP tier label!
+    let listed = rows(&accounts.list(false).await.unwrap(), HarnessId::Antigravity);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].plan_label.as_deref(), Some("Google AI Ultra"));
+    let labels: Vec<&str> = listed[0]
+        .usage_windows
+        .iter()
+        .map(|w| w.label.as_str())
+        .collect();
+    assert_eq!(labels, ["Gemini Session", "Gemini Week"]);
+    assert!((listed[0].usage_windows[0].used_fraction - 0.2).abs() < 1e-6);
+
+    // Subsequent live ACP quota/status_update refreshes windows while preserving tier label.
+    accounts.record_acp_plan_usage(
+        HarnessId::Antigravity,
+        vec![cielon_proto::AgentUsageWindow {
+            label: "Gemini Session".into(),
+            used_fraction: 0.45,
+            resets_at: None,
+        }],
+        None,
+    );
+    {
+        let probe = lock(&accounts.inner.antigravity_probe)
+            .clone()
+            .expect("cached antigravity probe");
+        let snap = probe.usage.as_ref().expect("usage snapshot");
+        assert_eq!(snap.plan_label.as_deref(), Some("Google AI Ultra"));
+        assert_eq!(snap.windows.len(), 1);
+        assert_eq!(snap.windows[0].label, "Gemini Session");
+        assert!((snap.windows[0].used_fraction - 0.45).abs() < 1e-6);
+        assert!(probe.checked_at.elapsed() < ANTIGRAVITY_PROBE_TTL);
+    }
+
+    // Registry ACP agents also persist live ACP quota snapshots in usage cache.
+    let reg = HarnessId::Registry(cielon_proto::RegistryAgent::new("gemini").unwrap());
+    accounts.record_acp_plan_usage(
+        reg,
+        vec![cielon_proto::AgentUsageWindow {
+            label: "Gemini 2.5 Pro".into(),
+            used_fraction: 0.70,
+            resets_at: None,
+        }],
+        None,
+    );
+    let cached_reg = lock(&accounts.inner.usage)
+        .get(&usage_key(reg, "acp"))
+        .and_then(|e| e.usage.clone())
+        .expect("registry ACP quota cached");
+    assert_eq!(cached_reg.windows.len(), 1);
+    assert_eq!(cached_reg.windows[0].label, "Gemini 2.5 Pro");
+    assert!((cached_reg.windows[0].used_fraction - 0.70).abs() < 1e-6);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn grok_add_account_runs_the_device_login_in_a_throwaway_home() {
     let tmp = tempfile::tempdir().unwrap();
     let (accounts, config) = accounts_with(tmp.path(), ProbeEndpoints::default());
