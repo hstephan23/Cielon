@@ -26,24 +26,24 @@ Si concedes el rol de **Driver** en una sesión local, esa persona podrá enviar
 
 ## Ejecutar Cielon desde el código fuente
 
-Instala los [requisitos de tu plataforma](CONTRIBUTORS.md#setup), compila el motor e inicia la aplicación de escritorio. El paquete interno de Cargo del motor se sigue llamando `zeron`.
+Instala los [requisitos de tu plataforma](CONTRIBUTORS.md#setup), compila el motor e inicia la aplicación de escritorio.
 
 ```sh
 git clone https://github.com/hstephan23/Cielon.git cielon
 cd cielon
-cargo build -p zeron --bin cielon-engine
+cargo build -p cielon --bin cielon-engine
 cd apps/zgx
 cargo run --release
 ```
 
-Para probar un agente simulado, configura `ZERON_ZGX_MOCK=1` antes de iniciar la aplicación. Encontrarás más opciones en la [guía de la aplicación de escritorio](apps/zgx/README.md#running-it).
+Para probar un agente simulado, configura `CIELON_ZGX_MOCK=1` antes de iniciar la aplicación. Encontrarás más opciones en la [guía de la aplicación de escritorio](apps/zgx/README.md#running-it).
 
 ### Modo sin interfaz gráfica en Linux
 
 Desde la raíz del repositorio, inicia el motor sin abrir una ventana. Este ejemplo usa un directorio de datos y un puerto distintos para que el motor pueda ejecutarse junto a una copia instalada.
 
 ```sh
-CIELON_DATA_DIR="$HOME/.cielon-headless" CIELON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
+CIELON_DATA_DIR="$HOME/.cielon-headless" CIELON_IPC_PORT=27700 cargo run -p cielon --bin cielon -- headless
 ```
 
 ## Uso local y sincronización opcional

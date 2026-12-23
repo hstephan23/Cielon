@@ -30,7 +30,7 @@ distribution. The examples below create local packages.
 ## Linux
 
 ```sh
-LUAU_CXXFLAGS=-DNDEBUG cargo build --release --locked -p zeron --bin cielon-engine
+LUAU_CXXFLAGS=-DNDEBUG cargo build --release --locked -p cielon --bin cielon-engine
 ZGX_VERSION="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')" \
 ZGX_ENGINE="$PWD/target/release/cielon-engine" \
   scripts/package-linux.sh
@@ -54,7 +54,7 @@ Produces `target/package/cielon-<version>-linux-<arch>.tar.gz` containing:
   from the extracted tarball; `scripts/test-linux-desktop-entry.sh` checks both
 
 Without `ZGX_VERSION` / `ZGX_ENGINE`, `scripts/package-linux.sh` packages the
-standalone `apps/zeron` CLI/engine binaries (`PROFILE=debug` for a fast CI
+standalone `apps/cielon` CLI/engine binaries (`PROFILE=debug` for a fast CI
 smoke package).
 
 ## macOS
@@ -63,7 +63,7 @@ Requires a macOS host (Apple silicon, macOS 13+ minimum) and **Zig 0.16**
 (`brew install zig@0.16`, for Ghostty terminals in `apps/zgx`):
 
 ```sh
-LUAU_CXXFLAGS=-DNDEBUG cargo build --release --locked -p zeron --bin cielon-engine
+LUAU_CXXFLAGS=-DNDEBUG cargo build --release --locked -p cielon --bin cielon-engine
 ZGX_VERSION="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')" \
 ZGX_ENGINE="$PWD/target/release/cielon-engine" \
   scripts/package-zgx-macos.sh
@@ -89,7 +89,7 @@ Requires Inno Setup 6 (`winget install JRSoftware.InnoSetup`):
 
 ```powershell
 $env:LUAU_CXXFLAGS = '-DNDEBUG'
-cargo build --release --locked -p zeron --bin cielon
+cargo build --release --locked -p cielon --bin cielon
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
 ./scripts/package-windows.ps1 `
   -ReleasesUrl $env:CIELON_RELEASES_URL `
@@ -107,6 +107,6 @@ Produces, under `target/package/`:
   in-place updaters (on first run it fetches the matching zip to populate its
   version folder; omitted on beta builds)
 
-Omitting `-ZgxVersion` / `-ZgxEngine` packages the standalone `apps/zeron`
+Omitting `-ZgxVersion` / `-ZgxEngine` packages the standalone `apps/cielon`
 CLI/engine binary (exercised by Windows CI installer/CLI smoke tests via
 `scripts/test-windows-installer.ps1`).

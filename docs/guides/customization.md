@@ -10,8 +10,8 @@ A **template** is a folder of Luau UI files (`app.luau`, `screens/`, `ds/`, `ass
 
 Open **Settings → Templates** to switch between the three built-in templates:
 
-- **Cielon v3** (`zeron`, default) — Inset rounded cards under the title bar with split chats (up to 6 panes side by side).
-- **Cielon v2** (`zeron-v2`) — Classic single-page layout (one chat at a time, no cards). Bundled and updated automatically with Cielon.
+- **Cielon v3** (`cielon`, default) — Inset rounded cards under the title bar with split chats (up to 6 panes side by side).
+- **Cielon v2** (`cielon-v2`) — Classic single-page layout (one chat at a time, no cards). Bundled and updated automatically with Cielon.
 - **Cielon Liquid** (`cielon-liquid`) — The v3 multi-pane layout styled with glass panels and a refractive composer that follows light and dark schemes.
 
 ### Tuning Cielon Liquid
@@ -33,7 +33,7 @@ A broken template can never lock you out of Cielon:
 - **Safe Mode:** Forces Cielon's built-in UI until you choose a template again in Settings → Templates. Activate it anytime by:
   - Choosing **View → Use Cielon v3** from the menu bar
   - Holding **Option (`⌥`) / Alt** while launching Cielon
-  - Running `cielon --safe-mode` (or `cielon template use zeron` while closed)
+  - Running `cielon --safe-mode` (or `cielon template use cielon` while closed)
   - Clicking **Revert** on a preview toast
   - *(Automatic)* Two consecutive launch crashes under a custom template trigger Safe Mode automatically.
 
@@ -77,7 +77,7 @@ For the palette JSON schema and agent MCP theme tools, see the [Theme Authoring 
 
 ## Plugins
 
-Plugins add sidebar badges, companion panel tabs, custom pages, new-chat visuals, and optional headless background services (`service.luau`). They live in `<data>/plugins/<id>/` with a `zeron-plugin.json` manifest and `init.luau`.
+Plugins add sidebar badges, companion panel tabs, custom pages, new-chat visuals, and optional headless background services (`service.luau`). They live in `<data>/plugins/<id>/` with a `cielon-plugin.json` manifest, `init.luau`, and `cielon.luau` (legacy `zeron-plugin.json` and `zeron.luau` remain supported).
 
 ### Built-in plugins (3)
 
@@ -90,16 +90,16 @@ Plugins add sidebar badges, companion panel tabs, custom pages, new-chat visuals
 ### Ed25519 signing, verification & consent
 
 - **Cryptographic attribution:** Each device generates an Ed25519 plugin signing key registered to your account on Edge. The engine verifies plugin signatures and serves immutable snapshots to the desktop UI (`by Cielon`, `by you`, `Made on one of your devices`, `by @username`, `Unverified`, or blocked if `Changed since you allowed it`).
-- **Isolated consent window:** Installing a third-party `.zeron-plugin` bundle (from file, URL, GitHub release, or git repo), installing via an agent, requesting privileged permissions (`commands`, `native`, `service`, `devices`, `ui.replace`, `accounts.switch`, `models.set`, `messages.send`), or upgrading with escalated permissions requires explicit confirmation in Cielon's isolated consent window (`ui/consent.luau`).
+- **Isolated consent window:** Installing a third-party `.cielon-plugin` bundle (or legacy `.zeron-plugin`, from file, URL, GitHub release, or git repo), installing via an agent, requesting privileged permissions (`commands`, `native`, `service`, `devices`, `ui.replace`, `accounts.switch`, `models.set`, `messages.send`), or upgrading with escalated permissions requires explicit confirmation in Cielon's isolated consent window (`ui/consent.luau`).
 - **CLI workflow:** Scaffold, sign, verify, and export plugins from the terminal:
   ```sh
   cielon plugin new my-plugin --name "My Plugin" --permission ui.add --permission sessions.read
   cielon plugin sign my-plugin
   cielon plugin verify my-plugin
-  cielon plugin export my-plugin --to ./my-plugin.zeron-plugin
+  cielon plugin export my-plugin --to ./my-plugin.cielon-plugin
   ```
 
-For the full manifest, hooks, SQLite storage (`zeron.db`), cross-device messaging, and guardrail spec, see the [Plugin Authoring Reference](../../apps/zgx/docs/plugins.md).
+For the full manifest, hooks, SQLite storage (`cielon.db`), cross-device messaging, and guardrail spec, see the [Plugin Authoring Reference](../../apps/zgx/docs/plugins.md).
 
 ---
 

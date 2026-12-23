@@ -26,24 +26,24 @@ Cielon は [Zeron](https://github.com/zeronsh/zeron) から派生し、独立し
 
 ## ソースから Cielon を起動する
 
-[開発環境のセットアップ手順](CONTRIBUTORS.md#setup)に従って必要なツールをインストールし、エンジンをビルドしてデスクトップアプリを起動します。エンジンの内部 Cargo パッケージ名は引き続き `zeron` です。
+[開発環境のセットアップ手順](CONTRIBUTORS.md#setup)に従って必要なツールをインストールし、エンジンをビルドしてデスクトップアプリを起動します。
 
 ```sh
 git clone https://github.com/hstephan23/Cielon.git cielon
 cd cielon
-cargo build -p zeron --bin cielon-engine
+cargo build -p cielon --bin cielon-engine
 cd apps/zgx
 cargo run --release
 ```
 
-模擬エージェントを試すには、アプリの起動前に `ZERON_ZGX_MOCK=1` を設定します。その他のオプションは[デスクトップアプリのガイド](apps/zgx/README.md#running-it)をご覧ください。
+模擬エージェントを試すには、アプリの起動前に `CIELON_ZGX_MOCK=1` を設定します。その他のオプションは[デスクトップアプリのガイド](apps/zgx/README.md#running-it)をご覧ください。
 
 ### Linux でのヘッドレス実行
 
 リポジトリのルートで次のコマンドを実行すると、画面を開かずにエンジンを起動できます。インストール済みのアプリと同時に使えるよう、データディレクトリとポートを分けています。
 
 ```sh
-CIELON_DATA_DIR="$HOME/.cielon-headless" CIELON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
+CIELON_DATA_DIR="$HOME/.cielon-headless" CIELON_IPC_PORT=27700 cargo run -p cielon --bin cielon -- headless
 ```
 
 ## ローカルでの利用と任意のデバイス間同期

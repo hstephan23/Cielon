@@ -36,7 +36,7 @@ You can also browse the user and operator guides on the web at **[cielon.dev/doc
 ### Releases, Services & Clients
 - [Cielon Community for Mac](../community/README.md) — Local preview builds, Ed25519 signing, and release workflow
 - [Cielon Edge Service](../edge/README.md) — Local Worker development and deployment overview
-- [Credential Vault (`zeron-vault`)](../edge/vault/README.md) — Trust boundary, GitHub App setup, secrets, and KEK rotation
+- [Credential Vault (`cielon-vault`)](../edge/vault/README.md) — Trust boundary, GitHub App setup, secrets, and KEK rotation
 - [Self-Hosted macOS Installer Worker](../edge/cielon-install/README.md) — Private R2 downloads and `mac-team-release.yml`
 - [Website (`cielon.dev`)](../apps/cielon-site/README.md) — Static site, `/docs` generator, `/community` page, and automatic changelog
 - [Cielon for iOS](../apps/ios/README.md) & [Cielon for Android](../apps/android/README.md) — Shared Rust mobile core via UniFFI

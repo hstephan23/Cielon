@@ -29,7 +29,7 @@ A tool chip whose call or output names an image file (PNG, JPEG, GIF, WebP, BMP,
 
 Right-clicking a tool preview, a user attachment thumbnail, a generated image or an image a reply names in Markdown opens **Copy path** / **Copy image**. Copy image fetches the original file from its owning device, not the preview (a Markdown image through `ReadChatImageChunk`, under its chat's jail); SVG is copied as the sanitized, re-serialized tree.
 
-`cargo run --locked -p zeron-ui --example tool-images-fixture --features appshots-fixture` opens an isolated session with mock images. `-- --capture <dir>` runs the automated expand / toggle-spam / collapse / copy check instead.
+`cargo run --locked -p cielon-ui --example tool-images-fixture --features appshots-fixture` opens an isolated session with mock images. `-- --capture <dir>` runs the automated expand / toggle-spam / collapse / copy check instead.
 
 ## Images in agent replies
 
@@ -41,7 +41,7 @@ An image part (a harness's generated image, or one an agent showed with `show_im
 - The UI decodes within the shared raster limits (4096 pixels per side, 64 MiB decoder allocation, first frame), at most four reads at a time per transcript, cached by host, chat, path and type.
 - Anything refused or unreadable keeps the link. A failed image retries on the shared 2 s → 15 s backoff behind the link, without flashing a placeholder.
 
-`cargo run --locked -p zeron-ui --example reply-images-fixture --features appshots-fixture,resource-profile` renders one reply naming two images in its chat's folder and nine paths that stay links, after printing the engine's verdict for each; `-- 20 zeron-fixture-chat show-image` shows the image parts `show_image` publishes instead. Captures: `docs/screenshots/agent-images/`.
+`cargo run --locked -p cielon-ui --example reply-images-fixture --features appshots-fixture,resource-profile` renders one reply naming two images in its chat's folder and nine paths that stay links, after printing the engine's verdict for each; `-- 20 cielon-fixture-chat show-image` shows the image parts `show_image` publishes instead. Captures: `docs/screenshots/agent-images/`.
 
 ## Verification
 
@@ -52,8 +52,8 @@ The `workspace_file_surface_proxies_over_the_relay` integration test runs two en
 Validation commands:
 
 ```sh
-cargo test --release --locked -p zeron-ui --lib -- --test-threads=1
-cargo test --release --locked -p zeron-engine --lib --test workspace_files --test device_routing
+cargo test --release --locked -p cielon-ui --lib -- --test-threads=1
+cargo test --release --locked -p cielon-engine --lib --test workspace_files --test device_routing
 ```
 
 Automated results recorded on 2026-09-12 (Linux):

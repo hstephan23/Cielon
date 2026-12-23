@@ -74,7 +74,7 @@ element without a side table. Previews and sidebar text read the label.
 
 ## What a harness receives
 
-`zeron_proto::annotation::annotation_prompt` runs inside `harness_prompt` (every
+`cielon_proto::annotation::annotation_prompt` runs inside `harness_prompt` (every
 provider) and `invocation_prompt` (Codex), so all harnesses receive the same
 text: each token reads `[Annotation N]` in place and the elements follow in one
 envelope.
@@ -105,5 +105,5 @@ Styles: display: block; padding: 22px; border-radius: 14px
 
 Field limits are enforced again when a token is parsed.
 
-`cargo run --locked -p zeron-ui --example browser-annotation-fixture --features appshots-fixture`
+`cargo run --locked -p cielon-ui --example browser-annotation-fixture --features appshots-fixture`
 opens an isolated session with a local mock site to try it.

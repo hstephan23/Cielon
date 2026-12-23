@@ -110,16 +110,16 @@ In **Settings → Providers → Add another agent → Run your own agent**, spec
 To test Cielon's interface, streaming markdown, subagents, todos, or multiplayer flows without consuming real tokens or connecting to the internet, launch with the simulated Mock harness:
 
 ```sh
-ZERON_ZGX_MOCK=1 cargo run --release -- main
+CIELON_ZGX_MOCK=1 cargo run --release -- main
 ```
 
 Optional engine knobs for shaping simulated runs:
 
 | Environment variable | Effect |
 | --- | --- |
-| `ZERON_HARNESS=mock` | Enables the Mock harness directly on a standalone/headless engine |
-| `ZERON_MOCK_DELAY_MS=900` | Slows streaming output to inspect live transitions |
-| `ZERON_MOCK_THINKING=1` | Emits markdown-heavy thinking blocks |
-| `ZERON_MOCK_SUBAGENT=1` | Spawns simulated subagent transcripts |
-| `ZERON_MOCK_TODO=1` | Works through an 8-item checklist in the todo panel |
-| `ZERON_MOCK_BACKGROUND=1` | Leaves 3 simulated background processes running in the composer tray |
+| `CIELON_HARNESS=mock` | Enables the Mock harness directly on a standalone/headless engine |
+| `CIELON_MOCK_DELAY_MS=900` | Slows streaming output to inspect live transitions |
+| `CIELON_MOCK_THINKING=1` | Emits markdown-heavy thinking blocks |
+| `CIELON_MOCK_SUBAGENT=1` | Spawns simulated subagent transcripts |
+| `CIELON_MOCK_TODO=1` | Works through an 8-item checklist in the todo panel |
+| `CIELON_MOCK_BACKGROUND=1` | Leaves 3 simulated background processes running in the composer tray |

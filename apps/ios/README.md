@@ -136,12 +136,12 @@ Live stack (real edge + headless engine; see `CielonUITests/LiveStackTests.swift
 ```sh
 (cd edge && npx wrangler dev --port 27650 --var AUTH_MODE:dev) &
 CIELON_DATA_DIR=/tmp/e2e CIELON_IPC_PORT=27811 CIELON_EDGE_URL=http://localhost:27650 \
-  CIELON_EDGE_TOKEN=alice@org1 CIELON_ORG_ID=org1 ZERON_HARNESS=mock target/debug/cielon headless &
+  CIELON_EDGE_TOKEN=alice@org1 CIELON_ORG_ID=org1 CIELON_HARNESS=mock target/debug/cielon headless &
 TEST_RUNNER_CIELON_LIVE_EDGE=http://localhost:27650 xcodebuild … -only-testing:CielonUITests/LiveStackTests test
 ```
 
 The test launches the app with `-harness mock`: a chat's configured harness
-wins over the engine's `ZERON_HARNESS` default, so without it a real agent
+wins over the engine's `CIELON_HARNESS` (or legacy `ZERON_HARNESS`) default, so without it a real agent
 would run.
 
 ## Session notifications

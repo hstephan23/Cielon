@@ -311,8 +311,8 @@ Matches Cielon's quiet Geist & Cielon Liquid aesthetic ([2026-12-20-cielon-visua
 
 ### 9.2 Mobile (`apps/ios`, `apps/android`, `crates/mobile`)
 
-- **v1 (Additive Sync):** Exposes `MissionBoard` projection via `zeron-mobile` UniFFI so iOS/Android immediately render Navigator chats with a compact live Mission Banner, progress count, push notifications for escalated approvals/questions, one-tap **Allow / Deny**, **Steer**, and **Stop**.
-- **v2 (Rich Mobile Board):** Full interactive Mission Board sheet on iOS (UIKit) and Android (Compose) with per-task diff inspection, Live Activity progress tracking (`ZeronLiveActivity`), and Crew Preset selection when starting a Navigator from your phone against your desktop or Cloud engine.
+- **v1 (Additive Sync):** Exposes `MissionBoard` projection via `cielon-mobile` UniFFI so iOS/Android immediately render Navigator chats with a compact live Mission Banner, progress count, push notifications for escalated approvals/questions, one-tap **Allow / Deny**, **Steer**, and **Stop**.
+- **v2 (Rich Mobile Board):** Full interactive Mission Board sheet on iOS (UIKit) and Android (Compose) with per-task diff inspection, Live Activity progress tracking (`CielonLiveActivity`), and Crew Preset selection when starting a Navigator from your phone against your desktop or Cloud engine.
 
 ### 9.3 Multiplayer & Organizations (`edge/src/org-room.ts`, `edge/src/chat-room.ts`) — v2
 

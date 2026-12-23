@@ -32,7 +32,7 @@ device list shows it.
 ## Topology
 
 ```
-laptop engine ─┐                      ┌─ zeron-vault Worker (service binding only)
+laptop engine ─┐                      ┌─ Vault Worker (cielon-vault / legacy zeron-vault, service binding only)
                │  WorkOS JWT          │    VaultAccount DO  per (user, provider)
                ├──────────────► edge ─┤    VaultDevices DO  per user (keys, parents, revokes)
 session engine ┘  runner JWT   Worker │    secret KEK (rotatable), daily canary cron
@@ -75,8 +75,8 @@ catalog restricted to Codex + Claude Code, so opening a composer never wakes a s
    checkout as cwd. The first send queues in the chat doc as usual and is executed once the
    engine is up.
 2. **Provision.** Sandbox created with the enrollment and the project
-   (`ZERON_CLOUD_ACCOUNT`, `ZERON_CLOUD_CHAT`, `ZERON_CLOUD_REPO`, `ZERON_CLOUD_PATH`,
-   `ZERON_CLOUD_BRANCH`) in its per-sandbox env; the engine installs, enrolls, clones the
+   (`CIELON_CLOUD_ACCOUNT`, `CIELON_CLOUD_CHAT`, `CIELON_CLOUD_REPO`, `CIELON_CLOUD_PATH`,
+   `CIELON_CLOUD_BRANCH`; legacy `ZERON_*` fallbacks accepted) in its per-sandbox env; the engine installs, enrolls, clones the
    repository with its GitHub grant (public repositories need none) and only then drains the
    chat's commands. With `CLOUD_TEMPLATE` set, sandboxes start from that named snapshot (engine
    pre-installed, no identity) instead of installing.
@@ -110,7 +110,7 @@ to the registry: Cloud is not a device.
 Each session machine's engine is its own device and never sees a WorkOS session (WorkOS
 refresh tokens are single-use; sharing a laptop's `session.json` would race). Instead:
 
-1. Provisioning passes `ZERON_RUNNER_ENROLL={orgId}.{userId}.{deviceId}.{code}` as per-sandbox
+1. Provisioning passes `CIELON_RUNNER_ENROLL={orgId}.{userId}.{deviceId}.{code}` (legacy `ZERON_RUNNER_ENROLL` fallback) as per-sandbox
    env. On first boot the engine generates an Ed25519 key (`{data_dir}/runner-key`, 0600) and
    calls `POST /runner/enroll {orgId, userId, deviceId, code, publicKey}`. The DO checks the
    code hash, stores the key, and clears the code (single use). It also enrolls the same key
@@ -180,7 +180,7 @@ once it holds. Enforced at the edge:
   the change that arrives after it. Its registry sockets close too (1012), and its next
   state is `full`, so what it held of other devices' rows goes. A room whose drop fails stays
   recorded, and the change answers 503 until a retry closes it.
-- **Registry** (`edge/src/registry-runner.ts`; the Worker stamps `x-zeron-runner-device`
+- **Registry** (`edge/src/registry-runner.ts`; the Worker stamps `x-cielon-runner-device`
   on runner forwards and strips any inbound value). Writes, either reach: `devices` only its
   own row; `chats`, `spaces`, `sessions` when the existing live row is hosted by the runner
   AND the row after the op still is (no claiming, handing away or ownerless rows); a
@@ -259,8 +259,8 @@ its generation).
 
 **ProvisionWorkflow** — `create` (`Idempotency-Key: {sessionDeviceId}-g{generation}`,
 `noEnv`, `ttlSeconds: CLOUD_TTL_SECONDS`, `machine: CLOUD_MACHINE`, `from: CLOUD_TEMPLATE` when
-set, per-sandbox env `ZERON_RUNNER_ENROLL`, `CIELON_EDGE_URL`, `ZERON_DEVICE_NAME="Cloud
-session"`, `ZERON_DEVICE_PLATFORM=cloud`, `ZERON_CLOUD_{ACCOUNT,CHAT,REPO,PATH,BRANCH}`) → poll
+set, per-sandbox env `CIELON_RUNNER_ENROLL`, `CIELON_EDGE_URL`, `CIELON_DEVICE_NAME="Cloud
+session"`, `CIELON_DEVICE_PLATFORM=cloud`, `CIELON_CLOUD_{ACCOUNT,CHAT,REPO,PATH,BRANCH}`) → poll
 until ready → `exec` the install script → `waitForEvent("enrolled", 10 min)` (sent by `/runner/enroll`) → `ready`. The
 install script (`edge/src/cloud/install-script.ts`) is idempotent POSIX `sh`: it downloads the
 Linux release from `{edge}/releases/`, writes `~/.cielon-app/env` (0600) from the per-sandbox env
@@ -447,7 +447,7 @@ What follows a machine dying mid-turn is a resume or a clear failure, never sile
 ### Engine updates on Cloud
 
 A Cloud machine runs a *system* unit, `cielon-cloud.service`, not the user unit installs elsewhere
-use. `zeron_update::service_unit()` knows it from `ZERON_DEVICE_PLATFORM=cloud` (written by the
+use. `cielon_update::service_unit()` knows it from `CIELON_DEVICE_PLATFORM=cloud` (legacy `ZERON_DEVICE_PLATFORM=cloud`, written by the
 installer on every machine), and `ServiceScope::of(unit)` picks the manager: `sudo -n systemctl` to
 act, plain `systemctl` to read.
 
@@ -462,7 +462,7 @@ boot/wake, the engine checks `manifest.json` within 2 s while the token and room
 parallel. Routine newer releases return `BootCheck::Deferred` so the wake answers immediately on the
 running version and installs asynchronously in the background/pre-sleep path. Releases that carry
 `cloudUrgent: true` or a `minCloudVersion` greater than the running version (or machines with
-`ZERON_CLOUD_BLOCKING_WAKE_UPDATE=1`) still block the wake to install and restart before answering
+`CIELON_CLOUD_BLOCKING_WAKE_UPDATE=1` / legacy `ZERON_CLOUD_BLOCKING_WAKE_UPDATE=1`) still block the wake to install and restart before answering
 (120 s budget, rolling back cleanly on failure).
 
 **Lean headless bundles.** Linux release packaging (`scripts/package-linux.sh`) emits a headless-only
@@ -490,7 +490,7 @@ every old version kept was read in beside the one starting, and on staging a mac
 in answered in about 39 s instead of 18 (send to first output, n=8 each), its release check alone
 taking 7 to 23 s. So once an update settles (committed, or given up), and on every start after,
 `prune_installed_versions` removes the older versions and the one an update gave up on. A Cloud
-machine (`ZERON_DEVICE_PLATFORM=cloud`) keeps none of them: going back there is a reinstall, which
+machine (`CIELON_DEVICE_PLATFORM=cloud`) keeps none of them: going back there is a reinstall, which
 downloads anyway. Other Linux installs keep the newest older one, to go back to by hand. Never
 `current`, the running executable's folder, or a newer version (an update being staged).
 
@@ -512,7 +512,7 @@ agent in under 5 s; today's floor is below.
 
 | Stage | Owner | What keeps it short |
 | --- | --- | --- |
-| Send → nudge → `autoWake` → workflow | us | sender polls its durable job every 100 ms; `CloudAccount.beginWake` fires `provider.resume()` eagerly before Cloudflare Workflows schedules step 1 (`alreadyResumed: true` skips duplicate calls); desktop composer speculatively wakes sleeping Cloud chats once the user types ≥4 chars (`ZERON_SPECULATIVE_WAKE=0` disables) |
+| Send → nudge → `autoWake` → workflow | us | sender polls its durable job every 100 ms; `CloudAccount.beginWake` fires `provider.resume()` eagerly before Cloudflare Workflows schedules step 1 (`alreadyResumed: true` skips duplicate calls); desktop composer speculatively wakes sleeping Cloud chats once the user types ≥4 chars (`CIELON_SPECULATIVE_WAKE=0` / legacy `ZERON_SPECULATIVE_WAKE=0` disables) |
 | Resume accepted, machine `ready` | Provider | **GCP (`N4`/`C3`/`N2`):** ACPI S3 RAM-preserving `suspend`/`resume` wakes in ~2–5 s with the engine still in memory (falling back cleanly to `/start` after 60-day auto-termination or on `E2`). **Boat:** "a few seconds" reboot |
 | Engine started | us | Baked GCP images disable `cloud-init`/`snapd`/`networkd-wait-online` and run `cielon-gcp-bootstrap.service` right after `systemd-networkd` (reads `cielon-session-env` or `cielon-claim` metadata directly with `CIELON_USE_BAKED=1`); Boat uses `cielon-cloud-boot.service` racing exec |
 | Binary & disk loads | Provider / us | Lean `cielon-engine` bundle (~30 MB); old versions pruned; GCP `hyperdisk-balanced` delivers 3,000 IOPS / 140 MB/s baseline even at 50 GB; pre-baked agent CLIs (`claude`, `codex`, `opencode`, `pi`) avoid first-run npm installs |
@@ -579,7 +579,7 @@ Boat is one implementation of a provider-neutral `SandboxProvider` interface
 `edge/src/cloud/providers/boat.ts` knows Boat's API; `SANDBOX_PROVIDER` selects the
 implementation. Everything above it (workflows, the CloudAccount DO, metering) and everything
 inside the sandbox (a POSIX install script, a systemd unit, a `cielon headless` runner configured
-purely by `ZERON_*` env) is provider-neutral. Sandbox references are stored as
+purely by `CIELON_*` / legacy `ZERON_*` env) is provider-neutral. Sandbox references are stored as
 `{provider, sandboxId}`, so a user can hold sandboxes on two providers during a migration and
 billing stays exact.
 
@@ -629,7 +629,7 @@ from our lifecycle events.
   reconcile — every 5 minutes while a machine is awake (awake machines only; everything
   hourly) — puts awake machines to sleep. `CloudStatus.credits` carries the balance.
 
-## Credential vault — `zeron-vault` Worker
+## Credential vault — `cielon-vault` (legacy self-hosted `zeron-vault`) Worker
 
 A separate Worker (`edge/vault/`), with no routes, no `workers_dev`, and a minimal
 dependency list (none at runtime; WebCrypto only). The only way in is the `VAULT` service
@@ -710,7 +710,7 @@ agent that uses it. **Org Vault / Org Cloud** accepts team API keys and GitHub A
 only — individual OAuth sign-ins (`StartAgentLogin`) and activating legacy org OAuth slots are
 rejected, Org Cloud readiness and cards count API keys only, and admins can still forget legacy
 org OAuth rows.
-Which agent runs on which credential is one table, `zeron_proto::providers::cloud_credentials`:
+Which agent runs on which credential is one table, `cielon_proto::providers::cloud_credentials`:
 
 | Agent | Cloud credentials (preference order within a group) | How the machine hands them over |
 | --- | --- | --- |
@@ -916,13 +916,13 @@ refresh contract changes is caught within a day, before users' grants start fail
 
 ## Engine changes
 
-- **Runner mode** (`ZERON_RUNNER_ENROLL` or an existing `{data_dir}/runner.json`): `Auth`
+- **Runner mode** (`CIELON_RUNNER_ENROLL` / legacy `ZERON_RUNNER_ENROLL`, or an existing `{data_dir}/runner.json`): `Auth`
   gains a runner token source (enroll once, then signed `/runner/token`); scope is `Synced`
-  for the runner's `{orgId, userId}`. Platform comes from `ZERON_DEVICE_PLATFORM` (`cloud`).
+  for the runner's `{orgId, userId}`. Platform comes from `CIELON_DEVICE_PLATFORM` (`cloud`, with `ZERON_DEVICE_PLATFORM` fallback).
   The runner posts heartbeats and registers the built-in agents only (`CLOUD_HARNESSES`): no
   agent from the ACP registry.
-- **Session machines** (`ZERON_CLOUD_*`, persisted to `cloud-session.json`): the device row
-  carries `cloud-session`; at boot the engine clones the project into `ZERON_CLOUD_PATH` (with
+- **Session machines** (`CIELON_CLOUD_*` / legacy `ZERON_CLOUD_*`, persisted to `cloud-session.json`): the device row
+  carries `cloud-session`; at boot the engine clones the project into `CIELON_CLOUD_PATH` (with
   the GitHub grant's credential store; retried with backoff) and checks out
   `cielon/cloud-{12 alphanumerics of the chat id}` — one branch per session, so neighbours on one
   repository never push the same branch. A run dispatched meanwhile starts its harness only
@@ -987,7 +987,7 @@ refresh contract changes is caught within a day, before users' grants start fail
   logical device fails fast — it has no engine. The edge's list is Claude Code's and Codex's
   kept by hand, and every other agent's as a Cloud machine last discovered it: after a run
   prepares its credentials, the machine hands the agent's credential variables to its model
-  discovery (`zeron_harness::catalog_env`, part of the catalog's cache key), discovers, and
+  discovery (`cielon_harness::catalog_env`, part of the catalog's cache key), discovers, and
   sends the catalog with the run's credential fingerprint (`POST /runner/models`; once per
   agent and fingerprint per 10 minutes, at once for a new fingerprint). The account keeps the
   last one per agent, so pickers list it while every machine sleeps.
@@ -1046,7 +1046,7 @@ Signatures are base64url (no padding) Ed25519 over UTF-8:
 - vault grant: `zeron-vault-grant\n{userId}\n{deviceId}\n{provider}\n{ts}` (a batch: the sorted
   providers joined by `,` in place of `{provider}`)
 
-`ZERON_RUNNER_ENROLL` = `{orgId}.{userId}.{deviceId}.{code}` (`code` is 32 random bytes,
+`CIELON_RUNNER_ENROLL` (or legacy `ZERON_RUNNER_ENROLL`) = `{orgId}.{userId}.{deviceId}.{code}` (`code` is 32 random bytes,
 base64url). After enrollment the engine persists `{data_dir}/runner.json`
 (`{orgId, userId, deviceId, edgeUrl}`) and `{data_dir}/runner-key` (PKCS#8 Ed25519, 0600);
 `runner.json` wins over the env var from then on.
@@ -1095,7 +1095,7 @@ provider for orphan sandboxes (logged as `{"event":"cloud.orphan", provider, san
 | `GCP_SERVICE_ACCOUNT_KEY` | main Worker secret | minimal-privilege GCP service account JSON key (compute create/start/stop/suspend/resume/delete/setMetadata/setLabels) |
 | `CLOUD_DO_LOCATION_HINT` | main Worker var | Cloudflare Durable Object `locationHint` (`wnam`, `enam`, `weur`, `apac`, …); auto-derived from `GCP_ZONE` on GCP |
 | `CLOUD_POOL_SIZE` / `CLOUD_POOL_MODE` / `CLOUD_POOL_MACHINE` | main Worker var | opt-in GCP warm standby pool count (`0`–`20`, default `0`), parking mode (`running` or `suspended`), and machine size |
-| `CLOUD_REPO_MIRROR_URL` | main Worker var | optional regional git bundle mirror URL template (`{repo}`, `{owner}`, `{name}`) passed to runners as `ZERON_CLOUD_REPO_MIRROR_URL` |
+| `CLOUD_REPO_MIRROR_URL` | main Worker var | optional regional git bundle mirror URL template (`{repo}`, `{owner}`, `{name}`) passed to runners as `CIELON_CLOUD_REPO_MIRROR_URL` (with `ZERON_CLOUD_REPO_MIRROR_URL` fallback) |
 | `CLOUD_TTL_SECONDS` | main Worker var | unset on a paid plan (no auto-stop); `7200` on a Boat trial |
 | `CLOUD_IDLE_MINUTES` | main Worker var | idle sleep threshold (default 10) |
 | `RUNNER_JWT_PRIVATE_KEY` / `RUNNER_JWT_PUBLIC_KEY` | main Worker | ES256 runner tokens (JWK JSON; add a `kid` to rotate) |

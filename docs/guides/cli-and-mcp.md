@@ -1,6 +1,6 @@
 # CLI, MCP & Headless Mode
 
-Every packaged Cielon install ships the `cielon` CLI alongside the desktop app, and the standalone `apps/zeron` binary runs the full engine headless with zero windowing dependencies.
+Every packaged Cielon install ships the `cielon` CLI alongside the desktop app, and the standalone `apps/cielon` binary runs the full engine headless with zero windowing dependencies.
 
 ---
 
@@ -72,7 +72,7 @@ cielon plugin list
 cielon plugin export <id> [--to <path>]
 
 cielon template list
-cielon template use <id>             # `cielon template use zeron` restores default UI even while closed
+cielon template use <id>             # `cielon template use cielon` restores default UI even while closed
 cielon template create <id> [--name "<name>"] [--from <id>]
 cielon template status <id>
 cielon template delete <id>
@@ -88,7 +88,7 @@ Run a headless Cielon engine on a remote server so agents continue working when 
 # From source, using an isolated data dir and port:
 CIELON_DATA_DIR="$HOME/.cielon-headless" \
 CIELON_IPC_PORT=27700 \
-  cargo run -p zeron --bin cielon -- headless
+  cargo run -p cielon --bin cielon -- headless
 ```
 
 For a permanent server setup:
@@ -127,7 +127,7 @@ cielon mcp remove <server>
 
 ## Fast-path agent CLI: `cielon tool` & `cielon mcp`
 
-Inside an agent session, Cielon injects a per-run loopback endpoint (`ZERON_RUN_FILE` pointing to a Unix socket or `127.0.0.1` HTTP server with a per-run bearer token). Agents can invoke Cielon's built-in tools and connected external MCP servers directly from their shell — fast and stateless, without booting a separate MCP process:
+Inside an agent session, Cielon injects a per-run loopback endpoint (`CIELON_RUN_FILE` pointing to a Unix socket or `127.0.0.1` HTTP server with a per-run bearer token). Agents can invoke Cielon's built-in tools and connected external MCP servers directly from their shell — fast and stateless, without booting a separate MCP process:
 
 ### Cielon built-in tools (`cielon tool`)
 
@@ -163,7 +163,7 @@ Running bare `cielon mcp` (with no subcommand) starts Cielon's stdio MCP server 
 | **Plugins, Templates & Themes** | `create_plugin`, `list_plugins`, `plugin_status`, `install_plugin`, `update_plugin`, `export_plugin`, `list_templates`, `create_template`, `use_template`, `template_status`, `delete_template`, `export_template`, `import_template`, `describe_app`, `describe_elements`, `list_themes`, `get_theme`, `create_theme`, `update_theme`, `delete_theme`, `use_theme` |
 | **External MCP & Multiplayer** | `list_mcp_servers`, `request_mcp_change`, `mcp_tools`, `mcp_call`, `list_shared_chats`, `get_org_policies` |
 
-For protocol details, IPC token rotation, and `ZERON_SIDE_CHATS_ONLY`, see [Cielon MCP Server Internals](../mcp.md).
+For protocol details, IPC token rotation, and `CIELON_SIDE_CHATS_ONLY`, see [Cielon MCP Server Internals](../mcp.md).
 
 ---
 
@@ -178,7 +178,7 @@ For protocol details, IPC token rotation, and `ZERON_SIDE_CHATS_ONLY`, see [Ciel
 | `CIELON_EDGE_TOKEN` | Explicit development bearer token (enables `dev` mode against a local test Edge) |
 | `CIELON_MODEL_RATES_URL` | Custom `models.dev` JSON URL, or `off` to disable network rate fetches |
 | `CIELON_ZGX_ENGINE_PORT` / `_DATA` / `_HOME` | Run a throwaway engine during desktop development |
-| `ZERON_ZGX_MOCK=1` | Enable the simulated Mock agent in the desktop model picker |
+| `CIELON_ZGX_MOCK=1` | Enable the simulated Mock agent in the desktop model picker |
 
 ---
 
@@ -186,6 +186,6 @@ For protocol details, IPC token rotation, and `ZERON_SIDE_CHATS_ONLY`, see [Ciel
 
 Cielon includes native **iOS** (Swift / UIKit in `apps/ios/`) and **Android** (Kotlin / Jetpack Compose in `apps/android/`) clients built on a shared Rust mobile core (`crates/mobile` via UniFFI).
 
-- Phones act as **peer devices** over your Cielon Edge: no agent runs on the phone, while Rust handles CRDT sync, markdown layout, virtualization, and terminal emulation (`zeron-term` + `zeron-term-link`).
+- Phones act as **peer devices** over your Cielon Edge: no agent runs on the phone, while Rust handles CRDT sync, markdown layout, virtualization, and terminal emulation (`cielon-term` + `cielon-term-link`).
 - From your phone you can browse projects and threads, stream transcripts live, queue prompts or steers, answer approvals/questions, inspect subagents and side chats, and attach to host terminals.
 - See [Cielon for iOS](../../apps/ios/README.md) and [Cielon for Android](../../apps/android/README.md) for Xcode and Gradle build steps.

@@ -832,7 +832,7 @@ function renderHubPage() {
           <a class="hub-card" href="${REPO_URL}/blob/main/apps/zgx/docs/plugins.md" target="_blank" rel="noopener">
             <div class="hub-card-top"><span class="hub-card-tag">Extensions</span></div>
             <h3>Plugin &amp; Template Specs</h3>
-            <p>Author hot-reloading Luau templates, signed .zeron-plugin bundles, headless plugin services, and custom themes via MCP.</p>
+            <p>Author hot-reloading Luau templates, signed .cielon-plugin bundles (with .zeron-plugin compatibility), headless plugin services, and custom themes via MCP.</p>
             <span class="hub-card-foot">View on GitHub <svg class="icon" aria-hidden="true"><use href="#external"/></svg></span>
           </a>
           <a class="hub-card" href="${REPO_URL}/blob/main/CONTRIBUTORS.md" target="_blank" rel="noopener">

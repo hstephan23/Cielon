@@ -17,7 +17,7 @@ required: `winget install JRSoftware.InnoSetup`). Pass `-ZgxVersion <version>`
 and `-ZgxEngine <path-to-engine-cielon.exe>` (as `.github/workflows/zgx-build.yml`
 does) to package the shipping **zgx** app (`apps/zgx` with `--features beta`,
 plus `beta\<version>\{ui,plugins-builtin,engine\cielon.exe}`); omitting them
-packages the standalone `apps/zeron` CLI/engine binary (exercised by Windows
+packages the standalone `apps/cielon` CLI/engine binary (exercised by Windows
 CI). `scripts/test-windows-installer.ps1` installs, inspects, and uninstalls
 the setup silently; it touches the current user's registration, so it only runs
 in CI or with `-Force`.
@@ -34,7 +34,7 @@ alone is not enough.
 Build the engine from the repository root, then run `apps/zgx`:
 
 ```powershell
-cargo build -p zeron --bin cielon-engine
+cargo build -p cielon --bin cielon-engine
 cd apps/zgx
 cargo run --release              # intro / onboarding / main window (staging by default)
 cargo run --release -- gallery   # design-system workbench
@@ -44,14 +44,14 @@ For a release-style build of the ZGX binary (production identity, no staging
 endpoints): `cargo build --release --locked --features beta` inside `apps/zgx`.
 Close the app before rebuilding.
 
-### Engine / headless CLI (`apps/zeron`)
+### Engine / headless CLI (`apps/cielon`)
 
 ```powershell
-cargo run --locked -p zeron -- headless
+cargo run --locked -p cielon -- headless
 ```
 
 For release engine builds (required by `scripts/package-windows.ps1`), set
-`$env:LUAU_CXXFLAGS = '-DNDEBUG'` and run `cargo build --release --locked -p zeron`.
+`$env:LUAU_CXXFLAGS = '-DNDEBUG'` and run `cargo build --release --locked -p cielon`.
 
 ## Configuration and agent support
 
@@ -109,9 +109,9 @@ Linux and macOS, and Windows ZGX desktop builds run in
 To run the engine and harness checks locally:
 
 ```powershell
-cargo test --locked -p zeron-engine -p zeron-harness --lib
-cargo test --locked -p zeron-harness --features native-fixture --test codex_availability --test windows_native
-cargo test --locked -p zeron-engine --test codex_catalog --test codex_login_resolution --test auth
+cargo test --locked -p cielon-engine -p cielon-harness --lib
+cargo test --locked -p cielon-harness --features native-fixture --test codex_availability --test windows_native
+cargo test --locked -p cielon-engine --test codex_catalog --test codex_login_resolution --test auth
 ```
 
 Fixtures use synthetic agents, so these tests do not establish authenticated

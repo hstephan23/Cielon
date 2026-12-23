@@ -6,8 +6,8 @@ A template is a whole interface for Cielon, like a WordPress theme. It's a folde
 
 Settings → Templates lists three built-in templates first.
 
-- **Cielon v3** (id `zeron`), the default. The chat and its panel are rounded cards set into the window under the title bar, and chats can sit side by side: drag one from the sidebar (or a pane's head) to a chat's edge, up to 6 (`screens/shell/split.luau`).
-- **Cielon v2** (id `zeron-v2`), the single-page layout from before Cielon v3: one chat at a time, no cards. It's a template like yours, laying 8 files over the default (`ui/templates/zeron-v2/` in Cielon's source). Cielon installs it and updates it with each version, and it can't be deleted.
+- **Cielon v3** (id `cielon`, legacy alias `zeron`), the default. The chat and its panel are rounded cards set into the window under the title bar, and chats can sit side by side: drag one from the sidebar (or a pane's head) to a chat's edge, up to 6 (`screens/shell/split.luau`).
+- **Cielon v2** (id `cielon-v2`, legacy alias `zeron-v2`), the single-page layout from before Cielon v3: one chat at a time, no cards. It's a template like yours, laying 8 files over the default (`ui/templates/cielon-v2/` in Cielon's source). Cielon installs it and updates it with each version, and it can't be deleted.
 - **Cielon Liquid** (id `cielon-liquid`) keeps the v3 layout with glass panels and a refractive composer. Its styling follows the app's light and dark schemes.
 
 To make a copy, use `create_template` with `from` set to the template's id.
@@ -24,11 +24,11 @@ If a local copy needs an update, **Use built-in Liquid** switches to the bundled
 
 ## How it runs
 
-- The window runs from `<data>/templates/.live/`: Cielon's own files (`.zeron/`) with the template in use on top.
+- The window runs from `<data>/templates/.live/`: Cielon's own files (`.cielon/`) with the template in use on top.
 - Saving a file rewrites only what changed, and the window reloads **in place**. State is kept wherever both versions have the module.
 - **Fallback, per file:** a file that fails (to load, to build, or later) is replaced by Cielon's own copy of that file alone. You get one notice, and `template_status` names it with its error. Save it again to retry.
 - **Fallback, whole:** if your `app.luau` fails, the whole window goes back to Cielon's own and the template shows as broken.
-- **The way back from any template:** View → Use Cielon v3 (in the menu bar, or the bar Cielon draws at the window's top on Linux and Windows), Revert on a preview's toast, holding ⌥ as Cielon opens, or launching it with `--zeron-template`. Each starts **safe mode**: Cielon's own interface runs whatever `.active` says, the terminals templates opened are closed, and it stays so across launches until the person picks a template on Cielon's Templates page. A template that crashes Cielon at launch twice in a row starts it too.
+- **The way back from any template:** View → Use Cielon v3 (in the menu bar, or the bar Cielon draws at the window's top on Linux and Windows), Revert on a preview's toast, holding ⌥ as Cielon opens, or launching it with `--cielon-template` (legacy `--zeron-template`). Each starts **safe mode**: Cielon's own interface runs whatever `.active` says, the terminals templates opened are closed, and it stays so across launches until the person picks a template on Cielon's Templates page. A template that crashes Cielon at launch twice in a row starts it too.
 
 ## Preview until the person keeps it
 
@@ -39,14 +39,14 @@ A template is Cielon's own code, so it can do anything Cielon can, but only once
 - Cielon says when the template in use changed without the person choosing it there.
 
 The line this holds is agents that reach Cielon only through its MCP tools, and agents in their usual sandboxes, which can't write Cielon's app data (`~/Library/Application Support/…` on macOS). Code running unsandboxed as the person, with their shell, is already the person: it can write any of their files, this record included, and no template rule stands in its way.
-- **Out of date:** a template is out of date when it was made from another version of Cielon. `template_status` lists the files whose Cielon original has changed since you copied them. Compare yours with `.zeron/`'s.
+- **Out of date:** a template is out of date when it was made from another version of Cielon. `template_status` lists the files whose Cielon original has changed since you copied them. Compare yours with `.cielon/`'s.
 
 ## The folder
 
 `create_template` copies all of Cielon's app into the new folder. Keep what you change and delete the rest to inherit Cielon's (smaller templates stay current as Cielon updates).
 
 ```
-zeron-template.json    id, name, description, author, version, zeron_version
+cielon-template.json   id, name, description, author, version, cielon_version (legacy zeron-template.json / zeron_version supported)
 theme.luau             your template's own theme and values, as data (see Colours and themes)
 app.luau               the root: the window, built from the rest
 screens/shell/         the window: init.luau (its frame), sidebar.luau, title_bar.luau,
@@ -70,7 +70,7 @@ assets/                icons and art
 
 Cielon's interface is written in zgx. A template that follows these stays fast, keeps people's place and survives updates.
 
-1. **Values live in the theme.** Colours, type, spacing, radii and shadows are tokens (a raw colour doesn't follow the person's theme): `$text.primary`, `$space.3`, `$radius.lg`, and Cielon's own under `$zeron.…` (declared in `ds/tokens.luau`). Change the look through tokens first; every component follows. A value you only change goes in `theme.luau`'s `tokens` (see Colours and themes), not a copy of `ds/tokens.luau` or `ds/themes/*.json`, so you inherit the rest of those files as Cielon changes them. A deliberate raw value is `ui.raw(value, "why")`. `zgx lint` flags any other.
+1. **Values live in the theme.** Colours, type, spacing, radii and shadows are tokens (a raw colour doesn't follow the person's theme): `$text.primary`, `$space.3`, `$radius.lg`, and Cielon's own under `$cielon.…` (declared in `ds/tokens.luau`; legacy `$zeron.…` aliases remain supported). Change the look through tokens first; every component follows. A value you only change goes in `theme.luau`'s `tokens` (see Colours and themes), not a copy of `ds/tokens.luau` or `ds/themes/*.json`, so you inherit the rest of those files as Cielon changes them. A deliberate raw value is `ui.raw(value, "why")`. `zgx lint` flags any other.
 2. **Corners are concentric.** Anything inside a rounded box takes its radius less the inset between them, hover washes and selections included. `control.nest(outer, inset…)` in `ds/control.luau` works it out.
 3. **Data changes in place.** A list is a keyed `ui.each` with its row as state (`function(item, i, row)`), so rows stay theirs as others come and go. A value that changes is read through a function or a state bound to its prop. `ui.presence`/`ui.switch` are for real swaps (loading, empty, one page to another), keyed by which kind shows, **never by data**: a key made from data rebuilds the part on every change, losing focus and scroll.
 4. **Reloads are cheap and quiet.** A reload rebuilds nodes but keeps keyed state. Nothing should animate or call the engine just because a reload happened. An effect owns what it makes: a timer started in an effect stops when the effect runs again.
@@ -81,7 +81,7 @@ Cielon's interface is written in zgx. A template that follows these stays fast, 
 
 The theme is the person's choice, not the template's. They pick one for light and one for dark on Cielon's Themes page (Settings → Themes: Cielon's built-in themes, VS Code themes they import, and each template's own), and it's worn over whichever template runs. So your template works with every theme, and no theme needs a template.
 
-- **Draw with tokens** (rule 1). A theme sets every colour token (`$text.primary`, `$accent`, `$border`, `$zeron.window`, `$zeron.syntax.*` and the rest) through `ds/palettes`. A raw colour, `ui.raw` included, stays as written under every theme.
+- **Draw with tokens** (rule 1). A theme sets every colour token (`$text.primary`, `$accent`, `$border`, `$cielon.window`, `$cielon.syntax.*` and the rest) through `ds/palettes`. A raw colour, `ui.raw` included, stays as written under every theme.
 - **A theme of your own** goes in `theme.luau` at the template's root: `return { name = "Ink", dark = { … }, light = { … } }`, a palette for each scheme you have, in `ds/palettes`' shape: `background`, `raised`, `text`, `muted`, `faint`, `accent`, `danger`, `warning`, `success`, `syntax` (12 colours: comment, keyword, string, number, type, function, property, variable, punctuation, tag, attribute, invalid) and, if you like, `shell`, `card`, `terminal` and `ansi` (16). It must be data: a table of strings, numbers and tables, no code. Cielon reads it as data to list it on the Themes page as your template's theme.
 - **Values of your own** go in the same file's `tokens`, in a theme file's `tokens` shape: nested tables or dotted keys, and a value can refer to other tokens (`"{text.secondary}"`, `"alpha({accent}, 0.2)"`). They're your template's shape, not its colours, so they're worn in both schemes over whichever theme the person chose. A `theme.luau` with only `tokens` adds no theme to the Themes page.
 
@@ -89,14 +89,14 @@ The theme is the person's choice, not the template's. They pick one for light an
   return {
       tokens = {
           font = { sans = "System Font" },
-          zeron = { menu = { blur = 24 } },
-          ["zeron.dropdown.chip.ink"] = "{text.secondary}",
+          cielon = { menu = { blur = 24 } },
+          ["cielon.dropdown.chip.ink"] = "{text.secondary}",
       },
   }
   ```
 - **Themes of the person's own** are made with the theme tools (`create_theme`, docs/themes.md), not with a template.
 - **It's a suggestion.** Your theme is worn for a scheme only while the person hasn't chosen one for that scheme. A theme with only `dark` fills only dark. Anyone can pick it on the Themes page and wear it with any template.
-- A copied `ds/themes/zeron-{light,dark}.json` still sets the rest of the look (type, spacing, radii, glass), and its colours show wherever no theme is worn.
+- A copied `ds/themes/cielon-{light,dark}.json` (or legacy `zeron-{light,dark}.json`) still sets the rest of the look (type, spacing, radii, glass), and its colours show wherever no theme is worn.
 
 Cielon's built-in themes used to be templates (`theme-<key>`, colour-only). They aren't any more: a launch moves anyone on one to the default template with that theme chosen, and removes the folders Cielon wrote for them. A folder of yours under such an id is never touched.
 
@@ -113,19 +113,19 @@ Cielon's built-in themes used to be templates (`theme-<key>`, colour-only). They
    - how many files it has, and how many it inherits.
 5. **Fix and save again.** A fallen-back file is retried as you save it.
 
-`list_templates` shows them all with their status: ok, errors, out_of_date or broken. `delete_template` sets one aside. Cielon's own (`zeron`) can't be deleted.
+`list_templates` shows them all with their status: ok, errors, out_of_date or broken. `delete_template` sets one aside. Cielon's own (`cielon`) can't be deleted.
 
 ## Two examples
 
 ### Restyle the sidebar's rows through tokens
 
-A selected row in the sidebar is a flat surface (`ds/surface.luau`, `depth = "flat"`). Its fill is the token `zeron.selected.flat.bg`, and the gap between rows is `zeron.list.gap`. Set both in your template's `theme.luau` and every flat selection and list follows, under every theme:
+A selected row in the sidebar is a flat surface (`ds/surface.luau`, `depth = "flat"`). Its fill is the token `cielon.selected.flat.bg`, and the gap between rows is `cielon.list.gap`. Set both in your template's `theme.luau` and every flat selection and list follows, under every theme:
 
 ```lua
 -- theme.luau
 return {
 	tokens = {
-		zeron = {
+		cielon = {
 			list = { gap = 4 },                                -- was 2: rows breathe
 			selected = { flat = { bg = "alpha({accent}, 0.18)" } }, -- an accent wash, not the neutral one
 		},
@@ -133,7 +133,7 @@ return {
 }
 ```
 
-Keep only `theme.luau` in the template, plus `zeron-template.json`. Everything else inherits Cielon's, so it stays current. For more, copy `ds/sidebar.luau` too: its constants (row heights, paddings) are at the top. Keep `class = "session-row"` and its `provide = { session = … }` so plugins still find each row.
+Keep only `theme.luau` in the template, plus `cielon-template.json`. Everything else inherits Cielon's, so it stays current. For more, copy `ds/sidebar.luau` too: its constants (row heights, paddings) are at the top. Keep `class = "session-row"` and its `provide = { session = … }` so plugins still find each row.
 
 ### Replace the new-chat page
 
@@ -173,7 +173,7 @@ Save it with the template in use, and the next new chat shows it. If it fails, C
 
 ## Sharing
 
-`export_template { id, path }` saves a template as one `.zeron-template` file, signed with this device's key (the person's Cielon account vouches for it, as for their plugins). It holds the template's own files and its `preview.png`; the files no template may replace (`screens/plugins/`, `screens/templates/`, `account/`, `.luaurc`) are left out.
+`export_template { id, path }` saves a template as one `.cielon-template` file (legacy `.zeron-template` packages remain supported on import), signed with this device's key (the person's Cielon account vouches for it, as for their plugins). It holds the template's own files and its `preview.png`; the files no template may replace (`screens/plugins/`, `screens/templates/`, `account/`, `.luaurc`) are left out.
 
 `import_template { path }` checks the signature over every file before anything is written; an unsigned or changed package is refused. One signed on this device installs at once, as a preview until the person keeps it. Anyone else's waits for the person: a template runs as Cielon's own code with all its powers, so they allow it in Cielon's own consent window, which shows who signed it. No tool can allow it for them; the reply says `needs_consent`. Protected files in a package are never installed (`ignored` names them). Once installed, `list_templates` shows it with `imported.author`.
 
