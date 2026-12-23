@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import worker, { teamVersion } from '../worker.mjs'
 import { endpoint, feedKey } from './entries.mjs'
+import { bundledCommunityWindowsRelease } from '../community/bundled-release.mjs'
 import { renderCommunityInstaller } from '../community/install.mjs'
 import { renderCommunityWindowsInstaller } from '../community/install-windows.mjs'
 import { renderCommunityPage } from '../community/page.mjs'
@@ -283,9 +284,16 @@ test('routes /community, /community/, /community/install.rb, /community/install.
   assert.match(pageHtml, /Cielon Community/)
   assert.match(pageHtml, /data-os="windows"/)
 
-  // Before a Windows Community release is published, /community/install.ps1 returns 404.
-  const winMissing = await worker.fetch(new Request(origin + '/community/install.ps1'), env)
-  assert.equal(winMissing.status, 404)
+  // /community/install.ps1 serves the bundled Windows release (200) once published, or 404 before then.
+  const winRes = await worker.fetch(new Request(origin + '/community/install.ps1'), env)
+  if (bundledCommunityWindowsRelease) {
+    assert.equal(winRes.status, 200)
+    const winBody = await winRes.text()
+    assert.match(winBody, /\$script:Version = '\d+\.\d+\.\d+'/)
+    assert.match(winBody, /\$script:Sha = '[a-f0-9]{64}'/)
+  } else {
+    assert.equal(winRes.status, 404)
+  }
 
   const badMethod = await worker.fetch(new Request(origin + communityEndpoint, { method: 'GET' }), env)
   assert.equal(badMethod.status, 405)
