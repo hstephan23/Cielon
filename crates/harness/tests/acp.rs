@@ -4403,6 +4403,7 @@ for raw in sys.stdin:
     elif method == "session/new":
         send({"jsonrpc": "2.0", "id": mid, "result": {
             "sessionId": "agy-perm",
+            "models": {"currentModelId": "m1", "availableModels": [{"modelId": "m1", "name": "M1"}]},
             "configOptions": [{"id": "mode", "name": "Session Mode", "category": "mode", "type": "select", "currentValue": "default", "options": [{"value": "default", "name": "Default"}]}]
         }})
     elif method == "session/prompt":
@@ -4702,7 +4703,7 @@ for raw in sys.stdin:
         send({"jsonrpc": "2.0", "id": mid, "result": {
             "sessionId": "agy-p3",
             "configOptions": [
-                {"id": "model", "currentValue": "m1", "options": [{"value": "m1", "name": "M1"}, {"value": "m2", "name": "M2"}]}
+                {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "m1", "options": [{"value": "m1", "name": "M1"}, {"value": "m2", "name": "M2"}]}
             ]
         }})
     elif method == "session/set_config_option":
@@ -4759,7 +4760,10 @@ for raw in sys.stdin:
     controls.request_input = Box::new(|_| {
         panic!("permission arriving during preemption must be cancelled without prompting user")
     });
-    let mut req = request("first");
+    let mut req = RunRequest {
+        model: Some("m1".into()),
+        ..request("first")
+    };
     req.access = AccessMode::Supervised;
     req.auto_approve = false;
     let mut stream = harness.run(req.clone(), controls).await.unwrap();
@@ -5082,7 +5086,7 @@ for raw in sys.stdin:
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {
             "sessionId": "agy-wrap",
             "configOptions": [
-                {"id": "model", "currentValue": "m1", "options": [{"value": "m1", "name": "M1"}, {"value": "m2", "name": "M2"}]}
+                {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "m1", "options": [{"value": "m1", "name": "M1"}, {"value": "m2", "name": "M2"}]}
             ]
         }}) + "\n")
         sys.stdout.flush()
@@ -5123,7 +5127,10 @@ for raw in sys.stdin:
     );
     let harness = AcpHarness::antigravity().with_executable(&script);
     let (controls, steer_tx, _token) = controls();
-    let req = request("first");
+    let req = RunRequest {
+        model: Some("m1".into()),
+        ..request("first")
+    };
     let mut stream = harness.run(req.clone(), controls).await.unwrap();
     let mut events = Vec::new();
     let mut done_count = 0;
@@ -5817,7 +5824,7 @@ for raw in sys.stdin:
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {
             "sessionId": "agy-unresp",
             "configOptions": [
-                {"id": "model", "currentValue": "m1", "options": [{"value": "m1", "name": "M1"}, {"value": "m2", "name": "M2"}]}
+                {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "m1", "options": [{"value": "m1", "name": "M1"}, {"value": "m2", "name": "M2"}]}
             ]
         }}) + "\n")
         sys.stdout.flush()
@@ -5855,7 +5862,10 @@ for raw in sys.stdin:
     );
     let harness = AcpHarness::antigravity().with_executable(&script);
     let (controls, steer_tx, _token) = controls();
-    let req = request("first");
+    let req = RunRequest {
+        model: Some("m1".into()),
+        ..request("first")
+    };
     let mut stream = harness.run(req.clone(), controls).await.unwrap();
     let mut events = Vec::new();
     let mut sent_p2 = false;
