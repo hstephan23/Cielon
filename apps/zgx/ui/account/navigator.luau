@@ -131,6 +131,21 @@ local function fnv1a_32(s: string): number
 	return h
 end
 
+local rng_state = 0
+
+local function next_u32(): number
+	local entropy = fnv1a_32(`{os.time()}:{os.clock()}:{tostring({})}:{rng_state}`)
+	local x = bit32.bxor(rng_state, entropy)
+	if x == 0 then
+		x = 0x9e3779b9
+	end
+	x = bit32.bxor(x, bit32.lshift(x, 13))
+	x = bit32.bxor(x, bit32.rshift(x, 17))
+	x = bit32.bxor(x, bit32.lshift(x, 5))
+	rng_state = x
+	return x
+end
+
 local function pick_random_avatar(avoid: string?): string
 	local count = #M.AVATARS
 	if count <= 1 then
@@ -139,12 +154,12 @@ local function pick_random_avatar(avoid: string?): string
 	if avoid then
 		for i, a in M.AVATARS do
 			if a.id == avoid then
-				local pick = math.random(1, count - 1)
+				local pick = (next_u32() % (count - 1)) + 1
 				return M.AVATARS[if pick >= i then pick + 1 else pick].id
 			end
 		end
 	end
-	return M.AVATARS[math.random(1, count)].id
+	return M.AVATARS[(next_u32() % count) + 1].id
 end
 
 function M.avatar_for(avatar_id: string?, seed: string?): AvatarSpec
@@ -353,26 +368,83 @@ M.settings_tab = ui.state("settings_navigator_tab", "crew")
 M.new_kind = ui.persist("navigator_new_kind", "standard" :: "standard" | "navigator")
 -- Empty means no selection has been made yet. Explicit Auto Fleet and Random are real choices.
 M.new_crew = ui.persist("navigator_new_crew", "")
-M.new_avatar = ui.persist("navigator_new_avatar", "")
+-- Session override only; persistent default lives in Settings (defaultAvatar, Random when unset).
+M.new_avatar = ui.state("navigator_new_avatar", "")
 M.random_avatar = ui.state("navigator_random_avatar", pick_random_avatar(nil))
 M.new_worker_access = ui.persist("navigator_new_worker_access", "")
 M.new_reviewer = ui.persist("navigator_new_reviewer", "" :: any)
 M.new_max_concurrent = ui.persist("navigator_new_max_concurrent", 0)
 
 local random_avatar_consumed = false
+local random_avatar_needs_roll = false
+local active_home_token: any = nil
+
+local function has_profile_default_avatar(settings: NavigatorSettings?): boolean
+	return settings ~= nil
+		and type(settings.defaultAvatar) == "string"
+		and AVATAR_BY_ID[settings.defaultAvatar] ~= nil
+end
+
+local function is_random_mode(): boolean
+	local av = M.new_avatar:peek()
+	if av == "random" then
+		return true
+	end
+	if type(av) == "string" and AVATAR_BY_ID[av] then
+		return false
+	end
+	return not has_profile_default_avatar(M.settings:peek())
+end
 
 function M.roll_random_avatar(avoid: string?): string
 	local skip = if avoid and AVATAR_BY_ID[avoid] then avoid else M.random_avatar:peek()
 	local next_id = pick_random_avatar(skip)
 	random_avatar_consumed = false
+	random_avatar_needs_roll = false
 	M.random_avatar:set(next_id)
 	return next_id
+end
+
+function M.enter_home(token: any?)
+	M.ensure_loaded()
+	local owner = token or true
+	if active_home_token == owner then
+		return
+	end
+	local was_other_owner = active_home_token ~= nil and active_home_token ~= owner
+	active_home_token = owner
+	if (random_avatar_needs_roll or random_avatar_consumed or was_other_owner) and is_random_mode() then
+		M.roll_random_avatar(M.random_avatar:peek())
+	end
+	random_avatar_needs_roll = false
+end
+
+function M.leave_home(token: any?, unmounted: boolean?)
+	local owner = token or true
+	if active_home_token == owner then
+		active_home_token = nil
+		random_avatar_needs_roll = true
+	elseif unmounted and active_home_token == nil then
+		random_avatar_needs_roll = true
+	end
+end
+
+function M.release_random_avatar(avatar_id: string?)
+	if type(avatar_id) == "string" and avatar_id ~= "" and M.random_avatar:peek() == avatar_id then
+		random_avatar_consumed = false
+	end
 end
 
 function M.home_avatar_id(): string
 	local av = M.new_avatar:get()
 	if type(av) == "string" and AVATAR_BY_ID[av] then
 		return av
+	end
+	if av ~= "random" then
+		local settings = M.settings:get()
+		if has_profile_default_avatar(settings) then
+			return (settings :: NavigatorSettings).defaultAvatar :: string
+		end
 	end
 	return M.random_avatar:get()
 end
@@ -1069,9 +1141,7 @@ function M.new_config(): { [string]: any }
 	local crew = M.new_crew:peek()
 	local settings = M.settings:peek()
 	local av = M.new_avatar:peek()
-	local has_profile_default = settings ~= nil
-		and type(settings.defaultAvatar) == "string"
-		and AVATAR_BY_ID[settings.defaultAvatar] ~= nil
+	local has_profile_default = has_profile_default_avatar(settings)
 	if av == "random" or (av == "" and settings ~= nil and not has_profile_default) then
 		if random_avatar_consumed then
 			av = M.roll_random_avatar(M.random_avatar:peek())

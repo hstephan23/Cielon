@@ -1931,6 +1931,275 @@ fn navigator_random_home_avatar_varies_matches_new_chat_and_hashes_all_identitie
 }
 
 #[test]
+fn navigator_home_remount_from_session_rolls_a_new_random_captain() {
+    let mut app = mount();
+    app.click("#home-kind-switch >> \"Navigator\"");
+    app.frames(15);
+    assert_eq!(state_json(&app, "navigator_new_avatar"), "");
+    let first = state_json(&app, "navigator_random_avatar").as_str().unwrap().to_string();
+    assert!(first.starts_with("navigator_agent_"), "{first}");
+
+    // Unrelated reactive updates while staying on Navigator Home must NOT re-roll the Captain.
+    app.ui.scene.borrow_mut().resize(1120., 760.);
+    app.frames(10);
+    app.ui.scene.borrow_mut().resize(W, H);
+    app.frames(10);
+    app.click("#home-navigator-controls >> role:button \"Fleet preset\"");
+    app.frames(12);
+    app.click("role:listbox >> \"Cross-Review Fleet\"");
+    app.frames(15);
+    app.click("#home-navigator-options");
+    app.frames(12);
+    app.keys("Escape");
+    app.frames(12);
+    assert_eq!(
+        state_json(&app, "navigator_random_avatar").as_str(),
+        Some(first.as_str()),
+        "staying on Navigator Home must not re-roll on unrelated reactive updates"
+    );
+
+    // Home -> Session -> Home via Cmd+N (shell.new_chat) unmounts and remounts Home and rolls a fresh Captain.
+    app.click("#shell-sidebar >> role:button \"Fix the build\"");
+    app.frames(15);
+    assert!(app.find("#chat-home").is_none(), "Home should unmount while viewing a session");
+    assert!(app.host.run_command("shell.new_chat"));
+    app.frames(15);
+    assert!(app.find("#chat-home").is_some(), "Home should remount on shell.new_chat");
+    assert!(app.shown("#home-navigator-hero"));
+    let second = state_json(&app, "navigator_random_avatar").as_str().unwrap().to_string();
+    assert!(second.starts_with("navigator_agent_"), "{second}");
+    assert_ne!(
+        second, first,
+        "returning to Navigator Home from a session via Cmd+N must roll a distinct random Captain"
+    );
+
+    // Home -> Session -> Home via sidebar + New chat also rolls a fresh Captain.
+    app.click("#shell-sidebar >> role:button \"Write the docs\"");
+    app.frames(15);
+    assert!(app.find("#chat-home").is_none());
+    app.click("#shell-sidebar >> role:button \"New chat\"");
+    app.frames(15);
+    assert!(app.find("#chat-home").is_some());
+    let third = state_json(&app, "navigator_random_avatar").as_str().unwrap().to_string();
+    assert!(third.starts_with("navigator_agent_"), "{third}");
+    assert_ne!(
+        third, second,
+        "returning to Navigator Home from a session via + New chat must roll a distinct random Captain"
+    );
+
+    // Pinned avatars must stay pinned across Home -> Session -> Home remounts.
+    app.click("#home-navigator-logo");
+    app.frames(10);
+    app.click("#home-avatar-picker >> role:radio \"Glacier Blue\"");
+    app.frames(12);
+    assert_eq!(state_json(&app, "navigator_new_avatar"), "navigator_agent_01_glacier_blue");
+    app.click("#shell-sidebar >> role:button \"Fix the build\"");
+    app.frames(15);
+    assert!(app.host.run_command("shell.new_chat"));
+    app.frames(15);
+    assert_eq!(state_json(&app, "navigator_new_avatar"), "navigator_agent_01_glacier_blue");
+    assert!(app.find("#home-captain-badge >> #home-badge-navigator_agent_01_glacier_blue").is_some());
+    assert_navigator_clean(&app);
+}
+
+#[test]
+fn navigator_new_navigator_button_from_session_rolls_a_new_random_captain() {
+    // 1. Default shell sidebar + New Navigator button from a session
+    let mut app = mount();
+    assert!(app.host.run_command("navigator_chats"));
+    app.frames(25);
+    app.click("#home-kind-switch >> \"Navigator\"");
+    app.frames(15);
+    let first = state_json(&app, "navigator_random_avatar").as_str().unwrap().to_string();
+    assert!(first.starts_with("navigator_agent_"), "{first}");
+
+    app.click("#shell-sidebar >> role:button \"Refactor auth\"");
+    app.frames(15);
+    assert!(app.find("#chat-home").is_none());
+    app.hover("#shell-sidebar >> role:button \"Navigators\"");
+    app.frames(20);
+    app.click("#shell-sidebar >> role:button \"New Navigator\"");
+    app.frames(20);
+    assert_eq!(state_json(&app, "navigator_new_kind"), "navigator");
+    assert!(app.find("#chat-home").is_some());
+    let second = state_json(&app, "navigator_random_avatar").as_str().unwrap().to_string();
+    assert!(second.starts_with("navigator_agent_"), "{second}");
+    assert_ne!(
+        second, first,
+        "clicking + New Navigator from a session must roll a distinct random Captain"
+    );
+
+    // Also when returning from a session while new_kind was standard (Chat)
+    app.click("#home-kind-switch >> \"Chat\"");
+    app.frames(10);
+    app.click("#shell-sidebar >> role:button \"Fix the build\"");
+    app.frames(15);
+    assert!(app.find("#chat-home").is_none());
+    app.hover("#shell-sidebar >> role:button \"Navigators\"");
+    app.frames(20);
+    app.click("#shell-sidebar >> role:button \"New Navigator\"");
+    app.frames(20);
+    assert_eq!(state_json(&app, "navigator_new_kind"), "navigator");
+    let third = state_json(&app, "navigator_random_avatar").as_str().unwrap().to_string();
+    assert!(third.starts_with("navigator_agent_"), "{third}");
+    assert_ne!(
+        third, second,
+        "clicking + New Navigator from a session after Chat mode must roll a distinct random Captain"
+    );
+    assert_navigator_clean(&app);
+
+    // 2. Cielon Horizon Constellation Rail + New Navigator button from a session
+    use crate::plugins::live;
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let root = tempfile::tempdir().expect("tempdir");
+    let templates = root.path().join("templates");
+    live::sync_zeron(&ui, &templates).expect("sync_zeron");
+    live::compose(&templates, "cielon-horizon", &Default::default(), false).expect("compose cielon-horizon");
+    let live_dir = templates.join(live::LIVE);
+    for entry in std::fs::read_dir(&ui).expect("read ui dir").flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".luau") && !live_dir.join(&name).exists() {
+            std::fs::copy(entry.path(), live_dir.join(&name)).expect("copy fixture");
+        }
+    }
+    let fixture = live_dir.join("shell_fixture.luau");
+    let mut horizon = TestApp::new(|runtime| {
+        crate::plugins::lend_design_system(ScriptHost::new(runtime, fixture.clone()), &fixture)
+    });
+    horizon.ui.scene.borrow_mut().resize(1240., 820.);
+    horizon.frames(30);
+    horizon.click("#home-kind-switch >> \"Navigator\"");
+    horizon.frames(15);
+    let h1 = state_json(&horizon, "navigator_random_avatar").as_str().unwrap().to_string();
+    assert!(horizon.host.run_command("shell.session_1"));
+    horizon.frames(20);
+    assert!(horizon.find("#chat-home").is_none());
+    horizon.click("#constellation-new-navigator");
+    horizon.frames(20);
+    assert_eq!(state_json(&horizon, "navigator_new_kind"), "navigator");
+    assert!(horizon.find("#chat-home").is_some());
+    let h2 = state_json(&horizon, "navigator_random_avatar").as_str().unwrap().to_string();
+    assert_ne!(
+        h2, h1,
+        "Constellation Rail + New Navigator from a session must roll a distinct random Captain"
+    );
+    assert_navigator_clean(&horizon);
+}
+
+#[test]
+fn navigator_consecutive_home_chats_match_displayed_captain_departure_and_create_payload() {
+    use crate::plugins::live;
+    use std::sync::{Arc, Mutex};
+
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let root = tempfile::tempdir().expect("tempdir");
+    let templates = root.path().join("templates");
+    live::sync_zeron(&ui, &templates).expect("sync_zeron");
+
+    for template in ["default", "zeron-v2"] {
+        let path = if template == "default" {
+            ui.join("shell_fixture.luau")
+        } else {
+            live::compose(&templates, template, &Default::default(), false).expect("compose template");
+            let live_dir = templates.join(live::LIVE);
+            for entry in std::fs::read_dir(&ui).expect("read ui dir").flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".luau") && !live_dir.join(&name).exists() {
+                    std::fs::copy(entry.path(), live_dir.join(&name)).expect("copy fixture");
+                }
+            }
+            live_dir.join("shell_fixture.luau")
+        };
+
+        let created: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let created_cb = Arc::clone(&created);
+        let mut app = TestApp::new(|runtime| {
+            let host = crate::plugins::lend_design_system(ScriptHost::new(runtime, path.clone()), &path);
+            let created_inner = Arc::clone(&created_cb);
+            host.async_action("sessions.create", move |args| {
+                let created_task = Arc::clone(&created_inner);
+                let payload: serde_json::Value = serde_json::from_str(&args.to_json()).unwrap();
+                async move {
+                    let mut list = created_task.lock().unwrap();
+                    let next_id = if list.is_empty() { "a1" } else { "a2" };
+                    list.push(payload);
+                    Ok(zgx_script::Value::Str(next_id.into()))
+                }
+            });
+            host
+        });
+        app.ui.scene.borrow_mut().resize(W, H);
+        app.frames(30);
+        set_json_state(&app, "motion_reduce", json!(false));
+
+        // 1. First Navigator chat from Home
+        app.click("#home-kind-switch >> \"Navigator\"");
+        app.frames(20);
+        let shown_1 = state_json(&app, "navigator_random_avatar").as_str().unwrap().to_string();
+        assert!(shown_1.starts_with("navigator_agent_"), "{template}: {shown_1}");
+        assert!(
+            app.find(&format!("#home-captain-badge >> #home-badge-{shown_1}")).is_some(),
+            "{template}: Home badge must show first random Captain {shown_1}"
+        );
+        app.type_text("role:textbox \"Message\"", "First mission");
+        app.frames(25);
+        app.keys("Enter");
+        app.frames(5);
+        assert!(
+            app.find(&format!("#home-departure >> #home-badge-{shown_1}")).is_some(),
+            "{template}: departure animation must match first displayed Captain {shown_1}"
+        );
+        app.frames(55);
+        assert!(app.find("#chat-home").is_none(), "{template}: first created chat should open session");
+
+        // 2. Return to Home via Cmd+N and create a second consecutive Navigator chat
+        assert!(app.host.run_command("shell.new_chat"));
+        app.frames(20);
+        assert!(app.find("#chat-home").is_some(), "{template}: Home should remount");
+        let shown_2 = state_json(&app, "navigator_random_avatar").as_str().unwrap().to_string();
+        assert!(shown_2.starts_with("navigator_agent_"), "{template}: {shown_2}");
+        assert_ne!(
+            shown_2, shown_1,
+            "{template}: returning to Home after creating a Navigator chat must roll a distinct Captain"
+        );
+        assert!(
+            app.find(&format!("#home-captain-badge >> #home-badge-{shown_2}")).is_some(),
+            "{template}: Home badge must show second random Captain {shown_2}"
+        );
+        app.type_text("role:textbox \"Message\"", "Second mission");
+        app.frames(25);
+        app.keys("Enter");
+        app.frames(5);
+        assert!(
+            app.find(&format!("#home-departure >> #home-badge-{shown_2}")).is_some(),
+            "{template}: departure animation must match second displayed Captain {shown_2}"
+        );
+        app.frames(55);
+
+        let payloads = created.lock().unwrap();
+        assert_eq!(payloads.len(), 2, "{template}: expected 2 sessions.create calls, got {payloads:?}");
+        assert_eq!(payloads[0]["kind"], "navigator", "{template}: {payloads:?}");
+        assert_eq!(
+            payloads[0]["navigator"]["avatar"].as_str(),
+            Some(shown_1.as_str()),
+            "{template}: first created chat must use first Home Captain"
+        );
+        assert_eq!(payloads[1]["kind"], "navigator", "{template}: {payloads:?}");
+        assert_eq!(
+            payloads[1]["navigator"]["avatar"].as_str(),
+            Some(shown_2.as_str()),
+            "{template}: second created chat must use second Home Captain"
+        );
+        assert_ne!(
+            payloads[0]["navigator"]["avatar"],
+            payloads[1]["navigator"]["avatar"],
+            "{template}: consecutive Navigator chats must use distinct Captains"
+        );
+        assert_navigator_clean(&app);
+    }
+}
+
+#[test]
 fn navigator_revisits_refresh_presets_and_connections_without_replacing_a_dirty_draft() {
     const GENERAL: &str = "#settings-nav >> role:tab \"General\"";
     const NAVIGATOR: &str = "#settings-nav >> role:tab \"Navigator\"";

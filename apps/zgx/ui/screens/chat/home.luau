@@ -374,22 +374,19 @@ local Home = ui.component(function(): Node
 		return route.current:get().name == "home"
 	end)
 
-	local was_nav_home = on_home:peek() and navigator.new_kind:peek() == "navigator"
+	local home_token = {}
 	ui.effect(function()
 		local active = on_home:get() and navigator.new_kind:get() == "navigator"
 		if active then
-			navigator.ensure_loaded()
-			if not was_nav_home then
-				local av = navigator.new_avatar:peek()
-				if av == "" or av == "random" then
-					navigator.roll_random_avatar(nil)
-				end
-			end
+			navigator.enter_home(home_token)
 		else
+			navigator.leave_home(home_token, false)
 			picking_avatar:set(false)
 			options_open:set(false)
 		end
-		was_nav_home = active
+	end)
+	ui.on_cleanup(function()
+		navigator.leave_home(home_token, true)
 	end)
 
 	local drafting = ui.computed(function(): boolean

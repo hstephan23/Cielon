@@ -706,8 +706,8 @@ stub.seen = function(id: string)
 		publish()
 	end
 end
-stub.create = function(): any
-	return ui.call("sessions.create", {})
+stub.create = function(req: any): any
+	return ui.call("sessions.create", req or {})
 end
 stub.rename_project = function(id: string, name: string)
 	note(`rename_project:{id}:{name}`)

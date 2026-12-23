@@ -1207,6 +1207,10 @@ local function Composer(): Node
 			end
 		end
 		local is_nav = navigator.new_kind:peek() == "navigator"
+		local nav_cfg = if is_nav then navigator.new_config() else nil
+		if shot and nav_cfg and type(nav_cfg.avatar) == "string" and nav_cfg.avatar ~= "" then
+			shot.avatar = nav_cfg.avatar
+		end
 		local dispatch_roles_after_create = not is_nav and fleet_mode == "dispatch_role"
 		local function deliver_first_after_create(chat_id: string)
 			if dispatch_roles_after_create then
@@ -1259,7 +1263,7 @@ local function Composer(): Node
 					cloud_scope = plan.cloud_scope,
 					reach = reach:peek(),
 					kind = if is_nav then "navigator" else nil,
-					navigator = if is_nav then navigator.new_config() else nil,
+					navigator = nav_cfg,
 				})
 				:after(function(made: any)
 					local cwd = if type(made) == "table" then made.cwd else nil
@@ -1302,11 +1306,14 @@ local function Composer(): Node
 				cwd = if plan.worktree then nil else plan.cwd,
 				cloud = plan.cloud,
 				kind = if is_nav then "navigator" else nil,
-				navigator = if is_nav then navigator.new_config() else nil,
+				navigator = nav_cfg,
 			})
 			:after(function(made: any)
 				local id = if plan.cloud and type(made) == "table" then made.id else made
 				if type(id) ~= "string" then
+					if nav_cfg then
+						navigator.release_random_avatar(nav_cfg.avatar)
+					end
 					if warmed then
 						store.unwarm(warmed)
 					end
@@ -1329,6 +1336,9 @@ local function Composer(): Node
 				open_first(id)
 				deliver_first_after_create(id)
 			end, function(e: any)
+				if nav_cfg then
+					navigator.release_random_avatar(nav_cfg.avatar)
+				end
 				if warmed then
 					store.unwarm(warmed)
 				end
