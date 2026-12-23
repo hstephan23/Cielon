@@ -673,44 +673,35 @@ pub(crate) fn personal_cloud_owner_driven_reason_from_vault(
                 && !vault_provider_connected(vault, VaultProvider::Claude);
             (!non_consumer).then_some(crate::doc_host::OWNER_DRIVEN_REASON_CLAUDE_CONSUMER_OAUTH)
         }
-        _ => None,
+        _ => Some(crate::doc_host::OWNER_DRIVEN_REASON_UNVERIFIED),
     }
 }
 
-/// Computes `ownerDrivenReason` for a Personal Cloud chat using live Personal
-/// Vault status.
-///
-/// Returns:
-/// - `Some(Some(reason))` when consumer OAuth applies and should be stamped.
-/// - `Some(None)` when the harness is non-gated or backed by a non-consumer
-///   Personal Vault API key (clears `ownerDrivenReason` to `null`).
-/// - `None` when the harness is gated but Personal Vault status is temporarily
-///   unavailable or unreachable (fail-safe omit without crashing callers).
+/// Only a successful Personal Vault check can clear an owner-only restriction.
 pub(crate) async fn personal_cloud_owner_driven_reason(
     cloud: &CloudClient,
     harness: HarnessId,
-) -> Option<Option<&'static str>> {
+) -> Option<&'static str> {
     if !matches!(
         harness,
         HarnessId::Antigravity | HarnessId::Codex | HarnessId::ClaudeCode
     ) {
-        return Some(None);
+        return Some(crate::doc_host::OWNER_DRIVEN_REASON_UNVERIFIED);
     }
-    let vault = match cloud.vault_status().await {
-        Ok(vault) if vault.available && vault.scope != Some(CloudScope::Org) => vault,
-        Ok(_) => return None,
+    match cloud.vault_status().await {
+        Ok(vault) if vault.available && vault.scope != Some(CloudScope::Org) => {
+            personal_cloud_owner_driven_reason_from_vault(&vault, harness)
+        }
+        Ok(_) => Some(crate::doc_host::OWNER_DRIVEN_REASON_UNVERIFIED),
         Err(error) => {
             tracing::debug!(
                 harness = harness.as_str(),
                 %error,
                 "Personal Cloud vault status unavailable while computing ownerDrivenReason"
             );
-            return None;
+            Some(crate::doc_host::OWNER_DRIVEN_REASON_UNVERIFIED)
         }
-    };
-    Some(personal_cloud_owner_driven_reason_from_vault(
-        &vault, harness,
-    ))
+    }
 }
 
 pub(crate) fn catalog_publisher(cloud: CloudClient) -> crate::sign_in_catalog::CatalogPublisher {
@@ -1556,7 +1547,7 @@ mod tests {
             ..Default::default()
         };
 
-        // Empty vault -> consumer OAuth fail-closed for all three gated harnesses, None for non-gated.
+        // An empty vault cannot establish shareable credentials.
         let empty = vault(vec![]);
         assert_eq!(
             personal_cloud_owner_driven_reason_from_vault(&empty, HarnessId::Antigravity),
@@ -1572,7 +1563,7 @@ mod tests {
         );
         assert_eq!(
             personal_cloud_owner_driven_reason_from_vault(&empty, HarnessId::Mock),
-            None
+            Some("unverified_provider_auth")
         );
 
         // Antigravity: GeminiKey clears; legacy Antigravity OAuth or inactive GeminiKey does not.

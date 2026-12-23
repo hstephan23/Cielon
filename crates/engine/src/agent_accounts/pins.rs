@@ -95,6 +95,29 @@ impl AgentAccounts {
         }
     }
 
+    pub(crate) fn has_claude_pin(&self, chat: &str) -> bool {
+        lock(&self.inner.pins)
+            .entry(HarnessId::ClaudeCode, chat)
+            .is_some_and(|entry| entry.account.is_some())
+    }
+
+    // A recovered queue may drain before the RPC service attaches the live
+    // account state. Consult the same persisted pin store during that window.
+    pub(crate) fn persisted_claude_pin(data_dir: &std::path::Path, chat: &str) -> bool {
+        let file = super::AgentAccountsConfig::detect(data_dir)
+            .root_dir()
+            .join(PINS_FILE);
+        PinState::load(&file)
+            .entry(HarnessId::ClaudeCode, chat)
+            .is_some_and(|entry| entry.account.is_some())
+    }
+
+    pub(crate) fn has_claude_api_key(&self) -> bool {
+        self.claude_key()
+            .and_then(|slot| str_field(&slot.credentials, "key"))
+            .is_some_and(|key| !key.trim().is_empty())
+    }
+
     pub fn pins(&self) -> Vec<ChatPin> {
         let mut pins: Vec<ChatPin> = lock(&self.inner.pins)
             .chats
@@ -192,15 +215,32 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
         chat_id: Option<&str>,
         request: &mut cielon_proto::RunRequest,
     ) -> Result<(), String> {
+        let shared_driver = request
+            .env
+            .remove(crate::doc_host::SHARED_DRIVER_ENV)
+            .is_some();
+        if request
+            .env
+            .remove(crate::doc_host::VAULT_ONLY_ENV)
+            .is_some()
+        {
+            return Ok(());
+        }
         if pinnable(harness)
             && let Some(chat) = chat_id
             && let Some(account) = self.0.pin_for_run(harness, chat).await
-            && let Some(run) = self.0.pin_run(harness, &account).await?
         {
-            for (key, value) in run.env {
-                request.env.entry(key).or_insert(value);
+            // A plugin may choose a pin after the dispatch check. Fail before
+            // reading or refreshing the account's personal token.
+            if shared_driver && harness == HarnessId::ClaudeCode {
+                return Err(crate::doc_host::CLAUDE_SHARED_DRIVER_TOS_REJECTION.into());
             }
-            return Ok(());
+            if let Some(run) = self.0.pin_run(harness, &account).await? {
+                for (key, value) in run.env {
+                    request.env.entry(key).or_insert(value);
+                }
+                return Ok(());
+            }
         }
         if harness == HarnessId::ClaudeCode && !request.env.contains_key("ANTHROPIC_API_KEY") && !request.env.contains_key("CLAUDE_CODE_OAUTH_TOKEN")
             && let Some(slot) = self.0.claude_key()

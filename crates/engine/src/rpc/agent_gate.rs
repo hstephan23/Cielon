@@ -69,6 +69,7 @@ impl EngineRpc {
     async fn check_provider_agent_delegation(
         &self,
         parent_chat_id: Option<&str>,
+        target_chat_id: &str,
         target_harness: cielon_proto::HarnessId,
     ) -> Result<(), RpcError> {
         let Some(parent_id) = parent_chat_id else {
@@ -76,7 +77,7 @@ impl EngineRpc {
         };
         if let Some(reason) = self
             .doc_host
-            .provider_agent_delegation_rejection(parent_id, target_harness)
+            .provider_agent_delegation_rejection(parent_id, target_chat_id, target_harness)
             .await
         {
             return Err(refused(reason));
@@ -130,7 +131,11 @@ impl EngineRpc {
                     })
                     .or_else(|| task.as_ref().map(|t| t.harness))
                     .unwrap_or_else(|| self.doc_host.default_harness());
-                self.check_provider_agent_delegation(Some(&chat), target_harness)
+                self.check_provider_agent_delegation(
+                    Some(&chat),
+                    task.as_ref().map_or("", |t| &t.child_chat_id),
+                    target_harness,
+                )
                     .await?;
             }
             params["chatId"] = json!(chat);
@@ -198,7 +203,7 @@ impl EngineRpc {
                         config["sandbox"] = json!(sandbox);
                         config["access"] = json!(access);
                     }
-                    self.check_provider_agent_delegation(chat.as_deref(), target_harness)
+                    self.check_provider_agent_delegation(chat.as_deref(), params["chatId"].as_str().unwrap_or_default(), target_harness)
                         .await?;
                     Ok(params)
                 }
@@ -233,7 +238,7 @@ impl EngineRpc {
                     .or_else(|| self.sessions.live_harness(&target))
                     .or_else(|| self.sessions.last_request(&target).and_then(|r| r.harness))
                     .unwrap_or_else(|| self.doc_host.harness_for(&target));
-                self.check_provider_agent_delegation(chat.as_deref(), target_harness)
+                self.check_provider_agent_delegation(chat.as_deref(), &target, target_harness)
                     .await?;
                 let text = params["text"].as_str().unwrap_or_default();
                 params["text"] = json!(attributed(&target, text));
@@ -284,7 +289,7 @@ impl EngineRpc {
                                 .ok()
                             })
                             .unwrap_or_else(|| self.doc_host.harness_for(&target_id));
-                        self.check_provider_agent_delegation(chat.as_deref(), target_harness)
+                        self.check_provider_agent_delegation(chat.as_deref(), &target_id, target_harness)
                             .await?;
                     }
                     "steer" => {
@@ -298,7 +303,7 @@ impl EngineRpc {
                                     .and_then(|r| r.harness)
                             })
                             .unwrap_or_else(|| self.doc_host.harness_for(&target_id));
-                        self.check_provider_agent_delegation(chat.as_deref(), target_harness)
+                        self.check_provider_agent_delegation(chat.as_deref(), &target_id, target_harness)
                             .await?;
                         let prompt = command["prompt"].as_str().unwrap_or_default();
                         command["prompt"] = json!(attributed(&target_id, prompt));
@@ -924,6 +929,27 @@ mod tests {
             owner_driven_reason: None,
         }]);
 
+        // A shared chat with no recovered turn identity must not inherit the host's powers.
+        assert!(
+            with_caller(
+                agent("shared-root"),
+                rpc.handle(methods::WATCH_SHARED_CHATS, json!({}))
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            with_caller(
+                agent("shared-root"),
+                rpc.agent_gate(
+                    methods::QUEUE_MESSAGE,
+                    json!({"chatId":"child-mock","text":"missing author"})
+                )
+            )
+            .await
+            .is_err()
+        );
+
         let register_slot = |child: &str, harness: HarnessId| {
             core.sessions
                 .delegations()
@@ -1085,21 +1111,30 @@ mod tests {
             assert_tos_refused(res, expected_msg, &format!("enqueueSlot on {child_id}"));
         }
 
-        // 7. Non-gated harness (Mock) delegation from Alice's turn stays allowed!
-        with_caller(agent("shared-root"), async {
-            rpc.agent_gate(
+        // Other harnesses need verified authentication too, including custom ACP entries.
+        for harness in [
+            "mock",
+            "cursor",
+            "devin",
+            "grok",
+            "opencode",
+            "pi",
+            "hermes",
+            "acp.example",
+        ] {
+            let result = with_caller(agent("shared-root"), rpc.agent_gate(
                 methods::MUTATE,
                 json!({
-                    "op": "createChat",
-                    "chatId": "new-mock",
-                    "parentChatId": "shared-root",
-                    "config": {"harness": "mock", "sandbox": "workspace-write", "access": "full-access"}
+                    "op": "createChat", "chatId": "new-worker", "parentChatId": "shared-root",
+                    "config": {"harness": harness, "sandbox": "workspace-write", "access": "full-access"}
                 }),
-            )
-            .await
-        })
-        .await
-        .expect("non-gated harness delegation must stay allowed");
+            )).await;
+            assert_tos_refused(
+                result,
+                crate::doc_host::UNVERIFIED_SHARED_DRIVER_TOS_REJECTION,
+                harness,
+            );
+        }
 
         // 8. When Owner runs a turn on shared-root, ALL three providers succeed!
         core.doc_host
@@ -1177,6 +1212,24 @@ mod tests {
                 ("ANTHROPIC_API_KEY".into(), "sk-ant-key".into()),
             ]),
         );
+        // A pin belongs to the target chat. It takes precedence over a host API key.
+        core.agent_accounts
+            .set_pin(HarnessId::ClaudeCode, "child-claude", Some("personal"));
+        let pinned = with_caller(
+            agent("shared-root"),
+            rpc.agent_gate(
+                methods::QUEUE_MESSAGE,
+                json!({"chatId":"child-claude","text":"pinned"}),
+            ),
+        )
+        .await;
+        assert_tos_refused(
+            pinned,
+            crate::doc_host::CLAUDE_SHARED_DRIVER_TOS_REJECTION,
+            "pinned Claude",
+        );
+        core.agent_accounts
+            .set_pin(HarnessId::ClaudeCode, "child-claude", None);
         for harness_str in ["antigravity", "codex", "claude-code"] {
             with_caller(agent("shared-root"), async {
                 rpc.agent_gate(
@@ -1195,6 +1248,96 @@ mod tests {
         }
 
         core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn shared_chat_feed_is_bound_to_the_driver_and_delegated_source() {
+        use futures::StreamExt;
+        use cielon_proto::{OrgShareRole, ShareMember, ShareRole};
+        let (_temp, core) = core().await;
+        let rpc = core.rpc_service();
+        let share = |id: &str, members| cielon_proto::ShareSummary {
+            chat_id: id.into(),
+            root_chat_id: id.into(),
+            org_id: "org-1".into(),
+            owner_user_id: "owner".into(),
+            host_device_id: core.device_id.clone(),
+            role: ShareRole::Owner,
+            org_role: OrgShareRole::None,
+            members,
+            ..Default::default()
+        };
+        assert!(
+            with_caller(
+                Caller::Agent { chat: None },
+                rpc.handle(methods::WATCH_SHARED_CHATS, json!({}))
+            )
+            .await
+            .is_err()
+        );
+        let root = share(
+            "root",
+            vec![ShareMember {
+                user_id: "driver".into(),
+                role: ShareRole::Driver,
+                invited_by: "owner".into(),
+                created_at: 1,
+            }],
+        );
+        let unrelated = share("owner-secret", vec![]);
+        core.org_sync.seed_shares_for_test(vec![root, unrelated]);
+        core.doc_host
+            .record_turn_author("root", Some("driver"), None);
+        core.doc_host
+            .record_turn_author("worker", Some("driver"), Some("root"));
+        for chat in ["root", "worker"] {
+            let cielon_rpc::RpcReply::Stream(mut stream) = with_caller(
+                agent(chat),
+                rpc.handle(
+                    methods::WATCH_SHARED_CHATS,
+                    json!({"chatId":"owner-secret", "userId":"owner"}),
+                ),
+            )
+            .await
+            .unwrap() else {
+                panic!("expected a snapshot")
+            };
+            // Changing the parent before polling must not expand an existing
+            // snapshot or change its child's captured origin.
+            core.doc_host
+                .record_turn_author("root", Some("owner"), None);
+            let frame = stream.next().await.unwrap();
+            assert_eq!(frame["shares"].as_array().unwrap().len(), 1);
+            assert_eq!(frame["shares"][0]["chatId"], "root");
+            assert_eq!(frame["shares"][0]["role"], "driver");
+            assert!(stream.next().await.is_none());
+        }
+        let cielon_rpc::RpcReply::Stream(mut owner) = with_caller(
+            agent("root"),
+            rpc.handle(methods::WATCH_SHARED_CHATS, json!({})),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected a snapshot")
+        };
+        assert_eq!(
+            owner.next().await.unwrap()["shares"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        core.org_sync
+            .seed_shares_for_test(vec![share("owner-secret", vec![])]);
+        assert!(
+            with_caller(
+                agent("worker"),
+                rpc.handle(methods::WATCH_SHARED_CHATS, json!({}))
+            )
+            .await
+            .is_err()
+        );
+        core.shutdown().await;
     }
 
     #[tokio::test]

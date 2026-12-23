@@ -939,6 +939,7 @@ impl EngineRpc {
         workspace_scope: WorkspaceScope,
     ) -> Self {
         sessions.track_terminal_activity(terminals.clone(), workspace.clone());
+        doc_host.set_provider_accounts(agent_accounts.clone());
         let engine_info = EngineInfo {
             device_id: doc_host.device_id().to_string(),
             workspace_scope,
@@ -1068,6 +1069,7 @@ impl EngineRpc {
     }
 
     pub fn with_credentials(mut self, broker: crate::credentials::CredentialBroker) -> Self {
+        self.doc_host.set_provider_broker(broker.clone());
         self.credentials = Some(broker);
         self
     }
@@ -2763,8 +2765,8 @@ impl EngineRpc {
         chat: Option<&cielon_proto::Chat>,
         param_harness: Option<HarnessId>,
     ) -> Option<HarnessId> {
-        param_harness
-            .or_else(|| chat.and_then(|c| c.config.as_ref()).map(|c| c.harness))
+        chat.and_then(|c| c.config.as_ref())
+            .map(|c| c.harness)
             .or_else(|| self.workspace.chat_config(chat_id).map(|c| c.harness))
             .or_else(|| {
                 chat.and_then(|c| c.harness_session_harness.as_deref())
@@ -2772,6 +2774,7 @@ impl EngineRpc {
             })
             .or_else(|| self.sessions.live_harness(chat_id))
             .or_else(|| self.sessions.last_request(chat_id).and_then(|r| r.harness))
+            .or(param_harness)
     }
 
     fn sync_share_owner_driven_reason(&self, chat_id: &str, harness: HarnessId) {
@@ -2805,7 +2808,7 @@ impl EngineRpc {
             let doc_host = self.doc_host.clone();
             rt.spawn(async move {
                 let reason = doc_host
-                    .owner_driven_reason_for_chat(host_kind, harness)
+                    .owner_driven_reason_for_chat(&chat_id, host_kind, harness)
                     .await
                     .map(str::to_owned);
                 if workspace
@@ -2819,12 +2822,9 @@ impl EngineRpc {
         } else {
             let cloud = self.cloud_for(cielon_proto::CloudScope::Personal);
             rt.spawn(async move {
-                let Some(reason) =
+                let reason =
                     crate::cloud_accounts::personal_cloud_owner_driven_reason(&cloud, harness)
-                        .await
-                else {
-                    return;
-                };
+                        .await;
                 if workspace
                     .chat_config(&chat_id)
                     .is_some_and(|c| c.harness != harness)
@@ -6337,7 +6337,12 @@ impl crate::remote_terminals::Relay for EngineRpc {
 }
 
 impl EngineRpc {
-    fn delegation(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+    fn delegation(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        agent_origin: Option<crate::doc_host::DelegatedOrigin>,
+    ) -> Result<RpcReply, RpcError> {
         match method {
             methods::REGISTER_DELEGATED_TASK => {
                 let p: RegisterDelegatedParams = parse_params(params)?;
@@ -6487,10 +6492,15 @@ impl EngineRpc {
                         } else {
                             (None, false)
                         };
-                        let origin = self
-                            .doc_host
-                            .shared_non_owner_origin_for_chat(&p.chat_id)
-                            .map(|(_, o)| o);
+                        let origin =
+                            if matches!(cielon_rpc::caller(), cielon_rpc::Caller::Agent { .. }) {
+                                agent_origin
+                            } else {
+                                self.doc_host
+                                    .shared_agent_origin(&p.chat_id)
+                                    .map_err(|reason| RpcError::PermissionDenied(reason.into()))?
+                                    .map(|(_, origin)| origin)
+                            };
                         let cmd = crate::delegation::QueuedSlotCommand {
                             child_chat_id: task.child_chat_id,
                             payload: command,
@@ -6552,6 +6562,28 @@ impl EngineRpc {
 #[async_trait]
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        // Capture attribution before the first await. A later owner turn must
+        // never upgrade the permissions of work that a Driver already submitted.
+        let agent_origin = match cielon_rpc::caller() {
+            cielon_rpc::Caller::Agent { chat: None } if method == methods::WATCH_SHARED_CHATS => {
+                return Err(RpcError::PermissionDenied(
+                    "Cannot verify the originating chat".into(),
+                ));
+            }
+            cielon_rpc::Caller::Agent { chat: Some(chat) }
+                if matches!(
+                    method,
+                    methods::QUEUE_COMMAND | methods::QUEUE_MESSAGE | methods::WATCH_SHARED_CHATS
+                ) || (method == methods::UPDATE_DELEGATED_TASK
+                    && params["action"] == "enqueueSlot") =>
+            {
+                self.doc_host
+                    .shared_agent_origin(&chat)
+                    .map_err(|reason| RpcError::PermissionDenied(reason.into()))?
+                    .map(|(_, origin)| origin)
+            }
+            _ => None,
+        };
         let mut params = self.agent_gate(method, params).await?;
         if let Some(grant) = cielon_rpc::caller().peer_grant().cloned() {
             params = self.shared_peer_gate(method, params, &grant).await?;
@@ -6580,6 +6612,11 @@ impl RpcService for EngineRpc {
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
             && target != self.doc_host.device_id()
         {
+            if agent_origin.is_some() {
+                return Err(RpcError::PermissionDenied(
+                    "Cannot forward a shared turn without its verified author".into(),
+                ));
+            }
             let target = target.to_string();
             if method == methods::INSTALL_PLUGIN && params.get("path").is_some_and(|p| !p.is_null()) {
                 return Err(RpcError::BadParams(
@@ -6995,15 +7032,7 @@ impl RpcService for EngineRpc {
             }
             methods::QUEUE_COMMAND => {
                 let p: QueueCommandParams = parse_params(params)?;
-                let origin = match cielon_rpc::caller() {
-                    cielon_rpc::Caller::Agent {
-                        chat: Some(parent_id),
-                    } => self
-                        .doc_host
-                        .shared_non_owner_origin_for_chat(&parent_id)
-                        .map(|(_, o)| o),
-                    _ => None,
-                };
+                let origin = agent_origin;
                 let command_id = self
                     .doc_host
                     .queue_command_with_transfers_and_origin(
@@ -7367,15 +7396,7 @@ impl RpcService for EngineRpc {
                         ));
                     }
                 }
-                let origin = match cielon_rpc::caller() {
-                    cielon_rpc::Caller::Agent {
-                        chat: Some(parent_id),
-                    } => self
-                        .doc_host
-                        .shared_non_owner_origin_for_chat(&parent_id)
-                        .map(|(_, o)| o),
-                    _ => None,
-                };
+                let origin = agent_origin;
                 let id = self
                     .doc_host
                     .queue_message_with_config_proposal_id_and_origin(
@@ -7528,7 +7549,7 @@ impl RpcService for EngineRpc {
             | methods::NOTE_HANDED
             | methods::LIST_DELEGATED_TASKS
             | methods::GET_ASYNC_DELEGATION
-            | methods::SET_ASYNC_DELEGATION => self.delegation(method, params),
+            | methods::SET_ASYNC_DELEGATION => self.delegation(method, params, agent_origin),
             methods::GET_NAVIGATOR_SETTINGS
             | methods::SET_NAVIGATOR_SETTINGS
             | methods::LIST_CREW
@@ -9833,6 +9854,28 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "text": text }))
             }
+            methods::WATCH_SHARED_CHATS
+                if matches!(cielon_rpc::caller(), cielon_rpc::Caller::Agent { .. }) =>
+            {
+                // MCP only needs one snapshot. Do not leave a subscription to the
+                // owner's future feed or share-removal events open across turns.
+                let mut feed = self.org_sync.shares_feed_snapshot();
+                if let Some(origin) = agent_origin {
+                    feed.shares.retain_mut(|share| {
+                        if share.chat_id != origin.share_chat_id {
+                            return false;
+                        }
+                        // The cached role is the host's. Compute the actor's role
+                        // from the ACL before applying any MCP filters.
+                        share.role = cielon_proto::ShareRole::Unknown;
+                        share.role = share.effective_role(Some(&origin.user_id));
+                        share.role != cielon_proto::ShareRole::Unknown
+                    });
+                    feed.error = None;
+                }
+                let snapshot = serde_json::json!(feed);
+                Ok(RpcReply::Stream(futures::stream::iter([snapshot]).boxed()))
+            }
             methods::WATCH_SHARED_CHATS => Ok(RpcReply::Stream(shared_chats_stream(
                 self.org_sync.watch_shares_feed(),
                 self.org_sync.subscribe_share_removals(),
@@ -10039,7 +10082,11 @@ impl RpcService for EngineRpc {
                     #[serde(default)]
                     harness: Option<HarnessId>,
                 }
-                let explicit_owner_driven_reason = params.get("ownerDrivenReason").cloned();
+                let explicit_owner_driven_reason = params
+                    .get("ownerDrivenReason")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|reason| !reason.trim().is_empty())
+                    .map(str::to_owned);
                 let p: Params = parse_params(params)?;
                 let chat = self.workspace.chat(&p.chat_id).ok().flatten();
                 let existing_share = self.org_sync.share_for(&p.chat_id);
@@ -10140,8 +10187,10 @@ impl RpcService for EngineRpc {
                 if let Some(v) = p.members {
                     payload["members"] = serde_json::json!(v);
                 }
-                if let Some(reason_val) = explicit_owner_driven_reason {
-                    payload["ownerDrivenReason"] = reason_val;
+                if let Some(reason_val) = explicit_owner_driven_reason
+                    && host_kind != cielon_proto::SessionHostKind::OrgCloud
+                {
+                    payload["ownerDrivenReason"] = serde_json::Value::String(reason_val);
                 } else if host_kind != cielon_proto::SessionHostKind::OrgCloud {
                     let is_local_host = !self.doc_host.device_id().is_empty()
                         && host_device_id == self.doc_host.device_id()
@@ -10155,7 +10204,7 @@ impl RpcService for EngineRpc {
                             .unwrap_or_else(|| self.doc_host.harness_for(&p.chat_id));
                         let reason = self
                             .doc_host
-                            .owner_driven_reason_for_chat(host_kind, harness)
+                            .owner_driven_reason_for_chat(&p.chat_id, host_kind, harness)
                             .await;
                         payload["ownerDrivenReason"] = match reason {
                             Some(reason) => serde_json::Value::String(reason.to_owned()),
@@ -10166,25 +10215,14 @@ impl RpcService for EngineRpc {
                             .as_ref()
                             .is_none_or(|s| s.role == cielon_proto::ShareRole::Owner)
                     {
-                        if let Some(harness) = self
-                            .known_chat_harness(&p.chat_id, chat.as_ref(), p.harness)
-                            .or_else(|| {
-                                chat.is_some().then(|| self.doc_host.harness_for(&p.chat_id))
-                            })
-                        {
-                            let cloud = self.cloud_for(cielon_proto::CloudScope::Personal);
-                            if let Some(reason) =
-                                crate::cloud_accounts::personal_cloud_owner_driven_reason(
-                                    &cloud, harness,
-                                )
-                                .await
-                            {
-                                payload["ownerDrivenReason"] = match reason {
-                                    Some(reason) => serde_json::Value::String(reason.to_owned()),
-                                    None => serde_json::Value::Null,
-                                };
+                        let reason = match self.known_chat_harness(&p.chat_id, chat.as_ref(), p.harness) {
+                            Some(harness) => {
+                                let cloud = self.cloud_for(cielon_proto::CloudScope::Personal);
+                                crate::cloud_accounts::personal_cloud_owner_driven_reason(&cloud, harness).await
                             }
-                        }
+                            None => Some(crate::doc_host::OWNER_DRIVEN_REASON_UNVERIFIED),
+                        };
+                        payload["ownerDrivenReason"] = serde_json::json!(reason);
                     }
                 }
                 let share = self
@@ -17576,18 +17614,21 @@ mod m3_tests {
             assert_eq!(res["share"]["ownerDrivenReason"], expected, "{cid}");
         }
 
-        // 2. Local Mock (non-gated) chat -> auto-stamps ownerDrivenReason = null.
+        // 2. A harness without proven credentials stays owner-driven.
         let RpcReply::Value(res) = rpc
             .handle(
                 methods::UPDATE_CHAT_SHARE,
-                serde_json::json!({ "chatId": "chat-local-mock", "orgRole": "viewer" }),
+                serde_json::json!({ "chatId": "chat-local-mock", "orgRole": "viewer", "ownerDrivenReason": null }),
             )
             .await
             .unwrap()
         else {
             panic!("expected value");
         };
-        assert!(res["share"].get("ownerDrivenReason").is_none());
+        assert_eq!(
+            res["share"]["ownerDrivenReason"],
+            "unverified_provider_auth"
+        );
 
         // 3. Remote-hosted chat -> MUST NOT auto-stamp ownerDrivenReason.
         rpc.handle(
@@ -17611,7 +17652,7 @@ mod m3_tests {
             assert_eq!(calls[2].0, "chat-local-claude");
             assert_eq!(calls[2].1["ownerDrivenReason"], "claude_consumer_oauth");
             assert_eq!(calls[3].0, "chat-local-mock");
-            assert_eq!(calls[3].1["ownerDrivenReason"], serde_json::Value::Null);
+            assert_eq!(calls[3].1["ownerDrivenReason"], "unverified_provider_auth");
             assert_eq!(calls[4].0, "chat-remote-agy");
             assert!(
                 calls[4].1.get("ownerDrivenReason").is_none(),
@@ -17627,7 +17668,7 @@ mod m3_tests {
             ("antigravity", Some("antigravity_consumer_oauth")),
             ("codex", Some("codex_consumer_oauth")),
             ("claude-code", Some("claude_consumer_oauth")),
-            ("mock", None),
+            ("mock", Some("unverified_provider_auth")),
         ] {
             rpc.handle(
                 methods::MUTATE,
@@ -17666,7 +17707,7 @@ mod m3_tests {
         assert_eq!(sync_calls[0].1["ownerDrivenReason"], "antigravity_consumer_oauth");
         assert_eq!(sync_calls[1].1["ownerDrivenReason"], "codex_consumer_oauth");
         assert_eq!(sync_calls[2].1["ownerDrivenReason"], "claude_consumer_oauth");
-        assert_eq!(sync_calls[3].1["ownerDrivenReason"], serde_json::Value::Null);
+        assert_eq!(sync_calls[3].1["ownerDrivenReason"], "unverified_provider_auth");
 
         core.shutdown().await;
         server.abort();
@@ -18073,11 +18114,7 @@ mod m3_tests {
             assert_eq!(calls[5].1["ownerDrivenReason"], "antigravity_consumer_oauth");
             assert_eq!(calls[6].1["ownerDrivenReason"], serde_json::Value::Null);
             assert_eq!(calls[7].1["ownerDrivenReason"], "antigravity_consumer_oauth");
-            assert!(
-                calls[8].1.get("ownerDrivenReason").is_none(),
-                "vault unavailable should omit ownerDrivenReason: {:?}",
-                calls[8].1
-            );
+            assert_eq!(calls[8].1["ownerDrivenReason"], "unverified_provider_auth");
             for idx in 9..12 {
                 assert!(
                     calls[idx].1.get("ownerDrivenReason").is_none(),
@@ -18106,7 +18143,7 @@ mod m3_tests {
             ("codex", Some("codex_consumer_oauth")),
             ("claude-code", None),
             ("antigravity", Some("antigravity_consumer_oauth")),
-            ("mock", None),
+            ("mock", Some("unverified_provider_auth")),
         ] {
             rpc.handle(
                 methods::MUTATE,
@@ -18169,7 +18206,10 @@ mod m3_tests {
                 sync_calls[2].1["ownerDrivenReason"],
                 "antigravity_consumer_oauth"
             );
-            assert_eq!(sync_calls[3].1["ownerDrivenReason"], serde_json::Value::Null);
+            assert_eq!(
+                sync_calls[3].1["ownerDrivenReason"],
+                "unverified_provider_auth"
+            );
         }
         captured.lock().unwrap().clear();
         desktop.shutdown().await;
