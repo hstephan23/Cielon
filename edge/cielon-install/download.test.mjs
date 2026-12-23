@@ -11,7 +11,7 @@ const hasWinGenerated =
   existsSync(new URL("./release-windows-x86_64.json", here)) &&
   existsSync(new URL("./install.ps1", here));
 
-function makeFixture() {
+function makeFixture(winVersion = "0.3.99") {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const pubHex = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("hex");
   const macPayload = JSON.stringify({
@@ -37,8 +37,8 @@ function makeFixture() {
     .replaceAll("__CALLBACK_PORT__", "27642");
   const winPayload = JSON.stringify({
     edition: "selfhost-windows-x86_64",
-    version: "0.3.99",
-    engineVersion: "0.3.99",
+    version: winVersion,
+    engineVersion: winVersion,
     minimumWindows: "10.0",
     bytes: 11,
     sha256: "d".repeat(64),
@@ -53,7 +53,7 @@ function makeFixture() {
     signature: sign(null, Buffer.from(winPayload), privateKey).toString("hex")
   };
   const winInstaller = readFileSync(new URL("./install.ps1.template", here), "utf8")
-    .replaceAll("__VERSION__", "0.3.99")
+    .replaceAll("__VERSION__", winVersion)
     .replaceAll("__SHA__", "e".repeat(64))
     .replaceAll("__SIZE_MIB__", "120")
     .replaceAll("__DOWNLOAD_URL__", "https://install.example.invalid/windows")
@@ -367,5 +367,37 @@ test("a missing or truncated update or Windows setup never streams to the client
   for (const build of [null, { body: "partial", size: winRelease.setupBytes - 1 }]) {
     env.BUILDS.get = async () => build;
     assert.equal((await serve(post(winUrl), env, installer, envelope, {}, windows)).status, 503);
+  }
+});
+
+test("different live versions serve independent installers, manifests and private downloads", async () => {
+  const fixture = makeFixture("0.3.46");
+  const { env } = setup([{ organizationId: "team" }]);
+  const request = async input => {
+    const req = typeof input === "string" ? new Request(origin + input) : input;
+    const response = await serve(req, env, fixture.installer, fixture.envelope, {}, fixture.windows);
+    assert.equal(response.status, 200, req.url);
+    return response;
+  };
+  const html = await (await request("/")).text();
+  assert.match(html, /data-os-panel="macos"><i[^>]*><\/i>v0\.3\.99 · Apple Silicon/);
+  assert.match(html, /data-os-panel="windows" hidden><i[^>]*><\/i>v0\.3\.46 · x64/);
+  assert.equal(await (await request("/install.rb")).text(), fixture.installer);
+  assert.equal(await (await request("/install.ps1")).text(), fixture.windows.installer);
+  assert.deepEqual(await (await request("/updates/manifest.json")).json(), fixture.envelope);
+  assert.deepEqual(await (await request("/updates/manifest-windows-x86_64.json")).json(), fixture.windows.envelope);
+
+  const tar = "cielon-0.3.99-macos-arm64-app.tar.gz";
+  const zip = "cielon-0.3.46-windows-x86_64.zip";
+  for (const [req, filename, key, size] of [
+    [update("Bearer access", tar), tar, `macos/${"a".repeat(64)}.tar.gz`, 7],
+    [update("Bearer access", zip), zip, `windows/${"d".repeat(64)}.zip`, 11],
+    [post(url), "Cielon-0.3.99-arm64.dmg", `macos/${"c".repeat(64)}.dmg`, 3],
+    [post(winUrl), "Cielon-0.3.46-x86_64-setup.exe", `windows/${"e".repeat(64)}-setup.exe`, 5]
+  ]) {
+    env.BUILDS.get = async body => ({ body, size });
+    const response = await request(req);
+    assert.equal(response.headers.get("content-disposition"), `attachment; filename="${filename}"`);
+    assert.equal(await response.text(), key);
   }
 });
