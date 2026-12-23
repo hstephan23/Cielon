@@ -1902,6 +1902,42 @@ impl EngineRpc {
         ))
     }
 
+    async fn hibernate_navigator_worktree(
+        &self,
+        wt: &str,
+        task_id: &str,
+        allow_unmerged: bool,
+    ) -> (bool, Option<String>) {
+        match self
+            .repos
+            .storage()
+            .hibernate_ephemeral(Path::new(wt), allow_unmerged)
+            .await
+        {
+            Ok(true) => (true, None),
+            Ok(false) => {
+                tracing::info!(
+                    path = %wt,
+                    task = %task_id,
+                    "deferred hibernation of navigator worktree: lease still active or not tracked"
+                );
+                (
+                    false,
+                    Some("worktree lease still active or not tracked (deferred)".to_string()),
+                )
+            }
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    path = %wt,
+                    task = %task_id,
+                    "failed to hibernate navigator worktree"
+                );
+                (false, Some(err.to_string()))
+            }
+        }
+    }
+
     pub(super) async fn sweep_navigator_worktrees_on_archive(
         &self,
         chat_id: &str,
@@ -1994,13 +2030,10 @@ impl EngineRpc {
                 continue;
             }
             let allow_unmerged = task.status == MissionTaskStatus::Cancelled;
-            if self
-                .repos
-                .storage()
-                .hibernate_ephemeral(Path::new(path), allow_unmerged)
-                .await
-                .unwrap_or(false)
-            {
+            let (hibernated, _) = self
+                .hibernate_navigator_worktree(path, &task.id, allow_unmerged)
+                .await;
+            if hibernated {
                 hibernated_ids.push(task.id.clone());
             }
         }
@@ -2333,22 +2366,23 @@ impl EngineRpc {
                     &p.chat_id,
                     Some(target_cwd.as_str()),
                 );
-                let hibernated = match (local_wt_path.as_deref(), nav_cwds.as_deref()) {
-                    (Some(wt), Some(protected))
-                        if !path_matches_navigator_cwd_with_storage(
-                            Path::new(wt),
-                            protected,
-                            Some(self.repos.storage()),
-                        ) =>
-                    {
-                        self.repos
-                            .storage()
-                            .hibernate_ephemeral(Path::new(wt), false)
-                            .await
-                            .unwrap_or(false)
-                    }
-                    _ => false,
-                };
+                let (hibernated, hibernation_reason) =
+                    match (local_wt_path.as_deref(), nav_cwds.as_deref()) {
+                        (Some(wt), Some(protected))
+                            if !path_matches_navigator_cwd_with_storage(
+                                Path::new(wt),
+                                protected,
+                                Some(self.repos.storage()),
+                            ) =>
+                        {
+                            if let Some(worker_chat_id) = task_snapshot.worker_chat_id.as_deref() {
+                                self.sessions.stop_for_worktree_release(worker_chat_id).await;
+                            }
+                            self.hibernate_navigator_worktree(wt, &p.task_id, false)
+                                .await
+                        }
+                        _ => (false, None),
+                    };
                 let (board, _) = self.update_mission_board_atomic_clearing_retries(
                     &p.chat_id,
                     &p.task_id,
@@ -2377,6 +2411,9 @@ impl EngineRpc {
                     "hibernated": hibernated,
                     "navigatorWriteUnlocked": write_unlocked,
                 });
+                if let Some(reason) = hibernation_reason {
+                    reply["hibernationReason"] = json!(reason);
+                }
                 if write_unlocked {
                     reply["note"] = json!(
                         "All mission tasks are now landed on the target branch with no active workers. Direct write and verification access unlocks on your next turn."
@@ -2429,23 +2466,22 @@ impl EngineRpc {
             .ok_or_else(|| RpcError::Failed(format!("No mission task '{}'", p.task_id)))?;
         if let Some(worker_chat_id) = task_snapshot.worker_chat_id.as_deref() {
             crate::delegation::interrupt(&self.doc_host, worker_chat_id);
+            self.sessions.stop_for_worktree_release(worker_chat_id).await;
         }
-        let hibernated = match (task_snapshot.worktree_path.as_deref(), nav_cwds.as_deref()) {
-            (Some(wt), Some(protected))
-                if !path_matches_navigator_cwd_with_storage(
-                    Path::new(wt),
-                    protected,
-                    Some(self.repos.storage()),
-                ) =>
-            {
-                self.repos
-                    .storage()
-                    .hibernate_ephemeral(Path::new(wt), true)
-                    .await
-                    .unwrap_or(false)
-            }
-            _ => false,
-        };
+        let (hibernated, hibernation_reason) =
+            match (task_snapshot.worktree_path.as_deref(), nav_cwds.as_deref()) {
+                (Some(wt), Some(protected))
+                    if !path_matches_navigator_cwd_with_storage(
+                        Path::new(wt),
+                        protected,
+                        Some(self.repos.storage()),
+                    ) =>
+                {
+                    self.hibernate_navigator_worktree(wt, &p.task_id, true)
+                        .await
+                }
+                _ => (false, None),
+            };
         let reason = p.reason;
         self.update_mission_board_atomic_clearing_retries(&p.chat_id, &p.task_id, |latest| {
             let task = latest
@@ -2459,10 +2495,14 @@ impl EngineRpc {
             task.updated_at = Utc::now();
             Ok(())
         })?;
-        Ok(json!({
+        let mut reply = json!({
             "ok": true,
             "hibernated": hibernated,
-        }))
+        });
+        if let Some(reason) = hibernation_reason {
+            reply["hibernationReason"] = json!(reason);
+        }
+        Ok(reply)
     }
 
     async fn continue_navigator(&self, p: ContinueNavigatorParams) -> Result<Value, RpcError> {
@@ -5916,6 +5956,604 @@ mod registration_tests {
             .unwrap()
             .to_string();
         assert!(subagent_err.contains("RouteToNavigator"), "{subagent_err}");
+
+        core.shutdown().await;
+    }
+
+    struct ParkedWorkerHarness {
+        feeds: Mutex<std::collections::HashMap<String, tokio::sync::mpsc::UnboundedReceiver<cielon_proto::AgentEvent>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cielon_harness::Harness for ParkedWorkerHarness {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "ParkedWorker"
+        }
+        fn supports_steering(&self) -> bool {
+            true
+        }
+        fn steering_mode(&self) -> cielon_proto::SteeringMode {
+            cielon_proto::SteeringMode::StepBoundary
+        }
+        fn reasoning_levels(&self) -> &[cielon_proto::ReasoningLevel] {
+            &[cielon_proto::ReasoningLevel::Medium]
+        }
+        async fn models(
+            &self,
+        ) -> Result<Vec<cielon_proto::Model>, cielon_harness::HarnessError> {
+            Ok(vec![])
+        }
+        async fn run(
+            &self,
+            request: cielon_proto::RunRequest,
+            controls: cielon_harness::RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<
+                'static,
+                Result<cielon_proto::AgentEvent, cielon_harness::HarnessError>,
+            >,
+            cielon_harness::HarnessError,
+        > {
+            let feed = self
+                .feeds
+                .lock()
+                .unwrap()
+                .remove(&request.cwd)
+                .expect("ParkedWorkerHarness expects a feed keyed by cwd");
+            let interrupt = controls.interrupt;
+            Ok(futures::stream::unfold(
+                (feed, interrupt),
+                |(mut feed, interrupt)| async move {
+                    tokio::select! {
+                        biased;
+                        _ = interrupt.cancelled() => None,
+                        event = feed.recv() => event.map(|e| (Ok(e), (feed, interrupt))),
+                    }
+                },
+            )
+            .boxed())
+        }
+    }
+
+    fn git_run_test(cwd: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(cwd)
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    fn test_worker_request(cwd: &Path) -> cielon_proto::RunRequest {
+        cielon_proto::RunRequest {
+            mcp: None,
+            prompt: "implement task".into(),
+            harness: Some(HarnessId::Mock),
+            model: None,
+            reasoning: None,
+            model_options: Default::default(),
+            cwd: cwd.to_string_lossy().into_owned(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+            auto_approve: false,
+            access: AccessMode::AutoAcceptEdits,
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            attachments: Vec::new(),
+            resume: None,
+            worktree: None,
+            env: Default::default(),
+            extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn land_mission_task_stops_parked_worker_and_reports_hibernation_reason_when_deferred() {
+        use cielon_proto::{AgentEvent, DoneStatus, SessionStatus};
+        use cielon_rpc::RpcService;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let repo_dir = root.join("repo");
+        let trees_dir = root.join("trees");
+        let wt1 = trees_dir.join("wt-land-1");
+        let wt2 = trees_dir.join("wt-land-2");
+        let engine_dir = root.join("engine");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&trees_dir).unwrap();
+        std::fs::create_dir_all(&engine_dir).unwrap();
+
+        git_run_test(&repo_dir, &["init", "-b", "main"]);
+        std::fs::write(repo_dir.join("README.md"), "# Test\n").unwrap();
+        git_run_test(&repo_dir, &["add", "."]);
+        git_run_test(&repo_dir, &["commit", "-m", "init"]);
+        let base_sha = git_run_test(&repo_dir, &["rev-parse", "HEAD"]);
+
+        git_run_test(
+            &repo_dir,
+            &["worktree", "add", "-b", "feat/land-1", wt1.to_str().unwrap(), "main"],
+        );
+        std::fs::write(wt1.join("one.txt"), "one\n").unwrap();
+        git_run_test(&wt1, &["add", "."]);
+        git_run_test(&wt1, &["commit", "-m", "add one"]);
+        let head1 = git_run_test(&wt1, &["rev-parse", "HEAD"]);
+
+        git_run_test(
+            &repo_dir,
+            &["worktree", "add", "-b", "feat/land-2", wt2.to_str().unwrap(), "main"],
+        );
+        std::fs::write(wt2.join("two.txt"), "two\n").unwrap();
+        git_run_test(&wt2, &["add", "."]);
+        git_run_test(&wt2, &["commit", "-m", "add two"]);
+        let head2 = git_run_test(&wt2, &["rev-parse", "HEAD"]);
+
+        let (tx1, rx1) = tokio::sync::mpsc::unbounded_channel();
+        let (tx2, rx2) = tokio::sync::mpsc::unbounded_channel();
+        let mut feeds = std::collections::HashMap::new();
+        feeds.insert(wt1.to_string_lossy().into_owned(), rx1);
+        feeds.insert(wt2.to_string_lossy().into_owned(), rx2);
+        let registry = Arc::new(crate::registry::HarnessRegistry::new());
+        registry.register(Arc::new(ParkedWorkerHarness {
+            feeds: Mutex::new(feeds),
+        }));
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(&engine_dir).unwrap(),
+            registry,
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+
+        core.repos
+            .storage()
+            .register_ephemeral(&repo_dir, &wt1, "feat/land-1", "main")
+            .await
+            .unwrap();
+        core.repos
+            .storage()
+            .register_ephemeral(&repo_dir, &wt2, "feat/land-2", "main")
+            .await
+            .unwrap();
+
+        let cfg = config(SandboxLevel::WorkspaceWrite);
+        core.workspace
+            .create_chat_hosted_with_kind(
+                "nav-land",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg.clone()),
+                Some(repo_dir.to_string_lossy().into_owned()),
+                None,
+                None,
+                ChatKind::Navigator,
+                Some(NavigatorConfig::default()),
+            )
+            .unwrap();
+        for (cid, wt, branch) in [
+            ("worker-land-1", &wt1, "feat/land-1"),
+            ("worker-land-2", &wt2, "feat/land-2"),
+        ] {
+            core.workspace
+                .create_chat_hosted(
+                    cid,
+                    None,
+                    Some(&core.device_id),
+                    None,
+                    Some(cfg.clone()),
+                    Some(wt.to_string_lossy().into_owned()),
+                    Some("nav-land".into()),
+                    Some(cielon_proto::ChildKind::Subagent),
+                )
+                .unwrap();
+            core.workspace.set_chat_branch(cid, branch).unwrap();
+        }
+
+        // Park both workers in Idle while holding their worktree leases.
+        for (cid, wt, tx) in [
+            ("worker-land-1", &wt1, &tx1),
+            ("worker-land-2", &wt2, &tx2),
+        ] {
+            core.sessions
+                .dispatch(cid, HarnessId::Mock, test_worker_request(wt), None)
+                .await
+                .unwrap();
+            tx.send(AgentEvent::SessionStarted {
+                harness: HarnessId::Mock,
+                model: "mock".into(),
+                tools: vec![],
+                cwd: wt.to_string_lossy().into_owned(),
+                session_id: format!("sess-{cid}"),
+                assistant_message_id: format!("a-{cid}"),
+            })
+            .unwrap();
+            tx.send(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: Some("ok".into()),
+                error: None,
+                session_id: None,
+            })
+            .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                loop {
+                    if core
+                        .sessions
+                        .session_status(cid)
+                        .is_some_and(|s| s.status == SessionStatus::Idle)
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("worker parked in Idle");
+            assert!(core.sessions.has_run(cid));
+        }
+
+        let board = MissionBoard {
+            mission_id: "m-land".into(),
+            status: MissionStatus::Active,
+            tasks: vec![
+                MissionTask {
+                    id: "t1".into(),
+                    title: "Task one".into(),
+                    role: MissionRole::Implementer,
+                    isolation: TaskIsolation::Worktree,
+                    status: MissionTaskStatus::Running,
+                    worker_chat_id: Some("worker-land-1".into()),
+                    worktree_path: Some(wt1.to_string_lossy().into_owned()),
+                    branch: Some("feat/land-1".into()),
+                    base_commit: Some(base_sha.clone()),
+                    head_commit: Some(head1),
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "t2".into(),
+                    title: "Task two".into(),
+                    role: MissionRole::Implementer,
+                    isolation: TaskIsolation::Worktree,
+                    status: MissionTaskStatus::Running,
+                    worker_chat_id: Some("worker-land-2".into()),
+                    worktree_path: Some(wt2.to_string_lossy().into_owned()),
+                    branch: Some("feat/land-2".into()),
+                    base_commit: Some(base_sha),
+                    head_commit: Some(head2),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        core.doc_host.set_mission_board("nav-land", &board).unwrap();
+
+        // Landing t1 stops its parked worker, releases the flock lease, and hibernates cleanly.
+        let RpcReply::Value(reply1) = rpc
+            .handle(
+                methods::LAND_MISSION_TASK,
+                json!({
+                    "chatId": "nav-land",
+                    "taskId": "t1",
+                    "skipReviewCheck": true,
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        assert_eq!(reply1["status"], "landed", "{reply1}");
+        assert_eq!(reply1["hibernated"], true, "{reply1}");
+        assert!(
+            reply1.get("hibernationReason").is_none(),
+            "successful hibernation should omit hibernationReason: {reply1}"
+        );
+        assert!(!core.sessions.has_run("worker-land-1"));
+        assert!(!wt1.exists(), "hibernated worktree wt1 should be removed");
+
+        // Holding an external lease on wt2 defers hibernation and reports hibernationReason.
+        let external_lease = core.repos.storage().for_path(&wt2, false).await.unwrap();
+        let RpcReply::Value(reply2) = rpc
+            .handle(
+                methods::LAND_MISSION_TASK,
+                json!({
+                    "chatId": "nav-land",
+                    "taskId": "t2",
+                    "skipReviewCheck": true,
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        assert_eq!(reply2["status"], "landed", "{reply2}");
+        assert_eq!(reply2["hibernated"], false, "{reply2}");
+        assert_eq!(
+            reply2["hibernationReason"],
+            "worktree lease still active or not tracked (deferred)",
+            "{reply2}"
+        );
+        assert!(
+            !core.sessions.has_run("worker-land-2"),
+            "worker-land-2 should still be stopped even when another lease defers hibernation"
+        );
+        assert!(
+            wt2.exists(),
+            "wt2 must remain intact while external lease is held"
+        );
+        drop(external_lease);
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn discard_mission_task_stops_parked_worker_and_reports_hibernation_reason_on_defer_or_error() {
+        use cielon_proto::{AgentEvent, DoneStatus, SessionStatus};
+        use cielon_rpc::RpcService;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let repo_dir = root.join("repo");
+        let trees_dir = root.join("trees");
+        let wt_clean = trees_dir.join("wt-discard-clean");
+        let wt_deferred = trees_dir.join("wt-discard-deferred");
+        let wt_dirty = trees_dir.join("wt-discard-dirty");
+        let engine_dir = root.join("engine");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&trees_dir).unwrap();
+        std::fs::create_dir_all(&engine_dir).unwrap();
+
+        git_run_test(&repo_dir, &["init", "-b", "main"]);
+        std::fs::write(repo_dir.join("README.md"), "# Test\n").unwrap();
+        git_run_test(&repo_dir, &["add", "."]);
+        git_run_test(&repo_dir, &["commit", "-m", "init"]);
+
+        for (wt, branch) in [
+            (&wt_clean, "feat/discard-clean"),
+            (&wt_deferred, "feat/discard-deferred"),
+            (&wt_dirty, "feat/discard-dirty"),
+        ] {
+            git_run_test(
+                &repo_dir,
+                &["worktree", "add", "-b", branch, wt.to_str().unwrap(), "main"],
+            );
+        }
+        // Leave an untracked file in wt_dirty so hibernate_ephemeral returns Err(...).
+        std::fs::write(wt_dirty.join("untracked.txt"), "dirty\n").unwrap();
+
+        let (tx_clean, rx_clean) = tokio::sync::mpsc::unbounded_channel();
+        let mut feeds = std::collections::HashMap::new();
+        feeds.insert(wt_clean.to_string_lossy().into_owned(), rx_clean);
+        let registry = Arc::new(crate::registry::HarnessRegistry::new());
+        registry.register(Arc::new(ParkedWorkerHarness {
+            feeds: Mutex::new(feeds),
+        }));
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(&engine_dir).unwrap(),
+            registry,
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+
+        for (wt, branch) in [
+            (&wt_clean, "feat/discard-clean"),
+            (&wt_deferred, "feat/discard-deferred"),
+            (&wt_dirty, "feat/discard-dirty"),
+        ] {
+            core.repos
+                .storage()
+                .register_ephemeral(&repo_dir, wt, branch, "main")
+                .await
+                .unwrap();
+        }
+
+        let cfg = config(SandboxLevel::WorkspaceWrite);
+        core.workspace
+            .create_chat_hosted_with_kind(
+                "nav-discard",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg.clone()),
+                Some(repo_dir.to_string_lossy().into_owned()),
+                None,
+                None,
+                ChatKind::Navigator,
+                Some(NavigatorConfig::default()),
+            )
+            .unwrap();
+        core.workspace
+            .create_chat_hosted(
+                "worker-discard-clean",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg),
+                Some(wt_clean.to_string_lossy().into_owned()),
+                Some("nav-discard".into()),
+                Some(cielon_proto::ChildKind::Subagent),
+            )
+            .unwrap();
+
+        core.sessions
+            .dispatch(
+                "worker-discard-clean",
+                HarnessId::Mock,
+                test_worker_request(&wt_clean),
+                None,
+            )
+            .await
+            .unwrap();
+        tx_clean
+            .send(AgentEvent::SessionStarted {
+                harness: HarnessId::Mock,
+                model: "mock".into(),
+                tools: vec![],
+                cwd: wt_clean.to_string_lossy().into_owned(),
+                session_id: "sess-discard-clean".into(),
+                assistant_message_id: "a-discard-clean".into(),
+            })
+            .unwrap();
+        tx_clean
+            .send(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: Some("done".into()),
+                error: None,
+                session_id: None,
+            })
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if core
+                    .sessions
+                    .session_status("worker-discard-clean")
+                    .is_some_and(|s| s.status == SessionStatus::Idle)
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("worker parked in Idle");
+        assert!(core.sessions.has_run("worker-discard-clean"));
+
+        let board = MissionBoard {
+            mission_id: "m-discard".into(),
+            status: MissionStatus::Active,
+            tasks: vec![
+                MissionTask {
+                    id: "t-clean".into(),
+                    title: "Clean discard".into(),
+                    role: MissionRole::Implementer,
+                    isolation: TaskIsolation::Worktree,
+                    status: MissionTaskStatus::Running,
+                    worker_chat_id: Some("worker-discard-clean".into()),
+                    worktree_path: Some(wt_clean.to_string_lossy().into_owned()),
+                    branch: Some("feat/discard-clean".into()),
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "t-deferred".into(),
+                    title: "Deferred discard".into(),
+                    role: MissionRole::Implementer,
+                    isolation: TaskIsolation::Worktree,
+                    status: MissionTaskStatus::Running,
+                    worktree_path: Some(wt_deferred.to_string_lossy().into_owned()),
+                    branch: Some("feat/discard-deferred".into()),
+                    ..Default::default()
+                },
+                MissionTask {
+                    id: "t-dirty".into(),
+                    title: "Dirty discard".into(),
+                    role: MissionRole::Implementer,
+                    isolation: TaskIsolation::Worktree,
+                    status: MissionTaskStatus::Running,
+                    worktree_path: Some(wt_dirty.to_string_lossy().into_owned()),
+                    branch: Some("feat/discard-dirty".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        core.doc_host
+            .set_mission_board("nav-discard", &board)
+            .unwrap();
+
+        // 1. Parked worker stopped -> clean worktree hibernated.
+        let RpcReply::Value(reply_clean) = rpc
+            .handle(
+                methods::DISCARD_MISSION_TASK,
+                json!({
+                    "chatId": "nav-discard",
+                    "taskId": "t-clean",
+                    "reason": "no longer needed",
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        assert_eq!(reply_clean["ok"], true, "{reply_clean}");
+        assert_eq!(reply_clean["hibernated"], true, "{reply_clean}");
+        assert!(reply_clean.get("hibernationReason").is_none(), "{reply_clean}");
+        assert!(!core.sessions.has_run("worker-discard-clean"));
+        assert!(!wt_clean.exists());
+
+        // 2. External lease held -> deferred hibernation with clear hibernationReason.
+        let external_lease = core
+            .repos
+            .storage()
+            .for_path(&wt_deferred, false)
+            .await
+            .unwrap();
+        let RpcReply::Value(reply_deferred) = rpc
+            .handle(
+                methods::DISCARD_MISSION_TASK,
+                json!({
+                    "chatId": "nav-discard",
+                    "taskId": "t-deferred",
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        assert_eq!(reply_deferred["ok"], true, "{reply_deferred}");
+        assert_eq!(reply_deferred["hibernated"], false, "{reply_deferred}");
+        assert_eq!(
+            reply_deferred["hibernationReason"],
+            "worktree lease still active or not tracked (deferred)",
+            "{reply_deferred}"
+        );
+        assert!(wt_deferred.exists());
+        drop(external_lease);
+
+        // 3. Dirty worktree -> hibernation returns Err -> surfaced in hibernationReason without force-deleting.
+        let RpcReply::Value(reply_dirty) = rpc
+            .handle(
+                methods::DISCARD_MISSION_TASK,
+                json!({
+                    "chatId": "nav-discard",
+                    "taskId": "t-dirty",
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        assert_eq!(reply_dirty["ok"], true, "{reply_dirty}");
+        assert_eq!(reply_dirty["hibernated"], false, "{reply_dirty}");
+        let err_reason = reply_dirty["hibernationReason"]
+            .as_str()
+            .expect("dirty worktree must report hibernationReason");
+        assert!(
+            err_reason.contains("Modified, untracked or ignored files"),
+            "unexpected hibernationReason: {err_reason}"
+        );
+        assert!(wt_dirty.exists(), "dirty worktree must never be force-deleted");
 
         core.shutdown().await;
     }
