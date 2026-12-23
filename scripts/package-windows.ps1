@@ -480,13 +480,25 @@ try {
     } else {
         'dev.cielon.app'
     }
-    $zgxDefines = if ($ZgxVersion) { @('/DZgx=1', "/DFileVersion=$(($version -split '-')[0])") } else { @() }
-    $editionDefines = if ($communityMode) { @('/DCommunity=1') } else { @() }
-    & $iscc /Qp "/DAppVersion=$version" "/DArch=$arch" "/DAppUserModelId=$aumid" @zgxDefines @editionDefines `
-        "/DPackageDir=$([IO.Path]::GetFullPath($stage))" `
-        "/DOutputDir=$([IO.Path]::GetFullPath($out))" `
+    [string[]]$isccArgs = @(
+        '/Qp',
+        "/DAppVersion=$version",
+        "/DArch=$arch",
+        "/DAppUserModelId=$aumid"
+    )
+    if ($ZgxVersion) {
+        $isccArgs += @('/DZgx=1', "/DFileVersion=$(($version -split '-')[0])")
+    }
+    if ($communityMode) {
+        $isccArgs += '/DCommunity=1'
+    }
+    $isccArgs += @(
+        "/DPackageDir=$([IO.Path]::GetFullPath($stage))",
+        "/DOutputDir=$([IO.Path]::GetFullPath($out))",
         ([IO.Path]::GetFullPath((Join-Path $root 'dist/windows/cielon.iss')))
-    if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
+    )
+    & $iscc @isccArgs
+    if ($LASTEXITCODE -ne 0) { throw "Installer build failed (args: $($isccArgs -join ' '))" }
     $setup = Join-Path $out "$prefix-$version-windows-$arch-setup.exe"
     if (-not (Test-Path -LiteralPath $setup)) { throw "Installer not produced: $setup" }
     if ($signedEdition) {

@@ -4,6 +4,7 @@
 //! needed.
 #[cfg(any(windows, test))]
 use super::signed_windows::{self, WindowsRelease};
+#[cfg(any(target_os = "macos", test))]
 use super::signed_windows::{RECEIPT, valid_stable_semver, verify_envelope};
 #[cfg(test)]
 use super::signed_windows::{file_contains_key, sha256_file_handle};

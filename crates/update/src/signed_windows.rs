@@ -288,7 +288,6 @@ pub(super) async fn stage_windows_in(
     request: reqwest::RequestBuilder,
     key: &str,
 ) -> anyhow::Result<PathBuf> {
-    use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let version = &release.manifest.version;
     let archive = dir.join("app.zip");

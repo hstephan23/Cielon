@@ -3,6 +3,7 @@
 //! are used for metadata or downloads.
 #[cfg(any(windows, test))]
 use super::signed_windows::{self, WindowsRelease};
+#[cfg(any(target_os = "macos", test))]
 use super::signed_windows::{RECEIPT, valid_stable_semver, verify_envelope};
 use super::*;
 use anyhow::ensure;
