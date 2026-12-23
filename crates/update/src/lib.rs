@@ -3005,12 +3005,62 @@ pub(crate) fn swap_mac_bundles(incoming: &Path, bundle: &Path) -> anyhow::Result
             let fallback = parent.join(format!(".{name}.old-{}-{}", std::process::id(), now_ms()));
             let _ = std::fs::rename(incoming, &fallback);
         }
+        refresh_mac_bundle_registration(bundle);
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (incoming, bundle);
         bail!("macOS app updates are not supported on {}", std::env::consts::OS)
+    }
+}
+
+#[cfg(target_os = "macos")]
+const MACOS_LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
+#[cfg(target_os = "macos")]
+fn should_register_mac_bundle(bundle: &Path) -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    let temp = std::env::temp_dir();
+    if bundle.starts_with(&temp)
+        || std::fs::canonicalize(&temp).is_ok_and(|canon| bundle.starts_with(canon))
+        || bundle.starts_with("/tmp")
+        || bundle.starts_with("/private/tmp")
+        || bundle.starts_with("/var/folders")
+        || bundle.starts_with("/private/var/folders")
+    {
+        return false;
+    }
+    std::fs::read_to_string(bundle.join("Contents/Info.plist"))
+        .is_ok_and(|plist| plist.contains("<key>CFBundleIdentifier</key>"))
+}
+
+/// Bump the swapped `.app` directory mtime and ask LaunchServices to re-read
+/// its bundle metadata/icons so Notification Center and IconServices don't keep
+/// serving a stale icon for the same `CFBundleIdentifier` after an in-place
+/// `RENAME_SWAP`.
+#[cfg(target_os = "macos")]
+fn refresh_mac_bundle_registration(bundle: &Path) {
+    use std::os::unix::ffi::OsStrExt as _;
+    if let Ok(path) = std::ffi::CString::new(bundle.as_os_str().as_bytes()) {
+        unsafe {
+            libc::utimes(path.as_ptr(), std::ptr::null());
+        }
+    }
+    if !should_register_mac_bundle(bundle) {
+        return;
+    }
+    if let Err(err) = std::process::Command::new(MACOS_LSREGISTER)
+        .arg("-f")
+        .arg(bundle)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+    {
+        tracing::debug!(error = %err, bundle = %bundle.display(), "lsregister refresh skipped");
     }
 }
 
@@ -6536,5 +6586,42 @@ mod tests {
             std::fs::read_link(dir.join("cielon")).unwrap(),
             std::path::PathBuf::from("cielon-engine")
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn swap_mac_bundles_bumps_bundle_mtime_and_skips_lsregister_for_temp_paths() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bundle = tmp.path().join("Cielon.app");
+        let incoming = tmp.path().join(".Cielon.app.new-test");
+        std::fs::create_dir_all(bundle.join("Contents")).unwrap();
+        std::fs::create_dir_all(incoming.join("Contents")).unwrap();
+        std::fs::write(bundle.join("Contents/marker"), "old").unwrap();
+        std::fs::write(incoming.join("Contents/marker"), "new").unwrap();
+        std::fs::write(
+            incoming.join("Contents/Info.plist"),
+            "<plist><dict><key>CFBundleIdentifier</key><string>dev.cielon.test</string></dict></plist>",
+        )
+        .unwrap();
+
+        // Give the incoming bundle an old mtime (2020-01-01) so we can confirm
+        // swap_mac_bundles refreshes it to now for Finder/IconServices.
+        let old_tv = libc::timeval { tv_sec: 1_577_836_800, tv_usec: 0 };
+        let times = [old_tv, old_tv];
+        let c_incoming = std::ffi::CString::new(incoming.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::utimes(c_incoming.as_ptr(), times.as_ptr()) }, 0);
+        let stale_mtime = std::fs::metadata(&incoming).unwrap().modified().unwrap();
+
+        swap_mac_bundles(&incoming, &bundle).unwrap();
+
+        assert_eq!(std::fs::read_to_string(bundle.join("Contents/marker")).unwrap(), "new");
+        let refreshed_mtime = std::fs::metadata(&bundle).unwrap().modified().unwrap();
+        assert!(
+            refreshed_mtime > stale_mtime,
+            "expected swapped bundle mtime ({refreshed_mtime:?}) to advance past stale incoming mtime ({stale_mtime:?})"
+        );
+        assert!(!should_register_mac_bundle(&bundle));
     }
 }
