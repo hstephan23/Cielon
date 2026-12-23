@@ -476,6 +476,9 @@ describe("canWriteSharedBlob and isControlGrantLive", () => {
     expect(
       canWriteSharedBlob(makeAccess({ ownerDrivenReason: "antigravity_consumer_oauth" }), drivingOn, auth, NOW)
     ).toBe(false);
+    expect(
+      canWriteSharedBlob(makeAccess({ ownerDrivenReason: "unverified_provider_auth" }), drivingOn, auth, NOW)
+    ).toBe(false);
     expect(canWriteSharedBlob(makeAccess({ frozen: true }), drivingOn, auth, NOW)).toBe(false);
     expect(canWriteSharedBlob(makeAccess({ archived: true }), drivingOn, auth, NOW)).toBe(false);
     expect(canWriteSharedBlob(makeAccess(), drivingOff, auth, NOW)).toBe(false);

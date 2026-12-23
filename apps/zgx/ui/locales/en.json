@@ -5253,10 +5253,12 @@
       "antigravity_owner_driven_notice": "Google Antigravity's Terms of Service keep individual OAuth accounts owner-driven. Teammates can still join as Viewers (with Team Notes and Fork & Propose). Shared Driver access requires GEMINI_API_KEY, Google Cloud enterprise auth (agent-platform), or an Org Cloud sandbox.",
       "codex_owner_driven_notice": "OpenAI's Terms of Use keep individual ChatGPT/Codex OAuth accounts owner-driven. Teammates can still join as Viewers (with Team Notes and Fork & Propose). Shared Driver access requires OPENAI_API_KEY or an Org Cloud sandbox.",
       "claude_owner_driven_notice": "Anthropic's Consumer Terms keep individual Claude OAuth accounts owner-driven. Teammates can still join as Viewers (with Team Notes and Fork & Propose). Shared Driver access requires ANTHROPIC_API_KEY, enterprise auth (Bedrock, Vertex, or Foundry), or an Org Cloud sandbox.",
+      "unverified_provider_auth_owner_driven_notice": "Owner-driven · Unverified provider auth. This agent's credential provenance cannot be verified as shareable across users. Teammates can still join as Viewers (with Team Notes and Fork & Propose). Shared Driver access requires a verified API key, enterprise auth, or an Org Cloud sandbox.",
       "provider_tos_owner_driven_notice": "This provider's Terms keep individual OAuth accounts owner-driven. Teammates can still join as Viewers (with Team Notes and Fork & Propose). Shared Driver access requires an API key, enterprise auth, or an Org Cloud sandbox.",
       "error_antigravity_owner_only": "Shared driving is disabled for individual Antigravity OAuth accounts under Google Antigravity's Terms of Service. Invite teammates as Viewers (Team Notes and Fork & Propose stay available), or use GEMINI_API_KEY, Google Cloud enterprise auth (agent-platform), or an Org Cloud sandbox.",
       "error_codex_owner_only": "Shared driving is disabled for individual ChatGPT/Codex OAuth accounts under OpenAI's Terms of Use. Invite teammates as Viewers (Team Notes and Fork & Propose stay available), or use OPENAI_API_KEY or an Org Cloud sandbox.",
       "error_claude_owner_only": "Shared driving is disabled for individual Claude OAuth accounts under Anthropic's Consumer Terms. Invite teammates as Viewers (Team Notes and Fork & Propose stay available), or use ANTHROPIC_API_KEY, enterprise auth (Bedrock, Vertex, or Foundry), or an Org Cloud sandbox.",
+      "error_unverified_provider_auth_owner_only": "Shared driving is disabled because this agent's credential provenance cannot be verified as shareable across users. Invite teammates as Viewers (Team Notes and Fork & Propose stay available), or use a verified API key, enterprise auth, or an Org Cloud sandbox.",
       "error_provider_tos_owner_only": "Shared driving is disabled for individual OAuth accounts under this provider's Terms. Invite teammates as Viewers (Team Notes and Fork & Propose stay available), or use an API key, enterprise auth, or an Org Cloud sandbox."
     },
     "policy": {
@@ -5271,10 +5273,12 @@
       "owner_driven_antigravity_banner": "Owner-driven under Google Antigravity's Terms of Service — only the session owner can prompt this individual OAuth account. Team Notes and Fork & Propose are available.",
       "owner_driven_codex_banner": "Owner-driven under OpenAI's Terms of Use — only the session owner can prompt this individual ChatGPT/Codex OAuth account. Team Notes and Fork & Propose are available.",
       "owner_driven_claude_banner": "Owner-driven under Anthropic's Consumer Terms — only the session owner can prompt this individual Claude OAuth account. Team Notes and Fork & Propose are available.",
+      "owner_driven_unverified_provider_auth_banner": "Owner-driven · Unverified provider auth — only the session owner can prompt this agent because its credential provenance cannot be verified as shareable across users. Team Notes and Fork & Propose are available.",
       "owner_driven_generic_banner": "Owner-driven under this provider's Terms — only the session owner can prompt this individual OAuth account. Team Notes and Fork & Propose are available.",
       "driver_paused_antigravity_banner": "Agent driving is paused — this session uses an individual Antigravity OAuth account (owner-driven under Google Antigravity's Terms of Service). @human notes, Team Notes, and Fork & Propose still work.",
       "driver_paused_codex_banner": "Agent driving is paused — this session uses an individual ChatGPT/Codex OAuth account (owner-driven under OpenAI's Terms of Use). @human notes, Team Notes, and Fork & Propose still work.",
       "driver_paused_claude_banner": "Agent driving is paused — this session uses an individual Claude OAuth account (owner-driven under Anthropic's Consumer Terms). @human notes, Team Notes, and Fork & Propose still work.",
+      "driver_paused_unverified_provider_auth_banner": "Agent driving is paused — Owner-driven · Unverified provider auth (this agent's credential provenance cannot be verified as shareable across users). @human notes, Team Notes, and Fork & Propose still work.",
       "driver_paused_generic_banner": "Agent driving is paused — this session uses an individual consumer OAuth account (owner-driven under this provider's Terms). @human notes, Team Notes, and Fork & Propose still work."
     },
     "error": {
@@ -5606,6 +5610,7 @@
       "error_antigravity_owner_only": "Antigravity individual OAuth accounts are owner-driven under Google Antigravity's Terms of Service. Use Team Notes or Fork & Propose, or switch to GEMINI_API_KEY, Google Cloud enterprise auth (agent-platform), or an Org Cloud sandbox.",
       "error_codex_owner_only": "Codex individual OAuth accounts are owner-driven under OpenAI's Terms of Use. Use Team Notes or Fork & Propose, or switch to OPENAI_API_KEY or an Org Cloud sandbox.",
       "error_claude_owner_only": "Claude individual OAuth accounts are owner-driven under Anthropic's Consumer Terms. Use Team Notes or Fork & Propose, or switch to ANTHROPIC_API_KEY, enterprise auth (Bedrock, Vertex, or Foundry), or an Org Cloud sandbox.",
+      "error_unverified_provider_auth_owner_only": "This agent's credential provenance cannot be verified as shareable across users, so it stays owner-driven. Use Team Notes or Fork & Propose, or switch to a verified API key, enterprise auth, or an Org Cloud sandbox.",
       "error_provider_tos_owner_only": "Individual OAuth accounts on this provider are owner-driven under its Terms. Use Team Notes or Fork & Propose, or switch to an API key, enterprise auth, or an Org Cloud sandbox.",
       "error_reason_too_long": "Reason is too long (maximum 500 characters)."
     }

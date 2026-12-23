@@ -5432,6 +5432,12 @@ fn send_error_outcome(error: &str) -> Outcome {
     {
         return "provider_tos_owner_only:claude_consumer_oauth";
     }
+    if lower.contains("unverified_provider_auth")
+        || lower.contains("credential provenance cannot be verified")
+        || lower.contains("cannot be verified as shareable across users")
+    {
+        return "provider_tos_owner_only:unverified_provider_auth";
+    }
     if lower.contains("provider_tos_owner_only") {
         return "provider_tos_owner_only";
     }
@@ -12909,6 +12915,18 @@ mod turn_liveness_tests {
         assert_eq!(
             super::send_error_outcome("Anthropic Consumer Terms do not allow sharing an individual Claude account across users."),
             "provider_tos_owner_only:claude_consumer_oauth"
+        );
+        assert_eq!(
+            super::send_error_outcome("provider_tos_owner_only:unverified_provider_auth"),
+            "provider_tos_owner_only:unverified_provider_auth"
+        );
+        assert_eq!(
+            super::send_error_outcome(r#"HTTP 403 Forbidden: {"error":"provider_tos_owner_only","reason":"unverified_provider_auth"}"#),
+            "provider_tos_owner_only:unverified_provider_auth"
+        );
+        assert_eq!(
+            super::send_error_outcome("This agent's credential provenance cannot be verified as shareable across users. Keep teammates as Viewers (Team Notes and Fork & Propose remain available), or use a verified API key / enterprise auth / Org Cloud for shared driving."),
+            "provider_tos_owner_only:unverified_provider_auth"
         );
         assert_eq!(super::send_error_outcome("closed"), "offline");
         assert_eq!(super::send_error_outcome("random error"), "failed");

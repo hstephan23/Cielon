@@ -919,19 +919,41 @@ function M.owner_driven_reason(share: ShareSummary?): string?
 	return nil
 end
 
+local KNOWN_MODEL_PREFIX_HARNESSES: { [string]: boolean } = {
+	antigravity = true,
+	codex = true,
+	["claude-code"] = true,
+	cursor = true,
+	devin = true,
+	grok = true,
+	hermes = true,
+	fx = true,
+	pi = true,
+	opencode = true,
+	muse = true,
+	omp = true,
+	mock = true,
+}
+
 function M.owner_driven_reason_for_harness(harness: string?): string?
 	if type(harness) ~= "string" then
 		return nil
 	end
-	local lower = string.lower(harness)
+	local trimmed = string.match(harness, "^%s*(.-)%s*$") or ""
+	if trimmed == "" then
+		return nil
+	end
+	local lower = string.lower(trimmed)
 	if lower == "antigravity" then
 		return "antigravity_consumer_oauth"
 	elseif lower == "codex" then
 		return "codex_consumer_oauth"
 	elseif lower == "claude-code" then
 		return "claude_consumer_oauth"
+	elseif lower == "mock" then
+		return nil
 	end
-	return nil
+	return "unverified_provider_auth"
 end
 
 local function extract_harness(row: any): string?
@@ -945,7 +967,7 @@ local function extract_harness(row: any): string?
 		local prefix = string.match(row.model, "^([^/]+)/")
 		if prefix and prefix ~= "" then
 			local lower = string.lower(prefix)
-			if lower == "antigravity" or lower == "codex" or lower == "claude-code" then
+			if KNOWN_MODEL_PREFIX_HARNESSES[lower] or string.sub(lower, 1, 4) == "acp." then
 				return lower
 			end
 		end
@@ -1137,6 +1159,12 @@ local function resolve_owner_driven_reason(
 	local mapped_reason = M.owner_driven_reason_for_harness(harness)
 	if not harness or not mapped_reason then
 		return nil
+	end
+
+	-- Harnesses without a verified credential provenance checker fail closed on both
+	-- local and Personal Cloud hosts (Org Cloud already returned nil above).
+	if mapped_reason == "unverified_provider_auth" then
+		return mapped_reason
 	end
 
 	if host_kind == "personal_cloud" then

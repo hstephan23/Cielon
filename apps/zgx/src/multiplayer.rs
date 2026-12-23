@@ -1505,6 +1505,12 @@ fn provider_tos_error_code(lower: &str) -> Option<&'static str> {
     {
         return Some("provider_tos_owner_only:claude_consumer_oauth");
     }
+    if lower.contains("unverified_provider_auth")
+        || lower.contains("credential provenance cannot be verified")
+        || lower.contains("cannot be verified as shareable across users")
+    {
+        return Some("provider_tos_owner_only:unverified_provider_auth");
+    }
     if lower.contains("provider_tos_owner_only") {
         return Some("provider_tos_owner_only");
     }
@@ -7144,6 +7150,18 @@ return ui.row {{
             "provider_tos_owner_only:claude_consumer_oauth"
         );
         assert_eq!(
+            map_rpc_error("This agent's credential provenance cannot be verified as shareable across users. Keep teammates as Viewers (Team Notes and Fork & Propose remain available), or use a verified API key / enterprise auth / Org Cloud for shared driving."),
+            "provider_tos_owner_only:unverified_provider_auth"
+        );
+        assert_eq!(
+            map_rpc_error(r#"HTTP 403 Forbidden: {"error":"provider_tos_owner_only","reason":"unverified_provider_auth"}"#),
+            "provider_tos_owner_only:unverified_provider_auth"
+        );
+        assert_eq!(
+            map_rpc_error("RPC failed: provider_tos_owner_only:unverified_provider_auth"),
+            "provider_tos_owner_only:unverified_provider_auth"
+        );
+        assert_eq!(
             map_rpc_error(r#"HTTP 403 Forbidden: {"error":"provider_tos_owner_only","reason":"future_provider_oauth"}"#),
             "provider_tos_owner_only"
         );
@@ -7155,6 +7173,7 @@ return ui.row {{
             "antigravity_consumer_oauth",
             "codex_consumer_oauth",
             "claude_consumer_oauth",
+            "unverified_provider_auth",
         ] {
             let raw = json!({
                 "chatId": "c_oauth",

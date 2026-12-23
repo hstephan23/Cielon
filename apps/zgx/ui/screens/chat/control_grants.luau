@@ -193,6 +193,13 @@ local function detect_provider_tos_reason(code: string, fallback_reason: string?
 	then
 		return true, "claude_consumer_oauth"
 	end
+	if
+		string.find(lower, "unverified_provider_auth", 1, true) ~= nil
+		or string.find(lower, "credential provenance cannot be verified", 1, true) ~= nil
+		or string.find(lower, "cannot be verified as shareable across users", 1, true) ~= nil
+	then
+		return true, "unverified_provider_auth"
+	end
 	if string.find(lower, "provider_tos_owner_only", 1, true) ~= nil then
 		return true, fallback_reason
 	end
@@ -215,6 +222,8 @@ function M.provider_tos_message(reason: string?): string
 		return locale.s("multiplayer.control.error_codex_owner_only")
 	elseif reason == "claude_consumer_oauth" then
 		return locale.s("multiplayer.control.error_claude_owner_only")
+	elseif reason == "unverified_provider_auth" then
+		return locale.s("multiplayer.control.error_unverified_provider_auth_owner_only")
 	end
 	return locale.s("multiplayer.control.error_provider_tos_owner_only")
 end
@@ -226,6 +235,8 @@ function M.owner_driven_viewer_message(reason: string?): any
 		return locale.t("multiplayer.readonly.owner_driven_codex_banner")
 	elseif reason == "claude_consumer_oauth" then
 		return locale.t("multiplayer.readonly.owner_driven_claude_banner")
+	elseif reason == "unverified_provider_auth" then
+		return locale.t("multiplayer.readonly.owner_driven_unverified_provider_auth_banner")
 	end
 	return locale.t("multiplayer.readonly.owner_driven_generic_banner")
 end
@@ -237,6 +248,8 @@ function M.owner_driven_driver_message(reason: string?): any
 		return locale.t("multiplayer.readonly.driver_paused_codex_banner")
 	elseif reason == "claude_consumer_oauth" then
 		return locale.t("multiplayer.readonly.driver_paused_claude_banner")
+	elseif reason == "unverified_provider_auth" then
+		return locale.t("multiplayer.readonly.driver_paused_unverified_provider_auth_banner")
 	end
 	return locale.t("multiplayer.readonly.driver_paused_generic_banner")
 end

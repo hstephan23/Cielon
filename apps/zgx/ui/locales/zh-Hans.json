@@ -5253,10 +5253,12 @@
       "antigravity_owner_driven_notice": "根据 Google Antigravity 服务条款，个人 OAuth 账户仅限所有者本人驱动。协作者仍可以查看者身份加入（支持团队备注以及分叉并提交提议）。共享驾驶者权限需要 GEMINI_API_KEY、Google Cloud 企业认证（agent-platform）或组织云沙盒。",
       "codex_owner_driven_notice": "根据 OpenAI 使用条款，个人 ChatGPT/Codex OAuth 账户仅限所有者本人驱动。协作者仍可以查看者身份加入（支持团队备注以及分叉并提交提议）。共享驾驶者权限需要 OPENAI_API_KEY 或组织云沙盒。",
       "claude_owner_driven_notice": "根据 Anthropic 消费者条款，个人 Claude OAuth 账户仅限所有者本人驱动。协作者仍可以查看者身份加入（支持团队备注以及分叉并提交提议）。共享驾驶者权限需要 ANTHROPIC_API_KEY、企业认证（Bedrock、Vertex 或 Foundry）或组织云沙盒。",
+      "unverified_provider_auth_owner_driven_notice": "仅限所有者驱动 · 未验证的提供商凭据。无法验证此智能体的凭据来源可跨用户共享。协作者仍可以查看者身份加入（支持团队备注以及分叉并提交提议）。共享驾驶者权限需要已验证的 API 密钥、企业认证或组织云沙盒。",
       "provider_tos_owner_driven_notice": "根据该提供商的服务条款，个人 OAuth 账户仅限所有者本人驱动。协作者仍可以查看者身份加入（支持团队备注以及分叉并提交提议）。共享驾驶者权限需要 API 密钥、企业认证或组织云沙盒。",
       "error_antigravity_owner_only": "根据 Google Antigravity 服务条款，个人 Antigravity OAuth 账户不支持共享驾驶者权限。请将协作者邀请为查看者（团队备注以及分叉并提交提议仍可使用），或改用 GEMINI_API_KEY、Google Cloud 企业认证（agent-platform）或组织云沙盒。",
       "error_codex_owner_only": "根据 OpenAI 使用条款，个人 ChatGPT/Codex OAuth 账户不支持共享驾驶者权限。请将协作者邀请为查看者（团队备注以及分叉并提交提议仍可使用），或改用 OPENAI_API_KEY 或组织云沙盒。",
       "error_claude_owner_only": "根据 Anthropic 消费者条款，个人 Claude OAuth 账户不支持共享驾驶者权限。请将协作者邀请为查看者（团队备注以及分叉并提交提议仍可使用），或改用 ANTHROPIC_API_KEY、企业认证（Bedrock、Vertex 或 Foundry）或组织云沙盒。",
+      "error_unverified_provider_auth_owner_only": "无法验证此智能体的凭据来源可跨用户共享，因此已禁用共享驾驶者权限。请将协作者邀请为查看者（团队备注以及分叉并提交提议仍可使用），或改用已验证的 API 密钥、企业认证或组织云沙盒。",
       "error_provider_tos_owner_only": "根据该提供商的服务条款，个人 OAuth 账户不支持共享驾驶者权限。请将协作者邀请为查看者（团队备注以及分叉并提交提议仍可使用），或改用 API 密钥、企业认证或组织云沙盒。"
     },
     "policy": {
@@ -5271,10 +5273,12 @@
       "owner_driven_antigravity_banner": "根据 Google Antigravity 服务条款，此个人 OAuth 账户仅限会话所有者本人驱动。你仍可使用团队备注以及分叉并提交提议。",
       "owner_driven_codex_banner": "根据 OpenAI 使用条款，此个人 ChatGPT/Codex OAuth 账户仅限会话所有者本人驱动。你仍可使用团队备注以及分叉并提交提议。",
       "owner_driven_claude_banner": "根据 Anthropic 消费者条款，此个人 Claude OAuth 账户仅限会话所有者本人驱动。你仍可使用团队备注以及分叉并提交提议。",
+      "owner_driven_unverified_provider_auth_banner": "仅限所有者驱动 · 未验证的提供商凭据 — 由于无法验证此智能体的凭据来源可跨用户共享，仅会话所有者本人可向其发送指令。你仍可使用团队备注以及分叉并提交提议。",
       "owner_driven_generic_banner": "根据该提供商的服务条款，此个人 OAuth 账户仅限会话所有者本人驱动。你仍可使用团队备注以及分叉并提交提议。",
       "driver_paused_antigravity_banner": "智能体驾驶已暂停 — 此会话使用个人 Antigravity OAuth 账户（根据 Google Antigravity 服务条款仅限所有者本人驱动）。@协作者消息、团队备注以及分叉并提交提议仍可正常使用。",
       "driver_paused_codex_banner": "智能体驾驶已暂停 — 此会话使用个人 ChatGPT/Codex OAuth 账户（根据 OpenAI 使用条款仅限所有者本人驱动）。@协作者消息、团队备注以及分叉并提交提议仍可正常使用。",
       "driver_paused_claude_banner": "智能体驾驶已暂停 — 此会话使用个人 Claude OAuth 账户（根据 Anthropic 消费者条款仅限所有者本人驱动）。@协作者消息、团队备注以及分叉并提交提议仍可正常使用。",
+      "driver_paused_unverified_provider_auth_banner": "智能体驾驶已暂停 — 仅限所有者驱动 · 未验证的提供商凭据（无法验证此智能体的凭据来源可跨用户共享）。@协作者消息、团队备注以及分叉并提交提议仍可正常使用。",
       "driver_paused_generic_banner": "智能体驾驶已暂停 — 此会话使用个人消费者 OAuth 账户（根据该提供商的服务条款仅限所有者本人驱动）。@协作者消息、团队备注以及分叉并提交提议仍可正常使用。"
     },
     "error": {
@@ -5606,6 +5610,7 @@
       "error_antigravity_owner_only": "根据 Google Antigravity 服务条款，个人 Antigravity OAuth 账户不支持共享驾驶或临时控制权。请使用团队备注或分叉并提交提议，或改用 GEMINI_API_KEY、Google Cloud 企业认证（agent-platform）或组织云沙盒。",
       "error_codex_owner_only": "根据 OpenAI 使用条款，个人 ChatGPT/Codex OAuth 账户不支持共享驾驶或临时控制权。请使用团队备注或分叉并提交提议，或改用 OPENAI_API_KEY 或组织云沙盒。",
       "error_claude_owner_only": "根据 Anthropic 消费者条款，个人 Claude OAuth 账户不支持共享驾驶或临时控制权。请使用团队备注或分叉并提交提议，或改用 ANTHROPIC_API_KEY、企业认证（Bedrock、Vertex 或 Foundry）或组织云沙盒。",
+      "error_unverified_provider_auth_owner_only": "无法验证此智能体的凭据来源可跨用户共享，因此仅限所有者本人驱动。请使用团队备注或分叉并提交提议，或改用已验证的 API 密钥、企业认证或组织云沙盒。",
       "error_provider_tos_owner_only": "根据该提供商的服务条款，个人 OAuth 账户不支持共享驾驶或临时控制权。请使用团队备注或分叉并提交提议，或改用 API 密钥、企业认证或组织云沙盒。",
       "error_reason_too_long": "原因过长（最多 500 个字符）。"
     }

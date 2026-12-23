@@ -95,6 +95,8 @@ local function owner_driven_notice_text(reason: string?): string
 		return locale.s("multiplayer.share.codex_owner_driven_notice")
 	elseif reason == "claude_consumer_oauth" then
 		return locale.s("multiplayer.share.claude_owner_driven_notice")
+	elseif reason == "unverified_provider_auth" then
+		return locale.s("multiplayer.share.unverified_provider_auth_owner_driven_notice")
 	end
 	return locale.s("multiplayer.share.provider_tos_owner_driven_notice")
 end
@@ -106,6 +108,8 @@ local function owner_driven_error_text(reason: string?): string
 		return locale.s("multiplayer.share.error_codex_owner_only")
 	elseif reason == "claude_consumer_oauth" then
 		return locale.s("multiplayer.share.error_claude_owner_only")
+	elseif reason == "unverified_provider_auth" then
+		return locale.s("multiplayer.share.error_unverified_provider_auth_owner_only")
 	end
 	return locale.s("multiplayer.share.error_provider_tos_owner_only")
 end
@@ -139,6 +143,13 @@ local function detect_share_tos_reason(code: string, fallback_reason: string?): 
 		or string.find(lower, "individual claude account", 1, true) ~= nil
 	then
 		return true, "claude_consumer_oauth"
+	end
+	if
+		string.find(lower, "unverified_provider_auth", 1, true) ~= nil
+		or string.find(lower, "credential provenance cannot be verified", 1, true) ~= nil
+		or string.find(lower, "cannot be verified as shareable across users", 1, true) ~= nil
+	then
+		return true, "unverified_provider_auth"
 	end
 	if string.find(lower, "provider_tos_owner_only", 1, true) ~= nil then
 		return true, fallback_reason
