@@ -7,6 +7,7 @@ import {
   CLAUDE_OWNER_DRIVEN_TOS_MESSAGE,
   CODEX_OWNER_DRIVEN_TOS_MESSAGE,
   OWNER_DRIVEN_TOS_MESSAGE,
+  UNVERIFIED_PROVIDER_AUTH_OWNER_DRIVEN_MESSAGE,
   ownerDrivenTosMessage,
   type ControlGrant,
   type OwnerDrivenReason,
@@ -979,6 +980,11 @@ describe("Multiplayer owner-driven shares & control-grant reservation release", 
       reason: "claude_consumer_oauth" as OwnerDrivenReason,
       expectedMessage: CLAUDE_OWNER_DRIVEN_TOS_MESSAGE,
       label: "Anthropic Claude Code"
+    },
+    {
+      reason: "unverified_provider_auth" as OwnerDrivenReason,
+      expectedMessage: UNVERIFIED_PROVIDER_AUTH_OWNER_DRIVEN_MESSAGE,
+      label: "Unverified provider auth"
     }
   ])(
     "enforces $reason ($label) identically on local & personal_cloud shares while preserving Viewer access, Team Notes, Proposals, human_only posts, and Owner commands",
@@ -1052,6 +1058,13 @@ describe("Multiplayer owner-driven shares & control-grant reservation release", 
       });
       expect(created.status).toBe(200);
       expect((await created.json<{ share: ShareRecord }>()).share.ownerDrivenReason).toBe(reason);
+
+      // Same-host metadata update omitting ownerDrivenReason preserves it.
+      const metaPreserved = await api("PUT", `/org/${orgId}/shares/${localChat}`, ownerTok, {
+        title: `Updated ${reason} title`
+      });
+      expect(metaPreserved.status).toBe(200);
+      expect((await metaPreserved.json<{ share: ShareRecord }>()).share.ownerDrivenReason).toBe(reason);
 
       // Verify /acl-sync propagated reason into ChatRoom's cached ACL state.
       const localChatStub = env.CHAT_ROOMS.get(env.CHAT_ROOMS.idFromName(`chat2/${localChat}`));

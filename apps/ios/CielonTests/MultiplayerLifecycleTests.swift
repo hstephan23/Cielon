@@ -293,6 +293,10 @@ final class MultiplayerLifecycleTests: XCTestCase {
             "Control ended — Claude individual OAuth accounts are owner-driven"
         )
         XCTAssertEqual(
+            MultiplayerFormat.controlGrantExpireReasonLabel("provider_tos_owner_only", ownerDrivenReason: "unverified_provider_auth"),
+            "Control ended — this agent's credential provenance cannot be verified as shareable"
+        )
+        XCTAssertEqual(
             MultiplayerFormat.controlGrantExpireReasonLabel("provider_tos_owner_only"),
             "Control ended — individual OAuth accounts are owner-driven under provider Terms"
         )
@@ -333,6 +337,23 @@ final class MultiplayerLifecycleTests: XCTestCase {
         )
         XCTAssertTrue(
             MultiplayerFormat.ownerDrivenNotice("claude_consumer_oauth").contains("ANTHROPIC_API_KEY")
+        )
+
+        XCTAssertEqual(
+            MultiplayerFormat.ownerDrivenTitle("unverified_provider_auth"),
+            "Owner-driven · Unverified provider auth"
+        )
+        XCTAssertTrue(
+            MultiplayerFormat.ownerDrivenNotice("unverified_provider_auth").contains("credential provenance cannot be verified")
+        )
+        XCTAssertTrue(
+            MultiplayerFormat.ownerDrivenNotice("unverified_provider_auth").contains("Team Notes")
+        )
+        XCTAssertTrue(
+            MultiplayerFormat.ownerDrivenNotice("unverified_provider_auth").contains("Fork & Propose")
+        )
+        XCTAssertTrue(
+            MultiplayerFormat.ownerDrivenNotice("unverified_provider_auth").contains("verified API key")
         )
 
         XCTAssertEqual(
@@ -378,6 +399,22 @@ final class MultiplayerLifecycleTests: XCTestCase {
         XCTAssertEqual(preservedDriverState.bannerText, "Owner-driven · OpenAI Codex OAuth")
         XCTAssertTrue(preservedDriverState.bannerDetail?.contains("OpenAI's Terms of Use") == true)
         XCTAssertNil(preservedDriverState.teamNotesReadOnlyReason)
+
+        // Preserved permanent Driver with unverified_provider_auth also stays locked with accurate notice.
+        let unverifiedDriverState = MultiplayerBannerState.resolve(
+            shareRole: .driver,
+            isReadOnly: false,
+            isFrozen: false,
+            isArchived: false,
+            shareRemovalReason: nil,
+            canFork: true,
+            ownerDrivenReason: "unverified_provider_auth"
+        )
+        XCTAssertEqual(unverifiedDriverState, .ownerDriven(reason: "unverified_provider_auth"))
+        XCTAssertTrue(unverifiedDriverState.isLocked)
+        XCTAssertEqual(unverifiedDriverState.bannerText, "Owner-driven · Unverified provider auth")
+        XCTAssertTrue(unverifiedDriverState.bannerDetail?.contains("credential provenance cannot be verified") == true)
+        XCTAssertNil(unverifiedDriverState.teamNotesReadOnlyReason)
 
         // Owner can still drive their own consumer OAuth session normally.
         let ownerState = MultiplayerBannerState.resolve(
@@ -448,6 +485,17 @@ final class MultiplayerLifecycleTests: XCTestCase {
                 isFrozen: false,
                 isArchived: false,
                 shareRemovalReason: nil,
+                supportsControlGrants: true,
+                ownerDrivenReason: "unverified_provider_auth",
+                drivingEnabled: true
+            )
+        )
+        XCTAssertFalse(
+            MultiplayerFormat.canRequestControl(
+                shareRole: .viewer,
+                isFrozen: false,
+                isArchived: false,
+                shareRemovalReason: nil,
                 supportsControlGrants: false,
                 ownerDrivenReason: nil,
                 drivingEnabled: true
@@ -481,6 +529,27 @@ final class MultiplayerLifecycleTests: XCTestCase {
             fromMessage: "Anthropic Consumer Terms do not allow sharing an individual Claude account across users."
         )
         XCTAssertTrue(claudeRaw?.contains("Anthropic's Consumer Terms") == true)
+
+        let unverifiedTagged = MultiplayerFormat.providerTosError(
+            fromMessage: "provider_tos_owner_only:unverified_provider_auth"
+        )
+        XCTAssertTrue(unverifiedTagged?.contains("credential provenance cannot be verified") == true)
+
+        let unverifiedJson = MultiplayerFormat.providerTosError(
+            fromMessage: #"HTTP 403 Forbidden: {"error":"provider_tos_owner_only","reason":"unverified_provider_auth"}"#
+        )
+        XCTAssertTrue(unverifiedJson?.contains("credential provenance cannot be verified") == true)
+
+        let unverifiedRaw = MultiplayerFormat.providerTosError(
+            fromMessage: "This agent's credential provenance cannot be verified as shareable across users. Keep teammates as Viewers (Team Notes and Fork & Propose remain available), or use a verified API key / enterprise auth / Org Cloud for shared driving."
+        )
+        XCTAssertTrue(unverifiedRaw?.contains("verified API key") == true)
+
+        let unverifiedFallback = MultiplayerFormat.providerTosError(
+            fromMessage: "provider_tos_owner_only",
+            fallbackReason: "unverified_provider_auth"
+        )
+        XCTAssertTrue(unverifiedFallback?.contains("credential provenance cannot be verified") == true)
 
         let bareWithFallback = MultiplayerFormat.providerTosError(
             fromMessage: "provider_tos_owner_only",

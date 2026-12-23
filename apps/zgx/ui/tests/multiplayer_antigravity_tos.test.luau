@@ -3,31 +3,37 @@
 local AGY_SHARE_NOTICE = "Google Antigravity's Terms of Service keep individual OAuth accounts owner-driven. Teammates can still join as Viewers (with Team Notes and Fork & Propose). Shared Driver access requires GEMINI_API_KEY, Google Cloud enterprise auth (agent-platform), or an Org Cloud sandbox."
 local CODEX_SHARE_NOTICE = "OpenAI's Terms of Use keep individual ChatGPT/Codex OAuth accounts owner-driven. Teammates can still join as Viewers (with Team Notes and Fork & Propose). Shared Driver access requires OPENAI_API_KEY or an Org Cloud sandbox."
 local CLAUDE_SHARE_NOTICE = "Anthropic's Consumer Terms keep individual Claude OAuth accounts owner-driven. Teammates can still join as Viewers (with Team Notes and Fork & Propose). Shared Driver access requires ANTHROPIC_API_KEY, enterprise auth (Bedrock, Vertex, or Foundry), or an Org Cloud sandbox."
+local UNVERIFIED_SHARE_NOTICE = "Owner-driven · Unverified provider auth. This agent's credential provenance cannot be verified as shareable across users. Teammates can still join as Viewers (with Team Notes and Fork & Propose). Shared Driver access requires a verified API key, enterprise auth, or an Org Cloud sandbox."
 local GENERIC_SHARE_NOTICE = "This provider's Terms keep individual OAuth accounts owner-driven. Teammates can still join as Viewers (with Team Notes and Fork & Propose). Shared Driver access requires an API key, enterprise auth, or an Org Cloud sandbox."
 
 local AGY_SHARE_ERROR = "Shared driving is disabled for individual Antigravity OAuth accounts under Google Antigravity's Terms of Service. Invite teammates as Viewers (Team Notes and Fork & Propose stay available), or use GEMINI_API_KEY, Google Cloud enterprise auth (agent-platform), or an Org Cloud sandbox."
 local CODEX_SHARE_ERROR = "Shared driving is disabled for individual ChatGPT/Codex OAuth accounts under OpenAI's Terms of Use. Invite teammates as Viewers (Team Notes and Fork & Propose stay available), or use OPENAI_API_KEY or an Org Cloud sandbox."
 local CLAUDE_SHARE_ERROR = "Shared driving is disabled for individual Claude OAuth accounts under Anthropic's Consumer Terms. Invite teammates as Viewers (Team Notes and Fork & Propose stay available), or use ANTHROPIC_API_KEY, enterprise auth (Bedrock, Vertex, or Foundry), or an Org Cloud sandbox."
+local UNVERIFIED_SHARE_ERROR = "Shared driving is disabled because this agent's credential provenance cannot be verified as shareable across users. Invite teammates as Viewers (Team Notes and Fork & Propose stay available), or use a verified API key, enterprise auth, or an Org Cloud sandbox."
 local GENERIC_SHARE_ERROR = "Shared driving is disabled for individual OAuth accounts under this provider's Terms. Invite teammates as Viewers (Team Notes and Fork & Propose stay available), or use an API key, enterprise auth, or an Org Cloud sandbox."
 
 local AGY_CONTROL_ERROR = "Antigravity individual OAuth accounts are owner-driven under Google Antigravity's Terms of Service. Use Team Notes or Fork & Propose, or switch to GEMINI_API_KEY, Google Cloud enterprise auth (agent-platform), or an Org Cloud sandbox."
 local CODEX_CONTROL_ERROR = "Codex individual OAuth accounts are owner-driven under OpenAI's Terms of Use. Use Team Notes or Fork & Propose, or switch to OPENAI_API_KEY or an Org Cloud sandbox."
 local CLAUDE_CONTROL_ERROR = "Claude individual OAuth accounts are owner-driven under Anthropic's Consumer Terms. Use Team Notes or Fork & Propose, or switch to ANTHROPIC_API_KEY, enterprise auth (Bedrock, Vertex, or Foundry), or an Org Cloud sandbox."
+local UNVERIFIED_CONTROL_ERROR = "This agent's credential provenance cannot be verified as shareable across users, so it stays owner-driven. Use Team Notes or Fork & Propose, or switch to a verified API key, enterprise auth, or an Org Cloud sandbox."
 local GENERIC_CONTROL_ERROR = "Individual OAuth accounts on this provider are owner-driven under its Terms. Use Team Notes or Fork & Propose, or switch to an API key, enterprise auth, or an Org Cloud sandbox."
 
 local AGY_VIEWER_BANNER = "Owner-driven under Google Antigravity's Terms of Service — only the session owner can prompt this individual OAuth account. Team Notes and Fork & Propose are available."
 local CODEX_VIEWER_BANNER = "Owner-driven under OpenAI's Terms of Use — only the session owner can prompt this individual ChatGPT/Codex OAuth account. Team Notes and Fork & Propose are available."
 local CLAUDE_VIEWER_BANNER = "Owner-driven under Anthropic's Consumer Terms — only the session owner can prompt this individual Claude OAuth account. Team Notes and Fork & Propose are available."
+local UNVERIFIED_VIEWER_BANNER = "Owner-driven · Unverified provider auth — only the session owner can prompt this agent because its credential provenance cannot be verified as shareable across users. Team Notes and Fork & Propose are available."
 local GENERIC_VIEWER_BANNER = "Owner-driven under this provider's Terms — only the session owner can prompt this individual OAuth account. Team Notes and Fork & Propose are available."
 
 local AGY_DRIVER_PAUSED_BANNER = "Agent driving is paused — this session uses an individual Antigravity OAuth account (owner-driven under Google Antigravity's Terms of Service). @human notes, Team Notes, and Fork & Propose still work."
 local CODEX_DRIVER_PAUSED_BANNER = "Agent driving is paused — this session uses an individual ChatGPT/Codex OAuth account (owner-driven under OpenAI's Terms of Use). @human notes, Team Notes, and Fork & Propose still work."
 local CLAUDE_DRIVER_PAUSED_BANNER = "Agent driving is paused — this session uses an individual Claude OAuth account (owner-driven under Anthropic's Consumer Terms). @human notes, Team Notes, and Fork & Propose still work."
+local UNVERIFIED_DRIVER_PAUSED_BANNER = "Agent driving is paused — Owner-driven · Unverified provider auth (this agent's credential provenance cannot be verified as shareable across users). @human notes, Team Notes, and Fork & Propose still work."
 local GENERIC_DRIVER_PAUSED_BANNER = "Agent driving is paused — this session uses an individual consumer OAuth account (owner-driven under this provider's Terms). @human notes, Team Notes, and Fork & Propose still work."
 
 local RAW_AGY_REJECTION = "Google Antigravity Terms of Service do not allow sharing an individual Antigravity account across users. Use Team Notes or Fork & Propose onto your own machine, or configure GEMINI_API_KEY / enterprise auth for shared driving."
 local RAW_CODEX_REJECTION = "OpenAI Terms of Use do not allow sharing an individual ChatGPT/Codex account across users. Use Team Notes or Fork & Propose onto your own machine, or configure OPENAI_API_KEY / Org Cloud for shared driving."
 local RAW_CLAUDE_REJECTION = "Anthropic Consumer Terms do not allow sharing an individual Claude account across users. Use Team Notes or Fork & Propose onto your own machine, or configure ANTHROPIC_API_KEY / enterprise auth / Org Cloud for shared driving."
+local RAW_UNVERIFIED_REJECTION = "This agent's credential provenance cannot be verified as shareable across users. Keep teammates as Viewers (Team Notes and Fork & Propose remain available), or use a verified API key / enterprise auth / Org Cloud for shared driving."
 
 local function wait(app: any, n: number?)
 	app:frames((n or 4) * 3)
@@ -143,6 +149,13 @@ test("multiplayer-antigravity-tos: Share popover shows provider-specific ToS not
 			model = "claude-code/sonnet",
 			reason = "claude_consumer_oauth",
 			notice = CLAUDE_SHARE_NOTICE,
+		},
+		{
+			id = "cursor_local_unshared",
+			harness = "cursor",
+			model = "cursor/auto",
+			reason = "unverified_provider_auth",
+			notice = UNVERIFIED_SHARE_NOTICE,
 		},
 	}
 
@@ -283,11 +296,13 @@ test("multiplayer-antigravity-tos: Share popover shows provider-specific ToS not
 	expect(app:has("#share-org-driver")).to_be(true)
 	expect(app:has("#share-member-role-user_grace")).to_be(true)
 
-	-- 3. Server-side provider_tos_owner_only error mapping in Share popover across all 3 providers + fallback.
+	-- 3. Server-side provider_tos_owner_only error mapping in Share popover across all providers + unverified + fallback.
 	for _, err_case in {
 		{ raw = "provider_tos_owner_only:antigravity_consumer_oauth", want = AGY_SHARE_ERROR },
 		{ raw = RAW_CODEX_REJECTION, want = CODEX_SHARE_ERROR },
 		{ raw = RAW_CLAUDE_REJECTION, want = CLAUDE_SHARE_ERROR },
+		{ raw = RAW_UNVERIFIED_REJECTION, want = UNVERIFIED_SHARE_ERROR },
+		{ raw = "provider_tos_owner_only:unverified_provider_auth", want = UNVERIFIED_SHARE_ERROR },
 		{ raw = "provider_tos_owner_only", want = GENERIC_SHARE_ERROR },
 	} do
 		app:set_state("multiplayer_stub_share_error", err_case.raw)
@@ -353,6 +368,7 @@ test("multiplayer-antigravity-tos: Control Grants hides request button, blocks s
 		{ reason = "antigravity_consumer_oauth", want = AGY_CONTROL_ERROR },
 		{ reason = "codex_consumer_oauth", want = CODEX_CONTROL_ERROR },
 		{ reason = "claude_consumer_oauth", want = CLAUDE_CONTROL_ERROR },
+		{ reason = "unverified_provider_auth", want = UNVERIFIED_CONTROL_ERROR },
 		{ reason = "future_provider_oauth", want = GENERIC_CONTROL_ERROR },
 	} do
 		local shares = table.clone((app:state("multiplayer_stub_shares") :: any) or {})
@@ -402,6 +418,7 @@ test("multiplayer-antigravity-tos: Control Grants hides request button, blocks s
 		{ reason = "antigravity_consumer_oauth", want = AGY_CONTROL_ERROR },
 		{ reason = "codex_consumer_oauth", want = CODEX_CONTROL_ERROR },
 		{ reason = "claude_consumer_oauth", want = CLAUDE_CONTROL_ERROR },
+		{ reason = "unverified_provider_auth", want = UNVERIFIED_CONTROL_ERROR },
 	} do
 		local owner_shares = table.clone((app:state("multiplayer_stub_shares") :: any) or {})
 		local owner_sh = table.clone(owner_shares.oauth_ctrl_thread)
@@ -497,8 +514,10 @@ test("multiplayer-antigravity-tos-composer: main composer maps provider_tos_owne
 		{ err = RAW_AGY_REJECTION, want = AGY_CONTROL_ERROR, prompt = "Run antigravity raw" },
 		{ err = RAW_CODEX_REJECTION, want = CODEX_CONTROL_ERROR, prompt = "Run codex raw" },
 		{ err = RAW_CLAUDE_REJECTION, want = CLAUDE_CONTROL_ERROR, prompt = "Run claude raw" },
+		{ err = RAW_UNVERIFIED_REJECTION, want = UNVERIFIED_CONTROL_ERROR, prompt = "Run unverified raw" },
 		{ err = "provider_tos_owner_only:codex_consumer_oauth", want = CODEX_CONTROL_ERROR, prompt = "Run codex tagged" },
 		{ err = "provider_tos_owner_only:claude_consumer_oauth", want = CLAUDE_CONTROL_ERROR, prompt = "Run claude tagged" },
+		{ err = "provider_tos_owner_only:unverified_provider_auth", want = UNVERIFIED_CONTROL_ERROR, prompt = "Run unverified tagged" },
 	}
 
 	for _, c in cases do
@@ -548,6 +567,8 @@ test("multiplayer-antigravity-tos-composer: lane_tab composer maps provider_tos_
 		{ err = RAW_AGY_REJECTION, want = AGY_CONTROL_ERROR, prompt = "Run lane agy raw" },
 		{ err = RAW_CODEX_REJECTION, want = CODEX_CONTROL_ERROR, prompt = "Run lane codex raw" },
 		{ err = RAW_CLAUDE_REJECTION, want = CLAUDE_CONTROL_ERROR, prompt = "Run lane claude raw" },
+		{ err = RAW_UNVERIFIED_REJECTION, want = UNVERIFIED_CONTROL_ERROR, prompt = "Run lane unverified raw" },
+		{ err = "provider_tos_owner_only:unverified_provider_auth", want = UNVERIFIED_CONTROL_ERROR, prompt = "Run lane unverified code" },
 		{ err = "provider_tos_owner_only", want = CODEX_CONTROL_ERROR, prompt = "Run lane bare code on local codex lane" },
 	}
 
@@ -622,6 +643,7 @@ test("multiplayer-antigravity-tos: Viewer readonly banner hides Request control 
 		{ reason = "antigravity_consumer_oauth", want = AGY_VIEWER_BANNER },
 		{ reason = "codex_consumer_oauth", want = CODEX_VIEWER_BANNER },
 		{ reason = "claude_consumer_oauth", want = CLAUDE_VIEWER_BANNER },
+		{ reason = "unverified_provider_auth", want = UNVERIFIED_VIEWER_BANNER },
 		{ reason = "future_provider_oauth", want = GENERIC_VIEWER_BANNER },
 	} do
 		local shares = table.clone((app:state("multiplayer_stub_shares") :: any) or {})
@@ -927,6 +949,7 @@ test("multiplayer-antigravity-tos: preserved permanent Driver hides #session-dri
 	for _, c in {
 		{ reason = "codex_consumer_oauth", want = CODEX_DRIVER_PAUSED_BANNER },
 		{ reason = "claude_consumer_oauth", want = CLAUDE_DRIVER_PAUSED_BANNER },
+		{ reason = "unverified_provider_auth", want = UNVERIFIED_DRIVER_PAUSED_BANNER },
 		{ reason = "future_provider_oauth", want = GENERIC_DRIVER_PAUSED_BANNER },
 	} do
 		local shares = table.clone((app:state("multiplayer_stub_shares") :: any) or {})

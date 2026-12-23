@@ -194,6 +194,8 @@ enum MultiplayerFormat {
             "Owner-driven · OpenAI Codex OAuth"
         case "claude_consumer_oauth":
             "Owner-driven · Claude OAuth"
+        case "unverified_provider_auth":
+            "Owner-driven · Unverified provider auth"
         default:
             "Owner-driven session"
         }
@@ -207,6 +209,8 @@ enum MultiplayerFormat {
             "OpenAI's Terms of Use keep individual ChatGPT/Codex OAuth accounts owner-driven. Use Team Notes or Fork & Propose — shared Driver access requires OPENAI_API_KEY or an Org Cloud sandbox."
         case "claude_consumer_oauth":
             "Anthropic's Consumer Terms keep individual Claude OAuth accounts owner-driven. Use Team Notes or Fork & Propose — shared Driver access requires ANTHROPIC_API_KEY, enterprise auth (Bedrock, Vertex, or Foundry), or an Org Cloud sandbox."
+        case "unverified_provider_auth":
+            "This agent's credential provenance cannot be verified as shareable across users, so it stays owner-driven. Use Team Notes or Fork & Propose — shared Driver access requires a verified API key, enterprise auth, or an Org Cloud sandbox."
         default:
             "This provider's Terms keep individual OAuth accounts owner-driven. Use Team Notes or Fork & Propose — shared Driver access requires an API key, enterprise auth, or an Org Cloud sandbox."
         }
@@ -220,6 +224,8 @@ enum MultiplayerFormat {
             "Codex individual OAuth accounts are owner-driven under OpenAI's Terms of Use. Use Team Notes or Fork & Propose, or switch to OPENAI_API_KEY or an Org Cloud sandbox."
         case "claude_consumer_oauth":
             "Claude individual OAuth accounts are owner-driven under Anthropic's Consumer Terms. Use Team Notes or Fork & Propose, or switch to ANTHROPIC_API_KEY, enterprise auth (Bedrock, Vertex, or Foundry), or an Org Cloud sandbox."
+        case "unverified_provider_auth":
+            "This agent's credential provenance cannot be verified as shareable across users, so it stays owner-driven. Use Team Notes or Fork & Propose, or switch to a verified API key, enterprise auth, or an Org Cloud sandbox."
         default:
             "Individual OAuth accounts on this provider are owner-driven under its Terms. Use Team Notes or Fork & Propose, or switch to an API key, enterprise auth, or an Org Cloud sandbox."
         }
@@ -246,6 +252,12 @@ enum MultiplayerFormat {
             || lower.contains("individual claude account")
         {
             return "claude_consumer_oauth"
+        }
+        if lower.contains("unverified_provider_auth")
+            || lower.contains("credential provenance cannot be verified")
+            || lower.contains("cannot be verified as shareable across users")
+        {
+            return "unverified_provider_auth"
         }
         if lower.contains("provider_tos_owner_only") {
             return normalizedOwnerDrivenReason(fallbackReason) ?? "provider_tos_owner_only"
@@ -310,6 +322,8 @@ enum MultiplayerFormat {
                 return "Control ended — OpenAI Codex individual OAuth accounts are owner-driven"
             case "claude_consumer_oauth":
                 return "Control ended — Claude individual OAuth accounts are owner-driven"
+            case "unverified_provider_auth":
+                return "Control ended — this agent's credential provenance cannot be verified as shareable"
             default:
                 return "Control ended — individual OAuth accounts are owner-driven under provider Terms"
             }

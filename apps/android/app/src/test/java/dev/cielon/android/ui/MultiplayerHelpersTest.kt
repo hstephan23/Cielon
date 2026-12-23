@@ -270,6 +270,10 @@ class MultiplayerHelpersTest {
             controlGrantExpireMessage("provider_tos_owner_only", ownerDrivenReason = "claude_consumer_oauth"),
         )
         assertEquals(
+            "Control ended — this agent's credential provenance cannot be verified as shareable",
+            controlGrantExpireMessage("provider_tos_owner_only", ownerDrivenReason = "unverified_provider_auth"),
+        )
+        assertEquals(
             "Control ended — individual OAuth accounts are owner-driven under provider Terms",
             controlGrantExpireMessage("provider_tos_owner_only"),
         )
@@ -289,6 +293,12 @@ class MultiplayerHelpersTest {
         assertEquals("Owner-driven · Claude OAuth", ownerDrivenTitle("claude_consumer_oauth"))
         assertTrue(ownerDrivenNotice("claude_consumer_oauth").contains("Anthropic's Consumer Terms"))
         assertTrue(ownerDrivenNotice("claude_consumer_oauth").contains("ANTHROPIC_API_KEY"))
+
+        assertEquals("Owner-driven · Unverified provider auth", ownerDrivenTitle("unverified_provider_auth"))
+        assertTrue(ownerDrivenNotice("unverified_provider_auth").contains("credential provenance cannot be verified"))
+        assertTrue(ownerDrivenNotice("unverified_provider_auth").contains("Team Notes"))
+        assertTrue(ownerDrivenNotice("unverified_provider_auth").contains("Fork & Propose"))
+        assertTrue(ownerDrivenNotice("unverified_provider_auth").contains("verified API key"))
 
         assertEquals("Owner-driven session", ownerDrivenTitle("provider_tos_owner_only"))
         assertTrue(ownerDrivenNotice("future_provider_oauth").contains("This provider's Terms keep individual OAuth accounts owner-driven"))
@@ -357,6 +367,33 @@ class MultiplayerHelpersTest {
                 shareRole = ShareRole.DRIVER,
                 ownerDrivenReason = "codex_consumer_oauth",
             )?.contains("OpenAI's Terms of Use") == true,
+        )
+        assertNull(teamNotesLockReason(shareRemovalReason = null, isArchived = false, shareRole = ShareRole.DRIVER))
+
+        // Preserved permanent Driver with unverified_provider_auth also sees owner-driven notice.
+        assertTrue(
+            isSessionReadOnly(
+                isReadOnly = false,
+                isFrozen = false,
+                shareRole = ShareRole.DRIVER,
+                ownerDrivenReason = "unverified_provider_auth",
+            ),
+        )
+        assertEquals(
+            "Owner-driven · Unverified provider auth",
+            readOnlyBannerText(
+                isFrozen = false,
+                isReadOnly = false,
+                shareRole = ShareRole.DRIVER,
+                ownerDrivenReason = "unverified_provider_auth",
+            ),
+        )
+        assertTrue(
+            readOnlyBannerDetail(
+                shareRemovalReason = null,
+                shareRole = ShareRole.DRIVER,
+                ownerDrivenReason = "unverified_provider_auth",
+            )?.contains("credential provenance cannot be verified") == true,
         )
         assertNull(teamNotesLockReason(shareRemovalReason = null, isArchived = false, shareRole = ShareRole.DRIVER))
 
@@ -437,6 +474,17 @@ class MultiplayerHelpersTest {
                 isFrozen = false,
                 isArchived = false,
                 shareRemovalReason = null,
+                supportsControlGrants = true,
+                ownerDrivenReason = "unverified_provider_auth",
+                drivingEnabled = true,
+            ),
+        )
+        assertFalse(
+            canRequestControl(
+                shareRole = ShareRole.VIEWER,
+                isFrozen = false,
+                isArchived = false,
+                shareRemovalReason = null,
                 supportsControlGrants = false,
                 ownerDrivenReason = null,
                 drivingEnabled = true,
@@ -469,6 +517,25 @@ class MultiplayerHelpersTest {
             "Anthropic Consumer Terms do not allow sharing an individual Claude account across users.",
         )
         assertTrue(claudeRaw?.contains("Anthropic's Consumer Terms") == true)
+
+        val unverifiedTagged = providerTosErrorFromMessage("provider_tos_owner_only:unverified_provider_auth")
+        assertTrue(unverifiedTagged?.contains("credential provenance cannot be verified") == true)
+
+        val unverifiedJson = providerTosErrorFromMessage(
+            """HTTP 403 Forbidden: {"error":"provider_tos_owner_only","reason":"unverified_provider_auth"}""",
+        )
+        assertTrue(unverifiedJson?.contains("credential provenance cannot be verified") == true)
+
+        val unverifiedRaw = providerTosErrorFromMessage(
+            "This agent's credential provenance cannot be verified as shareable across users. Keep teammates as Viewers (Team Notes and Fork & Propose remain available), or use a verified API key / enterprise auth / Org Cloud for shared driving.",
+        )
+        assertTrue(unverifiedRaw?.contains("verified API key") == true)
+
+        val unverifiedFallback = providerTosErrorFromMessage(
+            "provider_tos_owner_only",
+            fallbackReason = "unverified_provider_auth",
+        )
+        assertTrue(unverifiedFallback?.contains("credential provenance cannot be verified") == true)
 
         val bareWithFallback = providerTosErrorFromMessage(
             "provider_tos_owner_only",

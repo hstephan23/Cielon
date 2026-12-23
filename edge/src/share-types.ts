@@ -2,7 +2,8 @@ export type HostKind = "local" | "personal_cloud" | "org_cloud";
 export type OwnerDrivenReason =
   | "antigravity_consumer_oauth"
   | "codex_consumer_oauth"
-  | "claude_consumer_oauth";
+  | "claude_consumer_oauth"
+  | "unverified_provider_auth";
 export type OrgShareRole = "none" | "viewer" | "driver";
 export type ShareMemberRole = "viewer" | "driver";
 export type ShareRole = "owner" | "driver" | "viewer";
@@ -414,7 +415,8 @@ export const HOST_KINDS = new Set<HostKind>(["local", "personal_cloud", "org_clo
 export const OWNER_DRIVEN_REASONS = new Set<OwnerDrivenReason>([
   "antigravity_consumer_oauth",
   "codex_consumer_oauth",
-  "claude_consumer_oauth"
+  "claude_consumer_oauth",
+  "unverified_provider_auth"
 ]);
 export const ORG_SHARE_ROLES = new Set<OrgShareRole>(["none", "viewer", "driver"]);
 export const SHARE_MEMBER_ROLES = new Set<ShareMemberRole>(["viewer", "driver"]);
@@ -435,6 +437,9 @@ export const CODEX_OWNER_DRIVEN_TOS_MESSAGE =
 export const CLAUDE_OWNER_DRIVEN_TOS_MESSAGE =
   "Anthropic Consumer Terms do not allow sharing an individual Claude account across users. Keep teammates as Viewers (Team Notes and Fork & Propose remain available), or configure ANTHROPIC_API_KEY / enterprise auth / Org Cloud for shared driving.";
 
+export const UNVERIFIED_PROVIDER_AUTH_OWNER_DRIVEN_MESSAGE =
+  "This agent's credential provenance cannot be verified as shareable across users. Keep teammates as Viewers (Team Notes and Fork & Propose remain available), or use a verified API key / enterprise auth / Org Cloud for shared driving.";
+
 export const ownerDrivenTosMessage = (reason: OwnerDrivenReason): string => {
   switch (reason) {
     case "antigravity_consumer_oauth":
@@ -443,6 +448,8 @@ export const ownerDrivenTosMessage = (reason: OwnerDrivenReason): string => {
       return CODEX_OWNER_DRIVEN_TOS_MESSAGE;
     case "claude_consumer_oauth":
       return CLAUDE_OWNER_DRIVEN_TOS_MESSAGE;
+    case "unverified_provider_auth":
+      return UNVERIFIED_PROVIDER_AUTH_OWNER_DRIVEN_MESSAGE;
   }
 };
 
