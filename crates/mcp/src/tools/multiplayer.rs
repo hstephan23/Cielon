@@ -17,7 +17,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: LIST_SHARED_CHATS,
-            description: "Read-only list of shared chats visible to you in the active org (shared with you or org-wide), with role, hostKind, and frozen state.",
+            description: "List shared chats visible to the originating user in the active org. During a shared Driver turn, including delegated work, results are limited to the originating share.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -149,10 +149,14 @@ impl Tools {
         let include_frozen = args.include_frozen.unwrap_or(true);
         let limit = args.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
 
+        // The Engine scopes this snapshot to the authenticated agent turn,
+        // including delegated children. Never accept an actor from tool inputs.
         let feed = self.zeron.shared_chats_feed().await.map_err(plain)?;
         let chats: Vec<ShareSummary> = feed
             .shares
             .into_iter()
+            .filter(|share| feed.org_id.as_ref().is_none_or(|org| *org == share.org_id))
+            .filter(|share| share.role != ShareRole::Unknown)
             .filter(|share| match filter {
                 ShareFilter::All => true,
                 ShareFilter::SharedWithMe => {
@@ -430,6 +434,43 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("unknown tool"), "unexpected err: {err}");
+    }
+
+    #[tokio::test]
+    async fn list_shared_chats_never_expands_the_actor_snapshot() {
+        let mut engine = FakeMultiplayerEngine::default();
+        engine.shares.retain(|s| s.chat_id == "chat-driver-2");
+        let mut unrelated = engine.shares[0].clone();
+        unrelated.chat_id = "other-org".into();
+        unrelated.org_id = "org-2".into();
+        engine.shares.insert(0, unrelated);
+        let mut unknown = engine.shares[1].clone();
+        unknown.chat_id = "unknown-role".into();
+        unknown.role = ShareRole::Unknown;
+        engine.shares.insert(0, unknown);
+        let tools = tools_with(
+            Arc::new(engine),
+            Origin {
+                chat_id: Some("delegated-child".into()),
+                ..Default::default()
+            },
+        );
+        let view = tools
+            .call(
+                LIST_SHARED_CHATS,
+                json!({
+                    "limit": 1, "userId": "u-owner", "chatId": "chat-owner-1"
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(view["count"], 1);
+        assert_eq!(view["chats"][0]["chatId"], "chat-driver-2");
+        let owners = tools
+            .call(LIST_SHARED_CHATS, json!({"role":"owner"}))
+            .await
+            .unwrap();
+        assert_eq!(owners["count"], 0);
     }
 
     #[tokio::test]

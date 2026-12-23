@@ -552,18 +552,6 @@ impl EngineRpc {
             methods::WATCH_DOC_MESSAGES
             | methods::WATCH_QUEUE
             | methods::WATCH_WAITING_MESSAGES
-            | methods::QUEUE_MESSAGE
-            | methods::UPDATE_QUEUED_MESSAGE
-            | methods::BEGIN_QUEUED_MESSAGE_EDIT
-            | methods::RENEW_QUEUED_MESSAGE_EDIT
-            | methods::FINISH_QUEUED_MESSAGE_EDIT
-            | methods::MOVE_QUEUED_MESSAGE
-            | methods::REMOVE_QUEUED_MESSAGE
-            | methods::SEND_QUEUED_MESSAGE_NOW
-            | methods::STEER_QUEUED_MESSAGE_NOW
-            | methods::QUEUE_COMMAND
-            | methods::RELAY_COMMAND
-            | methods::RETRY_DELIVERY
             | methods::READ_TOOL_OUTPUT
             | methods::TAKE_PROJECT_ACTION_SETUP
             | methods::WATCH_PREVIEWS => {
@@ -572,6 +560,102 @@ impl EngineRpc {
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| denied(format!("{method} requires chatId in shared session")))?;
                 self.ensure_shared_chat_scope(chat_id, grant)?;
+                Ok(params)
+            }
+
+            // Retrying arbitrary attempts could reissue another participant's
+            // work under the host device. Only the submitting device retries.
+            methods::RETRY_DELIVERY => Err(denied("Only the submitting device can retry delivery")),
+            methods::QUEUE_COMMAND
+            | methods::QUEUE_MESSAGE
+            | methods::RELAY_COMMAND
+            | methods::UPDATE_QUEUED_MESSAGE
+            | methods::BEGIN_QUEUED_MESSAGE_EDIT
+            | methods::RENEW_QUEUED_MESSAGE_EDIT
+            | methods::FINISH_QUEUED_MESSAGE_EDIT
+            | methods::MOVE_QUEUED_MESSAGE
+            | methods::REMOVE_QUEUED_MESSAGE
+            | methods::SEND_QUEUED_MESSAGE_NOW
+            | methods::STEER_QUEUED_MESSAGE_NOW => {
+                let chat_id = params["chatId"]
+                    .as_str()
+                    .ok_or_else(|| denied("A shared command requires a chatId"))?;
+                self.ensure_shared_chat_scope(chat_id, grant)?;
+                let share = self
+                    .org_sync
+                    .share_for(chat_id)
+                    .ok_or_else(|| denied("Shared access has ended"))?;
+                if share.org_id != grant.org_id
+                    || share.root_chat_id != grant.root_chat_id
+                    || share.host_device_id != self.doc_host.device_id()
+                    || share.host_kind != grant.host_kind
+                    || grant.user_id.trim().is_empty()
+                    || share.frozen
+                    || share.archived
+                {
+                    return Err(denied("The shared command grant is no longer valid"));
+                }
+                let owner = grant.user_id == share.owner_user_id;
+                let kind = match method {
+                    methods::QUEUE_COMMAND => params["command"]["kind"].as_str(),
+                    methods::RELAY_COMMAND => params["entry"]["payload"]["kind"].as_str(),
+                    methods::QUEUE_MESSAGE | methods::SEND_QUEUED_MESSAGE_NOW => Some("run"),
+                    methods::STEER_QUEUED_MESSAGE_NOW => Some("steer"),
+                    _ => None,
+                };
+                if !owner
+                    && kind == Some("respondInput")
+                    && (grant.owner_only_approvals || share.owner_only_approvals)
+                {
+                    return Err(denied("Only the session owner can answer approval prompts"));
+                }
+                if !owner && matches!(kind, Some("run" | "steer")) {
+                    let harness = (kind == Some("steer"))
+                        .then(|| self.sessions.live_harness(chat_id))
+                        .flatten()
+                        .unwrap_or_else(|| self.doc_host.harness_for(chat_id));
+                    if self
+                        .doc_host
+                        .owner_driven_reason_for_chat(chat_id, share.host_kind, harness)
+                        .await
+                        .is_some()
+                    {
+                        return Err(denied(
+                            crate::doc_host::provider_shared_driver_tos_rejection(harness),
+                        ));
+                    }
+                }
+                if !matches!(
+                    method,
+                    methods::QUEUE_COMMAND | methods::QUEUE_MESSAGE | methods::RELAY_COMMAND
+                ) {
+                    let id = params["id"]
+                        .as_str()
+                        .ok_or_else(|| denied("Missing queue row id"))?;
+                    let handle = self
+                        .doc_host
+                        .open(chat_id)
+                        .map_err(super::engine_rpc_error)?;
+                    let author = handle.doc().queued_meta(id).and_then(|(uid, _)| uid);
+                    if !owner && author.as_deref() != Some(&grant.user_id) {
+                        return Err(denied(
+                            "Drivers can only change or send their own queued messages",
+                        ));
+                    }
+                }
+                if params["transfers"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
+                {
+                    return Err(denied(
+                        "Shared peers must upload attachments before queueing",
+                    ));
+                }
+                if method == methods::QUEUE_MESSAGE {
+                    params["config"] = Value::Null;
+                    params["proposalApply"] = Value::Null;
+                    params["messageId"] = Value::Null;
+                }
                 Ok(params)
             }
 

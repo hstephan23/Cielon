@@ -356,7 +356,11 @@ impl CredentialBroker {
         // Fetch GitHub + Claude + Codex grants in a single batched /vault/grants
         // round trip when the edge supports repo-aware batching (falling back
         // cleanly to individual fetches on older edges).
-        let mut providers = vec![VaultProvider::Claude, VaultProvider::Codex];
+        let mut providers = if self.inner.identity.is_org_cloud() {
+            vec![VaultProvider::AnthropicKey, VaultProvider::OpenaiKey]
+        } else {
+            vec![VaultProvider::Claude, VaultProvider::Codex]
+        };
         if self.inner.config.github_repo.is_some() {
             providers.push(VaultProvider::Github);
         }
@@ -378,6 +382,13 @@ impl CredentialBroker {
         let mut wanted: Vec<VaultProvider> = Vec::new();
         let hit = |p| self.cached(p, GRANT_SLACK, Some(RUN_REVALIDATE));
         for &provider in providers {
+            if !self.allows_provider(provider) {
+                out.insert(
+                    provider,
+                    GrantOutcome::NotConnected("Personal logins are disabled on Org Cloud".into()),
+                );
+                continue;
+            }
             if wanted.contains(&provider) {
                 continue;
             }
@@ -497,12 +508,23 @@ impl CredentialBroker {
             .await
     }
 
+    // A runner's signed identity selects its vault. Never request or reuse a
+    // personal login grant in an organization, even on a reused machine.
+    fn allows_provider(&self, provider: VaultProvider) -> bool {
+        !self.inner.identity.is_org_cloud()
+            || provider.is_api_key()
+            || provider == VaultProvider::Github
+    }
+
     async fn grant_within(
         &self,
         provider: VaultProvider,
         min_validity: Duration,
         max_age: Option<Duration>,
     ) -> GrantOutcome {
+        if !self.allows_provider(provider) {
+            return GrantOutcome::NotConnected("Personal logins are disabled on Org Cloud".into());
+        }
         if let Some(hit) = self.cached(provider, min_validity, max_age) {
             return hit;
         }
@@ -522,6 +544,13 @@ impl CredentialBroker {
         let mut wanted: Vec<VaultProvider> = Vec::new();
         let hit = |p| self.cached(p, GRANT_SLACK, Some(RUN_REVALIDATE));
         for &provider in providers {
+            if !self.allows_provider(provider) {
+                out.insert(
+                    provider,
+                    GrantOutcome::NotConnected("Personal logins are disabled on Org Cloud".into()),
+                );
+                continue;
+            }
             if provider == VaultProvider::Github || wanted.contains(&provider) {
                 continue;
             }
@@ -765,11 +794,47 @@ impl CredentialBroker {
         GrantOutcome::Unavailable("vault grant timestamp refused".into())
     }
 
+    // Codex and Claude prefer personal vault logins to a machine API key.
+    // A failed lookup cannot rule out a cached OAuth credential.
+    pub(crate) async fn excludes_personal_grant(&self, harness: HarnessId) -> bool {
+        let provider = match harness {
+            HarnessId::Codex => VaultProvider::Codex,
+            HarnessId::ClaudeCode => VaultProvider::Claude,
+            _ => return true,
+        };
+        matches!(
+            self.grant_for_run(provider).await,
+            GrantOutcome::NotConnected(_)
+        )
+    }
+
     pub async fn prepare(
         &self,
         harness: HarnessId,
         request: &mut RunRequest,
     ) -> Result<(), String> {
+        if self.inner.identity.is_org_cloud() {
+            // Only the broker may populate provider credentials on this runner.
+            let mut keys = credential_env_names();
+            keys.extend([
+                "CODEX_HOME",
+                "CODEX_API_KEY",
+                "OPENAI_API_KEY",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_BASE_URL",
+                "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_USE_VERTEX",
+                "CLAUDE_CODE_USE_FOUNDRY",
+                "GEMINI_API_KEY",
+            ]);
+            request.env.retain(|key, _| !keys.contains(key.as_str()));
+        } else if request.env.contains_key(crate::doc_host::SHARED_DRIVER_ENV)
+            && !self.excludes_personal_grant(harness).await
+        {
+            return Err(crate::doc_host::provider_shared_driver_tos_rejection(harness).into());
+        }
         match self.grant_for_run(VaultProvider::Github).await {
             GrantOutcome::Granted(grant) => {
                 self.sync_github_files(&grant).await;
@@ -814,6 +879,7 @@ impl CredentialBroker {
                 self.ensure_installed(other).await?;
                 self.prepare_agent(other, request).await?;
             }
+            _ if self.inner.identity.is_org_cloud() => return Err(not_signed_in(harness)),
             _ => {}
         }
         Ok(())
@@ -840,8 +906,13 @@ impl CredentialBroker {
                             .env
                             .insert("GEMINI_API_KEY".into(), grant.access_token.clone());
                     }
-                    self.write_agent_file(harness, credential.vault, grant)
-                        .await;
+                    if !self
+                        .write_agent_file(harness, credential.vault, grant)
+                        .await
+                        && self.inner.identity.is_org_cloud()
+                    {
+                        return Err(not_signed_in(harness));
+                    }
                 }
                 CloudDelivery::Api => {}
             }
@@ -866,7 +937,10 @@ impl CredentialBroker {
         for vault in &plan.cleared_files {
             self.clear_agent_file(harness, *vault).await;
         }
-        if plan.use_grants.is_empty() && !plan.unavailable && !self.agent_native_login(harness) {
+        if plan.use_grants.is_empty()
+            && (self.inner.identity.is_org_cloud()
+                || (!plan.unavailable && !self.agent_native_login(harness)))
+        {
             return Err(not_signed_in(harness));
         }
         Ok(())
@@ -985,6 +1059,9 @@ impl CredentialBroker {
     }
 
     fn codex_native_login(&self) -> bool {
+        if self.inner.identity.is_org_cloud() {
+            return false;
+        }
         self.inner
             .config
             .home
@@ -995,6 +1072,9 @@ impl CredentialBroker {
     }
 
     fn claude_has_login(&self) -> bool {
+        if self.inner.identity.is_org_cloud() {
+            return false;
+        }
         self.claude_native_login()
             || read_json(&self.claude_credentials_file()).is_some_and(|value| {
                 value["claudeAiOauth"]["accessToken"]
@@ -1055,7 +1135,9 @@ impl CredentialBroker {
                 .write_codex_auth(&home, codex_api_key_auth_json(&grant.access_token))
                 .await
                 .then_some(home),
-            GrantOutcome::Unavailable(_) => auth_file.exists().then_some(home),
+            GrantOutcome::Unavailable(_) => {
+                (!self.inner.identity.is_org_cloud() && auth_file.exists()).then_some(home)
+            }
             GrantOutcome::NotConnected(_) => {
                 let _files = self.inner.files.lock().await;
                 if auth_file.exists() {
@@ -1078,7 +1160,10 @@ impl CredentialBroker {
                     return None;
                 }
             }
-            GrantOutcome::NotConnected(_) => self.clear_claude_credentials().await,
+            GrantOutcome::NotConnected(_) if !self.inner.identity.is_org_cloud() => {
+                self.clear_claude_credentials().await;
+            }
+            GrantOutcome::NotConnected(_) => {}
             GrantOutcome::Unavailable(_) => {}
         }
         if self.claude_native_login() {
@@ -1099,6 +1184,9 @@ impl CredentialBroker {
     }
 
     fn claude_native_login(&self) -> bool {
+        if self.inner.identity.is_org_cloud() {
+            return false;
+        }
         self.inner.config.claude_env_login
             || read_json(&self.claude_credentials_file())
                 .is_some_and(|value| is_native_claude_oauth(&value["claudeAiOauth"]))
@@ -1178,10 +1266,20 @@ impl CredentialBroker {
             tracing::warn!(error = %err, "credentials: cannot create the managed CODEX_HOME");
             return false;
         }
-        seed_codex_config(
-            home,
-            &self.inner.config.home.join(".codex").join("config.toml"),
-        );
+        if self.inner.identity.is_org_cloud() {
+            // Do not import a personal keyring or custom login configuration.
+            let path = home.join("config.toml");
+            if !path.exists()
+                && std::fs::write(&path, "cli_auth_credentials_store = \"file\"\n").is_err()
+            {
+                return false;
+            }
+        } else {
+            seed_codex_config(
+                home,
+                &self.inner.config.home.join(".codex").join("config.toml"),
+            );
+        }
         let path = home.join("auth.json");
         let current = std::fs::read(&path)
             .ok()
@@ -1503,7 +1601,12 @@ impl CredentialBroker {
         }
     }
 
-    async fn write_agent_file(&self, harness: HarnessId, vault: VaultProvider, grant: &Grant) {
+    async fn write_agent_file(
+        &self,
+        harness: HarnessId,
+        vault: VaultProvider,
+        grant: &Grant,
+    ) -> bool {
         let _files = self.inner.files.lock().await;
         let agents = self.inner.config.agents.clone();
         let record = devin_record(&self.inner.config.data_dir);
@@ -1531,7 +1634,9 @@ impl CredentialBroker {
         if let Err(error) = written {
             tracing::warn!(harness = harness.as_str(), vault = vault.as_str(), %error,
                 "credentials: failed to write the agent's login");
+            return false;
         }
+        true
     }
 
     async fn clear_agent_file(&self, harness: HarnessId, vault: VaultProvider) {
@@ -1550,6 +1655,9 @@ impl CredentialBroker {
     }
 
     fn native_file_login(&self, harness: HarnessId, vault: VaultProvider, grant: &Grant) -> bool {
+        if self.inner.identity.is_org_cloud() {
+            return false;
+        }
         let agents = &self.inner.config.agents;
         match (harness, vault) {
             (HarnessId::Grok, VaultProvider::Grok) => {
@@ -1575,6 +1683,9 @@ impl CredentialBroker {
     }
 
     fn agent_native_login(&self, harness: HarnessId) -> bool {
+        if self.inner.identity.is_org_cloud() {
+            return false;
+        }
         let config = &self.inner.config;
         let in_env = cloud_credentials(harness).iter().any(|c| match c.delivery {
             CloudDelivery::Env(names) => names.iter().any(|n| config.env_logins.contains(*n)),
@@ -2235,7 +2346,15 @@ impl crate::registry::RunEnvironment for CredentialBroker {
         _chat_id: Option<&str>,
         request: &mut RunRequest,
     ) -> Result<(), String> {
-        CredentialBroker::prepare(self, harness, request).await
+        CredentialBroker::prepare(self, harness, request).await?;
+        if self.inner.identity.is_org_cloud() {
+            // The account environment runs after the broker. Keep personal
+            // pins and run.preparing hooks out of the vault-backed request.
+            request
+                .env
+                .insert(crate::doc_host::VAULT_ONLY_ENV.into(), "1".into());
+        }
+        Ok(())
     }
 
     async fn credential(&self, harness: HarnessId, _chat_id: Option<&str>) -> Option<String> {
@@ -3341,6 +3460,125 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn org_cloud_rejects_ambient_logins_and_uses_only_vault_keys() {
+        use crate::registry::RunEnvironment;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let config = BrokerConfig {
+            data_dir: dir.path().join("data"),
+            home: home.clone(),
+            github_api: "http://127.0.0.1:0".into(),
+            claude_config_dir: home.join(".claude"),
+            claude_config_file: home.join(".claude.json"),
+            claude_env_login: false,
+            codex_env_login: false,
+            github_repo: None,
+            agents: AgentPaths::under(&home),
+            env_logins: BTreeSet::from(["OPENAI_API_KEY".into()]),
+            install_missing: false,
+        };
+        for path in [
+            home.join(".codex/auth.json"),
+            claude_credentials_file(&config),
+            config.agents.cursor_sdk_auth.clone(),
+            config.agents.opencode_dir.join("auth.json"),
+            managed_codex_home(&config.data_dir).join("auth.json"),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, r#"{"claudeAiOauth":{"refreshToken":"personal","accessToken":"personal"}}"#).unwrap();
+        }
+        let make = |device: &str| CredentialBroker::new(
+            config.clone(),
+            Arc::new(RunnerIdentity::generate_for_test("org-1", "user-1", device, "http://127.0.0.1:0")),
+            Arc::new(cielon_rpc::StaticToken("unused".into())),
+        );
+        let personal = make("cloud-personal");
+        assert!(personal.codex_native_login());
+        assert!(personal.claude_native_login());
+        assert!(personal.agent_native_login(HarnessId::Cursor));
+        assert!(personal.agent_native_login(HarnessId::Pi));
+        let org = make("org-cloud-runner");
+        for (provider, harness) in [
+            (VaultProvider::Codex, HarnessId::Codex),
+            (VaultProvider::Claude, HarnessId::ClaudeCode),
+        ] {
+            personal.record(provider, GrantOutcome::Granted(grant("personal")));
+            assert!(!personal.excludes_personal_grant(harness).await);
+            assert!(org.excludes_personal_grant(harness).await);
+        }
+        *org.inner.codex_check.lock().await = CodexCheck::Passed;
+        assert!(!org.codex_native_login());
+        assert!(!org.claude_native_login());
+        assert!(!org.claude_has_login());
+        for harness in HarnessId::ALL {
+            assert!(!org.agent_native_login(harness), "{harness:?}");
+        }
+        let request = || serde_json::from_value::<RunRequest>(json!({
+            "prompt":"run", "cwd":".", "sandbox":"workspace-write"
+        })).unwrap();
+        org.record(VaultProvider::Github, GrantOutcome::NotConnected("none".into()));
+        for provider in [VaultProvider::Codex, VaultProvider::Claude, VaultProvider::Grok] {
+            org.record(provider, GrantOutcome::Granted(grant("personal")));
+            assert!(matches!(
+                org.grant_for_run(provider).await,
+                GrantOutcome::NotConnected(_)
+            ));
+        }
+        // Network failure must not reactivate stale native or managed files.
+        for harness in [
+            HarnessId::Codex,
+            HarnessId::ClaudeCode,
+            HarnessId::Cursor,
+            HarnessId::Opencode,
+            HarnessId::Pi,
+            HarnessId::Devin,
+        ] {
+            assert!(
+                org.prepare(harness, &mut request()).await.is_err(),
+                "{harness:?}"
+            );
+        }
+        for (provider, harness, env) in [
+            (
+                VaultProvider::AnthropicKey,
+                HarnessId::ClaudeCode,
+                "ANTHROPIC_API_KEY",
+            ),
+            (
+                VaultProvider::CursorKey,
+                HarnessId::Cursor,
+                "CURSOR_API_KEY",
+            ),
+            (VaultProvider::OpenaiKey, HarnessId::Codex, "CODEX_HOME"),
+        ] {
+            org.record(provider, GrantOutcome::Granted(grant("org-key")));
+            let mut wire = request();
+            wire.env
+                .insert("CLAUDE_CODE_OAUTH_TOKEN".into(), "personal".into());
+            wire.env.insert("CODEX_API_KEY".into(), "personal".into());
+            RunEnvironment::prepare(&org, harness, Some("chat"), &mut wire)
+                .await
+                .unwrap();
+            let accounts =
+                crate::AgentAccounts::new(crate::AgentAccountsConfig::isolated(dir.path()));
+            accounts.set_pin(HarnessId::ClaudeCode, "chat", Some("personal"));
+            crate::agent_accounts::PinRunEnvironment(accounts)
+                .prepare(harness, Some("chat"), &mut wire)
+                .await
+                .unwrap();
+            assert!(!wire.env.contains_key(crate::doc_host::VAULT_ONLY_ENV));
+            assert!(!wire.env.contains_key("CLAUDE_CODE_OAUTH_TOKEN"));
+            assert!(!wire.env.contains_key("CODEX_API_KEY"));
+            if harness == HarnessId::Codex {
+                let auth = read_json(&Path::new(&wire.env[env]).join("auth.json")).unwrap();
+                assert_eq!(auth["OPENAI_API_KEY"], "org-key");
+            } else {
+                assert_eq!(wire.env[env], "org-key");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn org_cloud_and_personal_runners_route_and_sign_vault_grants_by_device_prefix() {
         use ring::signature::{ED25519, UnparsedPublicKey};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -3463,11 +3701,11 @@ mod tests {
         let org_dir = tempfile::tempdir().unwrap();
         let (org_broker, org_id) = make_broker(org_dir.path(), "org-cloud-runner-1");
         assert!(matches!(
-            org_broker.grant_for_run(VaultProvider::Codex).await,
+            org_broker.grant_for_run(VaultProvider::OpenaiKey).await,
             GrantOutcome::Granted(_)
         ));
         let batch = org_broker
-            .grants_for_run(&[VaultProvider::Claude, VaultProvider::OpenaiKey])
+            .grants_for_run(&[VaultProvider::AnthropicKey, VaultProvider::GeminiKey])
             .await;
         assert_eq!(batch.len(), 2);
 
@@ -3500,8 +3738,8 @@ mod tests {
             key.verify(msg.as_bytes(), &sig)
                 .expect("signature verifies with expected principal");
         };
-        verify(&org_id, "org-1", "codex", &reqs[0].1);
-        verify(&org_id, "org-1", "claude,openai-key", &reqs[1].1);
+        verify(&org_id, "org-1", "openai-key", &reqs[0].1);
+        verify(&org_id, "org-1", "anthropic-key,gemini-key", &reqs[1].1);
         verify(&personal_id, "user-1", "codex", &reqs[2].1);
         verify(&personal_id, "user-1", "claude,openai-key", &reqs[3].1);
 
