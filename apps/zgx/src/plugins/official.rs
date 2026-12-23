@@ -27,6 +27,11 @@ pub const OFFICIAL: &[Official] = &[
         name: "Cielon Liquid",
         description: "Frosted glass over your desktop. Turn off Glass only in Appearance to bring back the twilight sky.",
     },
+    Official {
+        id: "cielon-horizon",
+        name: "Cielon Horizon",
+        description: "Overhead orbital Navigator fleet deck, slim Constellation Rail with floating glass drawer, and an unbroken atmospheric stage.",
+    },
 ];
 
 pub const DEFAULT_NAME: &str = "Cielon v3";
@@ -357,6 +362,31 @@ mod tests {
     }
 
     #[test]
+    fn cielon_horizon_is_in_step_with_the_default() {
+        check_base(&find("cielon-horizon").unwrap(), "CIELON_HORIZON_BLESS");
+    }
+
+    #[test]
+    fn horizon_inherits_composer_and_sidebar_and_keeps_valid_overlay() {
+        let horizon = find("cielon-horizon").unwrap();
+        let dir = source(&ui(), &horizon);
+        for rel in ["screens/chat/composer.luau", "ds/sidebar.luau", "screens/settings/appearance.luau"] {
+            assert!(!dir.join(rel).exists(), "Horizon must inherit {rel}");
+        }
+        for rel in live::files(&dir, |r| !live::template_meta(r)).into_keys() {
+            assert!(!live::never_templated(&rel), "{rel} must not be templated");
+            let default = ui().join(&rel);
+            if default.is_file() {
+                assert_ne!(
+                    std::fs::read(dir.join(&rel)).unwrap(),
+                    std::fs::read(&default).unwrap(),
+                    "{rel}: Horizon copy matches default; delete it to inherit"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn zeron_v2_differs_from_v3_where_the_layouts_part() {
         let files = overlay();
         assert_eq!(
@@ -391,7 +421,7 @@ mod tests {
         write(&t, "zeron-v2/zeron-template.json", r#"{"name":"My v2","author":"you"}"#);
         write(&t, "zeron-v2/screens/shell/page.luau", "-- mine");
         let ids = install(&ui(), &t);
-        assert_eq!(ids, ["zeron-v2-2", "cielon-liquid"]);
+        assert_eq!(ids, ["zeron-v2-2", "cielon-liquid", "cielon-horizon"]);
         assert_eq!(std::fs::read_to_string(t.join("zeron-v2/screens/shell/page.luau")).unwrap(), "-- mine", "yours, untouched");
         assert!(verified_at(&ui(), &t.join("zeron-v2")).is_none());
         let at = t.join("zeron-v2-2");
@@ -426,7 +456,7 @@ mod tests {
         assert!(!missing(&ui(), &gone));
         std::fs::remove_dir_all(gone.join("zeron-v2")).unwrap();
         assert!(missing(&ui(), &gone));
-        assert_eq!(install(&ui(), &t), ["zeron-v2-3", "cielon-liquid"]);
+        assert_eq!(install(&ui(), &t), ["zeron-v2-3", "cielon-liquid", "cielon-horizon"]);
         assert_eq!(std::fs::read_to_string(at.join("screens/extra.luau")).unwrap(), "-- an agent's");
     }
 
@@ -460,7 +490,11 @@ mod tests {
         write(&t, ".zeron/zeron-template.json", r#"{"name":"Zeron v3","author":"Zeron"}"#);
         let listed = live::installed(&t);
         let ids: Vec<_> = listed.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, [live::BUILTIN, "zeron-v2", "cielon-liquid", "my-v2"], "the default, Zeron's, then the rest");
+        assert_eq!(
+            ids,
+            [live::BUILTIN, "zeron-v2", "cielon-liquid", "cielon-horizon", "my-v2"],
+            "the default, Zeron's, then the rest"
+        );
         assert_eq!(listed[1].official, Some(V2));
     }
 }

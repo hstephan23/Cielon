@@ -4,11 +4,12 @@ A template is a whole interface for Cielon, like a WordPress theme. It's a folde
 
 ## Cielon's templates
 
-Settings → Templates lists three built-in templates first.
+Settings → Templates lists four built-in templates first.
 
 - **Cielon v3** (id `cielon`, legacy alias `zeron`), the default. The chat and its panel are rounded cards set into the window under the title bar, and chats can sit side by side: drag one from the sidebar (or a pane's head) to a chat's edge, up to 6 (`screens/shell/split.luau`).
 - **Cielon v2** (id `cielon-v2`, legacy alias `zeron-v2`), the single-page layout from before Cielon v3: one chat at a time, no cards. It's a template like yours, laying 8 files over the default (`ui/templates/cielon-v2/` in Cielon's source). Cielon installs it and updates it with each version, and it can't be deleted.
 - **Cielon Liquid** (id `cielon-liquid`) keeps the v3 layout with glass panels and a refractive composer. Its styling follows the app's light and dark schemes.
+- **Cielon Horizon** (id `cielon-horizon`) carries Home's celestial arc into active workspaces: a slim Constellation Rail on the left with a floating glass sidebar drawer (optional Pin mode), an overhead Orbital Fleet Horizon Deck for active Navigators instead of an auto-opened right drawer, and quiet floating Bridge Pills over an unbroken Liquid glass stage.
 
 To make a copy, use `create_template` with `from` set to the template's id.
 

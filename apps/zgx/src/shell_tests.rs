@@ -3268,10 +3268,11 @@ fn navigator_home_captain_waves_without_overlapping_or_flickering_across_sizes()
         ("minimum", 760., 500., "light"),
         ("wide", 1500., 900., "dark"),
         ("cielon-liquid", 1240., 820., "dark"),
+        ("cielon-horizon", 1240., 820., "dark"),
         ("zeron-v2", 1240., 820., "light"),
     ] {
         let mut path = ui.join("shell_fixture.luau");
-        if matches!(label, "cielon-liquid" | "zeron-v2") {
+        if matches!(label, "cielon-liquid" | "cielon-horizon" | "zeron-v2") {
             // Exercise the installed UI and assets. Only the test entry point isn't bundled.
             live::compose(templates.path(), label, &Default::default(), false).unwrap();
             let root = templates.path().join(live::LIVE);
@@ -3300,8 +3301,11 @@ fn navigator_home_captain_waves_without_overlapping_or_flickering_across_sizes()
         app.ui.refresh_text_geometry();
         assert!(app.host.run_command(&format!("theme_{theme}")));
         app.frames(25);
-        if label == "cielon-liquid" {
+        if matches!(label, "cielon-liquid" | "cielon-horizon") {
             assert!(app.find("#liquid-composer").is_some());
+        }
+        if label == "cielon-horizon" {
+            assert!(app.find("#horizon-constellation-rail").is_some());
         }
         let chat_arc = assert_chat_stage(&mut app);
         let chat_headline = app.bounds("#home-headline-row");

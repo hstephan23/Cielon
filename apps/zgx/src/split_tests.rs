@@ -536,6 +536,187 @@ fn cielon_liquid_hover_does_not_repaint_the_window() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
+#[test]
+fn cielon_horizon_constellation_rail_drawer_and_horizon_deck() {
+    let root = scratch("horizon-shell");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    assert_eq!(official::verified(&t.join("cielon-horizon")), official::find("cielon-horizon"));
+    let live = compose(&t, "cielon-horizon");
+    let mut app = mount_at(&live.join("shell_fixture.luau"), &root.join("state"));
+    app.frames(40);
+
+    // Starts with slim Constellation Rail (54px) and collapsed floating drawer.
+    let rail = app.bounds("#horizon-constellation-rail");
+    assert!((rail.width - 54.).abs() < 1.0, "constellation rail width: {rail:?}");
+    assert!(app.bounds("#shell-sidebar").width < 1.0, "sidebar starts collapsed in floating drawer");
+
+    // Toggle floating sidebar drawer open, then dismiss with Escape.
+    assert!(app.host.run_command("shell.toggle_sidebar"));
+    app.frames(40);
+    assert!(app.bounds("#shell-sidebar").width > 200., "floating drawer opened");
+    assert!(app.find("#horizon-pin-sidebar").is_some());
+
+    // Pin full sidebar, then unpin back to Constellation Rail.
+    app.click("#horizon-pin-sidebar");
+    app.frames(40);
+    assert!(app.bounds("#horizon-constellation-rail").width < 1.0, "rail hides while sidebar is pinned");
+    assert!(app.bounds("#shell-sidebar").width > 200., "pinned sidebar docked");
+    app.click("#horizon-unpin-sidebar");
+    app.frames(40);
+    assert!(app.bounds("#horizon-constellation-rail").width > 50., "rail restored on unpin");
+
+    // Regular solo chat shows quiet Bridge Pill and no Horizon Fleet Deck.
+    assert!(app.host.run_command("shell.session_1"));
+    app.frames(40);
+    assert!(app.find("#horizon-regular-pill").is_some(), "regular chat shows quiet bridge pill");
+    assert!(app.find("#horizon-fleet-deck").is_none(), "regular chat does not mount fleet deck");
+
+    // Add Navigator sessions and open nav1 from the Constellation Rail.
+    assert!(app.host.run_command("navigator_chats"));
+    app.frames(40);
+    assert!(app.find("#constellation-nav-nav1").is_some(), "captain portrait orb appears on rail");
+    app.click("#constellation-nav-nav1");
+    app.frames(40);
+
+    // Navigator opens with Orbital Fleet Horizon Deck overhead and does NOT auto-open right drawer.
+    assert!(app.find("#horizon-fleet-deck").is_some(), "navigator mounts orbital horizon deck");
+    assert!(app.find("#horizon-deck-captain").is_some(), "captain zenith visible on arc");
+    assert!(app.bounds("#shell-files").width < 1.0, "right panel must not auto-open in Horizon");
+
+    // Fold Horizon Deck into compact Bridge Pill and unfold back.
+    app.click("#horizon-fold-deck");
+    app.frames(30);
+    assert!(app.find("#horizon-fleet-deck").is_none(), "folded deck unmounts");
+    assert!(app.find("#horizon-bridge-pill").is_some(), "folded navigator shows bridge pill");
+    app.click("#horizon-bridge-pill");
+    app.frames(30);
+    assert!(app.find("#horizon-fleet-deck").is_some(), "clicking bridge pill unfurls deck");
+
+    // Verify Mission Control popover opens cleanly and narrow/light themes produce zero errors.
+    app.click("#horizon-deck-captain");
+    app.frames(25);
+    assert!(app.find("#horizon-mission-popover").is_some(), "captain opens mission control popover");
+    app.ui.scene.borrow_mut().resize(760., 640.);
+    assert!(app.host.run_command("theme_light"));
+    app.frames(30);
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
+    let root = scratch("horizon-stations");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let live = compose(&t, "cielon-horizon");
+    let mut app = mount_at(&live.join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("navigator_chats"));
+    app.frames(30);
+    app.click("#constellation-nav-nav1");
+    app.frames(30);
+
+    // Inject an 8-task live mission with a live worker approval.
+    let session_json = serde_json::json!({
+        "id": "nav1",
+        "state": "ready",
+        "title": "Refactor auth",
+        "kind": "navigator",
+        "access": "auto-accept-edits",
+        "navigator": { "crewPresetId": "cross-review", "avatar": "navigator_agent_01_glacier_blue" },
+        "api_usage": { "total_usd": 0.24, "usd": 0.24, "tokens": 1200, "unpriced": 0, "turns": [] },
+        "mission": {
+            "goal": "Refactor OAuth middleware, token refresh, and integration tests cleanly across isolated worktrees.",
+            "wave": 2,
+            "status": "active",
+            "tasks": [
+                { "id": "t1", "title": "API gateway", "role": "implementer", "harness": "codex", "status": "running", "workerChatId": "a1", "diffAdded": 84, "diffRemoved": 12 },
+                { "id": "t2", "title": "Auth tokens", "role": "implementer", "harness": "claude-code", "status": "running", "workerChatId": "a2", "diffAdded": 142, "diffRemoved": 38 },
+                { "id": "t3", "title": "Code scout", "role": "scout", "harness": "antigravity", "status": "reviewing", "workerChatId": "a3" },
+                { "id": "t4", "title": "Session store", "role": "implementer", "harness": "claude-code", "status": "planned" },
+                { "id": "t5", "title": "Rate limits", "role": "implementer", "harness": "codex", "status": "planned" },
+                { "id": "t6", "title": "Audit logs", "role": "reviewer", "harness": "claude-code", "status": "landed" },
+                { "id": "t7", "title": "CLI flags", "role": "implementer", "harness": "codex", "status": "landed" },
+                { "id": "t8", "title": "Docs pass", "role": "implementer", "harness": "antigravity", "status": "landed" }
+            ]
+        }
+    });
+    let asks_json = serde_json::json!({ "a1": "approval" });
+    let details_json = serde_json::json!({
+        "a1": { "kind": "approval", "request": "req-1", "command": "cargo test --workspace" }
+    });
+    app.host.set_state("chat.session", zgx_script::Value::from_json(&session_json.to_string()).unwrap()).unwrap();
+    app.host.set_state("chat.asks", zgx_script::Value::from_json(&asks_json.to_string()).unwrap()).unwrap();
+    app.host.set_state("chat.ask_details", zgx_script::Value::from_json(&details_json.to_string()).unwrap()).unwrap();
+    app.frames(40);
+
+    assert!(app.find("#horizon-fleet-deck").is_some());
+    assert!(app.find("#horizon-alert-bar").is_some(), "live worker approval surfaces inline alert bar");
+    assert!(app.find("#horizon-overflow-tasks").is_some(), "8 tasks show overflow count pill");
+
+    // Verify zero horizontal overlap between Captain and all visible orbiting stations across widths.
+    for width in [1240., 960., 760., 600.] {
+        app.ui.scene.borrow_mut().resize(width, 820.);
+        app.frames(25);
+        let cap = app.bounds("#horizon-deck-captain");
+        let mut rects = vec![("captain".to_string(), cap)];
+        for tid in ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"] {
+            let sel = format!("#horizon-station-{tid}");
+            if app.find(&sel).is_some() {
+                rects.push((tid.to_string(), app.bounds(&sel)));
+            }
+        }
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let (a_name, a) = &rects[i];
+                let (b_name, b) = &rects[j];
+                let x_overlap = a.x < b.x + b.width - 1. && b.x < a.x + a.width - 1.;
+                assert!(!x_overlap, "at {width}px: {a_name} ({a:?}) overlapped {b_name} ({b:?})");
+            }
+        }
+    }
+
+    // Restore desktop width and click worker orb t1 -> splits [Captain | Worker] under live Horizon Deck.
+    app.ui.scene.borrow_mut().resize(1240., 820.);
+    app.frames(25);
+    app.click("#horizon-station-t1");
+    app.frames(40);
+    assert!(app.find("#horizon-fleet-deck").is_some(), "horizon deck stays live during worker split");
+    assert!(app.find("#horizon-solo-captain").is_some(), "solo captain control appears in split mode");
+
+    // Return cleanly to solo Captain view.
+    app.click("#horizon-solo-captain");
+    app.frames(40);
+    assert!(app.find("#horizon-solo-captain").is_none(), "returned to solo captain");
+    assert!(app.find("#horizon-fleet-deck").is_some(), "horizon deck still mounted");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_hover_does_not_repaint_the_window() {
+    let root = scratch("horizon-damage");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let live = compose(&t, "cielon-horizon");
+    let mut app = mount_at(&live.join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("shell.session_1"));
+    app.frames(60);
+    let (x, y) = middle(app.bounds("#liquid-composer"));
+    pointer(&mut app, InputEvent::PointerMove { x, y });
+    app.frames(40);
+    app.ui.scene.borrow_mut().flush();
+    for (rect, _) in app.ui.scene.borrow().backdrop_filters() {
+        assert!(rect.height < H * 0.8, "redundant blur over desktop glass: {rect:?}");
+    }
+    for step in 1..=6 {
+        app.ui.dispatch_with_modifiers(InputEvent::PointerMove { x: x + 15. * step as f32, y }, Modifiers::default());
+        app.frame();
+        let report = app.ui.scene.borrow_mut().flush();
+        let area: f32 = report.damage.iter().map(|r| r.width * r.height).sum();
+        assert!(area < W * H * 0.5, "composer hover repainted {area} square points");
+    }
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
 fn in_front(app: &mut TestApp, over: &str, under: &str, (x, y): (f32, f32)) -> Result<(), String> {
     let a = app.target(over)?;
     let b = app.target(under)?;
