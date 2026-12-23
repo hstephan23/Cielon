@@ -945,6 +945,21 @@ impl Storage {
             }
         }
 
+        if let Some(entry) = sleeping_entry.as_ref()
+            && let Some(rebind_slot) = self.0.rebind_slot.get()
+        {
+            let branch_opt = (!active_branch.is_empty()).then_some(active_branch.as_str());
+            if let Err(err) = rebind_slot(&slot.path, &entry.path, branch_opt) {
+                tracing::warn!(
+                    %err,
+                    slot = %slot.id,
+                    slot_path = %slot.path.display(),
+                    sleeping_path = %entry.path.display(),
+                    "Failed to rebind chat cwds after pool slot release"
+                );
+            }
+        }
+
         slot.phase = SlotPhase::Available;
         slot.active_branch = None;
         slot.active_base = None;
@@ -1113,6 +1128,28 @@ impl Storage {
                         let _ = self.save(&mut entry);
                     }
                 }
+            }
+            if let Some(rebind_slot) = self.0.rebind_slot.get()
+                && let Some(sleeping) = self
+                    .entries()?
+                    .into_iter()
+                    .filter(|entry| {
+                        entry.owner == slot.owner
+                            && entry.common == slot.common
+                            && entry.phase == Phase::Sleeping
+                            && entry.ephemeral
+                            && entry.branch == branch
+                    })
+                    .max_by_key(|entry| entry.created)
+                && let Err(err) = rebind_slot(&slot.path, &sleeping.path, Some(branch.as_str()))
+            {
+                tracing::warn!(
+                    %err,
+                    slot = %slot.id,
+                    slot_path = %slot.path.display(),
+                    sleeping_path = %sleeping.path.display(),
+                    "Failed to rebind chat cwds during pool slot reconciliation"
+                );
             }
         }
 
