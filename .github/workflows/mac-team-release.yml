@@ -11,6 +11,15 @@ on:
         type: string
         required: false
         default: ''
+      platforms:
+        description: 'Platforms to build and publish'
+        type: choice
+        required: false
+        default: 'both'
+        options:
+          - both
+          - windows
+          - macos
       dry_run:
         description: 'Build, sign, and run upgrade tests without uploading to R2 or deploying'
         type: boolean
@@ -33,6 +42,7 @@ jobs:
     environment: team-release
     timeout-minutes: 10
     outputs:
+      platforms: ${{ steps.plan.outputs.platforms }}
       version: ${{ steps.plan.outputs.version }}
       pubkey: ${{ steps.plan.outputs.pubkey }}
       live_mac_version: ${{ steps.plan.outputs.live_mac_version }}
@@ -63,6 +73,7 @@ jobs:
           CIELON_RELEASE_KEY_FILE: ${{ runner.temp }}/cielon-ed25519.pem
           CIELON_INSTALL_ORIGIN: ${{ secrets.CIELON_INSTALL_ORIGIN }}
           CIELON_RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version }}
+          CIELON_RELEASE_PLATFORMS: ${{ github.event_name == 'workflow_dispatch' && inputs.platforms || 'both' }}
         run: node edge/cielon-install/release.mjs plan
 
       - name: Clean up sensitive temporary files
@@ -71,6 +82,7 @@ jobs:
 
   build-macos:
     needs: plan
+    if: needs.plan.outputs.platforms == 'both' || needs.plan.outputs.platforms == 'macos'
     runs-on: macos-15
     environment: team-release
     timeout-minutes: 90
@@ -206,6 +218,7 @@ jobs:
 
   build-windows:
     needs: plan
+    if: needs.plan.outputs.platforms == 'both' || needs.plan.outputs.platforms == 'windows'
     runs-on: windows-2022
     environment: team-release
     timeout-minutes: 90
@@ -278,6 +291,7 @@ jobs:
           CIELON_SELFHOST_UPDATE_PUBKEY: ${{ needs.plan.outputs.pubkey }}
           LIVE_WIN_SHA: ${{ needs.plan.outputs.live_win_sha }}
           TARGET_VERSION: ${{ needs.plan.outputs.version }}
+          CIELON_ENGINE_VERSION: '0.0.1'
           ZERON_ENGINE_VERSION: '0.0.1'
           ZERON_BETA_VERSION: ${{ needs.plan.outputs.version }}
         run: |
@@ -329,6 +343,11 @@ jobs:
 
   publish:
     needs: [plan, build-macos, build-windows]
+    if: >-
+      always() && !cancelled() &&
+      needs.plan.result == 'success' &&
+      (needs.build-macos.result == 'success' || (needs.plan.outputs.platforms == 'windows' && needs.build-macos.result == 'skipped')) &&
+      (needs.build-windows.result == 'success' || (needs.plan.outputs.platforms == 'macos' && needs.build-windows.result == 'skipped'))
     runs-on: ubuntu-latest
     environment: team-release
     timeout-minutes: 30
@@ -347,11 +366,13 @@ jobs:
         run: npm ci --prefix edge
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.plan.outputs.platforms != 'windows'
         with:
           name: macos-release
           path: .
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.plan.outputs.platforms != 'macos'
         with:
           name: windows-release
           path: .
@@ -374,6 +395,7 @@ jobs:
           CIELON_DEFAULT_WORKOS_CLIENT_ID: ${{ secrets.CIELON_DEFAULT_WORKOS_CLIENT_ID }}
           CIELON_TEAM_ORG_ID: ${{ secrets.CIELON_TEAM_ORG_ID }}
           CIELON_INSTALL_BUCKET: ${{ secrets.CIELON_INSTALL_BUCKET }}
+          CIELON_RELEASE_PLATFORMS: ${{ needs.plan.outputs.platforms }}
           CIELON_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: |
           mode="publish-bundle"
