@@ -24,7 +24,7 @@ Everything below lives in `crates/client` and `crates/sync`, and runs the moment
 
 | Behaviour | Where |
 |---|---|
-| Registry `hello` and pulls say `relay: 1`, so the room doesn't list this phone as one that can't follow | `live/mod.rs`, `live/urls.rs`, `zeron_sync::registry::announce_relay_layer` |
+| Registry `hello` and pulls say `relay: 1`, so the room doesn't list this phone as one that can't follow | `live/mod.rs`, `live/urls.rs`, `cielon_sync::registry::announce_relay_layer` |
 | Each room's `hello` says `relay: 1`, `gen: 3` when the row does, and carries `hostDevice` | `live/room.rs` (`RoomRelay::apply_route`) |
 | Live relay frames into the doc and the transcript | `ViewerSink::relay_import` |
 | The journal: kept in `chat_inbox` until a save covers it, replayed on open | `ViewerSink::relay_import`, `Persister::flush`, `load_local` |
@@ -72,7 +72,7 @@ did on stored rows.
 
 | Call | iOS | Android | Why the layer needs it |
 |---|---|---|---|
-| `onForeground()` | `sceneWillEnterForeground` | `ProcessLifecycleOwner.onStart` (`ZeronApplication.kt`) | Redials the chat on screen after 8 s away, probes the rest |
+| `onForeground()` | `sceneWillEnterForeground` | `ProcessLifecycleOwner.onStart` (`CielonApplication.kt`) | Redials the chat on screen after 8 s away, probes the rest |
 | `onBackground()` | `sceneDidEnterBackground` | `ProcessLifecycleOwner.onStop` | Saves every doc, which retires the journal |
 | `setNetworkOnline` | `NWPathMonitor` status | `registerDefaultNetworkCallback` | Parks dials instead of burning them, and drives the Offline state |
 | `networkPathChanged` | `NWPathMonitor` interface change | `onCapabilitiesChanged` / `onLost` on the default network | Drops connections whose path is gone, and the room redials |
@@ -169,7 +169,7 @@ that engines share.
   clock starts when the path returns.
 - A streaming tail with no path or no host doesn't read as working, on stored chats too.
 - A device counts as socketless only after 30 s of failing dials, not just three. See [Traps](#traps).
-- `CHAT_LINK_PREFIX` moved to `zeron_proto::relay_gen`.
+- `CHAT_LINK_PREFIX` moved to `cielon_proto::relay_gen`.
 
 ## Old and new together
 
@@ -187,7 +187,7 @@ that engines share.
 **1. Shared tests: nothing to do.** They're already green on the code you link.
 
 ```sh
-cargo test -p zeron-client --test relay
+cargo test -p cielon-client --test relay
 ```
 
 **2. The rig.** An emulator reaches the host as `10.0.2.2`. Everything else matches what iOS uses. Clear the app's
@@ -200,13 +200,13 @@ python3 proxy.py 27660 27650   # any TCP forwarder you can kill, for playing a d
 
 env -u CIELON_APP -u CIELON_DATA_DIR -u CIELON_EDGE_URL -u CIELON_IPC_PORT -u CIELON_MANAGED_ENGINE \
     -u CIELON_WORKOS_CLIENT_ID -u CIELON_CALLBACK_PORT \
-  CIELON_DATA_DIR=/tmp/relay-host CIELON_IPC_PORT=27811 ZERON_DEVICE_NAME=relay-host \
+  CIELON_DATA_DIR=/tmp/relay-host CIELON_IPC_PORT=27811 CIELON_DEVICE_NAME=relay-host \
   CIELON_EDGE_URL=http://localhost:27650 CIELON_EDGE_TOKEN=relaytest@org1 CIELON_ORG_ID=org1 \
-  ZERON_HARNESS=mock ZERON_MOCK_DELAY_MS=400 ZERON_RELAY_LAYER=1 RUST_LOG=info \
+  CIELON_HARNESS=mock CIELON_MOCK_DELAY_MS=400 CIELON_RELAY_LAYER=1 RUST_LOG=info \
   target/debug/cielon headless
 
-cargo run -p zeron-rpc --example relay_rig -- 27811 /tmp/relay-host create   # prints the chat id
-cargo run -p zeron-rpc --example relay_rig -- 27811 /tmp/relay-host run <chat> "go"
+cargo run -p cielon-rpc --example relay_rig -- 27811 /tmp/relay-host create   # prints the chat id
+cargo run -p cielon-rpc --example relay_rig -- 27811 /tmp/relay-host run <chat> "go"
 curl -H 'authorization: Bearer relaytest@org1' http://localhost:27650/chat2/<chat>/stats
 ```
 

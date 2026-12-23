@@ -41,24 +41,24 @@ Pre-built **Cielon Community** releases run on Apple silicon Macs (macOS 13+) wi
 
 ## Run Cielon from source
 
-Install the [prerequisites for your platform](CONTRIBUTORS.md#setup) (Rust 1.85+; Zig 0.16 on macOS; desktop libs on Linux; MSVC/CMake on Windows), then build the engine and launch the desktop app. The engine’s internal Cargo package is still named `zeron`.
+Install the [prerequisites for your platform](CONTRIBUTORS.md#setup) (Rust 1.85+; Zig 0.16 on macOS; desktop libs on Linux; MSVC/CMake on Windows), then build the engine and launch the desktop app.
 
 ```sh
 git clone https://github.com/hstephan23/Cielon.git cielon
 cd cielon
-cargo build -p zeron --bin cielon-engine
+cargo build -p cielon --bin cielon-engine
 cd apps/zgx
 cargo run --release
 ```
 
-To try a simulated agent without API keys, set `ZERON_ZGX_MOCK=1` before launching. See the [Getting Started guide](docs/guides/getting-started.md) and [desktop guide](apps/zgx/README.md#running-it) for more options.
+To try a simulated agent without API keys, set `CIELON_ZGX_MOCK=1` before launching. See the [Getting Started guide](docs/guides/getting-started.md) and [desktop guide](apps/zgx/README.md#running-it) for more options.
 
 ### Headless mode on Linux
 
 Start the engine without a window using a separate data directory and port so it can run alongside an installed copy:
 
 ```sh
-CIELON_DATA_DIR="$HOME/.cielon-headless" CIELON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
+CIELON_DATA_DIR="$HOME/.cielon-headless" CIELON_IPC_PORT=27700 cargo run -p cielon --bin cielon -- headless
 ```
 
 ## Documentation

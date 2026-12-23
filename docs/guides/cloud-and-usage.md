@@ -56,7 +56,7 @@ On Team and self-hosted Cloud deployments, **Cloud** lets you run any GitHub-bac
 2. **Start a Cloud session:** Pick **Cloud** in the composer's device menu on any project whose `origin` remote maps to an accessible GitHub repository, select the branch, and choose an agent configured for Cloud.
 3. **Dedicated machine per session:** Edge provisions an isolated sandbox running a standard headless `cielon-engine`, clones the selected branch with a short-lived (1-hour) GitHub App installation token, and drains your prompt. Side chats spawned by the agent run inside the same sandbox on the same files.
 4. **Sleep & wake:** Idle sandboxes automatically sleep (default after 20 minutes of inactivity) and wake automatically the next time you send a message.
-5. **Isolated credential vault (`zeron-vault`):** Your provider refresh tokens and API keys stay encrypted (AES-256-GCM) inside the separate service-binding-only Vault Worker — Cloud sandboxes only receive short-lived access grants signed by their enrolled Ed25519 session device key.
+5. **Isolated credential vault (`cielon-vault`):** Your provider refresh tokens and API keys stay encrypted (AES-256-GCM) inside the separate service-binding-only Vault Worker — Cloud sandboxes only receive short-lived access grants signed by their enrolled Ed25519 session device key.
 
 ### Personal Cloud vs. Org Cloud
 

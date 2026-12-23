@@ -26,24 +26,24 @@ Cielon은 [Zeron](https://github.com/zeronsh/zeron)을 포크해 독립적으로
 
 ## 소스에서 Cielon 실행하기
 
-[개발 환경 설정 안내](CONTRIBUTORS.md#setup)에 따라 운영체제에 필요한 도구를 설치한 뒤 엔진을 빌드하고 데스크톱 앱을 실행하세요. 엔진의 내부 Cargo 패키지 이름은 여전히 `zeron`입니다.
+[개발 환경 설정 안내](CONTRIBUTORS.md#setup)에 따라 운영체제에 필요한 도구를 설치한 뒤 엔진을 빌드하고 데스크톱 앱을 실행하세요.
 
 ```sh
 git clone https://github.com/hstephan23/Cielon.git cielon
 cd cielon
-cargo build -p zeron --bin cielon-engine
+cargo build -p cielon --bin cielon-engine
 cd apps/zgx
 cargo run --release
 ```
 
-모의 에이전트를 사용해 보려면 앱을 실행하기 전에 `ZERON_ZGX_MOCK=1`을 설정하세요. 다른 옵션은 [데스크톱 앱 안내서](apps/zgx/README.md#running-it)에서 확인할 수 있습니다.
+모의 에이전트를 사용해 보려면 앱을 실행하기 전에 `CIELON_ZGX_MOCK=1`을 설정하세요. 다른 옵션은 [데스크톱 앱 안내서](apps/zgx/README.md#running-it)에서 확인할 수 있습니다.
 
 ### Linux에서 헤드리스 모드로 실행하기
 
 저장소 루트에서 다음 명령을 실행하면 창을 열지 않고 엔진을 시작할 수 있습니다. 이 예제에서는 이미 설치된 앱과 동시에 실행할 수 있도록 별도의 데이터 디렉터리와 포트를 사용합니다.
 
 ```sh
-CIELON_DATA_DIR="$HOME/.cielon-headless" CIELON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
+CIELON_DATA_DIR="$HOME/.cielon-headless" CIELON_IPC_PORT=27700 cargo run -p cielon --bin cielon -- headless
 ```
 
 ## 로컬 사용 및 선택적 동기화

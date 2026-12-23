@@ -41,7 +41,7 @@ The shipping desktop app lives in [`apps/zgx`](apps/zgx/README.md) (its own
 Cargo workspace) and talks to `cielon-engine` built from the root workspace:
 
 ```sh
-cargo build -p zeron --bin cielon-engine
+cargo build -p cielon --bin cielon-engine
 cd apps/zgx
 cargo run --release              # intro / onboarding / main window
 cargo run --release -- main      # straight to the main window
@@ -55,27 +55,27 @@ Cielon. Override with `CIELON_ZGX_ENGINE_PORT`, `CIELON_ZGX_ENGINE_DATA`, and
 `CIELON_ZGX_ENGINE_HOME` for a throwaway engine (see
 [`apps/zgx/README.md`](apps/zgx/README.md)).
 
-### Running the engine or headless CLI (`apps/zeron`)
+### Running the engine or headless CLI (`apps/cielon`)
 
 An installed daemon holds the default data directory and IPC port. Give a
 standalone engine or headless CLI run its own so the two never share state:
 
 ```sh
-CIELON_DATA_DIR=~/.cielon-headless CIELON_IPC_PORT=27700 cargo run -p zeron --bin cielon-engine
-# Or via the CLI binary (`apps/zeron` opens no window; use `apps/zgx` for desktop):
-CIELON_DATA_DIR=~/.cielon-headless CIELON_IPC_PORT=27700 cargo run -p zeron -- headless
+CIELON_DATA_DIR=~/.cielon-headless CIELON_IPC_PORT=27700 cargo run -p cielon --bin cielon-engine
+# Or via the CLI binary (`apps/cielon` opens no window; use `apps/zgx` for desktop):
+CIELON_DATA_DIR=~/.cielon-headless CIELON_IPC_PORT=27700 cargo run -p cielon -- headless
 ```
 
 Useful knobs for exercising the UI without a real agent or account:
 
 | Variable | Effect |
 | --- | --- |
-| `ZERON_ZGX_MOCK=1` | Offers the engine's mock agent in `apps/zgx`'s model picker |
-| `ZERON_HARNESS=mock` | Offers the mock harness on the engine, streaming canned turns |
-| `ZERON_MOCK_SUBAGENT=1` | Mock turns spawn subagents |
-| `ZERON_MOCK_THINKING=1` | Mock turns include markdown-heavy thinking |
-| `ZERON_MOCK_TODO=1` | Mock turns work through an 8-item checklist (pair with `ZERON_MOCK_DELAY_MS=900` to watch the todo panel) |
-| `ZERON_MOCK_BACKGROUND=1` | Mock turns leave three background processes running (printing output, stoppable from the composer's background tray) |
+| `CIELON_ZGX_MOCK=1` | Offers the engine's mock agent in `apps/zgx`'s model picker |
+| `CIELON_HARNESS=mock` | Offers the mock harness on the engine, streaming canned turns |
+| `CIELON_MOCK_SUBAGENT=1` | Mock turns spawn subagents |
+| `CIELON_MOCK_THINKING=1` | Mock turns include markdown-heavy thinking |
+| `CIELON_MOCK_TODO=1` | Mock turns work through an 8-item checklist (pair with `CIELON_MOCK_DELAY_MS=900` to watch the todo panel) |
+| `CIELON_MOCK_BACKGROUND=1` | Mock turns leave three background processes running (printing output, stoppable from the composer's background tray) |
 
 ## Tests
 
@@ -88,10 +88,10 @@ scripts/ci/test-zgx.sh tests
 scripts/ci/test-zgx.sh ui        # requires `zgx` CLI; see apps/zgx/README.md
 
 # Root workspace crates:
-cargo test --locked -p zeron-engine --lib
-cargo test --locked -p zeron-harness            # includes tests/ fixtures, not just --lib
-cargo test --locked -p zeron-sync --lib
-cargo test --locked -p zeron-preview
+cargo test --locked -p cielon-engine --lib
+cargo test --locked -p cielon-harness            # includes tests/ fixtures, not just --lib
+cargo test --locked -p cielon-sync --lib
+cargo test --locked -p cielon-preview
 ```
 
 - CI does not cover every crate on every platform. For engine, harness, and sync
@@ -124,15 +124,15 @@ Cielon runs on several devices at once, and they update independently. A UI may
 talk to an older local daemon, and a chat may be hosted on a remote device
 running an older engine. So:
 
-- New fields on wire and document types (`zeron-proto`, `zeron-doc`) must be
+- New fields on wire and document types (`cielon-proto`, `cielon-doc`) must be
   optional or `#[serde(default)]`. Older peers must still parse newer frames,
   and newer code must accept frames without the field.
 - New behavior that needs the other side's cooperation is gated on a
-  capability (`zeron_proto::capabilities`) or a device version check. Features
+  capability (`cielon_proto::capabilities`) or a device version check. Features
   degrade when a peer lacks them; they don't fail.
 - Never rename or repurpose persisted keys, RPC method names, or document
   fields. Add new ones instead.
-- Keep the names of Cargo packages, plugin formats and persisted keys compatible.
+- Keep plugin wire formats, signing domains, and persisted keys compatible.
   Use Cielon names for new public commands, installations and services.
   Change a profile or service identifier only alongside migration and coexistence tests.
   Keep upstream attribution in the README, license and third-party notices.

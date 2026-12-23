@@ -19,9 +19,9 @@ Open the app in `target/package-community` or drag it from the DMG to Applicatio
 ## Verification
 
 ```sh
-cargo test --locked -p zeron-cli --features community --lib
-cargo test --locked -p zeron-update --features community --lib community::
-(cd apps/zgx && cargo test --locked --features community --bin zeron-zgx community_)
+cargo test --locked -p cielon-cli --features community --lib
+cargo test --locked -p cielon-update --features community --lib community::
+(cd apps/zgx && cargo test --locked --features community --bin cielon-zgx community_)
 (cd apps/zgx && zgx test ui "Community starts local")
 node --test community/link-site.test.mjs
 ruby community/install_test.rb

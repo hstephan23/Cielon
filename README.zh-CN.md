@@ -26,24 +26,24 @@ Cielon 是 [Zeron](https://github.com/zeronsh/zeron) 的独立分支。感谢 Wi
 
 ## 从源码运行 Cielon
 
-先按[开发环境配置指南](CONTRIBUTORS.md#setup)安装当前平台所需的依赖，再编译引擎并启动桌面应用。引擎的内部 Cargo 包仍名为 `zeron`。
+先按[开发环境配置指南](CONTRIBUTORS.md#setup)安装当前平台所需的依赖，再编译引擎并启动桌面应用。
 
 ```sh
 git clone https://github.com/hstephan23/Cielon.git cielon
 cd cielon
-cargo build -p zeron --bin cielon-engine
+cargo build -p cielon --bin cielon-engine
 cd apps/zgx
 cargo run --release
 ```
 
-如需体验模拟智能体，请在启动应用前设置 `ZERON_ZGX_MOCK=1`。更多选项请参阅[桌面应用指南](apps/zgx/README.md#running-it)。
+如需体验模拟智能体，请在启动应用前设置 `CIELON_ZGX_MOCK=1`。更多选项请参阅[桌面应用指南](apps/zgx/README.md#running-it)。
 
 ### Linux 无界面模式
 
 在仓库根目录运行以下命令即可启动无界面引擎。这里使用独立的数据目录和端口，方便与已安装的版本同时运行。
 
 ```sh
-CIELON_DATA_DIR="$HOME/.cielon-headless" CIELON_IPC_PORT=27700 cargo run -p zeron --bin cielon -- headless
+CIELON_DATA_DIR="$HOME/.cielon-headless" CIELON_IPC_PORT=27700 cargo run -p cielon --bin cielon -- headless
 ```
 
 ## 本地使用与多设备同步

@@ -30,7 +30,7 @@ cached in `~/Library/Caches/zgx-ghostty` for every checkout. Without Zig 0.16
 the build stops and says so (`ZIG` points it at another Zig executable).
 
 ```sh
-cargo build -p zeron --bin cielon-engine  # at the repository root
+cargo build -p cielon --bin cielon-engine  # at the repository root
 cd apps/zgx
 cargo run --release -- gallery            # the workbench: every component and demo
 ```
@@ -60,7 +60,7 @@ cargo run --release -- intro        # the same
 cargo run --release -- onboarding   # setup alone, in its window, from sign-in
 cargo run --release -- main         # the main window: sessions, chats, files
 cargo run --release -- gallery      # the design system, dark and light side by side
-ZERON_ZGX_STEP=agents cargo run --release -- onboarding
+CIELON_ZGX_STEP=agents cargo run --release -- onboarding
 cargo run --release -- gallery --inspect   # devtools for `zgx inspect` / its MCP
 ```
 
@@ -75,7 +75,7 @@ IPC: the engine keeps the session (zgx keeps none of its own), finds the
 agents and runs their sign-ins, and runs GitHub's device flow. Dev builds use
 port `27881` and `~/.cielon-dev`. If the development engine is stopped, zgx
 starts `target/debug/cielon-engine` from this checkout. Build it first with
-`cargo build -p zeron --bin cielon-engine` from the repository root.
+`cargo build -p cielon --bin cielon-engine` from the repository root.
 
 An installed standard build uses port `27684` and `~/.cielon-app`. Development
 builds refuse installed profiles and ports by default, including Community,
@@ -92,11 +92,12 @@ CIELON_ZGX_ENGINE_HOME=/tmp/zgx-home \
 (`HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`), so the agents' logins it reads
 and writes are that folder's, not this machine's. `CIELON_ZGX_ENGINE_BIN` picks
 another engine; `CIELON_ZGX_ENGINE_SPAWN=0` only uses one that's running.
-`ZERON_ZGX_NO_BROWSER=1` opens no browser for a sign-in (a path instead
+`CIELON_ZGX_NO_BROWSER=1` opens no browser for a sign-in (a path instead
 writes the page there, for a test rig). See `src/engine/manager.rs`.
-`ZERON_ZGX_MOCK=1` offers the engine's mock agent in the model picker
-(`src/chat.rs`), to run a chat without a paid one; `ZERON_MOCK_DELAY_MS`
-and `ZERON_MOCK_REPEAT` on the engine it starts pace and lengthen its replies.
+`CIELON_ZGX_MOCK=1` offers the engine's mock agent in the model picker
+(`src/chat.rs`), to run a chat without a paid one; `CIELON_MOCK_DELAY_MS`
+and `CIELON_MOCK_REPEAT` on the engine it starts pace and lengthen its replies
+(legacy `ZERON_*` names remain accepted as fallbacks).
 
 This is a Cargo workspace of its own (not a member of the root workspace). zgx
 builds against patched crates (`winit`, `wgpu-hal`, `accesskit_*`), and a git
@@ -117,11 +118,11 @@ ui/
   consent.luau       isolated plugin permission consent window
   template_consent.luau  isolated consent window for keeping/installing templates
   locales/           ICU MessageFormat catalogs (en.json, zh-Hans.json)
-  templates/         built-in template overlays (zeron-v2/ and cielon-liquid/)
+  templates/         built-in template overlays (cielon-v2/ and cielon-liquid/)
   ds/                the design system: the only place values live
     init.luau        what screens import: Text, Button, Surface, Mark, Steps, setup…
-    tokens.luau      app tokens (zeron.*), declared in standard tokens; loads themes
-    themes/          zeron-dark.json, zeron-light.json (restyle in place as saved)
+    tokens.luau      app tokens (cielon.*), declared in standard tokens; loads themes
+    themes/          cielon-dark.json, cielon-light.json (restyle in place as saved)
     palettes.luau    applies chosen light/dark themes over any active template
     text.luau        type styles × tones (ui.variants)
     button.luau      primary / secondary / ghost / accent × sm / md / lg
@@ -155,7 +156,7 @@ ui/
   assets/            art, icons (paths resolve from ui/)
 plugins-builtin/     built-in plugins shipped with the app (git, github, parallax-scenes)
 plugins-dev/         example plugins and staging rig
-fonts/               Instrument Serif (Geist comes from apps/ios/Zeron/Fonts)
+fonts/               Instrument Serif (Geist comes from apps/ios/Cielon/Fonts)
 ```
 
 ## The design system's rules
@@ -164,17 +165,18 @@ zgx's design guide has three layers, and this follows them:
 
 1. **Values live in the theme.** Colours, type, radii and spacing are
    tokens: the standard ones (`$text.secondary`, `$space.3`, `$radius.lg`) set
-   by `themes/*.json`, and Cielon's own under `zeron.*`, declared in
-   `tokens.luau` in terms of standard ones so any theme styles them. To try a
-   palette, edit the JSON; every window restyles without reloading scripts.
+   by `themes/*.json`, and Cielon's own under `cielon.*` (legacy `zeron.*`
+   aliases remain supported), declared in `tokens.luau` in terms of standard
+   ones so any theme styles them. To try a palette, edit the JSON; every window
+   restyles without reloading scripts.
 2. **Components turn tokens into styles** with `ui.variants` (shadcn's
    `cva`): one recipe per component, its axes typed. Axes chosen by a state or
    function (`selected = function() … end`) restyle in Rust without calling
    the script.
 3. **Spacing is a scale.** Every padding, margin and gap is a step of
    `space.1`–`space.8` (4, 8, 12, 16, 24, 32, 48, 64), written out in both
-   theme files, or one of two half-steps for controls: `zeron.space.hair` (2)
-   and `zeron.space.snug` (10). Fixed geometry, like a title bar's height or
+   theme files, or one of two half-steps for controls: `cielon.space.hair` (2)
+   and `cielon.space.snug` (10). Fixed geometry, like a title bar's height or
    where a control sits beside the traffic lights, is a named constant, not a
    spacing token.
 4. **The lint keeps screens honest.** Entries call `ui.theme.strict("warn")`
@@ -255,7 +257,7 @@ audit; each line names the mistake it keeps out):
 
 - **A component:** run the gallery, edit `ds/*.luau` or a theme file, and
   save. Both themes update side by side.
-- **A step:** `ZERON_ZGX_STEP=<step> … onboarding`. The step is kept across
+- **A step:** `CIELON_ZGX_STEP=<step> … onboarding`. The step is kept across
   saves, so edit its module and watch it change in place.
 - **A variant of a component:** add an option to its recipe's axis, try it in
   the gallery, then keep it or delete it.
@@ -308,7 +310,7 @@ it opened on. From a fullscreen app it is covered and waits; zgx's
 
 ## Plugins and templates
 
-**A plugin is a folder in the engine's data dir:** `<data>/plugins/<id>/`, with its `zeron-plugin.json`, `init.luau` and files. Dropping one in installs it.
+**A plugin is a folder in the engine's data dir:** `<data>/plugins/<id>/`, with its `cielon-plugin.json`, `init.luau` and files (legacy `zeron-plugin.json` and `zeron.luau` remain supported). Dropping one in installs it.
 
 **The engine decides what loads** (`crates/engine/src/plugins`):
 - It checks each plugin's signature against the account that owns the key. Every device has its own ed25519 key, registered to the account on the edge.
@@ -322,25 +324,25 @@ it opened on. From a fullscreen app it is covered and waits; zgx's
 - An edit never runs before the engine has checked it again. Your own plugins are re-signed as they're saved, so they reload at once.
 - Allowing happens in a window of its own with no plugins (`ui/consent.luau`).
 
-**Templates are whole interfaces**, like WordPress themes. Each is a folder, `<data>/templates/<id>/`, holding `zeron-template.json` and any part of Cielon's UI (`app.luau`, `screens/`, `ds/`, `assets/`…). A file it leaves out is Cielon's own.
+**Templates are whole interfaces**, like WordPress themes. Each is a folder, `<data>/templates/<id>/`, holding `cielon-template.json` (or legacy `zeron-template.json`) and any part of Cielon's UI (`app.luau`, `screens/`, `ds/`, `assets/`…). A file it leaves out is Cielon's own.
 - Settings → Templates lets you switch between Cielon v3 (the default), Cielon v2 (the classic single-page layout), Cielon Liquid (glass over the desktop), and your own templates.
 - The desktop build bundles `ui/templates/`. On startup, `src/plugins/official.rs` installs each overlay under `<data>/templates/` and verifies the installed contents against the build. If a local template already owns an id, the bundled copy gets a numbered suffix.
 - Cielon Liquid inherits the composer, sidebar, panels and shell. Its overlay supplies `ds/decoration.luau` for glass styling, `ds/liquid.luau` for rendering and preferences, `screens/settings/template_appearance.luau` for controls, and the sky image. Keep chat behavior in the shared code. The host blurs the desktop, so glass-only mode needs no pane-wide backdrop filter.
 - When an active local Glass or Liquid template has a stale composer or decoration, an older app version, or a runtime error, Cielon offers to switch to the verified built-in Liquid. It preserves the custom folder. A preview still uses the normal Keep and Revert flow.
 - To repair an older custom copy of Glass 1.0 or Liquid 1.1 in place, use the [composer patch](docs/cielon-composer.patch) for composer baseline `1ab9993f07b1ea18`. Back up the folder and run `git apply --check /path/to/cielon-composer.patch` inside it. If that succeeds, run `git apply /path/to/cielon-composer.patch` there and check `template_status`. The patch only updates the viewer and message controls and their baseline.
-- From `apps/zgx`, run `bash scripts/test-liquid.sh /path/to/zgx` for the pull request UI checks. Run `cargo test --locked --bin zeron-zgx liquid` for installation, recovery, baseline and repaint tests. Review changes to each overridden file before recording a new baseline with `CIELON_LIQUID_BLESS=1 cargo test --bin zeron-zgx cielon_liquid_is_in_step` or `ZERON_V2_BLESS=1 cargo test --bin zeron-zgx zeron_v2_is_in_step`.
-- One is out of date when it was made for another version of Cielon: its manifest's `zeron_version` against this build's (the root workspace's version, which `build.rs` hands zgx as `ZERON_VERSION`). A save to Cielon's own while developing never makes one out of date; `template_status` still names the files whose Cielon original changed.
+- From `apps/zgx`, run `bash scripts/test-liquid.sh /path/to/zgx` for the pull request UI checks. Run `cargo test --locked --bin cielon-zgx liquid` for installation, recovery, baseline and repaint tests. Review changes to each overridden file before recording a new baseline with `CIELON_LIQUID_BLESS=1 cargo test --bin cielon-zgx cielon_liquid_is_in_step` or `CIELON_V2_BLESS=1 cargo test --bin cielon-zgx cielon_v2_is_in_step`.
+- One is out of date when it was made for another version of Cielon: its manifest's `cielon_version` (or legacy `zeron_version`) against this build's (the root workspace's version, which `build.rs` hands zgx as `CIELON_VERSION`). A save to Cielon's own while developing never makes one out of date; `template_status` still names the files whose Cielon original changed.
 - Agents make and change them through Cielon's MCP server: `list_templates`, `create_template`, `use_template`, `template_status`, `delete_template` and `describe_app`.
 
 **Themes are colours, apart from templates** (`src/themes.rs`, `ui/screens/themes/`, `ui/ds/palettes.luau`).
 - Settings → Themes lists Cielon's built-in themes (crates/theme: each family's light and dark together, any other variant alone), each template's own `theme.luau` (read as data), and VS Code themes you import (a `.json` or an extension's folder, by Import theme or dropped on the page; rename and remove). Settings → Appearance has a quick pick for each scheme.
 - You choose one theme for light and one for dark, kept in `<data>/theme-choice.json`. `ds/palettes` wears them as the window's two themes (`theme-light`, `theme-dark`) over whichever template runs. A scheme with nothing chosen wears the running template's own theme, else Cielon's.
 - A theme is data, so it needs no consent and can't run code.
-- The catalogue (what's listed, the library, the choice, palettes and what the window moves to keep them legible) is `zeron_theme::catalog`, shared with the engine. Agents read, make, change, delete and wear themes with Cielon's MCP tools (`list_themes`, `get_theme`, `create_theme`, `update_theme`, `delete_theme`, `use_theme`; guide: `docs/themes.md`). The engine tells the window after each change (`WatchThemes`), and the window reads the files again: a theme changed while it's worn restyles in place.
+- The catalogue (what's listed, the library, the choice, palettes and what the window moves to keep them legible) is `cielon_theme::catalog`, shared with the engine. Agents read, make, change, delete and wear themes with Cielon's MCP tools (`list_themes`, `get_theme`, `create_theme`, `update_theme`, `delete_theme`, `use_theme`; guide: `docs/themes.md`). The engine tells the window after each change (`WatchThemes`), and the window reads the files again: a theme changed while it's worn restyles in place.
 - Built-in themes were templates once (`theme-<key>`). Each launch moves anyone on one to the default template with that theme chosen, and deletes only the folders shaped exactly as Cielon wrote them (`src/plugins/retired_themes.rs`).
 
 **How the window runs one** (`src/plugins/live.rs`):
-- The main window always runs from `<data>/templates/.live/`: Cielon's own (`.zeron/`, copied from `ui/`) with the template in use laid over it.
+- The main window always runs from `<data>/templates/.live/`: Cielon's own (`.cielon/`, copied from `ui/`) with the template in use laid over it.
 - Switching, or saving a template's file, rewrites only the files that differ, and the window reloads in place. A module's state is kept wherever both have the file.
 - These are never a template's: `screens/plugins/`, `screens/templates/`, `account/`, `.luaurc`, and the consent window, which always runs from `ui/`.
 - The main window's errors and devtools sources name `.live/…` files. Other windows, and `zgx test ui`, still run `ui/`.
@@ -349,7 +351,7 @@ it opened on. From a fullscreen app it is covered and waits; zgx's
 - A file that fails (at load, at build or later) falls back to Cielon's own for that module alone, with one notice.
 - If its `app.luau` fails, the whole window goes back to Cielon's own and the template shows as broken.
 - Saving the file again retries it.
-- **The way back from any template:** View → **Use Cielon v3** (the host's own menu item, which no template can remove; on Windows and Linux, which have no menu bar, it's "Use Cielon v3" in the command palette, and Revert in a preview's toast), `cielon template use zeron`, or launching with `--zeron-template`.
+- **The way back from any template:** View → **Use Cielon v3** (the host's own menu item, which no template can remove; on Windows and Linux, which have no menu bar, it's "Use Cielon v3" in the command palette, and Revert in a preview's toast), `cielon template use cielon` (or legacy `zeron`), or launching with `--cielon-template` (legacy `--zeron-template`).
 
 **Plugins layer on whatever template is in use.** One that aims at an element the template dropped (its id or class) says "Not shown in this template" on the Plugins page. That check is static: only literal selectors are seen. A placed node that needs what its place doesn't give draws nothing, and its row says why.
 
@@ -361,8 +363,8 @@ it opened on. From a fullscreen app it is covered and waits; zgx's
 cielon plugin new my-plugin         # yours, signed; edit init.luau and it reloads
 cielon plugin sign <id-or-path>     # sign one you wrote as yours
 cielon plugin verify <path>         # who made it, and whether it changed
-ZERON_ZGX_REVIEW=<id> …  main       # (dev) that plugin's consent window at launch, with devtools
-ZERON_ZGX_PLUGIN_LOG=1 …            # (dev) tool calls and answers
+CIELON_ZGX_REVIEW=<id> …  main       # (dev) that plugin's consent window at launch, with devtools
+CIELON_ZGX_PLUGIN_LOG=1 …            # (dev) tool calls and answers
 cielon template list|use <id>|create <id> [--from F]|status <id>|delete <id>
 ```
 

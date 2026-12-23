@@ -3,7 +3,7 @@
 Cielon's backend runs on **Cloudflare Workers + SQLite Durable Objects + R2** with zero external database servers (no Postgres or Redis required). You can self-host at two levels:
 
 - **Profile A — Minimal Accountless Teams Edge (`AUTH_MODE=native`):** Just one Cloudflare Worker + R2 bucket. Supports accountless Ed25519 teams, multiplayer sharing, Team Notes, Consented Request Control, Fork & Propose, E2EE device pairing, remote terminals, previews, and mobile sync — **with no WorkOS account, no Vault Worker, and no Cloud VMs required**.
-- **Profile B — Full Team & Cloud Deployment (`AUTH_MODE=workos` or `hybrid`):** Adds WorkOS authentication, the separate `zeron-vault` credential Worker, Cloud sandboxes (`boat`, `gcp`, or `gcp-microvm` Firecracker KVM microVMs), and optional private macOS release hosting (`edge/cielon-install`).
+- **Profile B — Full Team & Cloud Deployment (`AUTH_MODE=workos` or `hybrid`):** Adds WorkOS authentication, the separate `cielon-vault` credential Worker, Cloud sandboxes (`boat`, `gcp`, or `gcp-microvm` Firecracker KVM microVMs), and optional private macOS release hosting (`edge/cielon-install`).
 
 ---
 
@@ -105,7 +105,7 @@ To enable WorkOS SSO/email organizations, encrypted provider credential vaults, 
 
 ### 1. Deploy the Credential Vault first (`edge/vault/`)
 
-Edge connects to `zeron-vault` over a **service binding** (`VAULT`, entrypoint `VaultApi`) with zero public HTTP routes. Always deploy Vault **before** Edge.
+Edge connects to the Vault Worker (`cielon-vault`, or `cielon-vault-local` in the checked-in local Wrangler config; existing legacy self-hosted deployments may keep `zeron-vault`) over a **service binding** (`VAULT`, entrypoint `VaultApi`) with zero public HTTP routes. Always deploy Vault **before** Edge.
 
 1. Create a GitHub App (Device Flow on, Expire user authorization tokens on, Webhooks off; Repository permissions: Contents R/W, Pull requests R/W, Workflows R/W; no account permissions) and download its private key PEM.
 2. Generate and back up a 32-byte AES-256-GCM key encryption key (`VAULT_KEK`) offline — losing it renders stored Vault credentials unreadable.

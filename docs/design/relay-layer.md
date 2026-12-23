@@ -443,7 +443,7 @@ that can't heal will never store them.
    stores a heal, and moves the chat back. Queued rows go into `rows` when that heal lands.
 2. Wait. A chat only heals when its host opens it, and there's no sweep, so give it as long as devices
    take to come back. `GET /chat2/{id}/stats` shows `relayDirty` and `relayQueue` for a chat.
-3. `ZERON_RELAY_LAYER=0` turns the layer off in one engine, as a kill switch. A build from this PR on with it
+3. `CIELON_RELAY_LAYER=0` (or legacy `ZERON_RELAY_LAYER=0`) turns the layer off in one engine, as a kill switch. A build from this PR on with it
    off still owes a heal for a chat it hosts on generation 3, and moves it back after. That's the only thing
    the off path does, and an account that never ran the layer has no such chat.
 4. **Never go below this PR's edge code while a room may hold a queue or a chat may be unhealed.** Older
@@ -458,7 +458,7 @@ that can't heal will never store them.
 ## What's built
 
 Behind `CHAT_RELAY_LAYER` on the edge: `1` for everyone, or a comma-separated list of user ids. It
-defaults off. Engines run the layer against every edge unless `ZERON_RELAY_LAYER` is set to anything but `1`,
+defaults off. Engines run the layer against every edge unless `CIELON_RELAY_LAYER` (or legacy `ZERON_RELAY_LAYER`) is set to anything but `1`,
 and follow what the room answers: a room that doesn't offer it (an edge without this code, or with its switch off)
 leaves every chat on stored rows, exactly as before (`relay_layer_on` in `crates/engine/src/doc_host/relay.rs`).
 

@@ -5,7 +5,7 @@
 icon can't follow the system's light or dark setting, and this one reads on
 either.
 
-Both `apps/zgx/build.rs` (desktop app) and `apps/zeron/build.rs` (CLI/engine
+Both `apps/zgx/build.rs` (desktop app) and `apps/cielon/build.rs` (CLI/engine
 binary) compile `cielon.rc` into the Windows executable for debug and release
 builds. Resource ID 1 is the executable's first icon, used by the Windows
 taskbar, Explorer, and `zgx-desktop`'s `window_chrome`. No adjacent image file

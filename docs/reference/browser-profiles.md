@@ -30,7 +30,7 @@ chat. Browser data is not part of Cielon's workspace synchronization.
 On Linux, storage lives under:
 
 ```text
-{CIELON_DATA_DIR or ~/.zeron}/browser/{profile-hash}/
+{CIELON_DATA_DIR or ~/.cielon}/browser/{profile-hash}/
   cookies.sqlite     # WebKitGTK's persistent cookie database
   data/              # localStorage, IndexedDB and other website data
   cache/             # disposable WebKit cache
@@ -39,7 +39,7 @@ On Linux, storage lives under:
 
 The profile hash is derived from identity, not a raw user-supplied path. New
 directories/files are private to the OS user. The helper executable remains in
-`$XDG_CACHE_HOME/zeron/browser` (or `~/.cache/zeron/browser`); deleting that
+`$XDG_CACHE_HOME/cielon/browser` (or `~/.cache/cielon/browser`); deleting that
 executable cache does not clear logins.
 
 The Linux helper stays alive between tabs while its profile context lives. On
@@ -74,7 +74,7 @@ References: [WebKit profile APIs](https://webkit.org/blog/14423/building-profile
 Run the browser unit and shell regression tests:
 
 ```sh
-cargo test --locked -p zeron-ui --lib browser --features browser-fixture -- --test-threads=1
+cargo test --locked -p cielon-ui --lib browser --features browser-fixture -- --test-threads=1
 ```
 
 The Linux startup regressions use Python 3 to gate a synthetic helper. They
@@ -85,13 +85,13 @@ attachment. These tests do not need a display.
 On Linux, exercise the real helper lifecycle and shared process registry:
 
 ```sh
-xvfb-run -a cargo test --locked -p zeron-ui --lib profile_contexts_share_a_live_helper -- --ignored --test-threads=1
+xvfb-run -a cargo test --locked -p cielon-ui --lib profile_contexts_share_a_live_helper -- --ignored --test-threads=1
 ```
 
 Build the existing native shell fixture:
 
 ```sh
-cargo build --locked -p zeron-ui --example browser-fixture --features browser-fixture
+cargo build --locked -p cielon-ui --example browser-fixture --features browser-fixture
 ```
 
 Then, in a logged-in macOS 14+ desktop session:
@@ -117,9 +117,9 @@ For a faster Linux storage check without building the UI:
 
 ```sh
 cc -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter \
-  crates/ui/src/browser/linux/helper.c -o /tmp/zeron-webkit-storage \
+  crates/ui/src/browser/linux/helper.c -o /tmp/cielon-webkit-storage \
   $(pkg-config --cflags --libs webkit2gtk-4.1 json-glib-1.0)
-xvfb-run -a python3 scripts/test-browser-storage.py --helper /tmp/zeron-webkit-storage
+xvfb-run -a python3 scripts/test-browser-storage.py --helper /tmp/cielon-webkit-storage
 ```
 
 This additionally checks profile locking, independent concurrent profiles,

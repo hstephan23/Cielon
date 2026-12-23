@@ -4,7 +4,7 @@ Status: Proposed design specification and phased implementation roadmap (2026-12
 
 ## Summary
 
-Today, Zeron has a WorkOS organization **identity shell** on top of a **strictly single-user** data and compute plane:
+Today, Cielon has a WorkOS organization **identity shell** on top of a **strictly single-user** data and compute plane:
 
 - **What already exists:** WorkOS authentication, JWT `org_id` scoping (`edge/src/auth.ts`), org creation (currently capped at 1 created org per user via `claimOrgCreation` in `edge/src/auth-routes.ts` / `edge/src/user-directory.ts`), `admin` / `member` roles, org rename, email invitations (`edge/src/workos.ts`), onboarding (`apps/zgx/ui/screens/onboarding/org.luau`), `Settings → Members` (`apps/zgx/ui/screens/settings/members.luau`), and org-partitioned local disk roots (`{data_dir}/orgs/{org_id}/{user_id}/` in `crates/engine/src/profile.rs`).
 - **What is single-user today:** Every real-time room, sandbox, vault, and storage key isolates by `userId`:
@@ -12,12 +12,12 @@ Today, Zeron has a WorkOS organization **identity shell** on top of a **strictly
   - `ChatRoom` (`chat2/{chatId}` in `edge/src/chat-room.ts`) stores a single `owner` and rejects all other `userId`s with `403`.
   - `DeviceRoom` (`d2/{deviceId}` in `edge/src/device-room.ts`) stores a single `owner` and closes superseded host sockets.
   - `PreviewRoom` (`preview1/{orgId}/{userId}` in `edge/src/preview-room.ts` / `edge/src/preview-route.ts`) isolates previews per user.
-  - `CloudAccount` (`cloud1/{orgId}/{userId}` in `edge/src/cloud/cloud-account.ts`) and `zeron-vault` (`edge/vault/src/`, `edge/src/vault-routes.ts`) are per-user.
+  - `CloudAccount` (`cloud1/{orgId}/{userId}` in `edge/src/cloud/cloud-account.ts`) and the Vault Worker (`cielon-vault`, or legacy self-hosted `zeron-vault`, in `edge/vault/src/`, `edge/src/vault-routes.ts`) are per-user.
   - R2 attachments (`attachments/{userId}/{chatId}/{uploadId}`) and tool sidecars (`blob/{userId}/{chatId}/{partId}` in `edge/src/attachment-blobs.ts`) prefix keys by `userId`.
   - Session commands (`crates/doc/src/commands.rs`) and messages (`crates/doc/src/schema.rs`) track `device_id`, not `author_user_id`.
   - There is no multi-org switcher in `apps/zgx`, and `EngineCore` binds one immutable `EngineProfile` per process.
 
-This document specifies how to add **multi-org switching**, **opt-in multiplayer sessions**, and **shared organization resources** (Org Cloud & billing, Org Vault & GitHub connections, and Org Catalog for plugins/templates/themes/MCPs) without compromising Zeron's local-first privacy guarantees.
+This document specifies how to add **multi-org switching**, **opt-in multiplayer sessions**, and **shared organization resources** (Org Cloud & billing, Org Vault & GitHub connections, and Org Catalog for plugins/templates/themes/MCPs) without compromising Cielon's local-first privacy guarantees.
 
 ---
 
@@ -34,12 +34,12 @@ This document specifies how to add **multi-org switching**, **opt-in multiplayer
    - `driver` on an **Org Cloud sandbox** gets full companion parity (files, diffs, terminals, previews, agent control).
    - On a **local machine**, the owner must confirm a warning before granting Driver access to a teammate or the organization. Drivers can send messages and prompt the agent using the owner’s AI account. The agent may read or change files and run commands on the computer, including actions that run automatically. Only the owner can answer approval prompts. Viewers can still suggest work through Team Notes. Sharing still exposes content already recorded in the thread, including attachments and tool output.
    - On **Personal Cloud**, Driver prompts run under the creator’s account. For **both cloud types**, promotion switches the thread to **Isolated** and closes existing cross-device connections before the Driver grant takes effect. Private and Viewer-only sharing do not change reach. After removing the last Driver, the owner can restore **All devices** manually.
-6. **Multi-org without killing running local agents:** Zeron preserves `WorkspaceScope` / `EngineProfile` immutability per `zeron-engine` process, while ZGX runs and switches between **one detached `zeron-engine` daemon per active org**.
+6. **Multi-org without killing running local agents:** Cielon preserves `WorkspaceScope` / `EngineProfile` immutability per `cielon-engine` process, while ZGX runs and switches between **one detached `cielon-engine` daemon per active org**.
 
 ### Explicit Non-Goals (v1)
 
 - **Org-owned shared headless VPS `DeviceRoom`s** (shared team build servers outside Org Cloud sandboxes).
-- **Public / external unauthenticated share links** (`zeron.sh/c/...` style external live sessions).
+- **Public / external unauthenticated share links** (`cielon.dev/c/...` style external live sessions).
 - **Silent MDM-style auto-install** of plugins, templates, or MCPs onto members' personal laptops without local user consent.
 - **Native iOS / Android UI** for org management and multiplayer controls (`crates/client` and `crates/mobile` remain wire-compatible via additive serde defaults and capability gates; mobile UI follows in Milestone 6).
 
@@ -58,20 +58,20 @@ This document specifies how to add **multi-org switching**, **opt-in multiplayer
    - `GET /auth/invitations`: Lists pending WorkOS invitations addressed to the signed-in user's verified email across organizations.
    - `POST /auth/invitations/:id/accept` & `POST /auth/invitations/:id/decline`: Accepts (calls WorkOS accept/membership creation and syncs `UserDirectory`) or revokes/declines an invitation directly inside ZGX without forcing an email-link round-trip.
 
-### 2.2 Per-Org Detached `zeron-engine` Daemons (`apps/zgx/src/engine/manager.rs`, `crates/launch`, `crates/cli`)
+### 2.2 Per-Org Detached `cielon-engine` Daemons (`apps/zgx/src/engine/manager.rs`, `crates/launch`, `crates/cli`)
 
 Today, `apps/zgx/src/engine/manager.rs` assumes a single engine IPC port (`27654` release / `27871` staging) and stops the running engine when switching `WorkspaceScope`. To let local agents keep running in Org A while the user switches ZGX to Org B:
 
-1. **Immutable profile per process:** Each detached `zeron-engine` instance binds one `EngineProfile` (`Local` under `{data_dir}/profiles/local/` or `Synced`/`Development` under `{data_dir}/orgs/{org_id}/{user_id}/`). No cross-org SQLite stores, Loro docs, auth tokens, or MCP pools ever share a process memory space.
+1. **Immutable profile per process:** Each detached `cielon-engine` instance binds one `EngineProfile` (`Local` under `{data_dir}/profiles/local/` or `Synced`/`Development` under `{data_dir}/orgs/{org_id}/{user_id}/`). No cross-org SQLite stores, Loro docs, auth tokens, or MCP pools ever share a process memory space.
 2. **Per-org IPC registry (`engine.json`):**
    - Each profile root stores `{profile_root}/engine.json` (protected by `crates/engine/src/instance_lock.rs` / `flock`): `{ pid, port, buildId, orgId, userId, startedAt, ipcTokenPath }`.
    - The active "primary" or first-launched engine can still bind the default port (`27654` / `27871`), while additional org daemons bind an ephemeral `127.0.0.1:0` port (with `crates/rpc/src/ipc_auth.rs` per-daemon auth tokens) and publish it in `engine.json`.
    - `apps/zgx/src/engine/manager.rs` manages a map of `OrgId -> ManagedConnection` and retargets ZGX's active RPC client cleanly when the user selects another org in the Org Switcher.
-   - `crates/cli` (`zeron --org <id> ...` / `zeron status`) reads `engine.json` across profiles to inspect or address any running org daemon.
+   - `crates/cli` (`cielon --org <id> ...` / `cielon status`) reads `engine.json` across profiles to inspect or address any running org daemon.
 3. **Idle reaping & coordinated updates:**
    - **Idle timeout:** Secondary org daemons (not currently focused by any ZGX viewport) automatically exit cleanly after e.g. `15 minutes` if they have `0` active agent turns, `0` open PTYs, `0` warm-started harnesses, and `0` active shared local sessions with connected remote teammates.
    - **Device-shared resources:** Machine-scoped directories under `{data_dir}` (`worktrees`, `agent_accounts`, plugin/theme/template assets) use file locks / SQLite WAL mode when accessed by concurrent org engines.
-   - **Transactional updates (`crates/update/src/transaction.rs`):** Before swapping `Zeron.app` / `zeron-engine`, the updater checks `QuitCheck` across all live org daemons (`engine.json` registry) and applies `SupersededRestart` across active instances once runs settle.
+   - **Transactional updates (`crates/update/src/transaction.rs`):** Before swapping `Cielon.app` / `cielon-engine`, the updater checks `QuitCheck` across all live org daemons (`engine.json` registry) and applies `SupersededRestart` across active instances once runs settle.
 
 ### 2.3 Org-Scoped `DeviceRoom` Isolation (Critical Requirement)
 
@@ -111,7 +111,7 @@ Currently `edge/src/index.ts` and `edge/src/device-link.ts` key `DeviceRoom` glo
                         │                                       │
                         ├──► CloudAccount DO (cloud1/{org}/{u}) │ (Personal Cloud)
                         ├──► OrgCloudAccount DO (org-cloud1/{o})│ (Org Cloud + Stripe)
-                        └──► zeron-vault Worker (service bind)  │
+                        └──► Vault Worker (cielon-vault / zeron-vault)  │
                                ├─ VaultAccount (user + org)     │
                                └─ VaultDevices (user + org)     │
                         └───────────────────────────────────────┘
@@ -199,7 +199,7 @@ A teammate with Driver access can use companion features on a shared cloud sessi
    - Requests to `/device/{deviceId}/ws?chatId={chatId}` from a user where `auth.userId !== deviceOwner`:
      - Edge calls `OrgRoom.resolveDeviceAccess(auth.orgId, deviceId, auth.userId, chatId)`.
      - **Refused (`403`):** `viewer`, unshared user, non-member, or `chatId` omitted.
-     - **Admitted (cloud Driver):** Edge passes a trusted internal header `x-zeron-peer-grant` (stripped from external client requests in `edge/src/forward.ts` just like `AUTH_USER_HEADER` and `CALLER_DEVICE_HEADER`) containing `{ userId, orgId, chatId, rootChatId, spaceId, role: "driver", hostKind, allowFileWrite, allowTerminal, ownerOnlyApprovals }`.
+     - **Admitted (cloud Driver):** Edge passes a trusted internal header `x-cielon-peer-grant` (stripped from external client requests in `edge/src/forward.ts` just like `AUTH_USER_HEADER` and `CALLER_DEVICE_HEADER`) containing `{ userId, orgId, chatId, rootChatId, spaceId, role: "driver", hostKind, allowFileWrite, allowTerminal, ownerOnlyApprovals }`.
    - `DeviceRoom` records `peerGrant` in `SocketState` and injects it onto every `DeviceFrameHeader` forwarded from that client connection to the host socket (`{ s, k, from, fromDevice, peerUserId, peerGrant }`).
    - Direct P2P terminal links (`crates/term-link`) only issue WebRTC ICE/SDP handshakes after `DeviceRoom` confirms `allowTerminal === true`.
 
@@ -246,7 +246,7 @@ Currently R2 stores blobs at `attachments/{userId}/{chatId}/{uploadId}` and `blo
 
 ## 4. Data Model & Wire Protocol Extensions
 
-All Rust protocol and CRDT changes stay strictly additive (`#[serde(default, skip_serializing_if = "Option::is_none")]`) and gated via `zeron_proto::workspace::capabilities`:
+All Rust protocol and CRDT changes stay strictly additive (`#[serde(default, skip_serializing_if = "Option::is_none")]`) and gated via `cielon_proto::workspace::capabilities`:
 
 - New capability flags in `crates/proto/src/workspace.rs`:
   - `MULTIPLAYER_V1 = "multiplayer-v1"`
@@ -281,7 +281,7 @@ When a session has shared participants (`share_summary` active or >1 distinct `a
 
 ### 4.4 Delegated Subagent Inheritance (`crates/engine/src/delegation.rs`, `edge/src/runner-access.ts`)
 
-Zeron supports background child subagent chats (`parentChatId` and `--sub--` IDs). When a shared session delegates to a subagent:
+Cielon supports background child subagent chats (`parentChatId` and `--sub--` IDs). When a shared session delegates to a subagent:
 1. The host engine registers `(childChatId, parentChatId, rootChatId)` with `OrgRoom` (`POST /org/{orgId}/shares/children`) and `ChatRoom` meta.
 2. Any user with `viewer` or `driver` access on `rootChatId` automatically inherits the same role on `childChatId` (bounded lookup depth, cycle-safe), and `runnerChatGate` (`edge/src/runner-access.ts`) checks `OrgRoom` for Org Cloud runners as well as `RegistryRoom`.
 3. Local subagent chats inherit the root thread’s roles and owner-only approvals.
@@ -315,7 +315,7 @@ Personal Cloud (`cloud1/{orgId}/{userId}`) remains unchanged for individual subs
 
 - **Namespace:** Add org-scoped vault DO keys (`vault-org/{orgId}/{provider}` and `vault-org-devices/{orgId}`), managed strictly by org `admin`s (verified via `UserDirectory` / WorkOS before calling `VAULT` service binding).
 - **Org Provider Credentials (API Keys & GitHub App Only):** Organization Vault (`scope: "org"`) accepts **team API keys** (`anthropic-key`, `openai-key`, `openrouter-key`, `gemini-key`, `xai-key`, `deepseek-key`, `ai-gateway-key`, `meta-key`, `cursor-key`) and **GitHub App** (`github`) connections only — never individual consumer OAuth logins (`codex`, `claude`, `copilot`, `devin`, `grok`, `xai-oauth`, `nous`, `muse`, `antigravity`). Enforced at both the Edge route (`PUT /vault/org/:orgId/credentials/:provider` returns `400 bad_request`) and Vault layers (`putCredential` / `activateAccount` with a non-null slot return `400 bad_request`, and `grant` / `grantMany` return `409 needs_reconnect` for any legacy org OAuth rows without calling upstream refresh or aborting API-key/GitHub grants in the same batch). Inspection and cleanup (`status`, `accounts`, `activateAccount(..., null)`, `forgetAccount`, `disconnect`, and `purgeOrg`) remain available for all providers so org admins can remove any previously uploaded OAuth rows.
-- **Org GitHub App:** Admins connect the Zeron GitHub App installation(s) at the org level so every member can browse org repositories and spin up Org Cloud sessions without individual re-linking.
+- **Org GitHub App:** Admins connect the Cielon GitHub App installation(s) at the org level so every member can browse org repositories and spin up Org Cloud sessions without individual re-linking.
 - **Usage Policy (Security Default):**
   - By default (`allowLocalVaultLeases = false`), org vault credentials and GitHub tokens are **only** leased to enrolled `OrgCloudAccount` sandboxes (`org-cloud-{uuid}`), so raw org API keys never land on developer laptops and revoking a member severs credential access immediately.
   - Admins may optionally flip `allowLocalVaultLeases = true`, allowing verified local devices (enrolled via Ed25519 device key in `vault-org-devices/{orgId}`) to pull short-lived revocable grants. Local personal credentials remain available as fallback/choice.
@@ -326,7 +326,7 @@ Personal Cloud (`cloud1/{orgId}/{userId}`) remains unchanged for individual subs
 - **Catalog Storage:** Admins publish signed bundles (`plugin`, `template`, `theme`) or signed MCP server definitions (`mcp`) to R2 (`org-catalog/{orgId}/{kind}/{id}/{version}`), verified for SHA-256 and Ed25519 signature on upload and indexed in `OrgRoom.catalog_items`.
 - **Personal Devices (Consent Required):**
   - ZGX displays available items in `Settings → Org Catalog` (and surfaces org-recommended items inside Plugins / Templates / Themes / MCP settings) with **Org Verified** and **Recommended** badges.
-  - Installing an org plugin, template, or MCP on a local laptop still triggers Zeron's local consent window (`apps/zgx/ui/consent.luau`, `apps/zgx/src/plugins/consent.rs`) and capability grants (`apps/zgx/src/plugins/grants.rs`), using the org's Ed25519 key for signature verification (`crates/engine/src/plugins/`).
+  - Installing an org plugin, template, or MCP on a local laptop still triggers Cielon's local consent window (`apps/zgx/ui/consent.luau`, `apps/zgx/src/plugins/consent.rs`) and capability grants (`apps/zgx/src/plugins/grants.rs`), using the org's Ed25519 key for signature verification (`crates/engine/src/plugins/`).
 - **Org Cloud Sandboxes:**
   - Items marked `auto_load_cloud = true` by an org admin are automatically fetched, signature-verified, and provisioned into newly created/woken Org Cloud sandboxes.
 
@@ -343,7 +343,7 @@ Personal Cloud (`cloud1/{orgId}/{userId}`) remains unchanged for individual subs
 | **Teammate tries to browse a local laptop** | The edge refuses device and preview access through a local share. The engine denies peer device operations. A confirmed Driver can still ask the local agent to act with its existing permissions. The promotion warning explains this risk. |
 | **Compromised org admin pushes malicious code to laptops** | Personal laptops never auto-install/execute org plugins, templates, or MCPs silently; local consent + capability grants remain required on device. |
 | **Removed member retains stale JWT access** | `UserDirectory` `/workos/webhook` (`organization_membership.deleted`) and `DELETE /members` / `leave` immediately notify `OrgRoom` → increments revocation epoch, revokes org vault leases, and pushes close `4403` to `OrgRoom`, `ChatRoom`, `DeviceRoom`, and `PreviewRoom`. |
-| **Cross-org data or token leakage in local engine** | Each active org runs its own detached `zeron-engine` process bound to `{data_dir}/orgs/{org_id}/{user_id}/` and isolated `d3/{orgId}/{deviceId}` `DeviceRoom`. |
+| **Cross-org data or token leakage in local engine** | Each active org runs its own detached `cielon-engine` process bound to `{data_dir}/orgs/{org_id}/{user_id}/` and isolated `d3/{orgId}/{deviceId}` `DeviceRoom`. |
 
 ### 6.2 Member Offboarding Flow
 
@@ -387,7 +387,7 @@ Triggered by `DELETE /auth/orgs/:orgId/members/:id`, `POST /auth/orgs/:orgId/lea
 
 ## 8. Phased Implementation Roadmap
 
-Rollout is guarded by an edge environment toggle (`ORG_MULTIPLAYER`) and `zeron_proto::workspace::capabilities` flags (`multiplayer-v1`, `session-comments-v1`, `session-fork-v1`, `org-cloud-v1`).
+Rollout is guarded by an edge environment toggle (`ORG_MULTIPLAYER`) and `cielon_proto::workspace::capabilities` flags (`multiplayer-v1`, `session-comments-v1`, `session-fork-v1`, `org-cloud-v1`).
 
 ### Milestone 1 — Multi-Org Foundation & Per-Org Detached Engines
 - **Scope:**
@@ -415,17 +415,17 @@ Rollout is guarded by an edge environment toggle (`ORG_MULTIPLAYER`) and `zeron_
 - **Scope:**
   - Add `author_user_id` / `author_name` to `crates/doc/src/schema.rs` and `crates/doc/src/commands.rs`; implement edge-verified `command_authors` enforcement (`0x19`/`0x1a`) in `ChatRoom` and `doc_host.rs`.
   - Add speaker attribution in `crates/engine/src/sessions.rs` for shared runs.
-  - Implement `x-zeron-peer-grant` in `edge/src/device-room.ts` / `edge/src/forward.ts`, extend `DeviceFrameHeader` and `Caller::Peer` (`crates/rpc/src/caller.rs`, `crates/rpc/src/device_room.rs`), and enforce checkout-root jailing + `includeIgnored=false` + write/terminal/approval policy checks in `crates/engine/src/rpc.rs`, `workspace_files.rs`, `workspace_search.rs`, `terminals.rs`.
+  - Implement `x-cielon-peer-grant` in `edge/src/device-room.ts` / `edge/src/forward.ts`, extend `DeviceFrameHeader` and `Caller::Peer` (`crates/rpc/src/caller.rs`, `crates/rpc/src/device_room.rs`), and enforce checkout-root jailing + `includeIgnored=false` + write/terminal/approval policy checks in `crates/engine/src/rpc.rs`, `workspace_files.rs`, `workspace_search.rs`, `terminals.rs`.
   - Add session-scoped `PreviewRoom` (`preview-chat1/{chatId}`) in `edge/src/preview-room.ts` and `edge/src/preview-route.ts`.
   - Implement `ForkChat` RPC across `crates/engine` and ZGX UI, plus desktop (`crates/engine/src/desktop_notify.rs`) and APNs (`edge/src/push-notify.ts`) notifications for shares and `@mentions`.
 - **Verification:**
-  - Vitest `workerd` tests for `x-zeron-peer-grant` header stripping on untrusted client requests, Driver admission on `DeviceRoom`, and `preview-chat1/{chatId}` filtering.
+  - Vitest `workerd` tests for `x-cielon-peer-grant` header stripping on untrusted client requests, Driver admission on `DeviceRoom`, and `preview-chat1/{chatId}` filtering.
   - Rust security integration tests verifying path-traversal refusal, `includeIgnored` suppression, un-opted-in terminal/write refusal, `owner_only_approvals` rejection, and `ForkChat` transcript handoff.
 
 ### Milestone 4 — Org Cloud, Billing, Org Vault & Offboarding
 - **Scope:**
   - Add `OrgCloudAccount` DO (`org-cloud1/{orgId}`) reusing `metering.ts`, `stripe.ts`, and Cloud workflows with per-member usage tracking and spend caps (`edge/src/cloud/`).
-  - Extend `zeron-vault` (`edge/vault/src/`) and `edge/src/vault-routes.ts` with admin-managed `vault-org/{orgId}` provider credentials, org GitHub App installations, and `allowLocalVaultLeases` policy enforcement.
+  - Extend the Vault Worker (`cielon-vault` / legacy self-hosted `zeron-vault`, `edge/vault/src/`) and `edge/src/vault-routes.ts` with admin-managed `vault-org/{orgId}` provider credentials, org GitHub App installations, and `allowLocalVaultLeases` policy enforcement.
   - Complete end-to-end member offboarding automation (socket eviction `4403`, Org Cloud owner reassignment, personal-host freeze).
   - Add ZGX composer Personal vs Org Cloud picker, `Settings → Cloud` (Personal/Org tabs), `Settings → Providers` Org Vault tab, and `Settings → Members` spend caps.
 - **Verification:**

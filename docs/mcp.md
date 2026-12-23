@@ -2,11 +2,11 @@
 
 `cielon mcp` serves the Model Context Protocol on stdin/stdout and proxies every
 tool into the running engine's localhost IPC (`ws://127.0.0.1:$CIELON_IPC_PORT`,
-default 27654) — the same `zeron_rpc` surface the headed app and `cielon sync`
+default 27654) — the same `cielon_rpc` surface the headed app and `cielon sync`
 dial. It is a subcommand of the one `cielon` binary: no Node runtime, no extra
 install, a few MB resident.
 
-Crate: `crates/mcp` (`zeron-mcp`). The protocol layer is hand-rolled
+Crate: `crates/mcp` (`cielon-mcp`). The protocol layer is hand-rolled
 (`initialize`, `ping`, `tools/list`, `tools/call`; newline-delimited JSON-RPC
 2.0) — the repo already owns JSON-RPC framing for the Codex and ACP drivers and
 the stdio tool-server subset is tiny, so no SDK dependency was taken.
@@ -20,11 +20,13 @@ originating chat in the environment:
 | ----------------------- | -------------------------------------------------------- |
 | `CIELON_IPC_PORT`        | Engine to proxy (default 27654).                         |
 | `CIELON_IPC_TOKEN_FILE`  | The engine's IPC bearer file (see below).                |
-| `ZERON_CHAT_ID`         | The chat whose agent spawned this server.                |
-| `ZERON_DEVICE_ID`       | That chat's host device.                                 |
-| `ZERON_SIDE_CHATS_ONLY` | `1`: the agent has no subagent tools of its own (below). |
+| `CIELON_CHAT_ID`         | The chat whose agent spawned this server.                |
+| `CIELON_DEVICE_ID`       | That chat's host device.                                 |
+| `CIELON_SIDE_CHATS_ONLY` | `1`: the agent has no subagent tools of its own (below). |
 
-`ZERON_SIDE_CHATS_ONLY=1`: the host device turned the provider's native
+*(Legacy `ZERON_*` equivalents remain accepted as fallbacks.)*
+
+`CIELON_SIDE_CHATS_ONLY=1`: the host device turned the provider's native
 subagents off (Settings → Providers), so `initialize` tells the agent to
 delegate with `create_chats`. Never set for a chat that has a parent, nor
 for one whose host doesn't know its parent yet.
@@ -35,22 +37,22 @@ The IPC port is loopback-only, but loopback is not an identity: any local
 process could otherwise drive the engine (start agents, broker Cloud vault
 grants). Every engine start that binds the port mints a fresh 32-byte token
 and writes it to `{data_dir}/ipc-token` (owner-only `0600`, atomic replace;
-on Windows the file inherits `%LOCALAPPDATA%\Zeron`'s per-user ACL). The
+on Windows the file inherits `%LOCALAPPDATA%\Cielon`'s per-user ACL). The
 WebSocket handshake must carry `Authorization: Bearer <token>` (compared in
 constant time) and is refused with `401` otherwise; the browser `Origin`
 rejection (`403`) still applies on top. In-process (in-memory) transports are
 unaffected.
 
 Clients resolve the token at every dial — `$CIELON_IPC_TOKEN`, then the file
-named by `$CIELON_IPC_TOKEN_FILE`, then `{CIELON_DATA_DIR or ~/.zeron}/ipc-token`
-(`zeron_rpc::connect_ipc`) — so they follow the rotation across engine
+named by `$CIELON_IPC_TOKEN_FILE`, then `{CIELON_DATA_DIR or ~/.cielon}/ipc-token`
+(`cielon_rpc::connect_ipc`) — so they follow the rotation across engine
 restarts. The engine hands injected servers the file PATH
 (`CIELON_IPC_TOKEN_FILE`), never the token itself: Claude receives this env on
 its command line (`--mcp-config <inline json>`), which other local users can
 read with `ps`. A client run against a different data dir (e.g. a viewport on
 a daemon's port) sets `CIELON_IPC_TOKEN_FILE` to the daemon's file.
 
-When `ZERON_CHAT_ID` is set, every `send_message` is prefixed with a
+When `CIELON_CHAT_ID` is set, every `send_message` is prefixed with a
 `[Message from Cielon chat <title> (<id8>) …]` line so the receiving agent and the
 human reading that transcript can tell an agent-to-agent message from a typed
 one, and the server refuses to message its own chat. The transcript renders
@@ -85,7 +87,7 @@ repository. Without it, a child of a Cloud chat shares the parent's machine. A
 Cloud machine starts children only for the chat it runs, and sees and manages
 only those children (docs/design/cloud-device.md, "Delegation").
 
-For children, `parent` (id, prefix, or title) overrides the origin (`ZERON_CHAT_ID`).
+For children, `parent` (id, prefix, or title) overrides the origin (`CIELON_CHAT_ID`).
 `list_chats { parent }` returns children, and chat summaries carry `parentChatId`.
 Rows from older engines read as parentless; a dangling parent id is tolerated.
 
@@ -109,9 +111,9 @@ dialect and leaves the user's configured servers alone:
 | ACP (Devin, Grok, Hermes, Antigravity) | `session/new` and `session/load` → `mcpServers: [{name, command, args, env}]` |
 | Pi | Per-run `--extension` bridges stdio MCP into Pi tools in the native RPC process |
 | Oh My Pi | Per-run `--extension` bridges stdio MCP into Oh My Pi tools, reusing Pi's bridge |
-| OpenCode | Child-only `OPENCODE_CONFIG_CONTENT`: `mcp.zeron` on 1.x, `mcp.servers.zeron` on 2.x |
-| Codex   | `thread/start` config overrides `mcp_servers.zeron.{command,args,env}` |
-| Cursor  | SDK `Agent.create` / `Agent.resume` → inline `mcpServers.zeron`, plus `local.settingSources: ["user", "team", "mdm", "plugins"]` so `~/.cursor/mcp.json` and plugin servers load (not `project`: the SDK skips MCP approvals, so repo-defined servers would run unprompted) |
+| OpenCode | Child-only `OPENCODE_CONFIG_CONTENT`: `mcp.cielon` on 1.x, `mcp.servers.cielon` on 2.x |
+| Codex   | `thread/start` config overrides `mcp_servers.cielon.{command,args,env}` |
+| Cursor  | SDK `Agent.create` / `Agent.resume` → inline `mcpServers.cielon`, plus `local.settingSources: ["user", "team", "mdm", "plugins"]` so `~/.cursor/mcp.json` and plugin servers load (not `project`: the SDK skips MCP approvals, so repo-defined servers would run unprompted) |
 
 OpenCode preserves inherited inline configuration and other servers. Its config
 shape follows the installed binary's major version. Cursor uses the SDK's
@@ -120,7 +122,7 @@ shape follows the installed binary's major version. Cursor uses the SDK's
 [2.x MCP format](https://opencode.ai/v2/docs/mcp-servers) differ.
 Pi's temporary extension lives only for the native RPC process lifetime;
 user settings, extensions, and session arguments remain intact. The bridge
-registers `zeron_<tool>` tools, propagates cancellation and errors, and closes
+registers `cielon_<tool>` tools, propagates cancellation and errors, and closes
 the MCP child when the Pi session shuts down.
 
 Title runs never carry it. A run with no served port (embedded engine that
@@ -201,13 +203,13 @@ between turns are labeled **Send next** in the composer.
 The opt-in `steering_live` engine test checks a rapid burst, foreground and
 background process survival, retained context, exactly-once effects, and ordered
 normal queue delivery. For Claude, Cursor and Codex it additionally requires the
-burst to finish within the original turn. Set `ZERON_TEST_BURST=6` to reproduce a
-six-message burst; select an inexpensive model with `ZERON_TEST_MODEL` and the
-harness with `ZERON_TEST_HARNESS`. Codex is checked for child survival during
+burst to finish within the original turn. Set `CIELON_TEST_BURST=6` to reproduce a
+six-message burst; select an inexpensive model with `CIELON_TEST_MODEL` and the
+harness with `CIELON_TEST_HARNESS` (legacy `ZERON_TEST_*` fallbacks also work). Codex is checked for child survival during
 the active tool: its runtime cleans up background jobs on normal tool completion
 even without steering. Other providers also check a job that outlives that tool.
 
-For conversational redirection, run `cargo run -p zeron-harness --example
+For conversational redirection, run `cargo run -p cielon-harness --example
 cursor_steering_probe -- gemini-3-flash`. It sends six bare digits during streamed
 prose and requires only the latest requested answer. Counting turn completions
 alone cannot distinguish real steering from serial responses inside one run.
@@ -221,7 +223,7 @@ done (this was the one bug the first live run found).
 
 ### Visual replies
 
-`show_visual` is listed only when `ZERON_CHAT_ID` is set: it shows an
+`show_visual` is listed only when `CIELON_CHAT_ID` is set: it shows an
 interactive visual (chart, table, dashboard, diagram, simulation, 3D view)
 inline in the calling chat, above the agent's final reply. A visual is a Luau
 script, not a web page. The script builds its data and state once and returns a
@@ -230,7 +232,7 @@ text, stats, tables, charts, tabs, toggles, sliders, buttons, links, 2D
 canvases, 3D scenes, and GPU shaders). Controls call the script's handlers, and Cielon renders
 the view again.
 
-`crates/visual` (`zeron-visual`) is the runtime. Scripts run in a Luau sandbox
+`crates/visual` (`cielon-visual`) is the runtime. Scripts run in a Luau sandbox
 with only the `string`, `table`, `math`, `utf8` and `bit32` libraries (no I/O,
 network, or `require`), a 64 MB memory cap, and a time budget per call (250 ms
 for setup, renders and handlers, 60 ms per canvas or scene frame), so a runaway
@@ -241,7 +243,7 @@ are theme tokens (`text`, `muted`, `faint`, `accent`, `on-accent`, `success`,
 `warning`, `danger`, `border`, `chart1`…`chart6`), text sizes are steps on the
 transcript's type scale, the font is always the interface font, and layout nodes
 have no fill, border, shadow, padding, or font props; using one is an error that
-names the rule. 3D scenes render on the GPU (`zeron-visual-gpu`: physically
+names the rule. 3D scenes render on the GPU (`cielon-visual-gpu`: physically
 based materials, shadows, glass with dispersion, glTF models, textures,
 environment maps, sprites and bloom), with the runtime's software rasterizer
 (`raster.rs`) as the fallback where there's no GPU: Cielon frames an orbit
@@ -252,13 +254,13 @@ other devices like attachments. `ui.shader` takes Shadertoy-style GLSL
 (`mainImage`, `iResolution`, `iTime`, `iMouse`, plus `iCamera` for an orbit
 camera, named float inputs bound to the script's state, `iNoise`, and up to four
 Shadertoy-style buffer passes read as `iChannel0`-`3`, with feedback from their
-own previous frame); `zeron_visual::shader` wraps each pass in a GLSL 4.50
+own previous frame); `cielon_visual::shader` wraps each pass in a GLSL 4.50
 program and validates it with naga, so a compile error reaches the agent with
 its pass and line. A shader composites onto the chat by `blend` (`alpha`,
 `light` for emitted light where black is clear, or `opaque`) with optional
 bloom, so it never sits in a black box.
 
-The engine runs every script before showing it (`zeron_visual::check`: setup,
+The engine runs every script before showing it (`cielon_visual::check`: setup,
 the first render, every canvas and scene draw, then each tab, toggle, slider
 end, and button once) and returns the first error with its line, so the agent
 fixes it before the reader sees anything. A passing script is stored in uploads
@@ -371,7 +373,7 @@ transcript or missing response at the deadline returns `timedOut`.
 
 ## Delegating across providers
 
-The `zeron` server is injected into every real harness (table above), and
+The `cielon` server is injected into every real harness (table above), and
 `create_chat` takes any `harness`, so every provider agent can hand work to any
 other: Claude Code → Codex and the reverse, or to Cursor, OpenCode, and so on.
 `list_harnesses` marks each provider:
@@ -444,9 +446,9 @@ both the MCP transport and engine support concurrent chat runs.
 
 ## CLI-first tools, 2-tool sandboxed bridge & external MCP pool
 
-By default, Cielon runs **CLI-first** (`RunRequest.mcp = None`) instead of injecting 58 `mcp__zeron__*` tool schemas (~45 KB / ~12,000+ tokens) and per-chat MCP connections into every agent:
+By default, Cielon runs **CLI-first** (`RunRequest.mcp = None`) instead of injecting 58 `mcp__cielon__*` (or legacy `mcp__zeron__*`) tool schemas (~45 KB / ~12,000+ tokens) and per-chat MCP connections into every agent:
 
-- **Run-scoped stateless CLI (`ZERON_RUN_FILE`)**: every agent run receives `ZERON_RUN_FILE` pointing to a `0600` JSON file (`{"url":"http://127.0.0.1:<port>/mcp","token":"<run-token>"}`) inside a private `0700` per-engine directory (revoked and unlinked when the run's `Grant` drops; the env var name intentionally omits `KEY`/`SECRET`/`TOKEN` so Codex's default shell env policy preserves it), plus `{data_dir}/bin` on `PATH` so `cielon` resolves to the running engine binary. Fast-path std-only subcommands (`crates/mcp/src/cli.rs`) short-circuit before clap/tokio/engine setup (~2–3 ms startup, zero persistent child processes):
+- **Run-scoped stateless CLI (`CIELON_RUN_FILE`)**: every agent run receives `CIELON_RUN_FILE` (with legacy `ZERON_RUN_FILE` fallback) pointing to a `0600` JSON file (`{"url":"http://127.0.0.1:<port>/mcp","token":"<run-token>"}`) inside a private `0700` per-engine directory (revoked and unlinked when the run's `Grant` drops; the env var name intentionally omits `KEY`/`SECRET`/`TOKEN` so Codex's default shell env policy preserves it), plus `{data_dir}/bin` on `PATH` so `cielon` resolves to the running engine binary. Fast-path std-only subcommands (`crates/mcp/src/cli.rs`) short-circuit before clap/tokio/engine setup (~2–3 ms startup, zero persistent child processes):
   - `cielon tool list [--search <query>] [--json]`
   - `cielon tool schema <name> [--json]` (includes full `show_visual` Luau guide)
   - `cielon tool call <name> [<json_args>] [--stdin] [--json]`
@@ -454,18 +456,18 @@ By default, Cielon runs **CLI-first** (`RunRequest.mcp = None`) instead of injec
   - `cielon mcp tools [<server>] [--search <query>] [--refresh] [--json]`
   - `cielon mcp schema <server> <tool> [--json]`
   - `cielon mcp call <server> <tool> [<json_args>] [--stdin] [--json]`
-- **Compact developer instructions (~150 tokens)**: injected via native system/developer channels (`--append-system-prompt` on Claude Code, Pi and Oh My Pi, `developerInstructions` on Codex `thread/start` and `thread/resume`, and a first-turn `<zeron_cli>` block on ACP/Cursor/OpenCode/Muse), listing the CLI commands, connected external MCP server names, delegation rules, and `wait_on_background` guidance.
+- **Compact developer instructions (~150 tokens)**: injected via native system/developer channels (`--append-system-prompt` on Claude Code, Pi and Oh My Pi, `developerInstructions` on Codex `thread/start` and `thread/resume`, and a first-turn `<cielon_cli>` block on ACP/Cursor/OpenCode/Muse), listing the CLI commands, connected external MCP server names, delegation rules, and `wait_on_background` guidance.
 - **2-tool compact MCP bridge for sandboxed Codex**: macOS Seatbelt blocks loopback TCP in Codex `Auto` / `AutoAcceptEdits` / `Supervised` modes (`access != FullAccess`). For those sandboxed Codex runs only, Cielon attaches its loopback MCP server in `compact_bridge` mode, exposing **only 2 tiny tools** (~1.2 KB total instead of 58 tools / ~45 KB):
-  - `zeron_discover { kind?: "zeron"|"mcp", server?, search?, tool?, refresh? }`
-  - `zeron_call { kind?: "zeron"|"mcp", server?, tool, arguments? }`
+  - `cielon_discover { kind?: "cielon"|"mcp", server?, search?, tool?, refresh? }`
+  - `cielon_call { kind?: "cielon"|"mcp", server?, tool, arguments? }`
   Switching a parked Codex chat between `FullAccess` (CLI-only) and sandboxed modes (2-tool bridge) replaces the parked runtime automatically.
 - **One shared upstream client per external MCP server (`McpClientPool`)**: managed external MCP servers (Linear, Slack, Notion, Sentry, custom HTTP/SSE servers, and local stdio servers in **Settings → MCP**) are owned by one engine-hosted `McpClientPool` (`crates/engine/src/mcp_servers/pool.rs`):
   - Persistent Streamable HTTP connection pool with `Mcp-Session-Id` + `MCP-Protocol-Version` tracking, transparent `404` expired-session recovery, and generation-aware single-flight `401` OAuth refresh.
   - Legacy SSE (`GET` stream + same-origin `event: endpoint` POST) and lazily spawned local stdio child processes reaped by a deadline-driven, zero-idle-CPU reaper.
   - Paginated `tools/list` (following `nextCursor` across all pages) cached in `Arc` with TTL and invalidated on `notifications/tools/list_changed` or server edits/auth changes.
 - **Legacy escape hatches**:
-  - `ZERON_LEGACY_MCP=1` restores full 58-tool `RunRequest.mcp` injection for Cielon's own tools.
-  - `ZERON_DIRECT_MCP=1` restores direct per-server stamping of managed external MCP servers into `RunRequest.extra_mcp`.
+  - `CIELON_LEGACY_MCP=1` (or legacy `ZERON_LEGACY_MCP=1`) restores full 58-tool `RunRequest.mcp` injection for Cielon's own tools.
+  - `CIELON_DIRECT_MCP=1` (or legacy `ZERON_DIRECT_MCP=1`) restores direct per-server stamping of managed external MCP servers into `RunRequest.extra_mcp`.
 
 ## Smoke recipe
 
@@ -478,11 +480,11 @@ BIN=target/debug/cielon
 
 `create_chat` with `"prompt": "Reply with exactly the word pong", "wait": true`
 against a live daemon returns the assistant's `pong` in a few seconds; archive
-the chat afterwards with `archive_chat`. Unit tests (`cargo test -p zeron-mcp`)
+the chat afterwards with `archive_chat`. Unit tests (`cargo test -p cielon-mcp`)
 drive the whole tool set against an in-memory stub `RpcService`.
 
 An isolated stdio instance is available with
-`cargo run -p zeron-engine --example mcp_standalone_smoke`. It provides a temporary
+`cargo run -p cielon-engine --example mcp_standalone_smoke`. It provides a temporary
 project, an origin coordinator and a scripted `codex` adapter (`smoke-1`) returning
 `pong`. Discover its ids with the list tools, create `kind: "chat"` with a prompt
 and `wait: true`, then check `read_chat`, `send_message` and a mixed batch. The

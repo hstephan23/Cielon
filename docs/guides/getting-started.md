@@ -9,7 +9,7 @@ Cielon is built from the same codebase in four configurations. Installed edition
 | Aspect | Community | Standard / Team | Private Self-Hosted | Source / Dev Build |
 | --- | --- | --- | --- | --- |
 | **Platforms** | Apple silicon Mac (macOS 13+) | macOS 13+ (Apple silicon), Linux, Windows | Apple silicon Mac (macOS 13+) | macOS, Linux, Windows |
-| **App name & bundle ID** | `Cielon Community.app` (`dev.cielon.community`) | `Cielon.app` (`dev.cielon.app`) | `Cielon.app` (`dev.cielon.selfhost` or custom) | `zeron-zgx` + `cielon-engine` |
+| **App name & bundle ID** | `Cielon Community.app` (`dev.cielon.community`) | `Cielon.app` (`dev.cielon.app`) | `Cielon.app` (`dev.cielon.selfhost` or custom) | `cielon-zgx` + `cielon-engine` |
 | **Profile data directory** | `~/.cielon-community` | `~/.cielon-app` (`%LOCALAPPDATA%\Cielon` on Windows) | `~/.cielon` | `~/.cielon-dev` |
 | **Loopback IPC port** | `27674` | `27684` | `27664` | `27881` |
 | **Default collaboration** | Personal (Local) + Accountless Ed25519 Teams | WorkOS Team or Accountless Teams | Self-hosted WorkOS Edge | Local-only by default |
@@ -61,14 +61,14 @@ Install Rust **1.85+** (edition 2024; pinned automatically by `rust-toolchain.to
 
 ### Clone, build, and launch
 
-Cielon uses two Cargo workspaces: the root workspace builds the Rust engine (`cielon-engine`, internal package name `zeron`), and `apps/zgx` builds the desktop interface.
+Cielon uses two Cargo workspaces: the root workspace builds the Rust engine (`cielon-engine`, package `cielon`), and `apps/zgx` builds the desktop interface.
 
 ```sh
 git clone https://github.com/hstephan23/Cielon.git cielon
 cd cielon
 
 # 1. Build the background engine
-cargo build -p zeron --bin cielon-engine
+cargo build -p cielon --bin cielon-engine
 
 # 2. Launch the desktop app
 cd apps/zgx
@@ -81,7 +81,7 @@ Useful launch flags during development:
 cargo run --release -- main        # Jump straight to the main window
 cargo run --release -- onboarding  # Open onboarding flow directly
 cargo run --release -- gallery     # Component design-system workbench (light + dark)
-ZERON_ZGX_MOCK=1 cargo run --release -- main  # Include the simulated Mock agent
+CIELON_ZGX_MOCK=1 cargo run --release -- main  # Include the simulated Mock agent
 ```
 
 > [!IMPORTANT]

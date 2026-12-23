@@ -5,7 +5,7 @@
     "category": "Start Here",
     "url": "/docs/getting-started",
     "snippet": "Editions (Community, Team, Self-Hosted, Source), Apple Silicon Mac install, building from source, and Personal Local mode.",
-    "text": "Cielon is a local-first, open-source desktop workspace for working with AI coding agents. You can start completely locally without creating an account, switch agents inside the same conversation thread, and optionally collaborate with teammates or follow sessions from another device. Cielon is built from the same codebase in four configurations. Installed editions use isolated bundle identifiers, data directories, settings folders, and loopback ports so you can keep them side by side without conflicts. Aspect Community Standard / Team Private Self-Hosted Source / Dev Build Platforms Apple silicon Mac (macOS 13+) macOS 13+ (Apple silicon), Linux, Windows Apple silicon Mac (macOS 13+) macOS, Linux, Windows App name & bundle ID Cielon Community.app (dev.cielon.community) Cielon.app (dev.cielon.app) Cielon.app (dev.cielon.selfhost or custom) zeron-zgx + cielon-engine Profile data directory ~/.cielon-community ~/.cielon-app (%LOCALAPPDATA%\\Cielon on Windows) ~/.cielon ~/.cielon-dev Loopback IPC port 27674 27684 27664 27881 Default collaboration Personal (Local) + Accountless Ed25519 Teams WorkOS Team or Accountless Teams Self-hosted WorkOS Edge Local-only by default Hosted Cloud runners"
+    "text": "Cielon is a local-first, open-source desktop workspace for working with AI coding agents. You can start completely locally without creating an account, switch agents inside the same conversation thread, and optionally collaborate with teammates or follow sessions from another device. Cielon is built from the same codebase in four configurations. Installed editions use isolated bundle identifiers, data directories, settings folders, and loopback ports so you can keep them side by side without conflicts. Aspect Community Standard / Team Private Self-Hosted Source / Dev Build Platforms Apple silicon Mac (macOS 13+) macOS 13+ (Apple silicon), Linux, Windows Apple silicon Mac (macOS 13+) macOS, Linux, Windows App name & bundle ID Cielon Community.app (dev.cielon.community) Cielon.app (dev.cielon.app) Cielon.app (dev.cielon.selfhost or custom) cielon-zgx + cielon-engine Profile data directory ~/.cielon-community ~/.cielon-app (%LOCALAPPDATA%\\Cielon on Windows) ~/.cielon ~/.cielon-dev Loopback IPC port 27674 27684 27664 27881 Default collaboration Personal (Local) + Accountless Ed25519 Teams WorkOS Team or Accountless Teams Self-hosted WorkOS Edge Local-only by default Hosted Cloud runner"
   },
   {
     "title": "Getting Started",
@@ -13,7 +13,7 @@
     "category": "Start Here",
     "url": "/docs/getting-started#choose-an-edition",
     "snippet": "Cielon is built from the same codebase in four configurations. Installed editions use isolated bundle identifiers, data directories, settings folders, and loopb…",
-    "text": "Cielon is built from the same codebase in four configurations. Installed editions use isolated bundle identifiers, data directories, settings folders, and loopback ports so you can keep them side by side without conflicts. Aspect Community Standard / Team Private Self-Hosted Source / Dev Build Platforms Apple silicon Mac (macOS 13+) macOS 13+ (Apple silicon), Linux, Windows Apple silicon Mac (macOS 13+) macOS, Linux, Windows App name & bundle ID Cielon Community.app (dev.cielon.community) Cielon.app (dev.cielon.app) Cielon.app (dev.cielon.selfhost or custom) zeron-zgx + cielon-engine Profile d"
+    "text": "Cielon is built from the same codebase in four configurations. Installed editions use isolated bundle identifiers, data directories, settings folders, and loopback ports so you can keep them side by side without conflicts. Aspect Community Standard / Team Private Self-Hosted Source / Dev Build Platforms Apple silicon Mac (macOS 13+) macOS 13+ (Apple silicon), Linux, Windows Apple silicon Mac (macOS 13+) macOS, Linux, Windows App name & bundle ID Cielon Community.app (dev.cielon.community) Cielon.app (dev.cielon.app) Cielon.app (dev.cielon.selfhost or custom) cielon-zgx + cielon-engine Profile "
   },
   {
     "title": "Getting Started",
@@ -60,8 +60,8 @@
     "section": "Clone, build, and launch",
     "category": "Start Here",
     "url": "/docs/getting-started#clone-build-and-launch",
-    "snippet": "Cielon uses two Cargo workspaces: the root workspace builds the Rust engine (cielon-engine, internal package name zeron), and apps/zgx builds the desktop interf…",
-    "text": "Cielon uses two Cargo workspaces: the root workspace builds the Rust engine (cielon-engine, internal package name zeron), and apps/zgx builds the desktop interface. Useful launch flags during development: Development builds default to ~/.cielon-dev on port 27881 and refuse to attach to installed production profiles or ports (27684, 27674, 27664) unless you explicitly pass CIELON_ZGX_ENGINE_PRODUCTION=1."
+    "snippet": "Cielon uses two Cargo workspaces: the root workspace builds the Rust engine (cielon-engine, package cielon), and apps/zgx builds the desktop interface. Useful l…",
+    "text": "Cielon uses two Cargo workspaces: the root workspace builds the Rust engine (cielon-engine, package cielon), and apps/zgx builds the desktop interface. Useful launch flags during development: Development builds default to ~/.cielon-dev on port 27881 and refuse to attach to installed production profiles or ports (27684, 27674, 27664) unless you explicitly pass CIELON_ZGX_ENGINE_PRODUCTION=1."
   },
   {
     "title": "Getting Started",
@@ -181,7 +181,7 @@
     "category": "Core Workspace",
     "url": "/docs/agents#testing-offline-with-the-mock-agent",
     "snippet": "To test Cielon's interface, streaming markdown, subagents, todos, or multiplayer flows without consuming real tokens or connecting to the internet, launch with …",
-    "text": "To test Cielon's interface, streaming markdown, subagents, todos, or multiplayer flows without consuming real tokens or connecting to the internet, launch with the simulated Mock harness: Optional engine knobs for shaping simulated runs: Environment variable Effect ZERON_HARNESS=mock Enables the Mock harness directly on a standalone/headless engine ZERON_MOCK_DELAY_MS=900 Slows streaming output to inspect live transitions ZERON_MOCK_THINKING=1 Emits markdown-heavy thinking blocks ZERON_MOCK_SUBAGENT=1 Spawns simulated subagent transcripts ZERON_MOCK_TODO=1 Works through an 8-item checklist in "
+    "text": "To test Cielon's interface, streaming markdown, subagents, todos, or multiplayer flows without consuming real tokens or connecting to the internet, launch with the simulated Mock harness: Optional engine knobs for shaping simulated runs: Environment variable Effect CIELON_HARNESS=mock Enables the Mock harness directly on a standalone/headless engine CIELON_MOCK_DELAY_MS=900 Slows streaming output to inspect live transitions CIELON_MOCK_THINKING=1 Emits markdown-heavy thinking blocks CIELON_MOCK_SUBAGENT=1 Spawns simulated subagent transcripts CIELON_MOCK_TODO=1 Works through an 8-item checklis"
   },
   {
     "title": "Navigators & Fleets",
@@ -677,7 +677,7 @@
     "category": "Customize",
     "url": "/docs/customization",
     "snippet": "Templates (v3, v2, Cielon Liquid), Safe Mode, preview consent, 19 built-in themes + VS Code import, WCAG contrast hardening, and signed plugins.",
-    "text": "Cielon separates layout (Templates), colors (Themes), and extensions (Plugins) into clean layers — so you can switch themes without changing layout, preview custom interfaces safely, and extend Cielon with signed plugins. A template is a folder of Luau UI files (app.luau, screens/, ds/, assets/) laid over Cielon's built-in interface in <data>/templates/.live/. Any file a template omits automatically inherits Cielon's own copy, and edits hot-reload in place without losing state. Open Settings → Templates to switch between the three built-in templates: Cielon v3 (zeron, default) — Inset rounded cards under the title bar with split chats (up to 6 panes side by side). Cielon v2 (zeron-v2) — Classic single-page layout (one chat at a time, no cards). Bundled and updated automatically with Cielon. Cielon Liquid (cielon-liquid) — The v3 multi-pane layout styled with glass panels and a refractive composer that follows light and dark schemes. With Frosted glass enabled, open Settings → Appearance → Cielon Liquid: Glass presets: Choose Crystal (bright edge, clear tint), Frosted (soft neutral tint), Smoked (denser slate tint), or Solid (disables glass effects). Adaptive contrast: Automatically"
+    "text": "Cielon separates layout (Templates), colors (Themes), and extensions (Plugins) into clean layers — so you can switch themes without changing layout, preview custom interfaces safely, and extend Cielon with signed plugins. A template is a folder of Luau UI files (app.luau, screens/, ds/, assets/) laid over Cielon's built-in interface in <data>/templates/.live/. Any file a template omits automatically inherits Cielon's own copy, and edits hot-reload in place without losing state. Open Settings → Templates to switch between the three built-in templates: Cielon v3 (cielon, default) — Inset rounded cards under the title bar with split chats (up to 6 panes side by side). Cielon v2 (cielon-v2) — Classic single-page layout (one chat at a time, no cards). Bundled and updated automatically with Cielon. Cielon Liquid (cielon-liquid) — The v3 multi-pane layout styled with glass panels and a refractive composer that follows light and dark schemes. With Frosted glass enabled, open Settings → Appearance → Cielon Liquid: Glass presets: Choose Crystal (bright edge, clear tint), Frosted (soft neutral tint), Smoked (denser slate tint), or Solid (disables glass effects). Adaptive contrast: Automatical"
   },
   {
     "title": "Customization",
@@ -685,7 +685,7 @@
     "category": "Customize",
     "url": "/docs/customization#templates-cielon-liquid",
     "snippet": "A template is a folder of Luau UI files (app.luau, screens/, ds/, assets/) laid over Cielon's built-in interface in <data>/templates/.live/. Any file a template…",
-    "text": "A template is a folder of Luau UI files (app.luau, screens/, ds/, assets/) laid over Cielon's built-in interface in <data>/templates/.live/. Any file a template omits automatically inherits Cielon's own copy, and edits hot-reload in place without losing state. Open Settings → Templates to switch between the three built-in templates: Cielon v3 (zeron, default) — Inset rounded cards under the title bar with split chats (up to 6 panes side by side). Cielon v2 (zeron-v2) — Classic single-page layout (one chat at a time, no cards). Bundled and updated automatically with Cielon. Cielon Liquid (cielo"
+    "text": "A template is a folder of Luau UI files (app.luau, screens/, ds/, assets/) laid over Cielon's built-in interface in <data>/templates/.live/. Any file a template omits automatically inherits Cielon's own copy, and edits hot-reload in place without losing state. Open Settings → Templates to switch between the three built-in templates: Cielon v3 (cielon, default) — Inset rounded cards under the title bar with split chats (up to 6 panes side by side). Cielon v2 (cielon-v2) — Classic single-page layout (one chat at a time, no cards). Bundled and updated automatically with Cielon. Cielon Liquid (cie"
   },
   {
     "title": "Customization",
@@ -701,7 +701,7 @@
     "category": "Customize",
     "url": "/docs/customization#safe-mode-automatic-fallback",
     "snippet": "A broken template can never lock you out of Cielon: Per-file fallback: If one Luau file fails to load or render, Cielon swaps just that file back to its built-i…",
-    "text": "A broken template can never lock you out of Cielon: Per-file fallback: If one Luau file fails to load or render, Cielon swaps just that file back to its built-in copy and reports the error. Protected surfaces: Templates can never override screens/plugins/, screens/templates/, account/, .luaurc, or the permission consent window (ui/consent.luau). Choosing View → Use Cielon v3 from the menu bar Holding Option (⌥) / Alt while launching Cielon Running cielon --safe-mode (or cielon template use zeron while closed) Clicking Revert on a preview toast (Automatic) Two consecutive launch crashes under a"
+    "text": "A broken template can never lock you out of Cielon: Per-file fallback: If one Luau file fails to load or render, Cielon swaps just that file back to its built-in copy and reports the error. Protected surfaces: Templates can never override screens/plugins/, screens/templates/, account/, .luaurc, or the permission consent window (ui/consent.luau). Choosing View → Use Cielon v3 from the menu bar Holding Option (⌥) / Alt while launching Cielon Running cielon --safe-mode (or cielon template use cielon while closed) Clicking Revert on a preview toast (Automatic) Two consecutive launch crashes under "
   },
   {
     "title": "Customization",
@@ -757,7 +757,7 @@
     "category": "Customize",
     "url": "/docs/customization#plugins",
     "snippet": "Plugins add sidebar badges, companion panel tabs, custom pages, new-chat visuals, and optional headless background services (service.luau). They live in <data>/…",
-    "text": "Plugins add sidebar badges, companion panel tabs, custom pages, new-chat visuals, and optional headless background services (service.luau). They live in <data>/plugins/<id>/ with a zeron-plugin.json manifest and init.luau."
+    "text": "Plugins add sidebar badges, companion panel tabs, custom pages, new-chat visuals, and optional headless background services (service.luau). They live in <data>/plugins/<id>/ with a cielon-plugin.json manifest, init.luau, and cielon.luau (legacy zeron-plugin.json and zeron.luau remain supported)."
   },
   {
     "title": "Customization",
@@ -773,7 +773,7 @@
     "category": "Customize",
     "url": "/docs/customization#ed25519-signing-verification-consent",
     "snippet": "Cryptographic attribution: Each device generates an Ed25519 plugin signing key registered to your account on Edge. The engine verifies plugin signatures and ser…",
-    "text": "Cryptographic attribution: Each device generates an Ed25519 plugin signing key registered to your account on Edge. The engine verifies plugin signatures and serves immutable snapshots to the desktop UI (by Cielon, by you, Made on one of your devices, by @username, Unverified, or blocked if Changed since you allowed it). Isolated consent window: Installing a third-party .zeron-plugin bundle (from file, URL, GitHub release, or git repo), installing via an agent, requesting privileged permissions (commands, native, service, devices, ui.replace, accounts.switch, models.set, messages.send), or upgr"
+    "text": "Cryptographic attribution: Each device generates an Ed25519 plugin signing key registered to your account on Edge. The engine verifies plugin signatures and serves immutable snapshots to the desktop UI (by Cielon, by you, Made on one of your devices, by @username, Unverified, or blocked if Changed since you allowed it). Isolated consent window: Installing a third-party .cielon-plugin bundle (or legacy .zeron-plugin, from file, URL, GitHub release, or git repo), installing via an agent, requesting privileged permissions (commands, native, service, devices, ui.replace, accounts.switch, models.se"
   },
   {
     "title": "Customization",
@@ -869,7 +869,7 @@
     "category": "CLI & Automation",
     "url": "/docs/cli-and-mcp",
     "snippet": "Complete cielon CLI reference, Linux headless daemon, cielon tool & cielon mcp fast-path commands, external MCP pool, and mobile companions.",
-    "text": "Every packaged Cielon install ships the cielon CLI alongside the desktop app, and the standalone apps/zeron binary runs the full engine headless with zero windowing dependencies. Global flag: --org <ORG_ID> targets a specific running organization engine daemon. Launch the desktop window in safe mode with cielon --safe-mode, or open a deep link with cielon <cielon://...>. Command Purpose cielon headless Run the engine without a desktop window (serves localhost IPC; joins Edge rooms when synced or in a native team). cielon status Show active workspace scope (Local, Synced, Development), authentication state, and engine health. cielon sync Live sync diagnostics: per-room connection states, ack ages, and rejoin/probe/resync counters. cielon login / cielon logout Sign in or out of WorkOS session.json while the engine is stopped (not available in Community; use cielon team). cielon update [--check] Check for or apply signed updates (--check exits with code 1 if an update is available). Manage an always-on headless engine on macOS (~/Library/LaunchAgents/) or Linux (~/.config/systemd/user/cielon.service with optional ~/.cielon-app/env): (Windows background service installation is not yet "
+    "text": "Every packaged Cielon install ships the cielon CLI alongside the desktop app, and the standalone apps/cielon binary runs the full engine headless with zero windowing dependencies. Global flag: --org <ORG_ID> targets a specific running organization engine daemon. Launch the desktop window in safe mode with cielon --safe-mode, or open a deep link with cielon <cielon://...>. Command Purpose cielon headless Run the engine without a desktop window (serves localhost IPC; joins Edge rooms when synced or in a native team). cielon status Show active workspace scope (Local, Synced, Development), authentication state, and engine health. cielon sync Live sync diagnostics: per-room connection states, ack ages, and rejoin/probe/resync counters. cielon login / cielon logout Sign in or out of WorkOS session.json while the engine is stopped (not available in Community; use cielon team). cielon update [--check] Check for or apply signed updates (--check exits with code 1 if an update is available). Manage an always-on headless engine on macOS (~/Library/LaunchAgents/) or Linux (~/.config/systemd/user/cielon.service with optional ~/.cielon-app/env): (Windows background service installation is not yet"
   },
   {
     "title": "CLI, MCP & Headless",
@@ -932,8 +932,8 @@
     "section": "Fast-path agent CLI: cielon tool & cielon mcp",
     "category": "CLI & Automation",
     "url": "/docs/cli-and-mcp#fast-path-agent-cli-cielon-tool-cielon-mcp",
-    "snippet": "Inside an agent session, Cielon injects a per-run loopback endpoint (ZERON_RUN_FILE pointing to a Unix socket or 127.0.0.1 HTTP server with a per-run bearer tok…",
-    "text": "Inside an agent session, Cielon injects a per-run loopback endpoint (ZERON_RUN_FILE pointing to a Unix socket or 127.0.0.1 HTTP server with a per-run bearer token). Agents can invoke Cielon's built-in tools and connected external MCP servers directly from their shell — fast and stateless, without booting a separate MCP process:"
+    "snippet": "Inside an agent session, Cielon injects a per-run loopback endpoint (CIELON_RUN_FILE pointing to a Unix socket or 127.0.0.1 HTTP server with a per-run bearer to…",
+    "text": "Inside an agent session, Cielon injects a per-run loopback endpoint (CIELON_RUN_FILE pointing to a Unix socket or 127.0.0.1 HTTP server with a per-run bearer token). Agents can invoke Cielon's built-in tools and connected external MCP servers directly from their shell — fast and stateless, without booting a separate MCP process:"
   },
   {
     "title": "CLI, MCP & Headless",
@@ -973,7 +973,7 @@
     "category": "CLI & Automation",
     "url": "/docs/cli-and-mcp#mobile-companion-apps-ios-android",
     "snippet": "Cielon includes native iOS (Swift / UIKit in apps/ios/) and Android (Kotlin / Jetpack Compose in apps/android/) clients built on a shared Rust mobile core (crat…",
-    "text": "Cielon includes native iOS (Swift / UIKit in apps/ios/) and Android (Kotlin / Jetpack Compose in apps/android/) clients built on a shared Rust mobile core (crates/mobile via UniFFI). Phones act as peer devices over your Cielon Edge: no agent runs on the phone, while Rust handles CRDT sync, markdown layout, virtualization, and terminal emulation (zeron-term + zeron-term-link). From your phone you can browse projects and threads, stream transcripts live, queue prompts or steers, answer approvals/questions, inspect subagents and side chats, and attach to host terminals. See Cielon for iOS and Cie"
+    "text": "Cielon includes native iOS (Swift / UIKit in apps/ios/) and Android (Kotlin / Jetpack Compose in apps/android/) clients built on a shared Rust mobile core (crates/mobile via UniFFI). Phones act as peer devices over your Cielon Edge: no agent runs on the phone, while Rust handles CRDT sync, markdown layout, virtualization, and terminal emulation (cielon-term + cielon-term-link). From your phone you can browse projects and threads, stream transcripts live, queue prompts or steers, answer approvals/questions, inspect subagents and side chats, and attach to host terminals. See Cielon for iOS and C"
   },
   {
     "title": "Self-Hosting Edge & Cloud",
@@ -981,7 +981,7 @@
     "category": "Self-Hosting",
     "url": "/docs/self-hosting",
     "snippet": "Deploy a minimal AUTH_MODE=native Teams Edge or full WorkOS + Vault + Cloud stack with Boat, GCP GCE, or GCP Firecracker KVM microVMs.",
-    "text": "Cielon's backend runs on Cloudflare Workers + SQLite Durable Objects + R2 with zero external database servers (no Postgres or Redis required). You can self-host at two levels: Profile A — Minimal Accountless Teams Edge (AUTH_MODE=native): Just one Cloudflare Worker + R2 bucket. Supports accountless Ed25519 teams, multiplayer sharing, Team Notes, Consented Request Control, Fork & Propose, E2EE device pairing, remote terminals, previews, and mobile sync — with no WorkOS account, no Vault Worker, and no Cloud VMs required. Profile B — Full Team & Cloud Deployment (AUTH_MODE=workos or hybrid): Adds WorkOS authentication, the separate zeron-vault credential Worker, Cloud sandboxes (boat, gcp, or gcp-microvm Firecracker KVM microVMs), and optional private macOS release hosting (edge/cielon-install). Install dependencies for both Workers from the repository root: Verify local packaging and run the unit tests before creating your private Wrangler config: The checked-in edge/wrangler.jsonc and edge/vault/wrangler.jsonc are strictly for local development and dry runs. Create your own private, untracked Wrangler configs (e.g., edge/wrangler.prod.jsonc and edge/vault/wrangler.prod.jsonc) with "
+    "text": "Cielon's backend runs on Cloudflare Workers + SQLite Durable Objects + R2 with zero external database servers (no Postgres or Redis required). You can self-host at two levels: Profile A — Minimal Accountless Teams Edge (AUTH_MODE=native): Just one Cloudflare Worker + R2 bucket. Supports accountless Ed25519 teams, multiplayer sharing, Team Notes, Consented Request Control, Fork & Propose, E2EE device pairing, remote terminals, previews, and mobile sync — with no WorkOS account, no Vault Worker, and no Cloud VMs required. Profile B — Full Team & Cloud Deployment (AUTH_MODE=workos or hybrid): Adds WorkOS authentication, the separate cielon-vault credential Worker, Cloud sandboxes (boat, gcp, or gcp-microvm Firecracker KVM microVMs), and optional private macOS release hosting (edge/cielon-install). Install dependencies for both Workers from the repository root: Verify local packaging and run the unit tests before creating your private Wrangler config: The checked-in edge/wrangler.jsonc and edge/vault/wrangler.jsonc are strictly for local development and dry runs. Create your own private, untracked Wrangler configs (e.g., edge/wrangler.prod.jsonc and edge/vault/wrangler.prod.jsonc) with"
   },
   {
     "title": "Self-Hosting Edge & Cloud",
@@ -1060,8 +1060,8 @@
     "section": "1. Deploy the Credential Vault first (edge/vault/)",
     "category": "Self-Hosting",
     "url": "/docs/self-hosting#1-deploy-the-credential-vault-first-edgevault",
-    "snippet": "Edge connects to zeron-vault over a service binding (VAULT, entrypoint VaultApi) with zero public HTTP routes. Always deploy Vault before Edge. Create a GitHub …",
-    "text": "Edge connects to zeron-vault over a service binding (VAULT, entrypoint VaultApi) with zero public HTTP routes. Always deploy Vault before Edge. Create a GitHub App (Device Flow on, Expire user authorization tokens on, Webhooks off; Repository permissions: Contents R/W, Pull requests R/W, Workflows R/W; no account permissions) and download its private key PEM. Generate and back up a 32-byte AES-256-GCM key encryption key (VAULT_KEK) offline — losing it renders stored Vault credentials unreadable. Configure your private Vault Wrangler config with its three SQLite Durable Objects (VAULT_DEVICES, "
+    "snippet": "Edge connects to the Vault Worker (cielon-vault, or cielon-vault-local in the checked-in local Wrangler config; existing legacy self-hosted deployments may keep…",
+    "text": "Edge connects to the Vault Worker (cielon-vault, or cielon-vault-local in the checked-in local Wrangler config; existing legacy self-hosted deployments may keep zeron-vault) over a service binding (VAULT, entrypoint VaultApi) with zero public HTTP routes. Always deploy Vault before Edge. Create a GitHub App (Device Flow on, Expire user authorization tokens on, Webhooks off; Repository permissions: Contents R/W, Pull requests R/W, Workflows R/W; no account permissions) and download its private key PEM. Generate and back up a 32-byte AES-256-GCM key encryption key (VAULT_KEK) offline — losing it"
   },
   {
     "title": "Self-Hosting Edge & Cloud",
