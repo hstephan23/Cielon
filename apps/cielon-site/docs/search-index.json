@@ -5,7 +5,7 @@
     "category": "Start Here",
     "url": "/docs/getting-started",
     "snippet": "Editions (Community, Team, Self-Hosted, Source), Apple Silicon Mac install, building from source, and Personal Local mode.",
-    "text": "Cielon is a local-first, open-source desktop workspace for working with AI coding agents. You can start completely locally without creating an account, switch agents inside the same conversation thread, and optionally collaborate with teammates or follow sessions from another device. Cielon is built from the same codebase in four configurations. Installed editions use isolated bundle identifiers, data directories, settings folders, and loopback ports so you can keep them side by side without conflicts. Aspect Community Standard / Team Private Self-Hosted Source / Dev Build Platforms Apple silicon Mac (macOS 13+) macOS 13+ (Apple silicon), Linux, Windows Apple silicon Mac (macOS 13+) macOS, Linux, Windows App name & bundle ID Cielon Community.app (dev.cielon.community) Cielon.app (dev.cielon.app) Cielon.app (dev.cielon.selfhost or custom) cielon-zgx + cielon-engine Profile data directory ~/.cielon-community ~/.cielon-app (%LOCALAPPDATA%\\Cielon on Windows) ~/.cielon ~/.cielon-dev Loopback IPC port 27674 27684 27664 27881 Default collaboration Personal (Local) + Accountless Ed25519 Teams WorkOS Team or Accountless Teams Self-hosted WorkOS Edge Local-only by default Hosted Cloud runner"
+    "text": "Cielon is a local-first, open-source desktop workspace for working with AI coding agents. You can start completely locally without creating an account, switch agents inside the same conversation thread, and optionally collaborate with teammates or follow sessions from another device. Cielon is built from the same codebase in four configurations. Installed editions use isolated bundle identifiers, data directories, settings folders, and loopback ports so you can keep them side by side without conflicts. Aspect Community Standard / Team Private Self-Hosted Source / Dev Build Platforms Apple silicon Mac (macOS 13+), Windows 10/11 x64 macOS 13+ (Apple silicon), Linux, Windows macOS 13+ (Apple silicon), Windows 10/11 x64 macOS, Linux, Windows App name & bundle ID Cielon Community.app / Cielon Community (dev.cielon.community) Cielon.app (dev.cielon.app) Cielon.app (dev.cielon.selfhost or custom) cielon-zgx + cielon-engine Profile data directory ~/.cielon-community (%LOCALAPPDATA%\\Cielon Community on Windows) ~/.cielon-app (%LOCALAPPDATA%\\Cielon on Windows) ~/.cielon (%LOCALAPPDATA%\\Cielon Selfhost on Windows) ~/.cielon-dev Loopback IPC port 27674 27684 27664 27881 Default collaboration P"
   },
   {
     "title": "Getting Started",
@@ -13,31 +13,31 @@
     "category": "Start Here",
     "url": "/docs/getting-started#choose-an-edition",
     "snippet": "Cielon is built from the same codebase in four configurations. Installed editions use isolated bundle identifiers, data directories, settings folders, and loopb…",
-    "text": "Cielon is built from the same codebase in four configurations. Installed editions use isolated bundle identifiers, data directories, settings folders, and loopback ports so you can keep them side by side without conflicts. Aspect Community Standard / Team Private Self-Hosted Source / Dev Build Platforms Apple silicon Mac (macOS 13+) macOS 13+ (Apple silicon), Linux, Windows Apple silicon Mac (macOS 13+) macOS, Linux, Windows App name & bundle ID Cielon Community.app (dev.cielon.community) Cielon.app (dev.cielon.app) Cielon.app (dev.cielon.selfhost or custom) cielon-zgx + cielon-engine Profile "
+    "text": "Cielon is built from the same codebase in four configurations. Installed editions use isolated bundle identifiers, data directories, settings folders, and loopback ports so you can keep them side by side without conflicts. Aspect Community Standard / Team Private Self-Hosted Source / Dev Build Platforms Apple silicon Mac (macOS 13+), Windows 10/11 x64 macOS 13+ (Apple silicon), Linux, Windows macOS 13+ (Apple silicon), Windows 10/11 x64 macOS, Linux, Windows App name & bundle ID Cielon Community.app / Cielon Community (dev.cielon.community) Cielon.app (dev.cielon.app) Cielon.app (dev.cielon.se"
   },
   {
     "title": "Getting Started",
-    "section": "Install Cielon Community on Mac",
+    "section": "Install Cielon Community (Mac & Windows x64)",
     "category": "Start Here",
-    "url": "/docs/getting-started#install-cielon-community-on-mac",
-    "snippet": "Pre-built Cielon Community releases target Apple silicon Macs running macOS 13 or later (arm64). Visit cielon.dev/community and copy the SHA-256 pinned Terminal…",
-    "text": "Pre-built Cielon Community releases target Apple silicon Macs running macOS 13 or later (arm64). Visit cielon.dev/community and copy the SHA-256 pinned Terminal install command. Paste it into Terminal and press Enter. The Ruby installer (/community/install.rb) runs without sudo, downloads the matching DMG from GitHub Releases, verifies the DMG SHA-256, CFBundleIdentifier (dev.cielon.community), code signature, CDHash, and package manifest, and installs Cielon Community.app into /Applications (or ~/Applications). Launch Cielon Community from Applications. Why the Terminal installer? Ad hoc sign"
+    "url": "/docs/getting-started#install-cielon-community-mac-windows-x64",
+    "snippet": "Pre-built Cielon Community releases target Apple silicon Macs (macOS 13+) and Windows 10/11 x64. Visit cielon.dev/community, select macOS or Windows, and copy t…",
+    "text": "Pre-built Cielon Community releases target Apple silicon Macs (macOS 13+) and Windows 10/11 x64. Visit cielon.dev/community, select macOS or Windows, and copy the SHA-256 pinned install command. macOS: Paste into Terminal and press Enter. /community/install.rb runs without sudo, verifies the DMG SHA-256, CFBundleIdentifier (dev.cielon.community), code signature, CDHash, and package manifest, and installs Cielon Community.app into /Applications (or ~/Applications). Windows x64: Paste into Windows PowerShell or Windows Terminal and press Enter. /community/install.ps1 runs without Administrator p"
   },
   {
     "title": "Getting Started",
     "section": "Automatic updates",
     "category": "Start Here",
     "url": "/docs/getting-started#automatic-updates",
-    "snippet": "Cielon Community checks the latest stable GitHub Release (cielon-community-macos-arm64.json) without account credentials, verifies the Ed25519 signature against…",
-    "text": "Cielon Community checks the latest stable GitHub Release (cielon-community-macos-arm64.json) without account credentials, verifies the Ed25519 signature against the compiled-in public key, validates the archive digest, bundle identity, code directory hash, and package contents, and swaps the bundle atomically on restart or quit."
+    "snippet": "Cielon Community checks the latest stable GitHub Release (cielon-community-macos-arm64.json on Mac, cielon-community-windows-x86_64.json on Windows) without acc…",
+    "text": "Cielon Community checks the latest stable GitHub Release (cielon-community-macos-arm64.json on Mac, cielon-community-windows-x86_64.json on Windows) without account credentials, verifies the Ed25519 signature against the compiled-in public key, validates archive/binary digests and package contents, and swaps the installation atomically on restart or quit."
   },
   {
     "title": "Getting Started",
     "section": "Coexistence with Team or dev builds",
     "category": "Start Here",
     "url": "/docs/getting-started#coexistence-with-team-or-dev-builds",
-    "snippet": "Community keeps its profile in ~/.cielon-community, its UI settings in ~/Library/Application Support/cielon-community, and its loopback engine on port 27674. It…",
-    "text": "Community keeps its profile in ~/.cielon-community, its UI settings in ~/Library/Application Support/cielon-community, and its loopback engine on port 27674. It leaves cielon:// URL handlers registered to the standard app untouched, so you can safely install Community alongside Team or source builds."
+    "snippet": "Community keeps its profile in ~/.cielon-community (macOS) or %LOCALAPPDATA%\\Cielon Community (Windows), its AUMID/bundle ID as dev.cielon.community, and its lo…",
+    "text": "Community keeps its profile in ~/.cielon-community (macOS) or %LOCALAPPDATA%\\Cielon Community (Windows), its AUMID/bundle ID as dev.cielon.community, and its loopback engine on port 27674. It leaves cielon:// URL handlers registered to the standard/Team app untouched, so you can safely install Community alongside Team or source builds."
   },
   {
     "title": "Getting Started",

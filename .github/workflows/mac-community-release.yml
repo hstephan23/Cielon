@@ -1,4 +1,4 @@
-name: Mac Community Release
+name: Community Release (macOS + Windows)
 
 on:
   push:
@@ -18,7 +18,7 @@ on:
         required: false
         default: false
       dry_run:
-        description: 'Build, sign, and test installer + upgrade without publishing'
+        description: 'Build, sign, and test macOS + Windows installers and upgrades without publishing'
         type: boolean
         required: false
         default: false
@@ -27,14 +27,40 @@ permissions:
   contents: write
 
 concurrency:
-  group: mac-community-release
+  group: community-release
   cancel-in-progress: false
 
 jobs:
-  release:
+  plan:
     if: >-
       github.repository == 'hstephan23/Cielon' &&
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/community-v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      live_win_version: ${{ steps.plan.outputs.live_win_version }}
+      live_win_zip_sha: ${{ steps.plan.outputs.live_win_zip_sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Resolve Community release version
+        id: plan
+        env:
+          CIELON_COMMUNITY_VERSION: ${{ startsWith(github.ref, 'refs/tags/community-v') && github.ref_name || inputs.version }}
+          CIELON_AUTO_BUMP: ${{ github.event_name == 'workflow_dispatch' && inputs.version == '' && '1' || '0' }}
+          CIELON_COMMUNITY_PRERELEASE: ${{ inputs.prerelease && '1' || '0' }}
+        run: node community/release.mjs plan
+
+  build-macos:
+    needs: plan
     runs-on: macos-15
     environment: community-release
     timeout-minutes: 90
@@ -132,24 +158,165 @@ jobs:
           printf '%s\n' "$CIELON_COMMUNITY_ED25519_PEM" >"$RUNNER_TEMP/community-ed25519.pem"
           chmod 600 "$RUNNER_TEMP/community-ed25519.pem"
 
-      - name: Build, verify, sign, test, and publish Community release
+      - name: Build, sign, and test macOS Community release
         env:
-          GH_TOKEN: ${{ github.token }}
           CIELON_COMMUNITY_KEY_FILE: ${{ runner.temp }}/community-ed25519.pem
-          CIELON_CHANGELOG_KEY: ${{ secrets.CIELON_CHANGELOG_KEY }}
-          CIELON_COMMUNITY_VERSION: ${{ startsWith(github.ref, 'refs/tags/community-v') && github.ref_name || inputs.version }}
-          CIELON_AUTO_BUMP: ${{ github.event_name == 'workflow_dispatch' && inputs.version == '' && '1' || '0' }}
+          CIELON_COMMUNITY_VERSION: ${{ needs.plan.outputs.version }}
           CIELON_COMMUNITY_PRERELEASE: ${{ inputs.prerelease && '1' || '0' }}
-          CIELON_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
-          CIELON_RELEASE_TARGET: ${{ github.sha }}
-        run: |
-          mode="publish"
-          if [ "$CIELON_DRY_RUN" = "1" ]; then
-            mode="prepare"
-          fi
-          node community/release.mjs "$mode"
+        run: node community/release.mjs prepare-macos
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-community
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            target/package-community/cielon-community-${{ needs.plan.outputs.version }}-macos-arm64.dmg
+            target/package-community/cielon-community-${{ needs.plan.outputs.version }}-macos-arm64-app.tar.gz
+            target/package-community/cielon-community-macos-arm64.json
 
       - name: Clean up sensitive temporary files
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/community-ed25519.pem" "$RUNNER_TEMP/ac_api_key.p8" "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/release.keychain-db"
+
+  build-windows:
+    needs: plan
+    runs-on: windows-2022
+    environment: community-release
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/windows-ci-setup
+        with:
+          sccache-write-token: ${{ secrets.CI_CACHE_WRITE_TOKEN }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Stage Community Ed25519 release signing key
+        env:
+          CIELON_COMMUNITY_ED25519_PEM: ${{ secrets.CIELON_COMMUNITY_ED25519_PEM }}
+        run: |
+          if (-not $env:CIELON_COMMUNITY_ED25519_PEM) { throw 'Missing CIELON_COMMUNITY_ED25519_PEM secret' }
+          $keyPath = Join-Path $env:RUNNER_TEMP 'community-ed25519.pem'
+          [IO.File]::WriteAllText($keyPath, $env:CIELON_COMMUNITY_ED25519_PEM + "`n", [Text.UTF8Encoding]::new($false))
+
+      - name: Build Windows Community ZIP and Inno Setup installer
+        env:
+          LUAU_CXXFLAGS: -DNDEBUG
+          CIELON_COMMUNITY: '1'
+          ZGX_VERSION: ${{ needs.plan.outputs.version }}
+        run: ./scripts/package-windows.ps1 -Community -ZgxVersion $env:ZGX_VERSION
+
+      - name: Sign Windows Community release manifest
+        env:
+          CIELON_COMMUNITY_KEY_FILE: ${{ runner.temp }}\community-ed25519.pem
+          CIELON_COMMUNITY_VERSION: ${{ needs.plan.outputs.version }}
+        run: node community/sign.mjs --windows
+
+      - name: Test Community install.ps1 and real silent install/uninstall
+        env:
+          CIELON_SETUP: target\package-community\cielon-community-${{ needs.plan.outputs.version }}-windows-x86_64-setup.exe
+          CIELON_WIN_MANIFEST: target\package-community\cielon-community-windows-x86_64.json
+        run: ./community/install_test.ps1
+
+      - name: Test signed Windows Community upgrade and tamper rejection
+        env:
+          LIVE_WIN_VERSION: ${{ needs.plan.outputs.live_win_version }}
+          LIVE_WIN_ZIP_SHA: ${{ needs.plan.outputs.live_win_zip_sha }}
+          TARGET_VERSION: ${{ needs.plan.outputs.version }}
+          CIELON_ENGINE_VERSION: '0.0.1'
+          ZERON_ENGINE_VERSION: '0.0.1'
+          ZERON_BETA_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $oldDir = Join-Path $env:RUNNER_TEMP 'old-community-windows'
+          if (Test-Path -LiteralPath $oldDir) { Remove-Item -LiteralPath $oldDir -Recurse -Force }
+          if ($env:LIVE_WIN_VERSION -and $env:LIVE_WIN_ZIP_SHA) {
+            $prevZip = Join-Path $env:RUNNER_TEMP 'prev-community-windows.zip'
+            $url = "https://github.com/hstephan23/Cielon/releases/download/community-v$($env:LIVE_WIN_VERSION)/cielon-community-$($env:LIVE_WIN_VERSION)-windows-x86_64.zip"
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $prevZip -TimeoutSec 300
+            $actual = (Get-FileHash -LiteralPath $prevZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -cne $env:LIVE_WIN_ZIP_SHA) { throw 'Previous Windows Community ZIP checksum mismatch' }
+            [IO.Compression.ZipFile]::ExtractToDirectory($prevZip, $oldDir)
+          } else {
+            Write-Host 'Bootstrapping first Windows Community release: synthesizing older 0.0.1 install dir for upgrade test.'
+            $newZip = "target/package-community/cielon-community-$($env:TARGET_VERSION)-windows-x86_64.zip"
+            [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $newZip).Path, $oldDir)
+            $oldBetaTarget = Join-Path $oldDir "beta\$($env:TARGET_VERSION)"
+            if (Test-Path -LiteralPath $oldBetaTarget) {
+              Rename-Item -LiteralPath $oldBetaTarget -NewName '0.0.1'
+            }
+            [IO.File]::WriteAllText((Join-Path $oldDir 'cielon-version'), '0.0.1', [Text.UTF8Encoding]::new($false))
+          }
+          $receiptCopy = Join-Path $env:RUNNER_TEMP 'community-win-receipt.json'
+          Copy-Item -LiteralPath 'target/package-community/cielon-community-windows-x86_64.json' -Destination $receiptCopy -Force
+          $env:CIELON_OLD_WINDOWS_DIR = $oldDir
+          $env:CIELON_TEST_RECEIPT = $receiptCopy
+          $output = cargo test --locked -p cielon-update --features community --lib community::tests::packaged_windows_upgrade -- --exact --ignored | Out-String
+          Write-Host $output
+          if ($LASTEXITCODE -ne 0 -or $output -notmatch 'test result: ok\. 1 passed;') {
+            throw 'The packaged Windows Community upgrade test did not pass'
+          }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-community
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            target/package-community/cielon-community-${{ needs.plan.outputs.version }}-windows-x86_64.zip
+            target/package-community/cielon-community-${{ needs.plan.outputs.version }}-windows-x86_64-setup.exe
+            target/package-community/cielon-community-windows-x86_64.json
+
+      - name: Clean up sensitive temporary files
+        if: always()
+        run: |
+          Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'community-ed25519.pem') -Force -ErrorAction SilentlyContinue
+
+  publish:
+    needs: [plan, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    environment: community-release
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-community
+          path: .
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-community
+          path: .
+
+      - name: Verify bundle, publish GitHub Release, and update cielon.dev/community
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CIELON_CHANGELOG_KEY: ${{ secrets.CIELON_CHANGELOG_KEY }}
+          CIELON_COMMUNITY_PRERELEASE: ${{ inputs.prerelease && '1' || '0' }}
+          CIELON_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          CIELON_RELEASE_TARGET: ${{ github.sha }}
+        run: |
+          mode="publish-bundle"
+          if [ "$CIELON_DRY_RUN" = "1" ]; then
+            mode="verify-bundle"
+          fi
+          node community/release.mjs "$mode"

@@ -1,5 +1,6 @@
 param(
     [string]$Setup,
+    [switch]$Community,
     [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
@@ -7,18 +8,34 @@ if (-not $env:CI -and -not $Force) {
     throw 'This test installs and uninstalls Cielon for the current user; pass -Force to run it outside CI'
 }
 if (-not $Setup) {
-    $Setup = Get-ChildItem (Join-Path $PSScriptRoot '../target/package') -Filter 'cielon-*-windows-*-setup.exe' |
+    $searchDir = if ($Community) { '../target/package-community' } else { '../target/package' }
+    $filter = if ($Community) { 'cielon-community-*-windows-*-setup.exe' } else { 'cielon-*-windows-*-setup.exe' }
+    $Setup = Get-ChildItem (Join-Path $PSScriptRoot $searchDir) -Filter $filter |
         Select-Object -First 1 -ExpandProperty FullName
 }
-if (-not $Setup) { throw 'No cielon-*-setup.exe under target/package' }
+if (-not $Setup) { throw 'No matching Windows setup installer found' }
 $Setup = (Resolve-Path -LiteralPath $Setup).Path
-$match = [regex]::Match((Split-Path $Setup -Leaf), '\Acielon-(\d+\.\d+\.\d+)-windows-[a-z0-9_]+-setup\.exe\z')
+$namePattern = if ($Community) {
+    '\Acielon-community-(\d+\.\d+\.\d+)-windows-[a-z0-9_]+-setup\.exe\z'
+} else {
+    '\Acielon-(\d+\.\d+\.\d+)-windows-[a-z0-9_]+-setup\.exe\z'
+}
+$match = [regex]::Match((Split-Path $Setup -Leaf), $namePattern)
 if (-not $match.Success) { throw "Unexpected installer name: $Setup" }
 $version = $match.Groups[1].Value
-$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{4EC26754-27DF-454B-A848-09E6CB167FAB}_is1'
+$uninstallKey = if ($Community) {
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{B8A4E61C-7F32-4C9A-9D5E-21F4B0C8E3A1}_is1'
+} else {
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{4EC26754-27DF-454B-A848-09E6CB167FAB}_is1'
+}
 $protocolKey = 'HKCU:\Software\Classes\cielon'
-$aumidKey = 'HKCU:\Software\Classes\AppUserModelId\dev.cielon.app'
-$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Cielon.lnk'
+$aumidKey = if ($Community) {
+    'HKCU:\Software\Classes\AppUserModelId\dev.cielon.community'
+} else {
+    'HKCU:\Software\Classes\AppUserModelId\dev.cielon.app'
+}
+$expectedDisplayName = if ($Community) { 'Cielon Community' } else { 'Cielon' }
+$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) "$expectedDisplayName.lnk"
 $root = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
 $dir = Join-Path $root "cielon installer test $([guid]::NewGuid().ToString('N'))"
 
@@ -49,7 +66,14 @@ function Get-ZeronRegistration {
     } | ConvertTo-Json -Compress)
 }
 
+function Get-CielonProtocolState {
+    $command = Get-Item -LiteralPath "$protocolKey\shell\open\command" -ErrorAction SilentlyContinue
+    if ($command) { return $command.GetValue('') }
+    return $null
+}
+
 $neighbor = Get-ZeronRegistration
+$protocolBefore = Get-CielonProtocolState
 $log = Join-Path $root 'cielon-setup.log'
 Invoke-Checked $Setup @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", "/LOG=`"$log`"") 'Setup'
 if ((Get-ZeronRegistration) -ne $neighbor) { throw "Setup changed Zeron's registration" }
@@ -83,17 +107,23 @@ Write-Output "PASS: installed executable is $version"
 
 $entry = Get-ItemProperty -LiteralPath $uninstallKey
 if ($entry.DisplayVersion -ne $version) { throw "DisplayVersion is '$($entry.DisplayVersion)', expected '$version'" }
-if ($entry.DisplayName -ne 'Cielon') { throw "DisplayName is '$($entry.DisplayName)'" }
+if ($entry.DisplayName -ne $expectedDisplayName) { throw "DisplayName is '$($entry.DisplayName)', expected '$expectedDisplayName'" }
 $installed = [IO.Path]::GetFullPath($entry.InstallLocation).TrimEnd('\')
 if ($installed -ne [IO.Path]::GetFullPath($dir).TrimEnd('\')) { throw "InstallLocation is '$installed'" }
-$command = (Get-ItemProperty -LiteralPath "$protocolKey\shell\open\command").'(default)'
-if ($command -ne "`"$exe`" `"%1`"") { throw "cielon:// handler is '$command'" }
+if ($Community) {
+    if ((Get-CielonProtocolState) -ne $protocolBefore) {
+        throw 'Community setup must not register or modify the cielon:// handler'
+    }
+} else {
+    $command = (Get-ItemProperty -LiteralPath "$protocolKey\shell\open\command").'(default)'
+    if ($command -ne "`"$exe`" `"%1`"") { throw "cielon:// handler is '$command'" }
+}
 $aumid = Get-ItemProperty -LiteralPath $aumidKey
-if ($aumid.DisplayName -ne 'Cielon') { throw "AUMID DisplayName is '$($aumid.DisplayName)'" }
+if ($aumid.DisplayName -ne $expectedDisplayName) { throw "AUMID DisplayName is '$($aumid.DisplayName)'" }
 $expectedIcon = Join-Path $dir 'cielon.ico'
 if ($aumid.IconUri -ne $expectedIcon) { throw "AUMID IconUri is '$($aumid.IconUri)', expected '$expectedIcon'" }
 if (-not (Test-Path -LiteralPath $shortcut)) { throw "Start menu shortcut missing: $shortcut" }
-Write-Output 'PASS: uninstall entry, cielon:// handler, AUMID registration, Start menu shortcut'
+Write-Output 'PASS: uninstall entry, protocol isolation, AUMID registration, Start menu shortcut'
 
 Set-Content -LiteralPath (Join-Path $dir 'cielon.exe.old') -Value 'previous image'
 New-Item -ItemType Directory -Path (Join-Path $dir '.cielon-update-test') | Out-Null
@@ -105,7 +135,13 @@ Wait-Until { -not (Test-Path -LiteralPath $exe) } 'cielon.exe to be removed'
 foreach ($leftover in @('cielon.exe.old', '.cielon-update-test', 'cielon-update.json', 'licenses')) {
     Wait-Until { -not (Test-Path -LiteralPath (Join-Path $dir $leftover)) } "$leftover to be removed"
 }
-if (Test-Path -LiteralPath $protocolKey) { throw 'cielon:// handler survived uninstall' }
+if ($Community) {
+    if ((Get-CielonProtocolState) -ne $protocolBefore) {
+        throw 'Community uninstall modified the cielon:// handler'
+    }
+} else {
+    if (Test-Path -LiteralPath $protocolKey) { throw 'cielon:// handler survived uninstall' }
+}
 if (Test-Path -LiteralPath $aumidKey) { throw 'AUMID registration survived uninstall' }
 if (Test-Path -LiteralPath $shortcut) { throw 'Start menu shortcut survived uninstall' }
 Write-Output 'PASS: uninstall removes the install, update leftovers, and registrations'

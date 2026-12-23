@@ -1,13 +1,19 @@
 import { endpoint, feedKey, render, valid } from './changelog/entries.mjs'
-import { bundledCommunityRelease } from './community/bundled-release.mjs'
+import {
+  bundledCommunityRelease,
+  bundledCommunityWindowsRelease,
+} from './community/bundled-release.mjs'
 import { renderCommunityInstaller } from './community/install.mjs'
+import { renderCommunityWindowsInstaller } from './community/install-windows.mjs'
 import { renderCommunityPage } from './community/page.mjs'
 import {
   communityEndpoint,
   communityKeyName,
+  communityWindowsKeyName,
   compareVersions,
   resolveCommunityRelease,
-  verifyCommunityRelease,
+  resolveCommunityWindowsRelease,
+  verifyAnyCommunityRelease,
 } from './community/release.mjs'
 
 const encode = value => new TextEncoder().encode(value)
@@ -40,6 +46,16 @@ export async function currentCommunityRelease(env, fallback = bundledCommunityRe
     ? await env.CHANGELOG.get(communityKeyName, 'json').catch(() => null)
     : null
   return resolveCommunityRelease(kvEnvelope, fallback)
+}
+
+export async function currentCommunityWindowsRelease(
+  env,
+  fallback = bundledCommunityWindowsRelease,
+) {
+  const kvEnvelope = env?.CHANGELOG
+    ? await env.CHANGELOG.get(communityWindowsKeyName, 'json').catch(() => null)
+    : null
+  return resolveCommunityWindowsRelease(kvEnvelope, fallback)
 }
 
 async function readAuthenticatedWrite(request, env, maxBytes) {
@@ -79,19 +95,22 @@ async function publishCommunityRelease(request, env) {
   const { body } = auth
   let envelope
   try { envelope = JSON.parse(body) } catch { return new Response(null, { status: 400 }) }
-  const release = await verifyCommunityRelease(envelope)
-  if (!release) return new Response(null, { status: 422 })
-  const previousRaw = await env.CHANGELOG.get(communityKeyName)
+  const verified = await verifyAnyCommunityRelease(envelope)
+  if (!verified) return new Response(null, { status: 422 })
+  const { platform, keyName, release } = verified
+  const previousRaw = await env.CHANGELOG.get(keyName)
   if (previousRaw === body) return new Response(null, { status: 204 })
   let previousEnvelope = null
   if (previousRaw) {
     try { previousEnvelope = JSON.parse(previousRaw) } catch {}
   }
-  const current = await resolveCommunityRelease(previousEnvelope, bundledCommunityRelease)
+  const current = platform === 'windows'
+    ? await resolveCommunityWindowsRelease(previousEnvelope, bundledCommunityWindowsRelease)
+    : await resolveCommunityRelease(previousEnvelope, bundledCommunityRelease)
   if (current && compareVersions(release.version, current.version) < 0) {
     return new Response(null, { status: 409 })
   }
-  await env.CHANGELOG.put(communityKeyName, body)
+  await env.CHANGELOG.put(keyName, body)
   return new Response(null, { status: 200 })
 }
 
@@ -102,7 +121,10 @@ async function serveCommunity(request, env, path) {
   if (path === '/community/') {
     return Response.redirect(new URL('/community', request.url), 301)
   }
-  const release = await currentCommunityRelease(env)
+  const [release, winRelease] = await Promise.all([
+    currentCommunityRelease(env),
+    currentCommunityWindowsRelease(env),
+  ])
   if (path === '/community/install.rb') {
     if (!release) {
       return new Response('No Community release is published yet.\n', {
@@ -125,8 +147,31 @@ async function serveCommunity(request, env, path) {
       },
     })
   }
+  if (path === '/community/install.ps1') {
+    if (!winRelease) {
+      return new Response('No Windows Community release is published yet.\n', {
+        status: 404,
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        },
+      })
+    }
+    const installer = renderCommunityWindowsInstaller(winRelease)
+    return new Response(request.method === 'HEAD' ? null : installer, {
+      status: 200,
+      headers: {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+        'x-content-type-options': 'nosniff',
+      },
+    })
+  }
   const installer = release ? renderCommunityInstaller(release) : ''
-  const response = await renderCommunityPage(release, installer)
+  const winInstaller = winRelease ? renderCommunityWindowsInstaller(winRelease) : ''
+  const response = await renderCommunityPage(release, installer, undefined, winRelease, winInstaller)
   if (request.method === 'HEAD') {
     return new Response(null, { status: response.status, headers: response.headers })
   }
@@ -166,7 +211,12 @@ export default {
     const path = new URL(request.url).pathname
     if (path === endpoint) return publish(request, env)
     if (path === communityEndpoint) return publishCommunityRelease(request, env)
-    if (path === '/community' || path === '/community/' || path === '/community/install.rb') {
+    if (
+      path === '/community' ||
+      path === '/community/' ||
+      path === '/community/install.rb' ||
+      path === '/community/install.ps1'
+    ) {
       return serveCommunity(request, env, path)
     }
     if (path === '/changelog/') {

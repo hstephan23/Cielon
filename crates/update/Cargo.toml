@@ -7,7 +7,7 @@ publish.workspace = true
 
 [features]
 selfhost = ["dep:hex", "dep:ring", "dep:zip"]
-community = ["dep:hex", "dep:ring"]
+community = ["dep:hex", "dep:ring", "dep:zip"]
 
 [dependencies]
 anyhow.workspace = true

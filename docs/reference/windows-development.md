@@ -13,14 +13,19 @@ are not supported yet.
 
 `scripts/package-windows.ps1` builds the portable ZIP, the standalone updater
 payload `.exe`, and `cielon-<version>-windows-<arch>-setup.exe` (Inno Setup 6
-required: `winget install JRSoftware.InnoSetup`). Pass `-ZgxVersion <version>`
-and `-ZgxEngine <path-to-engine-cielon.exe>` (as `.github/workflows/zgx-build.yml`
-does) to package the shipping **zgx** app (`apps/zgx` with `--features beta`,
-plus `beta\<version>\{ui,plugins-builtin,engine\cielon.exe}`); omitting them
+required: `winget install JRSoftware.InnoSetup`). Pass `-Community` (or set
+`CIELON_COMMUNITY=1`) to package **Cielon Community** (`--features community`,
+per-user install into `%LOCALAPPDATA%\Programs\Cielon Community` with isolated
+Uninstall GUID, AUMID `dev.cielon.community`, and untouched `cielon://`
+registration), pass `-Selfhost` for private self-hosted builds, or pass
+`-ZgxVersion <version>` and `-ZgxEngine <path-to-engine-cielon.exe>` (as
+`.github/workflows/zgx-build.yml` does) to package the standard **zgx** app
+(`apps/zgx` with `--features beta`, plus
+`beta\<version>\{ui,plugins-builtin,engine\cielon.exe}`); omitting them
 packages the standalone `apps/cielon` CLI/engine binary (exercised by Windows
-CI). `scripts/test-windows-installer.ps1` installs, inspects, and uninstalls
-the setup silently; it touches the current user's registration, so it only runs
-in CI or with `-Force`.
+CI). `scripts/test-windows-installer.ps1` (supports `-Community`) installs,
+inspects, and uninstalls the setup silently; it touches the current user's
+registration, so it only runs in CI or with `-Force`.
 
 ## Build and run
 

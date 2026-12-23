@@ -170,8 +170,14 @@ jobs:
       - uses: ./.github/actions/windows-ci-setup
         with:
           sccache-write-token: ${{ secrets.CI_CACHE_WRITE_TOKEN }}
-      - name: Check selfhost desktop binary compiles on Windows
-        run: cargo check --manifest-path apps/zgx/Cargo.toml --locked --features selfhost --bin cielon-zgx
+      - name: Check selfhost and community desktop binaries compile on Windows
+        run: |
+          cargo check --manifest-path apps/zgx/Cargo.toml --locked --features selfhost --bin cielon-zgx
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo check --manifest-path apps/zgx/Cargo.toml --locked --features community --bin cielon-zgx
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo check --locked -p cielon --features community --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: apps/zgx unit tests
         run: |
           $skips = @()

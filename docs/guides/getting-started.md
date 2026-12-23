@@ -8,9 +8,9 @@ Cielon is built from the same codebase in four configurations. Installed edition
 
 | Aspect | Community | Standard / Team | Private Self-Hosted | Source / Dev Build |
 | --- | --- | --- | --- | --- |
-| **Platforms** | Apple silicon Mac (macOS 13+) | macOS 13+ (Apple silicon), Linux, Windows | Apple silicon Mac (macOS 13+) | macOS, Linux, Windows |
-| **App name & bundle ID** | `Cielon Community.app` (`dev.cielon.community`) | `Cielon.app` (`dev.cielon.app`) | `Cielon.app` (`dev.cielon.selfhost` or custom) | `cielon-zgx` + `cielon-engine` |
-| **Profile data directory** | `~/.cielon-community` | `~/.cielon-app` (`%LOCALAPPDATA%\Cielon` on Windows) | `~/.cielon` | `~/.cielon-dev` |
+| **Platforms** | Apple silicon Mac (macOS 13+), Windows 10/11 x64 | macOS 13+ (Apple silicon), Linux, Windows | macOS 13+ (Apple silicon), Windows 10/11 x64 | macOS, Linux, Windows |
+| **App name & bundle ID** | `Cielon Community.app` / `Cielon Community` (`dev.cielon.community`) | `Cielon.app` (`dev.cielon.app`) | `Cielon.app` (`dev.cielon.selfhost` or custom) | `cielon-zgx` + `cielon-engine` |
+| **Profile data directory** | `~/.cielon-community` (`%LOCALAPPDATA%\Cielon Community` on Windows) | `~/.cielon-app` (`%LOCALAPPDATA%\Cielon` on Windows) | `~/.cielon` (`%LOCALAPPDATA%\Cielon Selfhost` on Windows) | `~/.cielon-dev` |
 | **Loopback IPC port** | `27674` | `27684` | `27664` | `27881` |
 | **Default collaboration** | Personal (Local) + Accountless Ed25519 Teams | WorkOS Team or Accountless Teams | Self-hosted WorkOS Edge | Local-only by default |
 | **Hosted Cloud runners** | Not included | Supported | Supported (your Edge & Vault) | Optional (with configured Edge) |
@@ -21,24 +21,24 @@ Cielon is built from the same codebase in four configurations. Installed edition
 
 ---
 
-## Install Cielon Community on Mac
+## Install Cielon Community (Mac & Windows x64)
 
-Pre-built **Cielon Community** releases target **Apple silicon Macs running macOS 13 or later** (`arm64`).
+Pre-built **Cielon Community** releases target **Apple silicon Macs (macOS 13+)** and **Windows 10/11 x64**.
 
-1. Visit **[cielon.dev/community](https://cielon.dev/community)** and copy the SHA-256 pinned Terminal install command.
-2. Paste it into Terminal and press Enter. The Ruby installer (`/community/install.rb`) runs without `sudo`, downloads the matching DMG from GitHub Releases, verifies the DMG SHA-256, `CFBundleIdentifier` (`dev.cielon.community`), code signature, `CDHash`, and package manifest, and installs `Cielon Community.app` into `/Applications` (or `~/Applications`).
-3. Launch **Cielon Community** from Applications.
+1. Visit **[cielon.dev/community](https://cielon.dev/community)**, select **macOS** or **Windows**, and copy the SHA-256 pinned install command.
+2. **macOS:** Paste into Terminal and press Enter. `/community/install.rb` runs without `sudo`, verifies the DMG SHA-256, `CFBundleIdentifier` (`dev.cielon.community`), code signature, `CDHash`, and package manifest, and installs `Cielon Community.app` into `/Applications` (or `~/Applications`).
+3. **Windows x64:** Paste into Windows PowerShell or Windows Terminal and press Enter. `/community/install.ps1` runs without Administrator privileges, verifies the setup SHA-256, runs the per-user Inno Setup installer into `%LOCALAPPDATA%\Programs\Cielon Community`, verifies `--verify-package` and `--version`, and launches **Cielon Community**.
 
 > [!TIP]
-> **Why the Terminal installer?** Ad hoc signed Community releases are not yet notarized by Apple. Downloading a DMG in a web browser applies macOS quarantine, which triggers Gatekeeper. Using the verified Terminal command avoids browser quarantine while cryptographically verifying the exact release bytes.
+> **Why the verified shell installer?** Unnotarized macOS builds avoid browser quarantine via Terminal, and unsigned Windows preview builds are SHA-256 verified end-to-end before launching.
 
 ### Automatic updates
 
-Cielon Community checks the latest stable GitHub Release (`cielon-community-macos-arm64.json`) without account credentials, verifies the Ed25519 signature against the compiled-in public key, validates the archive digest, bundle identity, code directory hash, and package contents, and swaps the bundle atomically on restart or quit.
+Cielon Community checks the latest stable GitHub Release (`cielon-community-macos-arm64.json` on Mac, `cielon-community-windows-x86_64.json` on Windows) without account credentials, verifies the Ed25519 signature against the compiled-in public key, validates archive/binary digests and package contents, and swaps the installation atomically on restart or quit.
 
 ### Coexistence with Team or dev builds
 
-Community keeps its profile in `~/.cielon-community`, its UI settings in `~/Library/Application Support/cielon-community`, and its loopback engine on port `27674`. It leaves `cielon://` URL handlers registered to the standard app untouched, so you can safely install Community alongside Team or source builds.
+Community keeps its profile in `~/.cielon-community` (macOS) or `%LOCALAPPDATA%\Cielon Community` (Windows), its AUMID/bundle ID as `dev.cielon.community`, and its loopback engine on port `27674`. It leaves `cielon://` URL handlers registered to the standard/Team app untouched, so you can safely install Community alongside Team or source builds.
 
 ---
 

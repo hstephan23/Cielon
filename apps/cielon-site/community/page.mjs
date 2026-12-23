@@ -1,10 +1,11 @@
-// Renders the verified Cielon Community for Mac install page at cielon.dev/community.
+// Renders the verified Cielon Community install page (macOS & Windows x64) at cielon.dev/community.
 // Pin the origin independently of the incoming Host header and pin the SHA-256 to
-// the exact install.rb bytes served for the verified Ed25519 release.
+// the exact installer bytes served for the verified Ed25519 releases.
 import { communityRepo } from './release.mjs'
 
 const SITE_ORIGIN = 'https://cielon.dev'
 const SOURCE_URL = `https://github.com/${communityRepo}/tree/main/community#build-a-local-preview`
+const WINDOWS_SOURCE_URL = `https://github.com/${communityRepo}/blob/main/docs/reference/windows-development.md`
 const EDGE_URL = `https://github.com/${communityRepo}/tree/main/edge`
 const TEAM_INSTALLER_URL = 'https://cielon-install.harrison-b86.workers.dev/'
 
@@ -31,7 +32,13 @@ function baseHeaders(nonce) {
   }
 }
 
-export async function renderCommunityPage(release, installerScript, origin = SITE_ORIGIN) {
+export async function renderCommunityPage(
+  release,
+  installerScript,
+  origin = SITE_ORIGIN,
+  windowsRelease = null,
+  windowsInstallerScript = '',
+) {
   const pinnedOrigin = String(origin || SITE_ORIGIN).trim().replace(/\/+$/, '')
   const nonce = crypto.randomUUID()
   const sha = installerScript ? await sha256Hex(installerScript) : ''
@@ -45,15 +52,42 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
 )`
     : ''
 
+  const hasWindowsRelease = Boolean(windowsRelease && windowsInstallerScript)
+  const winSha = hasWindowsRelease ? await sha256Hex(windowsInstallerScript) : ''
+  const winCommand = hasWindowsRelease
+    ? `& {
+  $ErrorActionPreference = 'Stop'
+  $f = Join-Path $env:TEMP "cielon-community-install-$([guid]::NewGuid().ToString('N')).ps1"
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest -UseBasicParsing -Uri "${pinnedOrigin}/community/install.ps1" -OutFile $f
+    if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant() -ne "${winSha}") { throw "Installer checksum mismatch" }
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File $f
+  } finally {
+    Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+  }
+}`
+    : ''
+
   const versionLabel = release
     ? `v${escapeHtml(release.version)} · Apple Silicon · macOS ${escapeHtml(release.minimumMacOS)}+ · No account`
     : 'Apple Silicon · macOS 13+ · No account'
+
+  const winVersionLabel = hasWindowsRelease
+    ? `v${escapeHtml(windowsRelease.version)} · x64 · Windows ${escapeHtml(windowsRelease.minimumWindows)}+ · No account`
+    : 'x64 · Windows 10+ · No account'
 
   const lead = release
     ? release.notarized
       ? 'Start locally on this Mac with no account required — and create or join accountless teams via edge.cielon.dev or your own self-hosted Edge. Download the signed disk image or install from Terminal with SHA-256 verification.'
       : 'Start locally on this Mac with no account required — and create or join accountless teams via edge.cielon.dev or your own self-hosted Edge. Paste the verified Terminal command once to install cleanly without macOS browser quarantine, then receive signed updates automatically.'
     : 'Cielon Community starts locally on Apple Silicon Macs with no account required. A pre-built release is not published yet — build directly from source on GitHub.'
+
+  const winLead = hasWindowsRelease
+    ? windowsRelease.signed
+      ? 'Start locally on this PC with no account required — and create or join accountless teams via edge.cielon.dev or your own self-hosted Edge. Download the signed Windows installer or run the SHA-256 pinned PowerShell command with no Administrator prompt.'
+      : 'Start locally on this PC with no account required — and create or join accountless teams via edge.cielon.dev or your own self-hosted Edge. Paste the verified PowerShell command once to install per-user without Administrator privileges, then receive Ed25519-signed updates automatically.'
+    : 'Cielon Community runs natively on Windows 10/11 x64 with no account required. A pre-built Windows Community release is not published yet — package directly from source with PowerShell.'
 
   const heroActions = release
     ? release.notarized
@@ -78,20 +112,56 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
               <svg class="icon" aria-hidden="true"><use href="#external"/></svg>
             </a>
             <a class="button glass" href="${TEAM_INSTALLER_URL}">
-              Mac team installer
+              Private team installer
+              <svg class="icon" aria-hidden="true"><use href="#external"/></svg>
+            </a>`
+
+  const winHeroActions = hasWindowsRelease
+    ? windowsRelease.signed
+      ? `<a class="button primary" href="${escapeHtml(windowsRelease.setupUrl)}">
+              <svg class="icon" aria-hidden="true"><use href="#down"/></svg>
+              <span>Download Setup (${windowsRelease.setupMiB} MiB)</span>
+            </a>
+            <button type="button" class="button glass" data-copy>
+              <svg class="icon" aria-hidden="true"><use href="#copy-icon"/></svg>
+              <span>Copy install command</span>
+            </button>`
+      : `<button type="button" class="button primary" data-copy>
+              <svg class="icon" aria-hidden="true"><use href="#copy-icon"/></svg>
+              <span>Copy install command</span>
+            </button>
+            <a class="button glass" href="/community/install.ps1">
+              Review installer
+              <svg class="icon" aria-hidden="true"><use href="#external"/></svg>
+            </a>`
+    : `<a class="button primary" href="${WINDOWS_SOURCE_URL}">
+              <span>Build from source</span>
+              <svg class="icon" aria-hidden="true"><use href="#external"/></svg>
+            </a>
+            <a class="button glass" href="${TEAM_INSTALLER_URL}">
+              Private team installer
               <svg class="icon" aria-hidden="true"><use href="#external"/></svg>
             </a>`
 
   const subLinks = release
-    ? `<div class="sub-links">
+    ? `<div class="sub-links" data-os-panel="macos">
             <a href="${escapeHtml(release.dmgUrl)}">Direct DMG (${release.dmgMiB} MiB) <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
             <a href="${escapeHtml(release.releaseUrl)}">GitHub Release ${escapeHtml(release.tag)} <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
             <a href="${SOURCE_URL}">Build from source <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
           </div>`
     : ''
 
-  const rightPane = release
-    ? `<section class="pane" aria-label="Terminal command">
+  const winSubLinks = hasWindowsRelease
+    ? `<div class="sub-links" data-os-panel="windows" hidden>
+            <a href="${escapeHtml(windowsRelease.setupUrl)}">Direct Setup (${windowsRelease.setupMiB} MiB) <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
+            <a href="${escapeHtml(windowsRelease.zipUrl)}">Portable ZIP (${windowsRelease.zipMiB} MiB) <svg class="icon" aria-hidden="true"><use href="#down"/></svg></a>
+            <a href="${escapeHtml(windowsRelease.releaseUrl)}">GitHub Release ${escapeHtml(windowsRelease.tag)} <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+            <a href="${WINDOWS_SOURCE_URL}">Build from source <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+          </div>`
+    : ''
+
+  const macRightPane = release
+    ? `<section class="pane" data-os-panel="macos" aria-label="Terminal command">
             <div class="chrome">
               <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
               <b>Terminal</b>
@@ -99,10 +169,10 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
             </div>
             <div class="pane-body">
               <div class="code-well">
-                <pre id="command" tabindex="0">${escapeHtml(command)}</pre>
+                <pre id="command-macos" tabindex="0">${escapeHtml(command)}</pre>
               </div>
               <div class="pane-foot">
-                <button type="button" id="copy" class="button pane-copy" data-copy aria-live="polite">
+                <button type="button" class="button pane-copy" data-copy aria-live="polite">
                   <svg class="icon" aria-hidden="true"><use href="#copy-icon"/></svg>
                   <span>Copy install command</span>
                 </button>
@@ -113,7 +183,7 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
               </div>
             </div>
           </section>`
-    : `<section class="pane" aria-label="Build from source">
+    : `<section class="pane" data-os-panel="macos" aria-label="Build from source">
             <div class="chrome">
               <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
               <b>Build locally</b>
@@ -121,11 +191,53 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
             </div>
             <div class="pane-body">
               <div class="code-well">
-                <pre id="command" tabindex="0">CIELON_COMMUNITY=1 ./scripts/package-zgx-macos.sh</pre>
+                <pre id="command-macos" tabindex="0">CIELON_COMMUNITY=1 ./scripts/package-zgx-macos.sh</pre>
               </div>
               <div class="pane-foot">
                 <a class="button pane-copy" href="${SOURCE_URL}">
                   <span>Read build guide</span>
+                  <svg class="icon" aria-hidden="true"><use href="#external"/></svg>
+                </a>
+              </div>
+            </div>
+          </section>`
+
+  const winRightPane = hasWindowsRelease
+    ? `<section class="pane" data-os-panel="windows" aria-label="PowerShell command" hidden>
+            <div class="chrome">
+              <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
+              <b>PowerShell</b>
+              <span class="verified-chip"><svg class="icon" aria-hidden="true"><use href="#shield"/></svg>SHA-256 pinned</span>
+            </div>
+            <div class="pane-body">
+              <div class="code-well">
+                <pre id="command-windows" tabindex="0">${escapeHtml(winCommand)}</pre>
+              </div>
+              <div class="pane-foot">
+                <button type="button" class="button pane-copy" data-copy aria-live="polite">
+                  <svg class="icon" aria-hidden="true"><use href="#copy-icon"/></svg>
+                  <span>Copy install command</span>
+                </button>
+                <div class="pane-meta">
+                  <span title="${winSha}">sha256: ${winSha.slice(0, 12)}…</span>
+                  <a href="/community/install.ps1">install.ps1 <svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+                </div>
+              </div>
+            </div>
+          </section>`
+    : `<section class="pane" data-os-panel="windows" aria-label="Build from source on Windows" hidden>
+            <div class="chrome">
+              <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
+              <b>PowerShell</b>
+              <span class="verified-chip"><svg class="icon" aria-hidden="true"><use href="#shield"/></svg>Open source</span>
+            </div>
+            <div class="pane-body">
+              <div class="code-well">
+                <pre id="command-windows" tabindex="0">.\\scripts\\package-windows.ps1 -Community</pre>
+              </div>
+              <div class="pane-foot">
+                <a class="button pane-copy" href="${WINDOWS_SOURCE_URL}">
+                  <span>Read Windows guide</span>
                   <svg class="icon" aria-hidden="true"><use href="#external"/></svg>
                 </a>
               </div>
@@ -137,13 +249,22 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
     ? `This release is signed with Developer ID Application and notarized by Apple. You can install via the Terminal command or <a href="${escapeHtml(release.dmgUrl)}">download the DMG directly</a>.`
     : `This pre-built release is ad hoc signed and not yet notarized by Apple. Downloading the DMG in a browser adds macOS quarantine, which triggers Gatekeeper — running the <a href="/community/install.rb">verified Terminal installer</a> avoids quarantine while checking exact SHA-256, bundle identity, and code directory hash. Prefer to inspect or compile everything yourself? <a href="${SOURCE_URL}">Build from source</a>.`
 
+  const winSigningNoteTitle = hasWindowsRelease && windowsRelease.signed
+    ? 'Authenticode signed build'
+    : 'Unsigned preview build'
+  const winSigningNoteBody = hasWindowsRelease && windowsRelease.signed
+    ? `This Windows release is Authenticode-signed and its automatic updates are verified with Cielon Community’s Ed25519 key. You can install via PowerShell or <a href="${escapeHtml(windowsRelease.setupUrl)}">download the setup installer directly</a>.`
+    : hasWindowsRelease
+      ? `This pre-built Windows release is not Authenticode-signed yet, so Windows SmartScreen may warn on first run. Choose <strong>More info → Run anyway</strong> after the <a href="/community/install.ps1">verified PowerShell installer</a> checks the exact SHA-256 digest. Prefer to inspect or compile everything yourself? <a href="${WINDOWS_SOURCE_URL}">Build from source</a>.`
+      : `Windows x64 builds use native MSVC, ConPTY terminals, WebView2, and a per-user Inno Setup installer. Follow the <a href="${WINDOWS_SOURCE_URL}">Windows development guide</a> to package a local Community installer.`
+
   const html = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Install Cielon Community for Mac · Cielon</title>
-  <meta name="description" content="Install Cielon Community locally on Apple Silicon Macs without a Cielon account.">
+  <title>Install Cielon Community · Cielon</title>
+  <meta name="description" content="Install Cielon Community locally on Apple Silicon Macs or Windows x64 PCs without a Cielon account.">
   <meta name="theme-color" content="#0e0e15">
   <link rel="canonical" href="${SITE_ORIGIN}/community">
   <link rel="icon" href="/assets/cielon-favicon.png" type="image/png">
@@ -431,6 +552,37 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
       position: relative;
     }
     .intro, .terminal-stage { min-width: 0; }
+    .os-switch {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      margin-bottom: 18px;
+      border-radius: 999px;
+      background: #10163880;
+      border: 1px solid #ffffff33;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+    [data-theme="daylight"] .os-switch {
+      background: #ffffffad;
+      border-color: #20315c29;
+    }
+    .os-switch button {
+      min-height: 34px;
+      padding: 0 15px;
+      border-radius: 999px;
+      font-size: 13.5px;
+      font-weight: 600;
+      letter-spacing: -.015em;
+      color: var(--muted);
+      transition: background-color .18s, color .18s;
+    }
+    .os-switch button:hover { color: var(--ink); }
+    .os-switch button[aria-pressed="true"] {
+      background: var(--button);
+      color: var(--button-text);
+    }
     .identity {
       display: flex;
       align-items: center;
@@ -907,16 +1059,31 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
 
       <div class="wrap hero-inner">
         <div class="intro">
+          <div class="os-switch" role="group" aria-label="Operating system">
+            <button type="button" data-os="macos" aria-pressed="true">macOS</button>
+            <button type="button" data-os="windows" aria-pressed="false">Windows</button>
+          </div>
           <div class="identity">
             <img class="app-icon" src="/assets/cielon-app-360.png" width="64" height="64" alt="">
-            <span class="meta-pill"><i aria-hidden="true"></i>${versionLabel}</span>
+            <span class="meta-pill" data-os-panel="macos"><i aria-hidden="true"></i>${versionLabel}</span>
+            <span class="meta-pill" data-os-panel="windows" hidden><i aria-hidden="true"></i>${winVersionLabel}</span>
           </div>
-          <h1 id="install-title"><span>Cielon Community</span> <span>for Mac.</span></h1>
-          <p class="lead">${lead}</p>
-          <div class="actions">
-            ${heroActions}
+          <div data-os-panel="macos">
+            <h1 id="install-title"><span>Cielon Community</span> <span>for Mac.</span></h1>
+            <p class="lead">${lead}</p>
+            <div class="actions">
+              ${heroActions}
+            </div>
+          </div>
+          <div data-os-panel="windows" hidden>
+            <h1><span>Cielon Community</span> <span>for Windows.</span></h1>
+            <p class="lead">${winLead}</p>
+            <div class="actions">
+              ${winHeroActions}
+            </div>
           </div>
           ${subLinks}
+          ${winSubLinks}
         </div>
 
         <div class="terminal-stage">
@@ -931,7 +1098,8 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
             <ellipse cx="320" cy="230" rx="345" ry="122" transform="rotate(-24 320 230)" stroke="url(#trail)"/>
             <ellipse cx="320" cy="230" rx="320" ry="118" transform="rotate(19 320 230)" stroke="url(#trail)"/>
           </svg>
-          ${rightPane}
+          ${macRightPane}
+          ${winRightPane}
         </div>
       </div>
     </section>
@@ -943,9 +1111,10 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
             <p class="eyebrow">Setup</p>
             <h2 id="steps-title">Three quick steps.</h2>
           </div>
-          <p>Paste once into Terminal without <code>sudo</code>. The script verifies the GitHub Release DMG and code signature before installing.</p>
+          <p data-os-panel="macos">Paste once into Terminal without <code>sudo</code>. The script verifies the GitHub Release DMG and code signature before installing.</p>
+          <p data-os-panel="windows" hidden>Paste once into PowerShell without Administrator. The script verifies the GitHub Release setup checksum and package manifest before launching.</p>
         </div>
-        <ol class="steps">
+        <ol class="steps" data-os-panel="macos">
           <li>
             <span class="step-num">01</span>
             <h3>Quit Cielon Community if open</h3>
@@ -962,12 +1131,29 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
             <p>Cielon Community opens automatically once verified. Choose <strong>Continue</strong> on <strong>Stay local on this computer</strong>, then use the sidebar switcher anytime to join a team by invite link or create one with a server password.</p>
           </li>
         </ol>
+        <ol class="steps" data-os-panel="windows" hidden>
+          <li>
+            <span class="step-num">01</span>
+            <h3>Quit Cielon Community if open</h3>
+            <p>If you already have an earlier copy of <strong>Cielon Community</strong> running, quit it before updating. Your Team <code>Cielon</code> install can stay open.</p>
+          </li>
+          <li>
+            <span class="step-num">02</span>
+            <h3>Paste into PowerShell</h3>
+            <p>Copy the SHA-256 pinned command above, paste it into <strong>Windows PowerShell</strong> or <strong>Windows Terminal</strong>, and press <kbd>Enter</kbd>. No Cielon account or Administrator prompt required.</p>
+          </li>
+          <li>
+            <span class="step-num">03</span>
+            <h3>Start locally — add a team anytime</h3>
+            <p>Cielon Community opens automatically once verified. Choose <strong>Continue</strong> on <strong>Stay local on this computer</strong>, then use the sidebar switcher anytime to join a team by invite link or create one with a server password.</p>
+          </li>
+        </ol>
       </div>
     </section>
 
     <section class="notes-band" id="details" aria-label="Good to know">
       <div class="wrap">
-        <ul class="notes">
+        <ul class="notes" data-os-panel="macos">
           <li>
             <span class="note-icon" aria-hidden="true"><svg class="icon"><use href="#refresh"/></svg></span>
             <div>
@@ -990,6 +1176,29 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
             </div>
           </li>
         </ul>
+        <ul class="notes" data-os-panel="windows" hidden>
+          <li>
+            <span class="note-icon" aria-hidden="true"><svg class="icon"><use href="#refresh"/></svg></span>
+            <div>
+              <h3>Signed automatic updates</h3>
+              <p>Cielon Community checks GitHub’s latest stable Windows release, verifies the Ed25519 signature, archive SHA-256, binary digest, and package manifest, and swaps in place when you quit.</p>
+            </div>
+          </li>
+          <li>
+            <span class="note-icon" aria-hidden="true"><svg class="icon"><use href="#archive"/></svg></span>
+            <div>
+              <h3>Accountless teams &amp; isolated profile</h3>
+              <p>Installs per-user into <code>%LOCALAPPDATA%\\Programs\\Cielon Community</code> (<code>dev.cielon.community</code>) with its own <code>%LOCALAPPDATA%\\Cielon Community</code> profile, leaving any Team <code>Cielon</code> install and <code>cielon://</code> handler untouched. Personal chats stay strictly local; create teams on <code>edge.cielon.dev</code> with a server password, join via invite links, or <a href="/docs/self-hosting">self-host Cielon Edge</a>.</p>
+            </div>
+          </li>
+          <li>
+            <span class="note-icon" aria-hidden="true"><svg class="icon"><use href="#info"/></svg></span>
+            <div>
+              <h3>${winSigningNoteTitle}</h3>
+              <p>${winSigningNoteBody}</p>
+            </div>
+          </li>
+        </ul>
       </div>
     </section>
   </main>
@@ -1002,7 +1211,8 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
       <a href="/">cielon.dev</a>
       <a href="/docs">Docs</a>
       <a href="https://github.com/${communityRepo}">GitHub</a>
-      ${release ? '<a href="/community/install.rb">Review installer</a>' : ''}
+      ${release ? '<a href="/community/install.rb" data-os-panel="macos">Review installer</a>' : ''}
+      ${hasWindowsRelease ? '<a href="/community/install.ps1" data-os-panel="windows" hidden>Review installer</a>' : ''}
       <a href="/docs/self-hosting">Self-host Edge</a>
       <a href="${TEAM_INSTALLER_URL}">Private team installer</a>
       <a href="https://github.com/${communityRepo}/blob/main/LICENSE">MIT License</a>
@@ -1028,9 +1238,11 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
   <script nonce="${nonce}">
     ;(() => {
       const root = document.documentElement;
-      const command = document.getElementById("command");
       const status = document.getElementById("copy-status");
       const copyButtons = [...document.querySelectorAll("[data-copy]")];
+      const osButtons = [...document.querySelectorAll("[data-os]")];
+      const osPanels = [...document.querySelectorAll("[data-os-panel]")];
+      let activeOs = "macos";
       let resetTimer;
 
       function setCopyState(label, iconId) {
@@ -1042,7 +1254,32 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
         }
       }
 
+      function applyOs(os) {
+        if (!osButtons.length) return;
+        activeOs = os === "windows" ? "windows" : "macos";
+        for (const btn of osButtons) btn.setAttribute("aria-pressed", String(btn.dataset.os === activeOs));
+        for (const panel of osPanels) panel.hidden = panel.dataset.osPanel !== activeOs;
+        document.title = activeOs === "windows"
+          ? "Install Cielon Community for Windows · Cielon"
+          : "Install Cielon Community for Mac · Cielon";
+        clearTimeout(resetTimer);
+        setCopyState("Copy install command", "copy-icon");
+      }
+
+      if (osButtons.length) {
+        for (const btn of osButtons) btn.addEventListener("click", () => applyOs(btn.dataset.os));
+        const param = new URLSearchParams(location.search).get("os");
+        const isWin = param === "windows"
+          || (param !== "macos" && (navigator.userAgentData?.platform === "Windows" || /Windows/i.test(navigator.userAgent || "")));
+        applyOs(isWin ? "windows" : "macos");
+      }
+
+      function activeCommand() {
+        return document.getElementById("command-" + activeOs) || document.getElementById("command-macos");
+      }
+
       async function copyCommand() {
+        const command = activeCommand();
         if (!command) return;
         clearTimeout(resetTimer);
         try {
@@ -1052,8 +1289,9 @@ export async function renderCommunityPage(release, installerScript, origin = SIT
           resetTimer = setTimeout(() => setCopyState("Copy install command", "copy-icon"), 2600);
         } catch {
           window.getSelection().selectAllChildren(command);
-          setCopyState("Press ⌘C to copy", "copy-icon");
-          status.textContent = "Install command selected. Press Command C to copy.";
+          const shortcut = activeOs === "windows" ? "Ctrl+C" : "⌘C";
+          setCopyState("Press " + shortcut + " to copy", "copy-icon");
+          status.textContent = "Install command selected. Press " + shortcut + " to copy.";
         }
       }
 

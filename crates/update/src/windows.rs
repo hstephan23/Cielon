@@ -3003,6 +3003,9 @@ pub async fn stage(
     if cfg!(feature = "selfhost") {
         bail!("Open Cielon and choose Check for Updates to download with your team account.");
     }
+    if cfg!(feature = "community") {
+        bail!("Open Cielon Community and choose Check for Updates to download a signed release.");
+    }
     ensure!(
         valid_version(&manifest.version),
         "invalid Windows release version"
@@ -3506,6 +3509,13 @@ fn apply_locked_inner(
     )?;
     #[cfg(feature = "selfhost")]
     super::selfhost::verify_windows_swap(
+        staged,
+        directory,
+        &verified.version,
+        &mut verified.exe_file,
+    )?;
+    #[cfg(feature = "community")]
+    super::community::verify_windows_swap(
         staged,
         directory,
         &verified.version,

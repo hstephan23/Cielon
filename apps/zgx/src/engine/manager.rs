@@ -178,7 +178,7 @@ impl Config {
             (
                 &[27654, 27655, 27664, 27684],
                 &[".cielon-app", ".cielon", ".zeron", ".comet-native"],
-                &["Cielon", "Zeron"],
+                &["Cielon", "Cielon Selfhost", "Zeron"],
             )
         } else {
             (

@@ -5,13 +5,18 @@ import test from 'node:test'
 import worker, { teamVersion } from '../worker.mjs'
 import { endpoint, feedKey } from './entries.mjs'
 import { renderCommunityInstaller } from '../community/install.mjs'
+import { renderCommunityWindowsInstaller } from '../community/install-windows.mjs'
 import { renderCommunityPage } from '../community/page.mjs'
 import {
   communityEndpoint,
   communityKeyName,
+  communityWindowsKeyName,
   compareVersions,
   resolveCommunityRelease,
+  resolveCommunityWindowsRelease,
+  verifyAnyCommunityRelease,
   verifyCommunityRelease,
+  verifyCommunityWindowsRelease,
 } from '../community/release.mjs'
 
 const records = [{
@@ -147,29 +152,115 @@ test('verifies signed Community release envelopes and picks the newer verified v
   assert.equal(neverDowngrades.version, '0.2.0')
 })
 
-test('renders Community installer and pins its exact SHA-256 on the install page', async () => {
-  const { envelope, pubHex } = makeSignedCommunity({ version: '0.1.0', notarized: false })
+function makeSignedCommunityWindows(overrides = {}) {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+  const pubHex = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url').toString('hex')
+  const version = overrides.version || '0.1.23'
+  const payload = JSON.stringify({
+    edition: 'community-windows-x86_64',
+    version,
+    engineVersion: version,
+    minimumWindows: '10.0',
+    bytes: 87966202,
+    sha256: '11'.repeat(32),
+    setupBytes: 59012711,
+    setupSha256: '22'.repeat(32),
+    exeSha256: '33'.repeat(32),
+    manifestSha256: '44'.repeat(32),
+    signed: false,
+    ...overrides,
+  })
+  const signature = sign(null, Buffer.from(payload), privateKey).toString('hex')
+  return { envelope: { payload, signature }, pubHex, privateKey }
+}
+
+test('verifies signed Community Windows release envelopes and picks the newer verified version', async () => {
+  const { envelope: v1, pubHex, privateKey } = makeSignedCommunityWindows({ version: '0.1.23', signed: false })
+  const payload2 = JSON.stringify({
+    edition: 'community-windows-x86_64',
+    version: '0.1.24',
+    engineVersion: '0.1.24',
+    minimumWindows: '10.0',
+    bytes: 88000000,
+    sha256: '55'.repeat(32),
+    setupBytes: 60000000,
+    setupSha256: '66'.repeat(32),
+    exeSha256: '77'.repeat(32),
+    manifestSha256: '88'.repeat(32),
+    signed: true,
+  })
+  const v2 = { payload: payload2, signature: sign(null, Buffer.from(payload2), privateKey).toString('hex') }
+
+  const verified = await verifyCommunityWindowsRelease(v1, pubHex)
+  assert.equal(verified.version, '0.1.23')
+  assert.equal(verified.signed, false)
+  assert.equal(
+    verified.setupUrl,
+    'https://github.com/hstephan23/Cielon/releases/download/community-v0.1.23/cielon-community-0.1.23-windows-x86_64-setup.exe',
+  )
+  assert.equal(
+    verified.zipUrl,
+    'https://github.com/hstephan23/Cielon/releases/download/community-v0.1.23/cielon-community-0.1.23-windows-x86_64.zip',
+  )
+  assert.equal(await verifyCommunityWindowsRelease(v1), null)
+  assert.equal(await verifyCommunityWindowsRelease({ ...v1, signature: '0'.repeat(128) }, pubHex), null)
+  assert.equal(await verifyCommunityWindowsRelease({ ...v1, payload: v1.payload.replace('0.1.23', '9.9.9') }, pubHex), null)
+
+  const any = await verifyAnyCommunityRelease(v1, pubHex)
+  assert.equal(any.platform, 'windows')
+  assert.equal(any.keyName, communityWindowsKeyName)
+
+  const resolved = await resolveCommunityWindowsRelease(v2, v1, pubHex)
+  assert.equal(resolved.version, '0.1.24')
+  const neverDowngrades = await resolveCommunityWindowsRelease(v1, v2, pubHex)
+  assert.equal(neverDowngrades.version, '0.1.24')
+})
+
+test('renders macOS and Windows Community installers and pins both exact SHA-256s in the current UI format', async () => {
+  const { envelope, pubHex } = makeSignedCommunity({ version: '0.1.23', notarized: false })
   const release = await verifyCommunityRelease(envelope, pubHex)
   const script = renderCommunityInstaller(release)
   assert.match(script, /BUNDLE_ID = 'dev\.cielon\.community'/)
-  assert.match(script, /VERSION = '0\.1\.0'/)
+  assert.match(script, /VERSION = '0\.1\.23'/)
   assert.match(script, new RegExp(`SHA = '${release.dmgSha256}'`))
   assert.match(script, new RegExp(`CDHASH = '${release.cdhash}'`))
   assert.match(script, /NOTARIZED = false/)
   const expectedSha = createHash('sha256').update(script).digest('hex')
 
-  const response = await renderCommunityPage(release, script)
+  const { envelope: winEnv, pubHex: winPubHex } = makeSignedCommunityWindows({ version: '0.1.23', signed: false })
+  const winRelease = await verifyCommunityWindowsRelease(winEnv, winPubHex)
+  const winScript = renderCommunityWindowsInstaller(winRelease)
+  assert.match(winScript, /\$script:Version = '0\.1\.23'/)
+  assert.match(winScript, new RegExp(`\\$script:Sha = '${winRelease.setupSha256}'`))
+  assert.match(winScript, /Programs\\Cielon Community/)
+  assert.match(winScript, /--verify-package/)
+  assert.match(winScript, /\$script:Signed = \$false/)
+  assert.doesNotMatch(winScript, /__[A-Z0-9_]+__/)
+  const expectedWinSha = createHash('sha256').update(winScript).digest('hex')
+
+  const response = await renderCommunityPage(release, script, undefined, winRelease, winScript)
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'no-store')
   assert.match(response.headers.get('content-security-policy'), /script-src 'nonce-/)
   const html = await response.text()
+  assert.match(html, /class="os-switch"/)
+  assert.match(html, /data-os="macos"/)
+  assert.match(html, /data-os="windows"/)
   assert.match(html, new RegExp(expectedSha))
+  assert.match(html, new RegExp(expectedWinSha))
   assert.match(html, /https:\/\/cielon\.dev\/community\/install\.rb/)
+  assert.match(html, /https:\/\/cielon\.dev\/community\/install\.ps1/)
   assert.match(html, /Ad hoc signed build/)
+  assert.match(html, /Unsigned preview build/)
   assert.match(html, new RegExp(release.dmgUrl.replaceAll('.', '\\.')))
+  assert.match(html, new RegExp(winRelease.setupUrl.replaceAll('.', '\\.')))
+  assert.match(html, new RegExp(winRelease.zipUrl.replaceAll('.', '\\.')))
 })
 
-test('routes /community, /community/, /community/install.rb and rejects unauthorized /api/community-release writes', async () => {
+test('routes /community, /community/, /community/install.rb, /community/install.ps1 and rejects unauthorized writes', async () => {
+  const { assets } = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'))
+  assert.ok(assets.run_worker_first.includes('/community/install.ps1'), 'wrangler.jsonc must route /community/install.ps1 to Worker')
+
   const kv = new Map()
   const env = {
     CIELON_CHANGELOG_KEY: secret,
@@ -188,7 +279,13 @@ test('routes /community, /community/, /community/install.rb and rejects unauthor
 
   const pageRes = await worker.fetch(new Request(origin + '/community'), env)
   assert.equal(pageRes.status, 200)
-  assert.match(await pageRes.text(), /Cielon Community/)
+  const pageHtml = await pageRes.text()
+  assert.match(pageHtml, /Cielon Community/)
+  assert.match(pageHtml, /data-os="windows"/)
+
+  // Before a Windows Community release is published, /community/install.ps1 returns 404.
+  const winMissing = await worker.fetch(new Request(origin + '/community/install.ps1'), env)
+  assert.equal(winMissing.status, 404)
 
   const badMethod = await worker.fetch(new Request(origin + communityEndpoint, { method: 'GET' }), env)
   assert.equal(badMethod.status, 405)
@@ -198,6 +295,10 @@ test('routes /community, /community/, /community/install.rb and rejects unauthor
   // Valid HMAC but wrong Ed25519 signing key must be rejected with 422.
   assert.equal((await worker.fetch(request(fakeEnv, { path: communityEndpoint }), env)).status, 422)
   assert.equal(kv.has(communityKeyName), false)
+
+  const { envelope: fakeWinEnv } = makeSignedCommunityWindows({ version: '9.9.9' })
+  assert.equal((await worker.fetch(request(fakeWinEnv, { path: communityEndpoint }), env)).status, 422)
+  assert.equal(kv.has(communityWindowsKeyName), false)
 })
 
 test('redirects /changelog/ -> /changelog and serves static fallback or live KV rewrite on /changelog', async () => {

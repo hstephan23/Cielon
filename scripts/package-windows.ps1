@@ -2,7 +2,8 @@ param(
     [string]$ReleasesUrl,
     [string]$ZgxVersion,
     [string]$ZgxEngine,
-    [switch]$Selfhost
+    [switch]$Selfhost,
+    [switch]$Community
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -10,7 +11,16 @@ $selfhostEnv = $env:CIELON_SELFHOST
 if ($selfhostEnv -and $selfhostEnv -notin @('0', '1')) {
     throw 'CIELON_SELFHOST must be 0 or 1'
 }
+$communityEnv = $env:CIELON_COMMUNITY
+if ($communityEnv -and $communityEnv -notin @('0', '1')) {
+    throw 'CIELON_COMMUNITY must be 0 or 1'
+}
 $selfhostMode = [bool]$Selfhost -or ($selfhostEnv -eq '1')
+$communityMode = [bool]$Community -or ($communityEnv -eq '1')
+if ($selfhostMode -and $communityMode) {
+    throw 'Cannot combine -Selfhost/CIELON_SELFHOST=1 with -Community/CIELON_COMMUNITY=1'
+}
+$communityPubkey = $null
 if ($selfhostMode) {
     if (-not $env:CIELON_DEFAULT_EDGE_URL -or -not $env:CIELON_DEFAULT_EDGE_URL.StartsWith('https://')) {
         throw 'CIELON_DEFAULT_EDGE_URL (https://...) is required for -Selfhost / CIELON_SELFHOST=1'
@@ -40,6 +50,39 @@ if ($selfhostMode) {
     if ($ZgxEngine -and -not (Test-Path -LiteralPath $ZgxEngine -PathType Leaf)) {
         throw "-ZgxEngine: the engine's cielon.exe"
     }
+    $env:CIELON_ENGINE_VERSION = $ZgxVersion
+    $env:ZERON_ENGINE_VERSION = $ZgxVersion
+} elseif ($communityMode) {
+    if (-not $ReleasesUrl) {
+        $ReleasesUrl = 'https://github.com/hstephan23/Cielon/releases/latest/download'
+    }
+    if (-not $ReleasesUrl.StartsWith('https://')) {
+        throw 'Release feed must use HTTPS'
+    }
+    if (-not $ZgxVersion -and $env:ZGX_VERSION) {
+        $ZgxVersion = $env:ZGX_VERSION.Trim()
+    }
+    if (-not $ZgxVersion -and $env:CIELON_COMMUNITY_VERSION) {
+        $ZgxVersion = $env:CIELON_COMMUNITY_VERSION.Trim() -replace '^(community-v|v)', ''
+    }
+    if (-not $ZgxVersion) {
+        $versionFile = Join-Path $root 'community/VERSION'
+        if (Test-Path -LiteralPath $versionFile -PathType Leaf) {
+            $ZgxVersion = (Get-Content -Raw -LiteralPath $versionFile).Trim()
+        }
+    }
+    if ($ZgxVersion -notmatch '\A\d+\.\d+\.\d+\z') {
+        throw "Community Windows releases must use a stable version (<x.y.z>), not '$ZgxVersion'"
+    }
+    if ($ZgxEngine -and -not (Test-Path -LiteralPath $ZgxEngine -PathType Leaf)) {
+        throw "-ZgxEngine: the engine's cielon.exe"
+    }
+    $communityPubPath = Join-Path $root 'crates/update/src/community.pub'
+    $communityPubkey = (Get-Content -Raw -LiteralPath $communityPubPath).Trim().ToLowerInvariant()
+    if ($communityPubkey -notmatch '\A[0-9a-f]{64}\z') {
+        throw "Invalid Community update public key in $communityPubPath"
+    }
+    $env:CIELON_ENGINE_VERSION = $ZgxVersion
     $env:ZERON_ENGINE_VERSION = $ZgxVersion
 } else {
     if (-not $ReleasesUrl -or -not $ReleasesUrl.StartsWith('https://')) {
@@ -49,6 +92,7 @@ if ($selfhostMode) {
         throw "-ZgxEngine: the engine's cielon.exe"
     }
 }
+$signedEdition = $selfhostMode -or $communityMode
 $beta = $ZgxVersion -match '-beta\.\d+$'
 
 function Find-InnoSetupCompiler {
@@ -185,14 +229,15 @@ function Copy-BuiltinPlugins([string]$From, [string]$To) {
 Push-Location $root
 try {
     if ($ZgxVersion) {
-        if ($selfhostMode -and -not $ZgxEngine) {
+        if ($signedEdition -and -not $ZgxEngine) {
             $env:LUAU_CXXFLAGS = '-DNDEBUG'
-            cargo build --release --locked -p cielon --features selfhost
-            if ($LASTEXITCODE -ne 0) { throw 'Selfhost Windows engine build failed' }
+            $engineFeature = if ($selfhostMode) { 'selfhost' } else { 'community' }
+            cargo build --release --locked -p cielon --features $engineFeature
+            if ($LASTEXITCODE -ne 0) { throw "$engineFeature Windows engine build failed" }
             $ZgxEngine = (Resolve-Path -LiteralPath './target/release/cielon.exe').Path
         }
         $env:ZERON_BETA_VERSION = $ZgxVersion
-        $zgxFeature = if ($selfhostMode) { 'selfhost' } else { 'beta' }
+        $zgxFeature = if ($selfhostMode) { 'selfhost' } elseif ($communityMode) { 'community' } else { 'beta' }
         Push-Location (Join-Path $root 'apps/zgx')
         try {
             cargo build --release --locked --features $zgxFeature --manifest-path Cargo.toml --target-dir target
@@ -208,10 +253,10 @@ try {
     $version = Get-ZeronVersion $built
     if ($ZgxVersion) {
         if ($version -ne $ZgxVersion) { throw "$built isn't the $ZgxVersion app (it says $version)" }
-        if ($selfhostMode) {
+        if ($signedEdition) {
             $probedEngineVersion = Get-ZeronVersion $ZgxEngine
             if ($probedEngineVersion -ne $ZgxVersion) {
-                throw "Selfhost engine $probedEngineVersion must match app $ZgxVersion"
+                throw "Signed edition engine $probedEngineVersion must match app $ZgxVersion"
             }
         }
         $stagingMarks = 'staging\.zeron\.sh|zeron-edge-staging|client_01KWD0E9SYPV2WE4QN9TP9DP0W'
@@ -231,12 +276,19 @@ try {
                 if ($text.Contains('client_01KWD0EAKZKD50YCQJNYSRE4BY')) {
                     throw "$binary also contains the upstream WorkOS client"
                 }
+            } elseif ($communityMode) {
+                if (-not $text.Contains($communityPubkey)) {
+                    throw "$binary is missing embedded Community update public key (crates/update/src/community.pub)"
+                }
+                if ($text.Contains('client_01KWD0EAKZKD50YCQJNYSRE4BY')) {
+                    throw "$binary contains the upstream WorkOS client"
+                }
             }
             if ($text -match $stagingMarks) { throw "$binary carries staging's edge or sign-in client: $($Matches[0])" }
             if ($binary -eq $built -and $text.Contains('Luau was built with its asserts')) {
                 throw "$built was built with Luau's asserts: LUAU_CXXFLAGS=-DNDEBUG (apps/zgx/.cargo/config.toml) didn't reach it"
             }
-            if ($binary -eq $ZgxEngine -and -not $text.Contains('Multi-device controller for coding agents')) {
+            if ($binary -eq $ZgxEngine -and -not ($text.Contains('Multi-device controller for coding agents') -or $text.Contains('Cielon Community'))) {
                 throw 'The engine predates the shared command line'
             }
             if ($binary -eq $ZgxEngine -and ($text.Contains('--builtin-plugins-digest') -or $text.Contains('zeron-builtins-v1'))) {
@@ -251,9 +303,16 @@ try {
         throw "$engine was built with Luau's asserts: build it with LUAU_CXXFLAGS=-DNDEBUG"
     }
     $engineText = $null
-    $out = if ($selfhostMode) { Join-Path $root 'target/package-zgx-selfhost' } else { Join-Path $root 'target/package' }
+    $out = if ($selfhostMode) {
+        Join-Path $root 'target/package-zgx-selfhost'
+    } elseif ($communityMode) {
+        Join-Path $root 'target/package-community'
+    } else {
+        Join-Path $root 'target/package'
+    }
     $arch = Get-WindowsPackageArch $built
-    $stage = Join-Path $out "cielon-$version-windows-$arch"
+    $prefix = if ($communityMode) { 'cielon-community' } else { 'cielon' }
+    $stage = Join-Path $out "$prefix-$version-windows-$arch"
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     Copy-Item -LiteralPath $built -Destination (Join-Path $stage 'cielon.exe')
@@ -315,7 +374,7 @@ try {
             }
         }
         Copy-Item -Path 'apps/zgx/fonts/*-OFL.txt' -Destination $licenses
-        if ($selfhostMode) {
+        if ($signedEdition) {
             $verifyProbe = [Diagnostics.ProcessStartInfo]::new()
             $verifyProbe.FileName = (Join-Path $stage 'cielon.exe')
             $verifyProbe.Arguments = '--verify-package'
@@ -410,30 +469,34 @@ try {
             if (Test-Path -LiteralPath $verifyDir) { Remove-Item -LiteralPath $verifyDir -Recurse -Force }
         }
     }
-    if (-not $beta -and -not $selfhostMode) {
+    if (-not $beta -and -not $signedEdition) {
         Copy-Item -LiteralPath $built -Destination "$stage.exe"
     }
     $iscc = Find-InnoSetupCompiler
-    $aumid = if ($selfhostMode) {
+    $aumid = if ($communityMode) {
+        'dev.cielon.community'
+    } elseif ($selfhostMode) {
         if ($env:CIELON_SELFHOST_BUNDLE_ID) { $env:CIELON_SELFHOST_BUNDLE_ID.Trim() } else { 'dev.cielon.selfhost' }
     } else {
         'dev.cielon.app'
     }
     $zgxDefines = if ($ZgxVersion) { @('/DZgx=1', "/DFileVersion=$(($version -split '-')[0])") } else { @() }
-    & $iscc /Qp "/DAppVersion=$version" "/DArch=$arch" "/DAppUserModelId=$aumid" @zgxDefines `
+    $editionDefines = if ($communityMode) { @('/DCommunity=1') } else { @() }
+    & $iscc /Qp "/DAppVersion=$version" "/DArch=$arch" "/DAppUserModelId=$aumid" @zgxDefines @editionDefines `
         "/DPackageDir=$([IO.Path]::GetFullPath($stage))" `
         "/DOutputDir=$([IO.Path]::GetFullPath($out))" `
         ([IO.Path]::GetFullPath((Join-Path $root 'dist/windows/cielon.iss')))
     if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
-    $setup = Join-Path $out "cielon-$version-windows-$arch-setup.exe"
+    $setup = Join-Path $out "$prefix-$version-windows-$arch-setup.exe"
     if (-not (Test-Path -LiteralPath $setup)) { throw "Installer not produced: $setup" }
-    if ($selfhostMode) {
+    if ($signedEdition) {
         $zipLeaf = Split-Path $zipPath -Leaf
         $setupLeaf = Split-Path $setup -Leaf
         $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
         $setupHash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
         $sums = "$zipHash  $zipLeaf`n$setupHash  $setupLeaf`n"
-        [IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS'), $sums, [Text.UTF8Encoding]::new($false))
+        $sumsName = if ($communityMode) { 'SHA256SUMS-windows' } else { 'SHA256SUMS' }
+        [IO.File]::WriteAllText((Join-Path $out $sumsName), $sums, [Text.UTF8Encoding]::new($false))
     } elseif (-not $beta) {
         $file = Split-Path "$stage.exe" -Leaf
         $hash = (Get-FileHash -LiteralPath "$stage.exe" -Algorithm SHA256).Hash.ToLowerInvariant()

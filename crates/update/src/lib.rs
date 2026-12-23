@@ -19,9 +19,14 @@ pub mod windows;
 
 pub mod channel;
 pub mod desktop;
+#[cfg(all(
+    any(feature = "selfhost", feature = "community"),
+    any(target_os = "macos", windows)
+))]
+mod signed_windows;
 #[cfg(all(feature = "selfhost", any(target_os = "macos", windows)))]
 pub mod selfhost;
-#[cfg(all(feature = "community", target_os = "macos"))]
+#[cfg(all(feature = "community", any(target_os = "macos", windows)))]
 mod community;
 pub mod transaction;
 pub use channel::Channel;
@@ -315,12 +320,12 @@ pub async fn fetch_latest(edge_url: &str) -> anyhow::Result<Manifest> {
 }
 
 // Community apps and their engines only follow the signed stable feed.
-#[cfg(all(feature = "community", target_os = "macos"))]
+#[cfg(all(feature = "community", any(target_os = "macos", windows)))]
 pub async fn fetch_latest_on(_edge_url: &str, _channel: Channel) -> anyhow::Result<Manifest> {
     community::latest().await
 }
 
-#[cfg(not(all(feature = "community", target_os = "macos")))]
+#[cfg(not(all(feature = "community", any(target_os = "macos", windows))))]
 pub async fn fetch_latest_on(edge_url: &str, channel: Channel) -> anyhow::Result<Manifest> {
     // Packaged self-hosted apps and their engines only follow the signed stable feed.
     #[cfg(all(feature = "selfhost", any(target_os = "macos", windows)))]
@@ -584,7 +589,20 @@ impl InstallKind {
             }
             #[cfg(windows)]
             Self::WindowsPortable { directory } => {
-                windows::stage(edge_url, manifest, directory).await
+                #[cfg(feature = "community")]
+                {
+                    let _ = (edge_url, directory);
+                    let (version, staged) = community::stage_offer(data_dir, self).await?;
+                    anyhow::ensure!(
+                        manifest.version == version,
+                        "Community release changed during update"
+                    );
+                    Ok(staged)
+                }
+                #[cfg(not(feature = "community"))]
+                {
+                    windows::stage(edge_url, manifest, directory).await
+                }
             }
             _ => bail!("this installation does not support desktop updates"),
         }
@@ -782,9 +800,23 @@ impl UpdateAbility {
     pub fn current() -> Self {
         let kind = detect_install();
         // A local Community app replaces itself through the desktop only.
-        // A remote engine must never be asked to swap its app bundle.
-        if cfg!(feature = "community") && matches!(kind, InstallKind::MacApp { .. }) {
-            return Self::refused(InstallMethod::MacApp, "Update from Cielon Community on this Mac.", None);
+        // A remote engine must never be asked to swap its app bundle or install.
+        if cfg!(feature = "community") {
+            if matches!(kind, InstallKind::MacApp { .. }) {
+                return Self::refused(
+                    InstallMethod::MacApp,
+                    "Update from Cielon Community on this Mac.",
+                    None,
+                );
+            }
+            #[cfg(windows)]
+            if matches!(kind, InstallKind::WindowsPortable { .. }) {
+                return Self::refused(
+                    InstallMethod::WindowsApp,
+                    "Update from Cielon Community on this PC.",
+                    None,
+                );
+            }
         }
         Self::decide(
             &kind,
@@ -5443,7 +5475,7 @@ mod tests {
 
     // Only the original updater follows an unsigned manifest from an edge.
     // Community tests the signed response path in community.rs.
-    #[cfg(not(all(feature = "community", target_os = "macos")))]
+    #[cfg(not(all(feature = "community", any(target_os = "macos", windows))))]
     #[tokio::test]
     async fn desktop_checker_reports_a_newer_release_on_demand() {
         let (base, server) = serve_forever(br#"{"version":"999.0.0","files":{}}"#.to_vec()).await;
