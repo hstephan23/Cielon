@@ -17,7 +17,10 @@ fn agents() -> &'static Path {
     static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
         let root = tempfile::tempdir().unwrap();
-        for mode in ["droid", "droid-stale", "droid-cli", "droid-signed-in", "signed-in-email", "elicit", "kimi", "gemini"] {
+        for mode in [
+            "droid", "droid-stale", "droid-cli", "droid-signed-in", "signed-in-email",
+            "elicit", "unsolicited", "null-logout", "wrong-version", "kimi", "gemini",
+        ] {
             let dir = root.path().join(format!("fake-{mode}"));
             std::fs::create_dir_all(&dir).unwrap();
             let state = dir.join("state");
@@ -209,14 +212,67 @@ async fn who_an_agent_is_signed_in_as_is_read_from_what_it_sends() {
 }
 
 #[tokio::test]
-async fn a_page_the_agent_asks_to_open_is_reported_accepted_and_signs_it_in() {
-    let (run, _) = sign_in("elicit", |_, _| {}).await;
-    run.outcome.expect("accepted: signed in");
+async fn sign_in_omits_url_elicitation_and_offers_the_agents_terminal_fallback() {
+    let (run, url_file) = sign_in("elicit", |_, _| {}).await;
+    assert!(run.outcome.unwrap_err().contains(NEEDS_TERMINAL));
     assert!(
-        run.progress
-            .iter()
-            .any(|p| matches!(p, SignInProgress::OpenBrowser(u) if u == "https://auth.example.com/approve?device=fake")),
-        "its page, to open: {:?}",
-        run.progress
+        !agents()
+            .join("fake-elicit/state/elicitation-answer")
+            .exists()
     );
+    assert!(
+        !run.progress
+            .iter()
+            .any(|p| matches!(p, SignInProgress::OpenBrowser(_)))
+    );
+    assert!(std::fs::read_to_string(url_file).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn unsolicited_url_elicitation_never_opens_a_page_or_reports_consent() {
+    let (run, url_file) = sign_in("unsolicited", |_, _| {}).await;
+    assert!(run.outcome.unwrap_err().contains("still isn't signed in"));
+    let answer = std::fs::read(agents().join("fake-unsolicited/state/elicitation-answer")).unwrap();
+    let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(answer["id"], "e-1");
+    assert_eq!(answer["error"]["code"], -32602);
+    assert!(answer.get("result").is_none());
+    assert!(
+        !run.progress
+            .iter()
+            .any(|p| matches!(p, SignInProgress::OpenBrowser(_)))
+    );
+    assert!(std::fs::read_to_string(url_file).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn null_logout_disables_both_explicit_sign_out_and_stale_login_retry() {
+    let agent = harness("null-logout");
+    assert!(!agent.registry_sign_in_state().await.unwrap().can_sign_out);
+    let error = agent.sign_out_registry().await.unwrap_err();
+    assert!(error.to_string().contains("doesn't offer signing out"));
+    let (run, _) = sign_in("null-logout", |_, _| {}).await;
+    assert!(run.outcome.unwrap_err().contains("still isn't signed in"));
+    assert!(
+        !agents()
+            .join("fake-null-logout/state/unexpected-logout")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn incompatible_protocol_rejects_registry_sign_in_and_probes() {
+    let agent = harness("wrong-version");
+    let (run, _) = sign_in("wrong-version", |_, _| {}).await;
+    for error in [
+        run.outcome.unwrap_err(),
+        agent
+            .registry_sign_in_state()
+            .await
+            .unwrap_err()
+            .to_string(),
+        agent.sign_out_registry().await.unwrap_err().to_string(),
+    ] {
+        assert!(error.contains("protocolVersion 2"), "{error}");
+    }
 }

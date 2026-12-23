@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use futures::StreamExt;
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use cielon_harness::acp::SignInProgress;
@@ -407,20 +408,77 @@ fn grok_runtime_is_not_shared_across_always_approve_and_auto() {
 }
 
 #[tokio::test]
-async fn grok_supervised_and_edits_run_in_auto_never_always_approve() {
-    for access in [AccessMode::Supervised, AccessMode::AutoAcceptEdits] {
-        let (controls, _steer, _token) = controls();
-        let mut req = request("scenario:permission-meta");
-        req.access = access;
+async fn unsupported_restrictions_refuse_even_a_warm_start_before_launch() {
+    for agent in [AcpHarness::grok(), AcpHarness::devin()] {
+        let agent = agent.with_executable("/nonexistent/must-not-launch");
+        for access in [AccessMode::Supervised, AccessMode::AutoAcceptEdits] {
+            let mut req = request("must not run");
+            req.access = access;
+            req.auto_approve = false;
+            assert!(!agent.same_runtime(&req, &req));
+            assert!(!agent.reconfigures_in_place(&req, &req));
+            let error = agent.prewarm("test", req.clone()).await.unwrap_err();
+            assert!(error.to_string().contains(access.label()), "{error}");
+            let (controls, _steer, _token) = controls();
+            assert!(matches!(
+                agent.run(req, controls).await,
+                Err(HarnessError::Protocol(message)) if message.contains(access.label())
+            ));
+        }
+    }
+}
+
+fn hardened_fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-hardened-acp.py")
+}
+
+#[tokio::test]
+async fn registry_falls_back_to_supervised_and_keeps_read_only_restricted() {
+    let registry = AcpHarness::registry(cielon_proto::RegistryAgent::new("fake").unwrap(), "Fake")
+        .with_executable(hardened_fixture());
+    for (access, sandbox, questions) in [
+        (AccessMode::AutoAcceptEdits, SandboxLevel::WorkspaceWrite, 1),
+        (AccessMode::Auto, SandboxLevel::WorkspaceWrite, 1),
+        (AccessMode::FullAccess, SandboxLevel::ReadOnly, 0),
+    ] {
+        let mut req = request("edit");
+        req.env.insert("FAKE_ACP_MODE".into(), "edit".into());
         req.auto_approve = false;
-        let events = run_to_end(&harness(), req, controls).await;
+        req.access = access;
+        req.sandbox = sandbox;
+        let supervised = RunRequest {
+            access: AccessMode::Supervised,
+            ..req.clone()
+        };
+        assert!(registry.reconfigures_in_place(&req, &supervised));
+        let (control, asked) = answering_controls(Some("No"));
+        let events = run_to_end(&registry, req, control).await;
+        assert_eq!(asked.lock().unwrap().len(), questions, "{events:?}");
         assert!(
             events.contains(&AgentEvent::TextDelta {
-                text: "mode=auto client=extension".into()
+                text: "deny".into()
             }),
-            "{access:?}: {events:?}"
+            "{events:?}"
         );
+        assert_eq!(dones(&events), [(DoneStatus::Completed, None)]);
     }
+}
+
+#[tokio::test]
+async fn even_full_access_does_not_consent_to_unsolicited_live_elicitation() {
+    let agent = AcpHarness::grok().with_executable(hardened_fixture());
+    let mut req = request("hello");
+    req.env.insert("FAKE_ACP_MODE".into(), "elicit".into());
+    let (control, asked) = answering_controls(Some("Yes"));
+    let events = run_to_end(&agent, req, control).await;
+    assert!(asked.lock().unwrap().is_empty());
+    assert!(
+        events.contains(&AgentEvent::TextDelta {
+            text: "-32602".into()
+        }),
+        "{events:?}"
+    );
+    assert_eq!(dones(&events), [(DoneStatus::Completed, None)]);
 }
 
 #[tokio::test]
@@ -715,6 +773,123 @@ async fn refusal_maps_to_an_errored_done() {
     assert_eq!(dones.len(), 1);
     assert_eq!(dones[0].0, DoneStatus::Errored);
     assert!(dones[0].1.as_deref().unwrap_or("").contains("refused"));
+}
+
+async fn recorded_handshake(init: Value) -> (Vec<AgentEvent>, Vec<Value>) {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let agent = AcpHarness::grok().with_executable(hardened_fixture());
+    let mut req = request("latest");
+    req.model = None;
+    req.resume = Some("previous".into());
+    req.env.insert("FAKE_ACP_INIT".into(), init.to_string());
+    req.env
+        .insert("FAKE_ACP_LOG".into(), log.path().display().to_string());
+    let (control, steer, _token) = controls();
+    drop(steer);
+    control
+        .turn
+        .set_recovery_prompt(Some("history and latest".into()));
+    let events = run_to_end(&agent, req, control).await;
+    let frames = std::fs::read_to_string(log.path())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    (events, frames)
+}
+
+#[tokio::test]
+async fn session_setup_only_uses_advertised_restore_methods_and_recovers_history() {
+    for (caps, method) in [
+        (json!({}), "session/new"),
+        (json!({"loadSession": false}), "session/new"),
+        (json!({"loadSession": true}), "session/load"),
+        (
+            json!({"sessionCapabilities": {"resume": {}}}),
+            "session/resume",
+        ),
+        (
+            json!({"loadSession": false, "sessionCapabilities": {"resume": {}}}),
+            "session/resume",
+        ),
+    ] {
+        let (events, frames) = recorded_handshake(json!({
+            "protocolVersion": 1, "agentCapabilities": caps
+        }))
+        .await;
+        assert_eq!(
+            dones(&events),
+            [(DoneStatus::Completed, None)],
+            "{caps}: {events:?}"
+        );
+        let methods: Vec<_> = frames
+            .iter()
+            .map(|f| f["method"].as_str().unwrap())
+            .collect();
+        assert_eq!(methods, ["initialize", method, "session/prompt"], "{caps}");
+        let fresh = method == "session/new";
+        assert_eq!(frames[1]["params"]["cwd"], "/tmp");
+        assert_eq!(
+            frames[1]["params"]["sessionId"].as_str(),
+            (!fresh).then_some("previous")
+        );
+        assert_eq!(
+            frames[2]["params"]["sessionId"],
+            if fresh { "s-1" } else { "previous" }
+        );
+        assert_eq!(
+            frames[2]["params"]["prompt"][0]["text"],
+            if fresh {
+                "history and latest"
+            } else {
+                "latest"
+            }
+        );
+        assert_eq!(events.iter().any(|event| matches!(
+            event, AgentEvent::Error { message } if message.contains("prior conversation history")
+        )), fresh);
+    }
+}
+
+#[tokio::test]
+async fn invalid_protocol_versions_end_the_handshake_before_any_session_request() {
+    for init in [
+        json!({"protocolVersion": 2}),
+        json!({}),
+        json!({"protocolVersion": null}),
+        json!({"protocolVersion": "1"}),
+        json!({"protocolVersion": 1.5}),
+        json!({"protocolVersion": true}),
+    ] {
+        let (events, frames) = recorded_handshake(init.clone()).await;
+        assert_eq!(frames.len(), 1, "{init}: {frames:?}");
+        assert_eq!(frames[0]["method"], "initialize");
+        assert!(
+            matches!(events.as_slice(), [AgentEvent::Done {
+                status: DoneStatus::Errored, error: Some(message), session_id: Some(id), ..
+            }] if id == "previous" && message.contains("protocolVersion") && message.contains("expected")
+            ),
+            "{init}: {events:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn session_setup_rejects_empty_and_relative_cwd_before_launch() {
+    let agent = AcpHarness::grok().with_executable("/nonexistent/must-not-launch");
+    for cwd in ["", ".", "relative/path", "../outside"] {
+        for resume in [None, Some("previous".to_string())] {
+            let mut req = request("must not run");
+            req.cwd = cwd.into();
+            req.resume = resume;
+            let (control, _steer, _token) = controls();
+            assert!(matches!(
+                agent.run(req, control).await,
+                Err(HarnessError::Protocol(message))
+                    if message.contains("cwd") && message.contains("absolute")
+            ));
+        }
+    }
 }
 
 #[tokio::test]
@@ -2888,6 +3063,7 @@ async fn fx_permissions_follow_zeron_access_mode() {
     for (access, answer, expected, question_count) in [
         (AccessMode::Supervised, Some("No"), "deny", 1),
         (AccessMode::Supervised, Some("Yes"), "allow", 1),
+        (AccessMode::AutoAcceptEdits, Some("No"), "deny", 1),
         (AccessMode::FullAccess, Some("No"), "allow", 0),
     ] {
         let harness = AcpHarness::fx().with_executable(
@@ -3991,7 +4167,7 @@ async fn antigravity_sign_out_fails_fast_when_signed_out() {
 while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}\n'
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"auth":{"logout":{}}}}}\n'
       ;;
     *'"method":"logout"'*)
       printf 'Open the following link to authenticate the ACP server: https://accounts.google.com/o/oauth2/auth\n' >&2

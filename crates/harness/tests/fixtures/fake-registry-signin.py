@@ -36,8 +36,10 @@ for line in sys.stdin:
     if method == "initialize":
         can_elicit = "url" in ((message.get("params") or {}).get("clientCapabilities") or {}).get("elicitation", {})
         caps = {"loadSession": True}
-        if mode in ("droid", "droid-stale", "droid-cli", "droid-signed-in"):
+        if mode in ("droid", "droid-stale", "droid-cli", "droid-signed-in", "elicit"):
             caps["_meta"] = {"terminal-auth": True}
+        if mode == "null-logout":
+            caps["auth"] = {"logout": None}
         if mode in ("droid", "droid-stale", "droid-signed-in"):
             caps["auth"] = {"logout": {}}
             methods = [{"id": "device-pairing", "name": "Login"}, {"id": "api-key", "name": "API key",
@@ -47,7 +49,8 @@ for line in sys.stdin:
                 "command": os.path.abspath(sys.argv[0]), "args": ["login"], "label": "Login", "env": {}, "type": "terminal"}}}]
         else:
             methods = [{"id": "oauth-personal", "name": "Log in with Google"}]
-        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": caps, "authMethods": methods}})
+        version = 2 if mode == "wrong-version" else 1
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": version, "agentCapabilities": caps, "authMethods": methods}})
     elif method == "authenticate":
         if mode in ("droid", "droid-stale") and code:
             subprocess.run(["open", f"https://auth.example.com/device?user_code={code}"], check=False)
@@ -56,12 +59,14 @@ for line in sys.stdin:
                 time.sleep(0.05)
             signed_in = True
             send({"jsonrpc": "2.0", "id": mid, "result": {}})
-        elif mode == "elicit":
-            if can_elicit:
+        elif mode in ("elicit", "unsolicited"):
+            if can_elicit or mode == "unsolicited":
                 send({"jsonrpc": "2.0", "id": "e-1", "method": "elicitation/create", "params": {
                     "mode": "url", "elicitationId": "el-1", "message": "Approve this device",
                     "url": "https://auth.example.com/approve?device=fake"}})
                 answer = json.loads(sys.stdin.readline())
+                with open(os.path.join(state, "elicitation-answer"), "w") as log:
+                    json.dump(answer, log)
                 signed_in = answer.get("id") == "e-1" and (answer.get("result") or {}).get("action") == "accept"
             send({"jsonrpc": "2.0", "id": mid, "result": {}})
         elif mode == "gemini":
@@ -89,13 +94,15 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": f"Authentication required: \n\nYour code: {code}\n\nClick the \"Login\" button to authenticate."}})
         elif mode == "droid-cli":
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "Authentication required: Please log in using /login"}})
-        elif mode in ("gemini", "elicit") and not signed_in:
+        elif mode in ("gemini", "elicit", "unsolicited", "null-logout") and not signed_in:
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "Authentication required"}})
         elif mode == "signed-in-email":
             send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s-1", "_meta": {"account": {"email": "ada@example.com"}}}})
         else:
             send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "s-1"}})
     elif method == "logout":
+        if mode == "null-logout":
+            open(os.path.join(state, "unexpected-logout"), "w").close()
         stale = False
         signed_in = False
         if signed_out_file and mode == "droid-signed-in":

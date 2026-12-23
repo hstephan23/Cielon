@@ -5345,9 +5345,10 @@ fn auto_unavailable(
     offered: &[cielon_proto::AccessMode],
 ) -> Option<cielon_harness::HarnessError> {
     (!request.auto_approve && request.access.honored_by(offered).is_none()).then(|| {
-        cielon_harness::HarnessError::Protocol(
-            "This agent can't run in Auto. Choose another access mode or agent.".into(),
-        )
+        cielon_harness::HarnessError::Protocol(format!(
+            "This agent can't run in {}. Choose another access mode or agent.",
+            request.access.label()
+        ))
     })
 }
 
@@ -9984,11 +9985,19 @@ mod tests {
             auto_approve,
             ..request()
         };
-        assert!(auto_unavailable(&asking(Auto, false), &[FullAccess]).is_some());
-        assert!(auto_unavailable(&asking(Auto, true), &[FullAccess]).is_none());
+        for mode in [Supervised, AutoAcceptEdits, Auto] {
+            let error = auto_unavailable(&asking(mode, false), &[FullAccess]).unwrap();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("can't run in {}.", mode.label()))
+            );
+            assert!(auto_unavailable(&asking(mode, true), &[FullAccess]).is_none());
+            assert!(auto_unavailable(&asking(mode, false), &[Supervised, FullAccess]).is_none());
+        }
+        assert!(auto_unavailable(&asking(FullAccess, false), &[FullAccess]).is_none());
         assert!(auto_unavailable(&asking(Auto, false), &AccessMode::ALL).is_none());
         assert!(auto_unavailable(&asking(Auto, false), &AccessMode::WITH_AUTO).is_none());
-        assert!(auto_unavailable(&asking(Supervised, false), &[FullAccess]).is_none());
     }
 
     fn request() -> RunRequest {

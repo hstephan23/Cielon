@@ -1738,7 +1738,7 @@ struct WarmAgent {
     cwd: String,
     mcp: Option<cielon_proto::McpServer>,
     env: std::collections::BTreeMap<String, String>,
-    access: Option<AccessMode>,
+    access: AccessMode,
     spawned: Spawned,
 }
 
@@ -1852,12 +1852,34 @@ impl AcpHarness {
         }
     }
 
-    fn access_for(&self, request: &RunRequest) -> Option<AccessMode> {
-        if request.auto_approve {
-            Some(AccessMode::FullAccess)
+    fn requested_access(request: &RunRequest) -> AccessMode {
+        // Read-only sessions need the client to be able to reject edits.
+        if request.sandbox == cielon_proto::SandboxLevel::ReadOnly {
+            AccessMode::Supervised
         } else {
-            request.access.honored_by(self.spec.access_modes)
+            request.effective_access()
         }
+    }
+
+    fn access_for(&self, request: &RunRequest) -> Option<AccessMode> {
+        Self::requested_access(request).honored_by(self.spec.access_modes)
+    }
+
+    fn validate_run(&self, request: &RunRequest) -> Result<AccessMode, HarnessError> {
+        validate_session_cwd(Path::new(&request.cwd))?;
+        self.access_for(request).ok_or_else(|| {
+            if request.sandbox == cielon_proto::SandboxLevel::ReadOnly {
+                return HarnessError::Protocol(format!(
+                    "{} cannot run read-only. Choose an agent that supports Supervised access.",
+                    self.spec.display_name
+                ));
+            }
+            HarnessError::Protocol(format!(
+                "{} cannot run in {} or a stricter access mode. Choose another agent or explicitly select Full access.",
+                self.spec.display_name,
+                Self::requested_access(request).label()
+            ))
+        })
     }
 
     pub fn devin() -> Self {
@@ -2188,9 +2210,7 @@ impl AcpHarness {
             }
         };
         let flow = async {
-            let init = client
-                .request("initialize", initialize_params(self.spec.id))
-                .await?;
+            let init = initialize(&client, initialize_params(self.spec.id)).await?;
             if !usage::supports_quota(&init) {
                 return Ok(None);
             }
@@ -2247,9 +2267,13 @@ impl AcpHarness {
             }
         };
         let flow = async {
-            client
-                .request("initialize", initialize_params(self.spec.id))
-                .await?;
+            let init = initialize(&client, initialize_params(self.spec.id)).await?;
+            if !supports_logout(&init) {
+                return Err(HarnessError::Protocol(format!(
+                    "{} doesn't offer signing out",
+                    self.spec.display_name
+                )));
+            }
             request_draining(
                 &client,
                 &mut incoming,
@@ -2406,9 +2430,7 @@ impl AcpHarness {
             }
         };
         let flow = async {
-            let initialized = client
-                .request("initialize", initialize_params(self.spec.id))
-                .await?;
+            let initialized = initialize(&client, initialize_params(self.spec.id)).await?;
             let method =
                 sign_in_auth_method(&initialized, default_method, configured_method.as_ref())?;
             request_draining(
@@ -2443,6 +2465,7 @@ impl AcpHarness {
         let display_name = self.spec.display_name;
         let on_progress: std::sync::Arc<dyn Fn(SignInProgress) + Send + Sync> =
             std::sync::Arc::new(on_progress);
+        let home = session_home()?;
         let (exe, args) = self.resolve_program(false).await?;
         let openers = env
             .iter()
@@ -2499,11 +2522,8 @@ impl AcpHarness {
                 return Err(HarnessError::Protocol("agent child has no stdio".into()));
             }
         };
-        let mut params = initialize_params(self.spec.id);
-        params["clientCapabilities"]["auth"] = json!({ "terminal": true });
-        params["clientCapabilities"]["_meta"]["terminal-auth"] = json!(true);
-        params["clientCapabilities"]["elicitation"] = json!({ "url": {} });
-        let initialized = match tokio::time::timeout(self.handshake_timeout, client.request("initialize", params)).await {
+        let params = registry_initialize_params(self.spec.id);
+        let initialized = match tokio::time::timeout(self.handshake_timeout, initialize(&client, params)).await {
             Ok(Ok(initialized)) => initialized,
             Ok(Err(error)) => {
                 client.close_stdin_for_teardown();
@@ -2549,24 +2569,17 @@ impl AcpHarness {
         };
         match chosen {
             AuthMethod::Agent(id) => {
-                let home = crate::executable::home_or_current_dir()
-                    .to_string_lossy()
-                    .into_owned();
-                let can_log_out = initialized.pointer("/agentCapabilities/auth/logout").is_some();
-                let pages = on_progress.clone();
-                let on_page = move |url: String| pages(SignInProgress::OpenBrowser(url));
-                let on_page: &(dyn Fn(String) + Send + Sync) = &on_page;
+                let can_log_out = supports_logout(&initialized);
                 let mut verified: Result<(), HarnessError> = Ok(());
                 for round in 0..2 {
                     let first = tokio::time::timeout(
                         self.model_discovery_timeout * 3,
-                        request_draining_with(
+                        request_draining(
                             &client,
                             &mut incoming,
                             AccessMode::FullAccess,
                             "session/new",
                             json!({ "cwd": home, "mcpServers": [] }),
-                            Some(on_page),
                         ),
                     )
                     .await;
@@ -2583,13 +2596,12 @@ impl AcpHarness {
                         }
                         _ => {}
                     }
-                    let flow = request_draining_with(
+                    let flow = request_draining(
                         &client,
                         &mut incoming,
                         AccessMode::FullAccess,
                         "authenticate",
                         json!({ "methodId": id }),
-                        Some(on_page),
                     );
                     let result = match tokio::time::timeout(SIGN_IN_TIMEOUT, flow).await {
                         Ok(outcome) => outcome.map(|_| ()),
@@ -2600,13 +2612,12 @@ impl AcpHarness {
                     };
                     verified = match result {
                         Ok(()) => {
-                            let probe = request_draining_with(
+                            let probe = request_draining(
                                 &client,
                                 &mut incoming,
                                 AccessMode::FullAccess,
                                 "session/new",
                                 json!({ "cwd": home, "mcpServers": [] }),
-                            Some(on_page),
                             );
                             match tokio::time::timeout(self.model_discovery_timeout * 3, probe).await {
                                 Ok(Err(error)) if still_signed_out(&error) => Err(error),
@@ -2619,13 +2630,12 @@ impl AcpHarness {
                     if !(rejected && can_log_out && round == 0) {
                         break;
                     }
-                    let logout = request_draining_with(
+                    let logout = request_draining(
                         &client,
                         &mut incoming,
                         AccessMode::FullAccess,
                         "logout",
                         json!({}),
-                        Some(on_page),
                     );
                     if !matches!(tokio::time::timeout(SIGN_OUT_TIMEOUT, logout).await, Ok(Ok(_))) {
                         break;
@@ -2659,10 +2669,8 @@ impl AcpHarness {
     }
 
     pub async fn registry_sign_in_state(&self) -> Result<RegistrySignIn, HarnessError> {
+        let home = session_home()?;
         let (mut child, client, mut incoming, initialized) = self.start_registry().await?;
-        let home = crate::executable::home_or_current_dir()
-            .to_string_lossy()
-            .into_owned();
         let session = tokio::time::timeout(
             self.model_discovery_timeout * 3,
             request_draining(
@@ -2693,7 +2701,7 @@ impl AcpHarness {
         Ok(RegistrySignIn {
             signed_in: signed_in.is_some(),
             account,
-            can_sign_out: initialized.pointer("/agentCapabilities/auth/logout").is_some(),
+            can_sign_out: supports_logout(&initialized),
             methods: auth_methods(&initialized),
         })
     }
@@ -2701,7 +2709,7 @@ impl AcpHarness {
     pub async fn sign_out_registry(&self) -> Result<(), HarnessError> {
         let (mut child, client, mut incoming, initialized) = self.start_registry().await?;
         let display_name = self.spec.display_name;
-        let outcome = if initialized.pointer("/agentCapabilities/auth/logout").is_none() {
+        let outcome = if !supports_logout(&initialized) {
             Err(HarnessError::Protocol(format!("{display_name} doesn't offer signing out")))
         } else {
             let logout = request_draining(&client, &mut incoming, AccessMode::FullAccess, "logout", json!({}));
@@ -2739,10 +2747,8 @@ impl AcpHarness {
                 return Err(HarnessError::Protocol("agent child has no stdio".into()));
             }
         };
-        let mut params = initialize_params(self.spec.id);
-        params["clientCapabilities"]["auth"] = json!({ "terminal": true });
-        params["clientCapabilities"]["_meta"]["terminal-auth"] = json!(true);
-        match tokio::time::timeout(self.handshake_timeout, client.request("initialize", params)).await {
+        let params = registry_initialize_params(self.spec.id);
+        match tokio::time::timeout(self.handshake_timeout, initialize(&client, params)).await {
             Ok(Ok(initialized)) => Ok((child, client, incoming, initialized)),
             Ok(Err(error)) => {
                 client.close_stdin_for_teardown();
@@ -3227,12 +3233,13 @@ impl AcpHarness {
                             *saw = true;
                         }
                     }
-                    Incoming::Request { id, .. } => {
-                        client.respond_error(&id, -32601, "unsupported during discovery");
+                    Incoming::Request { id, method, .. } => {
+                        reject_unsupported_request(&client, &id, &method);
                     }
                     _ => {}
                 };
-            let mut init_fut = client.request_now("initialize", initialize_params(self.spec.id));
+            let init_fut = initialize(&client, initialize_params(self.spec.id));
+            tokio::pin!(init_fut);
             let init = loop {
                 tokio::select! {
                     res = &mut init_fut => break res?,
@@ -3256,6 +3263,7 @@ impl AcpHarness {
                 let cwd = cwd
                     .map(std::path::Path::to_path_buf)
                     .unwrap_or_else(crate::executable::home_or_current_dir);
+                validate_session_cwd(&cwd)?;
                 let mut session_fut =
                     client.request_now("session/new", json!({ "cwd": cwd, "mcpServers": [] }));
                 let session = loop {
@@ -3322,10 +3330,8 @@ impl AcpHarness {
         };
         let drain = tokio::spawn(drain_discovery_incoming(client.clone(), incoming));
         let discovery = async {
-            client
-                .request("initialize", initialize_params(self.spec.id))
-                .await?;
-            let cwd = crate::executable::home_or_current_dir();
+            initialize(&client, initialize_params(self.spec.id)).await?;
+            let cwd = session_home()?;
             let session = client
                 .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
                 .await?;
@@ -3704,6 +3710,7 @@ impl Harness for AcpHarness {
             && live.system_instructions == next.system_instructions
             && live.mcp == next.mcp
             && live.extra_mcp == next.extra_mcp
+            && self.access_for(next).is_some()
             && self.access_for(live) == self.access_for(next)
     }
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
@@ -3922,7 +3929,7 @@ impl Harness for AcpHarness {
 
     async fn prewarm(&self, key: &str, request: RunRequest) -> Result<(), HarnessError> {
         self.discard_warm(key).await;
-        let access = self.access_for(&request);
+        let access = self.validate_run(&request)?;
         let spawned = self
             .spawn_agent(
                 Some(&request.cwd),
@@ -3930,7 +3937,7 @@ impl Harness for AcpHarness {
                 &[],
                 request.mcp.as_ref(),
                 &request.env,
-                access,
+                Some(access),
             )
             .await?;
         let warm = WarmAgent {
@@ -3963,7 +3970,7 @@ impl Harness for AcpHarness {
                     && w.cwd == request.cwd
                     && w.mcp == request.mcp
                     && w.env == request.env
-                    && w.access == access =>
+                    && Some(w.access) == access =>
             {
                 Some(w.spawned)
             }
@@ -3992,12 +3999,7 @@ impl AcpHarness {
         controls: RunControls,
         spawned: Option<Spawned>,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        let access = self.access_for(&request).ok_or_else(|| {
-            HarnessError::Protocol(format!(
-                "{} cannot run in Auto or a stricter access mode. Choose another agent or explicitly select Full access.",
-                self.spec.display_name
-            ))
-        })?;
+        let access = self.validate_run(&request)?;
         let (guards, mut child, stderr_tail, sign_in_prompted) = match spawned {
             Some(spawned) => spawned,
             None => {
@@ -4163,6 +4165,45 @@ struct ConfigRules {
     expects_model_catalog: bool,
 }
 
+const ACP_PROTOCOL_VERSION: u64 = 1;
+
+async fn initialize(client: &RpcClient, params: Value) -> Result<Value, HarnessError> {
+    let init = client.request("initialize", params).await?;
+    match init.get("protocolVersion") {
+        Some(version) if version.as_u64() == Some(ACP_PROTOCOL_VERSION) => Ok(init),
+        Some(Value::Number(version)) => Err(HarnessError::Protocol(format!(
+            "initialize: unsupported ACP protocolVersion {version}, expected {ACP_PROTOCOL_VERSION}"
+        ))),
+        _ => Err(HarnessError::Protocol(format!(
+            "initialize: missing or invalid ACP protocolVersion, expected integer {ACP_PROTOCOL_VERSION}"
+        ))),
+    }
+}
+
+fn supports_logout(init: &Value) -> bool {
+    init["agentCapabilities"]["auth"]["logout"].is_object()
+}
+
+fn validate_session_cwd(cwd: &Path) -> Result<(), HarnessError> {
+    if !cwd.is_absolute() {
+        return Err(HarnessError::Protocol(
+            "ACP session cwd must be a non-empty absolute path".into(),
+        ));
+    }
+    if cwd.to_str().is_none() {
+        return Err(HarnessError::Protocol(
+            "ACP session cwd must be valid UTF-8".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn session_home() -> Result<PathBuf, HarnessError> {
+    let home = crate::executable::home_or_current_dir();
+    validate_session_cwd(&home)?;
+    Ok(home)
+}
+
 fn initialize_params(harness: HarnessId) -> Value {
     let mut capabilities = json!({
         "fs": { "readTextFile": false, "writeTextFile": false },
@@ -4173,7 +4214,7 @@ fn initialize_params(harness: HarnessId) -> Value {
         capabilities["_meta"] = json!({ "cognition.ai/subagentSupport": true });
     }
     json!({
-        "protocolVersion": 1,
+        "protocolVersion": ACP_PROTOCOL_VERSION,
         "clientInfo": {
             "name": "cielon",
             "title": "Cielon",
@@ -4181,6 +4222,15 @@ fn initialize_params(harness: HarnessId) -> Value {
         },
         "clientCapabilities": capabilities,
     })
+}
+
+fn registry_initialize_params(harness: HarnessId) -> Value {
+    // SignInProgress only reports pages. It cannot collect consent after URL review,
+    // so leave elicitation unadvertised and let agents offer another sign-in flow.
+    let mut params = initialize_params(harness);
+    params["clientCapabilities"]["auth"] = json!({ "terminal": true });
+    params["clientCapabilities"]["_meta"]["terminal-auth"] = json!(true);
+    params
 }
 
 fn run_initialize_params(harness: HarnessId, access: AccessMode) -> Value {
@@ -5087,6 +5137,15 @@ impl PromptInput {
     }
 }
 
+fn reject_unsupported_request(client: &RpcClient, id: &Value, method: &str) {
+    if method == "elicitation/create" {
+        // ACP v1 specifies Invalid params for any unadvertised elicitation mode.
+        client.respond_error(id, -32602, "elicitation mode not advertised");
+    } else {
+        client.respond_error(id, -32601, &format!("unsupported method: {method}"));
+    }
+}
+
 fn handle_server_request(
     client: &RpcClient,
     id: Value,
@@ -5111,7 +5170,7 @@ fn handle_server_request(
         }
         _ => {
             tracing::debug!(target: "cielon_harness::acp", "unhandled server request: {method}");
-            client.respond_error(&id, -32601, &format!("unsupported method: {method}"));
+            reject_unsupported_request(client, &id, method);
             Vec::new()
         }
     }
@@ -5215,6 +5274,9 @@ fn handle_server_request_live(
     sandbox: cielon_proto::SandboxLevel,
     agent_name: &str,
 ) -> Vec<AgentEvent> {
+    if method != "session/request_permission" {
+        return handle_server_request(client, id, method, params);
+    }
     if params
         .get("sessionId")
         .and_then(Value::as_str)
@@ -5222,9 +5284,6 @@ fn handle_server_request_live(
     {
         client.respond(&id, json!({"outcome": {"outcome": "cancelled"}}));
         return Vec::new();
-    }
-    if method != "session/request_permission" {
-        return handle_server_request(client, id, method, params);
     }
     let options = permission_options(params);
     if !is_user_question(&options) {
@@ -5379,14 +5438,15 @@ fn windows_noop_browser(executable: &Path) -> Result<String, HarnessError> {
     Ok(format!("\"{executable}\" --noop-browser %s"))
 }
 
-fn restore_method(init: &Value, harness: HarnessId) -> &'static str {
+fn restore_method(init: &Value, harness: HarnessId) -> Option<&'static str> {
     let capabilities = &init["agentCapabilities"];
     let load = capabilities["loadSession"].as_bool() == Some(true);
-    let resume = !capabilities["sessionCapabilities"]["resume"].is_null();
+    let resume = capabilities["sessionCapabilities"]["resume"].is_object();
     match (load, resume) {
-        (true, true) if harness == HarnessId::Antigravity => "session/resume",
-        (false, true) => "session/resume",
-        _ => "session/load",
+        (true, true) if harness == HarnessId::Antigravity => Some("session/resume"),
+        (false, true) => Some("session/resume"),
+        (true, _) => Some("session/load"),
+        (false, false) => None,
     }
 }
 
@@ -5466,9 +5526,9 @@ async fn open_session(
             }),
         ),
     );
-    let mut fallback: Option<(String, HarnessError)> = None;
-    if let Some(resume) = &request.resume {
-        let method = restore_method(init, harness);
+    let restore_error = if let Some(resume) = &request.resume
+        && let Some(method) = restore_method(init, harness)
+    {
         let can_load = init["agentCapabilities"]["loadSession"].as_bool() == Some(true);
         let mut restore = params.clone();
         restore["sessionId"] = Value::String(resume.clone());
@@ -5523,17 +5583,24 @@ async fn open_session(
                     target: "cielon_harness::acp",
                     "{method} failed (starting fresh): {e}"
                 );
-                fallback = Some((resume.clone(), e));
+                Some(e.to_string())
             }
         }
-    }
+    } else {
+        None
+    };
     let new = request_draining(client, incoming, access, "session/new", params).await?;
     let session_id = new
         .get("sessionId")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let recovered_prompt = if let Some((resume, e)) = fallback {
+    // A requested restore that reached session/new either failed or wasn't supported.
+    // Wait for successful creation before consuming the one-shot recovery prompt.
+    let recovered_prompt = if let Some(resume) = &request.resume {
+        let e = restore_error
+            .as_deref()
+            .unwrap_or("the agent does not support session restoration");
         let recovery = turn_control.take_recovery_prompt();
         let message = if recovery.is_some() {
             format!(
@@ -5783,36 +5850,6 @@ async fn request_draining(
     method: &'static str,
     params: Value,
 ) -> Result<Value, HarnessError> {
-    request_draining_with(client, incoming, access, method, params, None).await
-}
-
-fn answer_elicitation(client: &RpcClient, id: &Value, params: &Value, on_page: &(dyn Fn(String) + Send + Sync)) {
-    let url = params
-        .get("url")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|u| u.starts_with("https://") && u.len() <= 4096 && !u.chars().any(char::is_whitespace));
-    let known = params
-        .get("elicitationId")
-        .and_then(Value::as_str)
-        .is_some_and(|e| !e.trim().is_empty() && e.len() <= 128);
-    match url {
-        Some(url) if known && params.get("mode").and_then(Value::as_str) == Some("url") => {
-            on_page(url.to_owned());
-            client.respond(id, json!({ "action": "accept" }));
-        }
-        _ => client.respond(id, json!({ "action": "decline" })),
-    }
-}
-
-async fn request_draining_with(
-    client: &RpcClient,
-    incoming: &mut mpsc::Receiver<Incoming>,
-    access: AccessMode,
-    method: &'static str,
-    params: Value,
-    on_page: Option<&(dyn Fn(String) + Send + Sync)>,
-) -> Result<Value, HarnessError> {
     let loading_session = matches!(method, "session/new" | "session/load" | "session/resume");
     let track_setup_usage =
         loading_session || matches!(method, "session/set_config_option" | "session/set_model");
@@ -5824,11 +5861,6 @@ async fn request_draining_with(
     let mut latest_usage_update: Option<(Option<String>, Value)> = None;
     let mut latest_quota_status: Option<Value> = None;
     let mut handle_incoming = |inc| match inc {
-        Incoming::Request { id, method, params } if method == "elicitation/create" && on_page.is_some() => {
-            if let Some(on_page) = on_page {
-                answer_elicitation(client, &id, &params, on_page);
-            }
-        }
         Incoming::Request { id, method, params } => {
             if method == "session/request_permission"
                 && params.get("sessionId").and_then(Value::as_str) != requested_session.as_deref()
@@ -5937,8 +5969,8 @@ async fn request_draining_with(
 
 async fn drain_discovery_incoming(client: RpcClient, mut incoming: mpsc::Receiver<Incoming>) {
     while let Some(inc) = incoming.recv().await {
-        if let Incoming::Request { id, .. } = inc {
-            client.respond_error(&id, -32601, "unsupported during discovery");
+        if let Incoming::Request { id, method, .. } = inc {
+            reject_unsupported_request(&client, &id, &method);
         }
     }
 }
@@ -6396,9 +6428,7 @@ async fn run_session(session: Session) {
     let request_input = std::sync::Arc::new(request_input);
 
     let setup = async {
-        let init = client
-            .request("initialize", run_initialize_params(harness, access))
-            .await?;
+        let init = initialize(&client, run_initialize_params(harness, access)).await?;
         let rules = ConfigRules {
             harness,
             effort_in_model_id,
@@ -9811,6 +9841,28 @@ mod tests {
     }
 
     #[test]
+    fn logout_requires_an_advertised_capability_object() {
+        assert!(!supports_logout(&json!({})));
+        assert!(!supports_logout(
+            &json!({ "agentCapabilities": { "auth": {} } })
+        ));
+        for logout in [
+            Value::Null,
+            json!(true),
+            json!(false),
+            json!([]),
+            json!("yes"),
+        ] {
+            assert!(!supports_logout(&json!({
+                "agentCapabilities": { "auth": { "logout": logout } }
+            })));
+        }
+        assert!(supports_logout(&json!({
+            "agentCapabilities": { "auth": { "logout": {} } }
+        })));
+    }
+
+    #[test]
     fn restore_prefers_what_the_agent_advertises() {
         let init = |load: bool, resume: bool| {
             let mut capabilities = json!({ "loadSession": load });
@@ -9821,24 +9873,28 @@ mod tests {
         };
         assert_eq!(
             restore_method(&init(true, true), HarnessId::Grok),
-            "session/load"
+            Some("session/load")
         );
         assert_eq!(
             restore_method(&init(true, true), HarnessId::Antigravity),
-            "session/resume"
+            Some("session/resume")
         );
         assert_eq!(
             restore_method(&init(false, true), HarnessId::Grok),
-            "session/resume"
+            Some("session/resume")
         );
         assert_eq!(
             restore_method(&init(true, false), HarnessId::Antigravity),
-            "session/load"
+            Some("session/load")
         );
-        assert_eq!(
-            restore_method(&json!({}), HarnessId::Hermes),
-            "session/load"
-        );
+        assert_eq!(restore_method(&init(false, false), HarnessId::Grok), None);
+        assert_eq!(restore_method(&json!({}), HarnessId::Hermes), None);
+        for resume in [Value::Null, json!(false), json!("yes")] {
+            let init = json!({
+                "agentCapabilities": { "sessionCapabilities": { "resume": resume } }
+            });
+            assert_eq!(restore_method(&init, HarnessId::Antigravity), None);
+        }
     }
 
     #[test]

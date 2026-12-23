@@ -31,7 +31,7 @@ while read -r line; do
   has "$line" '"id":' || continue
   id=$(rid "$line")
   if has "$line" '"method":"initialize"'; then
-    emit "{\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true},\"authMethods\":[{\"id\":\"oauth-personal\",\"name\":\"Log in with Google\"}]}}"
+    emit "{\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,\"auth\":{\"logout\":{}}},\"authMethods\":[{\"id\":\"oauth-personal\",\"name\":\"Log in with Google\"}]}}"
   elif has "$line" '"method":"session/new"'; then
     if [ -n "${FAKE_AGY_STALE_LOGIN:-}" ]; then
       case "$BROWSER" in '/usr/bin/true %s'|'/bin/true %s') ;; *) exit 12 ;; esac
