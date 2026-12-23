@@ -421,21 +421,13 @@ impl AccessMode {
         *self == AccessMode::FullAccess
     }
 
+    /// Use the requested mode or the nearest stricter mode, in the same order as cap_access.
     pub fn honored_by(self, modes: &[AccessMode]) -> Option<AccessMode> {
-        if modes.contains(&self) {
-            return Some(self);
-        }
-        if self == AccessMode::Auto {
-            return [AccessMode::AutoAcceptEdits, AccessMode::Supervised]
-                .into_iter()
-                .find(|mode| modes.contains(mode));
-        }
-        if matches!(self, AccessMode::Supervised | AccessMode::AutoAcceptEdits)
-            && modes.contains(&AccessMode::Auto)
-        {
-            return Some(AccessMode::Auto);
-        }
-        Some(AccessMode::FullAccess)
+        Self::WITH_AUTO
+            .into_iter()
+            .rev()
+            .skip_while(|mode| *mode != self)
+            .find(|mode| modes.contains(mode))
     }
 
     pub fn label(self) -> &'static str {
@@ -1354,7 +1346,6 @@ mod tests {
         assert_eq!(Auto.honored_by(&[Supervised, FullAccess]), Some(Supervised));
         assert_eq!(Auto.honored_by(&[FullAccess]), None);
         assert_eq!(Auto.honored_by(&[]), None);
-        assert_eq!(Supervised.honored_by(&[FullAccess]), Some(FullAccess));
         assert_eq!(
             AutoAcceptEdits.honored_by(&AccessMode::ALL),
             Some(AutoAcceptEdits)
@@ -1362,15 +1353,26 @@ mod tests {
     }
 
     #[test]
-    fn stricter_modes_run_in_auto_when_only_auto_is_offered() {
+    fn restricted_access_never_falls_back_to_a_broader_mode() {
         use AccessMode::*;
-        let auto_and_full = [Auto, FullAccess];
-        assert_eq!(Supervised.honored_by(&auto_and_full), Some(Auto));
-        assert_eq!(AutoAcceptEdits.honored_by(&auto_and_full), Some(Auto));
-        assert_eq!(Auto.honored_by(&auto_and_full), Some(Auto));
-        assert_eq!(FullAccess.honored_by(&auto_and_full), Some(FullAccess));
-        assert_eq!(Supervised.honored_by(&[FullAccess]), Some(FullAccess));
-        assert_eq!(AutoAcceptEdits.honored_by(&[FullAccess]), Some(FullAccess));
+        for asked in [Supervised, AutoAcceptEdits] {
+            assert_eq!(
+                asked.honored_by(&[Supervised, FullAccess]),
+                Some(Supervised)
+            );
+            assert_eq!(
+                asked.honored_by(&[FullAccess, Auto, Supervised]),
+                Some(Supervised)
+            );
+            assert_eq!(asked.honored_by(&[Auto, FullAccess]), None);
+            assert_eq!(asked.honored_by(&[FullAccess]), None);
+            assert_eq!(asked.honored_by(&[]), None);
+        }
+        assert_eq!(Supervised.honored_by(&[AutoAcceptEdits]), None);
+        assert_eq!(Auto.honored_by(&[Auto, FullAccess]), Some(Auto));
+        assert_eq!(FullAccess.honored_by(&[FullAccess]), Some(FullAccess));
+        assert_eq!(FullAccess.honored_by(&[Supervised]), Some(Supervised));
+        assert_eq!(FullAccess.honored_by(&[]), None);
     }
 
     #[test]

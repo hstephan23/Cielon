@@ -17,7 +17,7 @@ xnotify() {
 read -r line || exit 1
 has "$line" '"method":"initialize"' || exit 1
 has "$line" '"protocolVersion":1' || exit 1
-has "$line" '"name":"zeron"' || exit 1
+has "$line" '"name":"cielon"' || exit 1
 has "$line" '"readTextFile":false' || exit 1
 INIT_LINE="$line"
 LOAD_CAP='"loadSession":true'

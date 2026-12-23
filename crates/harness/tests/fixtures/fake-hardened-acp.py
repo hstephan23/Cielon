@@ -23,6 +23,8 @@ def fail(ident, code, message):
 
 
 def initialize_result(params):
+    if "FAKE_ACP_INIT" in os.environ:
+        return json.loads(os.environ["FAKE_ACP_INIT"])
     caps = {"loadSession": True, "promptCapabilities": {"image": MODE == "image"}}
     result = {"protocolVersion": 1, "agentCapabilities": caps}
     if MODE == "resume":
@@ -45,11 +47,21 @@ def initialize_result(params):
 authed = False
 prompt = None
 for line in sys.stdin:
+    if "FAKE_ACP_LOG" in os.environ:
+        with open(os.environ["FAKE_ACP_LOG"], "a") as log:
+            log.write(line)
     frame = json.loads(line)
     method = frame.get("method")
     ident = frame.get("id")
     params = frame.get("params") or {}
     if method is None:
+        if ident == 92 and prompt is not None:
+            if MODE == "edit":
+                say(frame["result"]["outcome"]["optionId"])
+            elif MODE == "elicit":
+                say(str(frame["error"]["code"]))
+            emit({"id": prompt, "result": {"stopReason": "end_turn"}})
+            prompt = None
         if ident == 91 and prompt is not None:
             outcome = frame["result"]["outcome"]["outcome"]
             say(f"question {outcome}")
@@ -95,6 +107,19 @@ for line in sys.stdin:
         emit({"id": ident, "result": {}})
     elif method == "session/prompt":
         blocks = params["prompt"]
+        if MODE == "edit":
+            prompt = ident
+            emit({"id": 92, "method": "session/request_permission", "params": {
+                "sessionId": SID, "toolCall": {"toolCallId": "edit-1", "kind": "edit", "title": "Edit file"},
+                "options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"},
+                            {"optionId": "deny", "kind": "reject_once", "name": "Reject"}]}})
+            continue
+        if MODE == "elicit":
+            prompt = ident
+            emit({"id": 92, "method": "elicitation/create", "params": {
+                "mode": "url", "sessionId": SID, "elicitationId": "e-1", "message": "Approve this device",
+                "url": "https://auth.example.com/approve?device=fake"}})
+            continue
         if MODE == "resume":
             say(f"resumed {SID}")
         elif MODE.startswith("auth"):

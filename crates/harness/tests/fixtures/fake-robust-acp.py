@@ -38,7 +38,8 @@ for line in sys.stdin:
         ]:
             emit({"method": "session/update", "params": {"sessionId": "parent", "update": {
                 "sessionUpdate": kind, key: value}}})
-        emit({"id": ident, "result": {"sessionId": "parent"}})
+        emit({"id": ident, "result": {"sessionId": "parent", "models": {
+            "currentModelId": "m1", "availableModels": [{"modelId": "m1", "name": "M1"}]}}})
     elif method == "session/prompt":
         prompt = frame["params"]["prompt"][0]["text"]
         if prompt == "steer-live":
