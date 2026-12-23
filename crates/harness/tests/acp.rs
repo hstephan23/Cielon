@@ -462,6 +462,29 @@ async fn registry_falls_back_to_supervised_and_keeps_read_only_restricted() {
         );
         assert_eq!(dones(&events), [(DoneStatus::Completed, None)]);
     }
+
+    // Full-access ReadOnly sessions (e.g. Navigator Captain / read-only Scout) must still
+    // auto-approve non-edit commands without prompting the user, while Supervised asks.
+    for (access, expected_outcome, expected_questions) in [
+        (AccessMode::FullAccess, "allow", 0),
+        (AccessMode::Supervised, "deny", 1),
+    ] {
+        let mut req = request("execute");
+        req.env.insert("FAKE_ACP_MODE".into(), "execute".into());
+        req.auto_approve = false;
+        req.access = access;
+        req.sandbox = SandboxLevel::ReadOnly;
+        let (control, asked) = answering_controls(Some("No"));
+        let events = run_to_end(&registry, req, control).await;
+        assert_eq!(asked.lock().unwrap().len(), expected_questions, "{access:?}: {events:?}");
+        assert!(
+            events.contains(&AgentEvent::TextDelta {
+                text: expected_outcome.into()
+            }),
+            "{access:?}: {events:?}"
+        );
+        assert_eq!(dones(&events), [(DoneStatus::Completed, None)]);
+    }
 }
 
 #[tokio::test]

@@ -56,7 +56,7 @@ for line in sys.stdin:
     params = frame.get("params") or {}
     if method is None:
         if ident == 92 and prompt is not None:
-            if MODE == "edit":
+            if MODE in ("edit", "execute"):
                 say(frame["result"]["outcome"]["optionId"])
             elif MODE == "elicit":
                 say(str(frame["error"]["code"]))
@@ -111,6 +111,13 @@ for line in sys.stdin:
             prompt = ident
             emit({"id": 92, "method": "session/request_permission", "params": {
                 "sessionId": SID, "toolCall": {"toolCallId": "edit-1", "kind": "edit", "title": "Edit file"},
+                "options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"},
+                            {"optionId": "deny", "kind": "reject_once", "name": "Reject"}]}})
+            continue
+        if MODE == "execute":
+            prompt = ident
+            emit({"id": 92, "method": "session/request_permission", "params": {
+                "sessionId": SID, "toolCall": {"toolCallId": "exec-1", "kind": "execute", "title": "Run command"},
                 "options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"},
                             {"optionId": "deny", "kind": "reject_once", "name": "Reject"}]}})
             continue

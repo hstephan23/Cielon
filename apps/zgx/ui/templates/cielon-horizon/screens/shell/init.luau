@@ -62,6 +62,22 @@ return function(): Node
 	local drawer_collapsed = ui.computed(function(): boolean
 		return constellation.pinned:get() or not constellation.drawer_open:get()
 	end)
+	local drawer_shown = ui.computed(function(): boolean
+		return not constellation.pinned:get() and constellation.drawer_open:get()
+	end)
+	local drawer_open_t = ui.state("horizon_drawer_open_t", if drawer_shown:peek() then 1 else 0)
+	local was_drawer_shown = drawer_shown:peek()
+	ui.effect(function()
+		local now = drawer_shown:get()
+		if now ~= was_drawer_shown then
+			was_drawer_shown = now
+			anime.animate(drawer_open_t, motion.params({
+				value = if now then 1 else 0,
+				duration = 200,
+				ease = "outCubic",
+			}) :: any)
+		end
+	end)
 	local bar_collapsed = ui.computed(function(): boolean
 		if route.current:get().name == "settings" then
 			return settings_collapsed:get()
@@ -581,7 +597,7 @@ return function(): Node
 					return Page { files = files, width = window_w, away = in_settings, settings = settings_view }
 				end, { pass = true }),
 			},
-			-- Floating Glass Sidebar Drawer (opens over Constellation Rail on demand)
+			-- Floating Sidebar Drawer (solid opaque surface with smooth glide & scrim fade)
 			ui.show(function(): boolean
 				return not in_settings() and not constellation.pinned:get()
 			end, ui.div {
@@ -602,13 +618,15 @@ return function(): Node
 					top = 0,
 					bottom = 0,
 					hidden = function(): boolean
-						return not constellation.drawer_open:get() or splits.dragging:get()
+						return drawer_open_t:get() <= 0.01 or splits.dragging:get()
 					end,
 					pointer_events = function(): string
 						return if constellation.drawer_open:get() and not splits.dragging:get() then "auto" else "none"
 					end,
 					bg = "$backdrop",
-					opacity = 0.35,
+					opacity = function(): number
+						return drawer_open_t:get() * 0.42
+					end,
 					on_click = function()
 						constellation.close_drawer()
 					end,
@@ -619,11 +637,25 @@ return function(): Node
 					left = 0,
 					top = 0,
 					bottom = 0,
+					x = function(): number
+						return ui.raw((1 - drawer_open_t:get()) * -14, "smooth drawer glide")
+					end,
+					opacity = drawer_open_t,
+					bg = function(): string
+						return if drawer_open_t:get() > 0.01 then "$zeron.window" else "#00000000"
+					end,
+					rounded_tr = "$zeron.inset.radius",
+					rounded_br = "$zeron.inset.radius",
+					border = function(): number
+						return if drawer_open_t:get() > 0.01 then 1 else 0
+					end,
+					border_color = "$border",
+					overflow = "hidden",
 					pointer_events = function(): string
 						return if constellation.drawer_open:get() then "auto" else "none"
 					end,
 					shadow = function(): string
-						return if constellation.drawer_open:get() then "$shadow.lg" else "0 0 0 0 #00000000"
+						return if drawer_open_t:get() > 0.05 then "$shadow.lg" else "0 0 0 0 #00000000"
 					end,
 					boundary.screen(boundary.named("shell.boundary.screen.sidebar"), "@app/screens/shell/sidebar", function(Sidebar): Node
 						return Sidebar { collapsed = drawer_collapsed :: any, limit = sidebar_limit, direct = sidebar_direct, top = ds.TitleBar.bar_height }

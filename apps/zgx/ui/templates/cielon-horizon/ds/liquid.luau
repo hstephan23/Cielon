@@ -11,11 +11,13 @@ ui.theme.tokens({ zeron = { liquid = {
 } } })
 
 local M = {}
-M.glass_only = ui.persist("liquid_glass_only", true)
+-- Horizon defaults to crisp, opaque surfaces so underlying content never seeps through.
+-- Users who want translucent glass can still choose Smoked, Frosted, or Crystal in Appearance.
+M.glass_only = ui.persist("horizon_glass_only", false)
 
 -- Blend changes only the artwork. The desktop stays live behind the window.
-M.desktop = ui.persist("liquid_desktop_blend", 80)
-M.dim = ui.persist("liquid_background_dimming", 30)
+M.desktop = ui.persist("horizon_desktop_blend", 80)
+M.dim = ui.persist("horizon_background_dimming", 30)
 
 -- Presets set the requested opacities. Contrast adjustments never write them back.
 local presets: { [string]: { number } } = {
@@ -24,10 +26,10 @@ local presets: { [string]: { number } } = {
 	smoked = { 85, 85, 90 },
 	solid = { 100, 100, 100 },
 }
-M.sidebar = ui.persist("liquid_sidebar_opacity", presets.frosted[1])
-M.chat = ui.persist("liquid_chat_opacity", presets.frosted[2])
-M.input = ui.persist("liquid_input_opacity", presets.frosted[3])
-M.adaptive = ui.persist("liquid_adaptive", true)
+M.sidebar = ui.persist("horizon_sidebar_opacity", presets.solid[1])
+M.chat = ui.persist("horizon_chat_opacity", presets.solid[2])
+M.input = ui.persist("horizon_input_opacity", presets.solid[3])
+M.adaptive = ui.persist("horizon_adaptive", true)
 
 function M.preset(): string
 	for name, values in presets do
@@ -47,9 +49,9 @@ function M.apply(name: string)
 end
 
 function M.reset()
-	M.apply("frosted")
+	M.apply("solid")
 	M.adaptive:set(true)
-	M.glass_only:set(true)
+	M.glass_only:set(false)
 	M.desktop:set(80)
 	M.dim:set(30)
 end
@@ -255,7 +257,7 @@ function M.effective(key: string): number?
 end
 
 function M.theme(base: { [string]: any }?): { [string]: any }?
-	if not M.available() then return base end
+	if not M.enabled() then return base end
 	local t = base or {}
 	for k, v in resolved:get().palette do t[k] = v end
 	return t
@@ -377,7 +379,7 @@ function M.composer(new_chat: () -> boolean, hidden: () -> boolean)
 	local light = ui.state("liquid_light", -1)
 	return {
 		frame = ui.show(function(): boolean
-			return M.enabled() and not hidden()
+			return not hidden()
 		end, frame(new_chat, light)),
 		move = function(e: any)
 			if M.track() then

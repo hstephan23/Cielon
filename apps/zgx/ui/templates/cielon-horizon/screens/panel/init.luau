@@ -297,8 +297,47 @@ function M.toggle_mission(): boolean
 	return toggle_kind("mission")
 end
 
--- Cielon Horizon: Navigator sessions use the overhead Orbital Fleet Horizon Deck
--- instead of auto-opening the right panel. The Mission Board remains available on demand.
+function M.is_mission_open(): boolean
+	local files = if shell_view then shell_view.files else nil
+	if not files or files:get() ~= true then
+		return false
+	end
+	local route = shell_route()
+	local session = if route and route.session then route.session:get() else nil
+	local project = if route and route.project then route.project:get() else nil
+	local page = if route and route.page then route.page:get() else nil
+	local k = state.key(session, project, page)
+	if not k then
+		return false
+	end
+	local active = active_tab(k)
+	return active ~= nil and active.kind == "mission"
+end
+
+-- Cielon Horizon: Navigator sessions use the overhead Scrollable Compass Deck
+-- and keep the Mission tab pre-seeded so opening the panel or clicking Mission
+-- lands straight on the Mission Board without auto-opening the drawer.
+local nav_seeded: { [string]: boolean } = {}
+if chat_store and chat_store.session then
+	ui.effect(function()
+		local cur_session = chat_store.session:get()
+		if cur_session and cur_session.kind == "navigator" and type(cur_session.id) == "string" and not nav_seeded[cur_session.id] then
+			nav_seeded[cur_session.id] = true
+			local k = `chat:{cur_session.id}`
+			local existing = state.of(k).tabs
+			local has_mission = false
+			for _, t in existing do
+				if t.kind == "mission" then
+					has_mission = true
+					break
+				end
+			end
+			if not has_mission then
+				state.open(k, "mission")
+			end
+		end
+	end)
+end
 
 function M.show_terminal(): boolean
 	local k = route_key() or (if shown_key then shown_key() else nil)

@@ -650,74 +650,88 @@ fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
     app.frames(40);
 
     assert!(app.find("#horizon-fleet-deck").is_some());
-    assert!(app.find("#horizon-alert-bar").is_some(), "live worker approval surfaces inline alert bar");
-    assert!(app.find("#horizon-overflow-tasks").is_some(), "8 tasks show overflow count pill");
+    assert!(app.find("#horizon-compass-scroll").is_some(), "scrollable compass ribbon must mount");
+    assert!(app.find("#horizon-alert-bar").is_some(), "live worker approval surfaces compact inline chip");
+    assert!(app.find("#horizon-open-mission").is_some(), "prominent Mission button must be visible in deck");
 
-    // Verify zero horizontal overlap between Captain, visible orbiting stations,
-    // left caption, and right controls, plus strict vertical containment inside the deck
-    // (no station may bleed down into the chat stage below).
+    // All 8 stations are present inside the scrollable compass ribbon (none hidden behind +N).
+    for tid in ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"] {
+        let sel = format!("#horizon-station-{tid}");
+        assert!(app.find(&sel).is_some(), "station {tid} must be mounted in scrollable compass strip");
+    }
+
+    // Verify compact deck height (inline approvals take zero extra vertical row), right-docked
+    // controls, zero overlap across header & ribbon, and strict vertical containment across widths.
     for width in [1240., 960., 760., 600.] {
         app.ui.scene.borrow_mut().resize(width, 820.);
         app.frames(25);
         let deck = app.bounds("#horizon-fleet-deck");
         let page = app.bounds("#shell-page");
-        let alert = app.bounds("#horizon-alert-bar");
-        let stage_bottom = if alert.height > 1. { alert.y } else { page.y };
-        let controls = app.bounds("#horizon-deck-controls");
         assert!(
-            controls.x > deck.x + deck.width * 0.65,
-            "at {width}px: right-wing controls must dock on the right edge (deck={deck:?}, controls={controls:?})"
+            deck.height <= 96.,
+            "at {width}px: compass deck with inline approval must stay compact (<=96pt), got {deck:?}"
+        );
+        assert!(
+            deck.y + deck.height <= page.y + 1.0,
+            "at {width}px: deck ({deck:?}) must stay cleanly above chat stage ({page:?})"
+        );
+
+        let controls = app.bounds("#horizon-deck-controls");
+        let cap = app.bounds("#horizon-deck-captain");
+        let alert = app.bounds("#horizon-alert-bar");
+        assert!(
+            controls.x > deck.x + deck.width * 0.5,
+            "at {width}px: controls must dock on the right side (deck={deck:?}, controls={controls:?})"
         );
         assert!(
             controls.x + controls.width <= deck.x + deck.width + 1.0,
-            "at {width}px: right-wing controls overflowed right edge (deck={deck:?}, controls={controls:?})"
+            "at {width}px: controls overflowed right edge (deck={deck:?}, controls={controls:?})"
         );
+        // Header row items share a single compact row and never overlap horizontally.
+        for (a_name, a, b_name, b) in [
+            ("captain", cap, "alert", alert),
+            ("captain", cap, "controls", controls),
+            ("alert", alert, "controls", controls),
+        ] {
+            let x_overlap = a.x < b.x + b.width - 1. && b.x < a.x + a.width - 1.;
+            assert!(!x_overlap, "at {width}px: header {a_name} ({a:?}) overlapped {b_name} ({b:?})");
+            assert!(
+                a.y >= deck.y - 0.5 && a.y + a.height <= deck.y + deck.height + 1.0,
+                "at {width}px: {a_name} ({a:?}) outside deck ({deck:?})"
+            );
+        }
 
-        let cap = app.bounds("#horizon-deck-captain");
-        assert!(
-            cap.y >= deck.y - 0.5 && cap.y + cap.height <= stage_bottom + 1.0,
-            "at {width}px: captain ({cap:?}) bled outside deck stage (deck_y={}, stage_bottom={stage_bottom})",
-            deck.y
-        );
-        let mut rects = vec![
-            ("captain".to_string(), cap),
-            ("controls".to_string(), controls),
-        ];
-        if app.shown("#horizon-deck-caption") {
-            let caption = app.bounds("#horizon-deck-caption");
-            if caption.width > 1. {
-                assert!(
-                    caption.x >= deck.x + 10. && caption.x < deck.x + 40.,
-                    "at {width}px: left caption inset wrong (deck={deck:?}, caption={caption:?})"
-                );
-                rects.push(("caption".to_string(), caption));
-            }
-        }
+        // Scrollable stations sit cleanly inside the ribbon and never overlap each other.
+        let mut station_rects = Vec::new();
         for tid in ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"] {
-            let sel = format!("#horizon-station-{tid}");
-            if app.find(&sel).is_some() {
-                let r = app.bounds(&sel);
-                assert!(
-                    r.y >= deck.y - 0.5 && r.y + r.height <= stage_bottom + 1.0,
-                    "at {width}px: station {tid} ({r:?}) bled outside deck stage (deck_y={}, stage_bottom={stage_bottom})",
-                    deck.y
-                );
-                rects.push((tid.to_string(), r));
-            }
+            let r = app.bounds(&format!("#horizon-station-{tid}"));
+            assert!(
+                r.y >= deck.y - 0.5 && r.y + r.height <= deck.y + deck.height + 1.0,
+                "at {width}px: station {tid} ({r:?}) bled outside deck ({deck:?})"
+            );
+            station_rects.push((tid, r));
         }
-        for i in 0..rects.len() {
-            for j in (i + 1)..rects.len() {
-                let (a_name, a) = &rects[i];
-                let (b_name, b) = &rects[j];
+        for i in 0..station_rects.len() {
+            for j in (i + 1)..station_rects.len() {
+                let (a_name, a) = station_rects[i];
+                let (b_name, b) = station_rects[j];
                 let x_overlap = a.x < b.x + b.width - 1. && b.x < a.x + a.width - 1.;
-                assert!(!x_overlap, "at {width}px: {a_name} ({a:?}) overlapped {b_name} ({b:?})");
+                assert!(!x_overlap, "at {width}px: station {a_name} ({a:?}) overlapped {b_name} ({b:?})");
             }
         }
     }
 
-    // Restore desktop width and click worker orb t1 -> splits [Captain | Worker] under live Horizon Deck.
+    // Restore desktop width: Mission toggle button opens & closes the Mission Board panel cleanly.
     app.ui.scene.borrow_mut().resize(1240., 820.);
     app.frames(25);
+    app.click("#horizon-open-mission");
+    app.frames(35);
+    assert!(app.bounds("#shell-files").width > 200., "Mission button must open the Mission Board panel");
+    app.click("#horizon-open-mission");
+    app.frames(35);
+    assert!(app.bounds("#shell-files").width < 1., "clicking Mission again toggles panel closed");
+
+    // Click worker station t1 -> splits [Captain | Worker] under live Horizon Deck.
     app.click("#horizon-station-t1");
     app.frames(40);
     assert!(app.find("#horizon-fleet-deck").is_some(), "horizon deck stays live during worker split");

@@ -7,6 +7,7 @@ local ds = require("@ds")
 local Menu = require("@ds/menu")
 local toast = require("@ds/toast")
 local control = require("@ds/control")
+local motion = require("@ds/motion")
 local material = require("@ds/material")
 local finish = require("@ds/decoration").glass
 local HorizonArc = require("@app/screens/chat/horizon_arc")
@@ -35,86 +36,46 @@ fn fill(input: FillInput) -> vec4<f32> {
 	let p = input.p;
 	let sz = input.size;
 	let glow = input.params[0].rgb;
-	let span_half = max(input.params[0].w, 0.06);
+	let has_ribbon = input.params[0].w;
 	let ink = input.params[1].rgb;
-	let arc_r = max(input.params[2].x, 120.0);
-	let arc_cy = input.params[2].y;
-	let zenith_y = input.params[2].z;
-	let polaris_y = input.params[2].w;
 	let alert = input.params[3].x;
 
 	let ink_luma = dot(ink, vec3<f32>(0.2126, 0.7152, 0.0722));
 	let is_light = step(ink_luma, 0.5);
 
-	let cx = sz.x * 0.5;
-	let dp = p - vec2<f32>(cx, arc_cy);
-	let dist = length(dp);
-	let angle = atan2(dp.x, -dp.y);
-	let abs_a = abs(angle);
-	let span_fade = 1.0 - smoothstep(span_half * 0.52, span_half, abs_a);
-
 	var pm = vec3<f32>(0.0);
 	var alpha = 0.0;
 
-	// 1. Soft atmospheric Captain zenith glow, feathered smoothly inside bounds
-	let edge_fade = smoothstep(0.0, 22.0, p.y)
-		* smoothstep(0.0, 26.0, sz.y - p.y)
-		* smoothstep(0.0, 36.0, p.x)
-		* smoothstep(0.0, 36.0, sz.x - p.x);
-	let hz = p - vec2<f32>(cx, zenith_y);
-	let hd = length(vec2<f32>(hz.x * 0.52, hz.y * 1.15)) / 58.0;
-	let halo_env = exp(-hd * hd * 1.95) * edge_fade;
+	// 1. Subtle Captain zenith glow along the left header edge
+	let hz = p - vec2<f32>(34.0, 19.0);
+	let hd = length(vec2<f32>(hz.x * 0.42, hz.y * 1.1)) / 56.0;
+	let halo_env = exp(-hd * hd * 1.8);
 	let halo_col = mix(glow, vec3<f32>(0.98, 0.72, 0.24), alert * 0.35);
-	let halo_a = halo_env * mix(0.24, 0.14, is_light);
+	let halo_a = halo_env * mix(0.18, 0.11, is_light);
 	pm = halo_col * halo_a;
 	alpha = halo_a;
 
-	// 2. Primary orbital horizon arc, subtle inner hairline, and degree ticks
-	let d_main = abs(dist - arc_r);
-	let main_line = (1.0 - smoothstep(0.42, 1.28, d_main)) * span_fade;
+	// 2. Compass horizon hairline & degree ticks along the scrollable ribbon
+	let line_col = mix(vec3<f32>(0.78, 0.86, 0.98), vec3<f32>(0.22, 0.28, 0.42), is_light);
+	if has_ribbon > 0.5 && sz.y > 54.0 {
+		let rail_y = 39.0;
+		let edge_fade = smoothstep(0.0, 28.0, p.x) * smoothstep(0.0, 28.0, sz.x - p.x);
+		let d_line = abs(p.y - rail_y);
+		let h_line = (1.0 - smoothstep(0.35, 1.15, d_line)) * edge_fade * mix(0.16, 0.12, is_light);
 
-	let inner_fade = 1.0 - smoothstep(span_half * 0.36, span_half * 0.76, abs_a);
-	let d_inner = abs(dist - (arc_r - 10.0));
-	let inner_line = (1.0 - smoothstep(0.32, 1.05, d_inner)) * inner_fade;
+		let tick_step = 14.0;
+		let tick_pos = (p.x - sz.x * 0.5) / tick_step;
+		let tick_idx = round(tick_pos);
+		let tick_dx = abs(tick_pos - tick_idx) * tick_step;
+		let is_major = 1.0 - step(0.5, abs(tick_idx - floor(tick_idx / 4.0) * 4.0));
+		let tick_h = mix(2.2, 4.4, is_major);
+		let tick_y = 1.0 - smoothstep(tick_h - 0.5, tick_h + 0.5, abs(p.y - (rail_y + tick_h * 0.5)));
+		let tick_x = 1.0 - smoothstep(0.35, 0.95, tick_dx);
+		let ticks = tick_x * tick_y * edge_fade * mix(0.10, 0.18, is_major) * mix(1.0, 0.8, is_light);
 
-	let tick_spacing = 13.0;
-	let arc_len = angle * dist;
-	let tick_pos = arc_len / tick_spacing;
-	let tick_idx = round(tick_pos);
-	let tick_d = abs(tick_pos - tick_idx) * tick_spacing;
-	let is_major = 1.0 - step(0.5, abs(tick_idx - floor(tick_idx / 4.0) * 4.0));
-	let tick_half = mix(2.4, 4.6, is_major);
-	let tick_rad = 1.0 - smoothstep(tick_half - 0.55, tick_half + 0.55, d_main);
-	let tick_w = 1.0 - smoothstep(0.35, 1.02, tick_d);
-	let tick_fade = 1.0 - smoothstep(span_half * 0.42, span_half * 0.88, abs_a);
-	let ticks = tick_rad * tick_w * tick_fade * mix(0.45, 0.85, is_major);
-
-	let line_col = mix(vec3<f32>(0.80, 0.88, 1.0), vec3<f32>(0.20, 0.26, 0.40), is_light);
-	let zenith_sheen = exp(-abs_a * abs_a * 11.0);
-	let arc_rgb = mix(line_col, halo_col, zenith_sheen * 0.55);
-	let arc_a = clamp(
-		main_line * mix(0.28, 0.22, is_light)
-		+ inner_line * mix(0.11, 0.09, is_light)
-		+ ticks * mix(0.22, 0.18, is_light),
-		0.0,
-		1.0
-	);
-	pm = arc_rgb * arc_a + pm * (1.0 - arc_a);
-	alpha = arc_a + alpha * (1.0 - arc_a);
-
-	// 3. Subtle feathered bottom separator line
-	let bx = abs(p.x - cx) / max(sz.x * 0.5, 1.0);
-	let b_fade = 1.0 - smoothstep(0.55, 0.98, bx);
-	let b_line = (1.0 - smoothstep(0.0, 1.15, sz.y - p.y)) * b_fade * mix(0.14, 0.11, is_light);
-	pm = line_col * b_line + pm * (1.0 - b_line);
-	alpha = b_line + alpha * (1.0 - b_line);
-
-	// 4. Golden 8-point Polaris star above Captain zenith
-	if polaris_y > 2.0 {
-		let sp = p - vec2<f32>(cx, polaris_y);
-		let star = polaris(sp, 6.5, is_light, 0.0);
-		pm = star.rgb + pm * (1.0 - star.a);
-		alpha = star.a + alpha * (1.0 - star.a);
+		let c_a = clamp(h_line + ticks, 0.0, 1.0);
+		pm = line_col * c_a + pm * (1.0 - c_a);
+		alpha = c_a + alpha * (1.0 - c_a);
 	}
 
 	let out_a = clamp(alpha, 0.0, 1.0);
@@ -233,80 +194,6 @@ type ApprovalVM = {
 	req_id: string,
 	prompt: string,
 }
-
-type ArcLayout = {
-	w: number,
-	arc_r: number,
-	arc_cy: number,
-	zenith_y: number,
-	st_w: number,
-	d1: number,
-	d2: number,
-	max_pairs: number,
-	max_stations: number,
-	show_left_caption: boolean,
-}
-
--- Overlap-free orbital geometry across all viewport widths (400px..3000px).
--- Keeps the celestial horizon curve gentle so outer stations never drop past the deck floor.
-local DECK_H = 114
-local ZENITH_Y = 34
-local MAX_ARC_DROP = 20
-
-local function compute_arc_layout(raw_w: number, station_count: number): ArcLayout
-	local w = math.max(raw_w, 340)
-	local compact = w < 780
-	local st_w = if compact then 74 else 84
-	local st_half = st_w * 0.5
-	local cap_half = 52
-	local gap = if compact then 6 else 10
-	local d1 = cap_half + st_half + gap
-	local d2 = st_w + gap
-	-- Reserve clear room on the right for the control pill (+N, split/solo, fold) and matching left margin.
-	local wing = if compact then 116 else 132
-	local usable = math.max(0, w * 0.5 - wing - st_half)
-
-	local max_pairs = 0
-	if usable >= d1 + d2 * 2 then
-		max_pairs = 3
-	elseif usable >= d1 + d2 then
-		max_pairs = 2
-	elseif usable >= d1 then
-		max_pairs = 1
-	end
-
-	-- Spread comfortably when there is extra width without colliding with wings.
-	if max_pairs > 0 then
-		local slack = usable - (d1 + d2 * (max_pairs - 1))
-		local extra = math.min(slack / max_pairs, 18)
-		d1 += extra * 0.7
-		d2 += extra * 0.9
-	end
-
-	local shown = math.min(station_count, max_pairs * 2)
-	local left_count = math.ceil(shown / 2)
-	local leftmost_edge = if left_count > 0
-		then w * 0.5 - (d1 + (left_count - 1) * d2) - st_half
-		else w * 0.5 - cap_half
-	-- Left caption sits at x=16 with max_w=160 -> right edge 176; require >= 192 for clean gap.
-	local show_left_caption = leftmost_edge >= 192
-
-	local max_dx = if max_pairs > 0 then d1 + (max_pairs - 1) * d2 else 160
-	local min_r_for_drop = (max_dx * max_dx) / (2 * MAX_ARC_DROP) + MAX_ARC_DROP * 0.5
-	local arc_r = math.max(w * 1.15, min_r_for_drop, 560)
-	return {
-		w = w,
-		arc_r = arc_r,
-		arc_cy = ZENITH_Y + arc_r,
-		zenith_y = ZENITH_Y,
-		st_w = st_w,
-		d1 = d1,
-		d2 = d2,
-		max_pairs = max_pairs,
-		max_stations = max_pairs * 2,
-		show_left_caption = show_left_caption,
-	}
-end
 
 -- Resolve which Navigator owns the current session / split view (if any).
 M.active_nav_id = ui.computed(function(): string?
@@ -645,22 +532,16 @@ local function station_text_color(st: string): string
 	return "$text.tertiary"
 end
 
-local function orbit_slot(idx: number): number
-	-- 1 -> -1, 2 -> +1, 3 -> -2, 4 -> +2, 5 -> -3, 6 -> +3
-	local mag = math.ceil(idx / 2)
-	return if idx % 2 == 1 then -mag else mag
-end
-
 local function pill_blur(): any
 	return if finish and finish.clear() then 0 elseif material.see_through() then "$zeron.island.blur" else 0
 end
 
-local function deck_surface_bg(): string
-	return if finish and finish.enabled() then "$zeron.inset.bg" else "$zeron.window"
-end
+local HEADER_H = 38
+local RIBBON_H = 50
+local DECK_H_FULL = HEADER_H + RIBBON_H + 2
+local DECK_H_COMPACT = HEADER_H + 2
 
 M.Deck = ui.component(function(): Node
-	local deck_w = ui.use_state(920)
 	local backdrop_ref = ui.ref()
 	local popover_open = ui.use_state(false)
 	local busy = ui.use_state(false)
@@ -668,67 +549,63 @@ M.Deck = ui.component(function(): Node
 	local shown = ui.computed(function(): boolean
 		return M.active_nav_id:get() ~= nil and not M.folded:get()
 	end)
-
-	local arc_layout = ui.computed(function(): ArcLayout
-		local st = nav_snapshot:get()
-		local n = if st then st.total_tasks else 0
-		return compute_arc_layout(deck_w:get(), n)
+	local open_t = ui.use_state(if shown:peek() then 1 else 0)
+	local was_shown = shown:peek()
+	ui.effect(function()
+		local now = shown:get()
+		if now ~= was_shown then
+			was_shown = now
+			anime.animate(open_t, motion.params({
+				value = if now then 1 else 0,
+				duration = 180,
+				ease = "outCubic",
+			}) :: any)
+		end
 	end)
+	local mounted = ui.computed(function(): boolean
+		return shown:get() or open_t:get() > 0.01
+	end)
+
+	local has_stations = ui.computed(function(): boolean
+		local st = nav_snapshot:get()
+		return st ~= nil and #st.stations > 0
+	end)
+
+	local function target_deck_h(): number
+		return if has_stations:get() then DECK_H_FULL else DECK_H_COMPACT
+	end
 
 	local function sync_shader(node: Element)
 		local st = nav_snapshot:peek()
 		if not st then
 			return
 		end
-		local l = arc_layout:peek()
-		local span_half = math.clamp((l.w * 0.44) / l.arc_r, 0.06, 0.78)
 		local g = st.glow or { 0.28, 0.86, 1.0 }
 		anime.utils.set(node, {
 			shaderParam0 = g[1],
 			shaderParam1 = g[2],
 			shaderParam2 = g[3],
-			shaderParam3 = span_half,
-			shaderParam8 = l.arc_r,
-			shaderParam9 = l.arc_cy,
-			shaderParam10 = l.zenith_y,
-			shaderParam11 = 9,
+			shaderParam3 = if #st.stations > 0 then 1 else 0,
 			shaderParam12 = if st.has_alert then 1 else 0,
 		})
 	end
 
 	ui.effect(function()
 		nav_snapshot:get()
-		arc_layout:get()
 		local node = backdrop_ref:peek()
-		if node and shown:get() then
+		if node and mounted:get() then
 			sync_shader(node)
 		end
 	end)
 
-	local visible_stations = ui.computed(function(): { { idx: number, vm: StationVM } }
+	local all_stations = ui.computed(function(): { StationVM }
 		local st = nav_snapshot:get()
-		if not st then
-			return {}
-		end
-		local cap = arc_layout:get().max_stations
-		local out: { { idx: number, vm: StationVM } } = {}
-		for i = 1, math.min(#st.stations, cap) do
-			table.insert(out, { idx = i, vm = st.stations[i] })
-		end
-		return out
+		return if st then st.stations else {}
 	end)
 
-	local function station_coords(slot_k: number): (number, number)
-		local l = arc_layout:get()
-		local mag = math.abs(slot_k)
-		local dx = if mag <= 1 then l.d1 else l.d1 + (mag - 1) * l.d2
-		local ang = math.asin(math.clamp(dx / l.arc_r, 0, 0.92))
-		if slot_k < 0 then
-			ang = -ang
-		end
-		local sx = l.w * 0.5 + math.sin(ang) * l.arc_r
-		local sy = l.arc_cy - math.cos(ang) * l.arc_r
-		return sx, sy
+	local function is_mission_panel_open(): boolean
+		local panel: any = boundary.load("@app/screens/panel")
+		return panel ~= nil and panel.is_mission_open ~= nil and (panel.is_mission_open :: any)() == true
 	end
 
 	local function popover_task_row(first: StationVM, row: State<StationVM>): Node
@@ -1111,23 +988,20 @@ M.Deck = ui.component(function(): Node
 
 	local captain_zenith = ui.button {
 		id = "horizon-deck-captain",
-		absolute = true,
-		left = function(): number
-			return math.floor(arc_layout:get().w * 0.5 - 52)
-		end,
-		top = ui.raw(14, "captain zenith perched on arc crest"),
-		w = ui.raw(104, "centered captain zenith slot"),
+		h = ui.raw(30, "compact captain header button"),
+		pl = ui.raw(4, "portrait inset"),
+		pr = "$space.2",
+		gap = "$space.2",
+		shrink = 0,
 		items = "center",
-		gap = "$zeron.space.hair",
 		cursor = "pointer",
 		bg = "#00000000",
-		rounded = "$radius.xl",
-		py = "$zeron.space.hair",
+		rounded = "$radius.full",
 		hover = { bg = "$hover" },
 		active = { bg = "$pressed" },
 		focus = control.ring,
 		label = "Mission control",
-		tooltip = "Mission control & fleet",
+		tooltip = "Mission control & fleet presets",
 		expanded = popover_open,
 		on_click = function()
 			local st = nav_snapshot:peek()
@@ -1140,64 +1014,57 @@ M.Deck = ui.component(function(): Node
 			end
 			popover_open:set(not popover_open:peek())
 		end,
-		ui.column {
-			w_full = true,
+		ui.div {
+			w = ui.raw(24, "captain portrait ring"),
+			h = ui.raw(24, "captain portrait ring"),
+			shrink = 0,
+			rounded = "$radius.full",
 			items = "center",
-			gap = ui.raw(3, "portrait to captain caption gap"),
-			ui.div {
-				w = ui.raw(40, "captain zenith ring"),
-				h = ui.raw(40, "captain zenith ring"),
-				rounded = "$radius.full",
-				items = "center",
-				justify = "center",
-				border = 1.5,
-				border_color = function(): string
+			justify = "center",
+			border = 1.5,
+			border_color = function(): string
+				local st = nav_snapshot:get()
+				if st and st.has_alert then
+					return "$zeron.status.approval"
+				end
+				local focused = splits.focused:get()
+				if st and (not focused or focused == st.nav_id) then
+					return "$accent"
+				end
+				return "$border"
+			end,
+			bg = "$surface.raised",
+			ui.presence(function(): string
+				local st = nav_snapshot:get()
+				return if st then st.avatar_src else ""
+			end, function(src: string): Node
+				if src == "" then
+					return ds.Icon { name = "star", size = 12, color = "$accent" }
+				end
+				return ui.image {
+					src = src,
+					w = ui.raw(20, "captain portrait"),
+					h = ui.raw(20, "captain portrait"),
+					fit = "cover",
+					rounded = "$radius.full",
+				}
+			end),
+		},
+		ui.row {
+			items = "center",
+			gap = ui.raw(4, "wave label and telemetry gap"),
+			ds.FadeText {
+				function(): string
 					local st = nav_snapshot:get()
-					if st and st.has_alert then
-						return "$zeron.status.approval"
+					if not st then
+						return "Navigator"
 					end
-					local focused = splits.focused:get()
-					if st and (not focused or focused == st.nav_id) then
-						return "$accent"
-					end
-					return "$border"
+					return if st.wave then `Wave {st.wave}` else st.preset_label
 				end,
-				bg = "$zeron.composer.tint",
-				shadow = "$shadow.sm",
-				ui.presence(function(): string
-					local st = nav_snapshot:get()
-					return if st then st.avatar_src else ""
-				end, function(src: string): Node
-					if src == "" then
-						return ds.Icon { name = "star", size = 16, color = "$accent" }
-					end
-					return ui.image {
-						src = src,
-						w = ui.raw(34, "captain zenith avatar"),
-						h = ui.raw(34, "captain zenith avatar"),
-						fit = "cover",
-						rounded = "$radius.full",
-					}
-				end),
-			},
-			ui.row {
-				items = "center",
-				gap = ui.raw(3, "label and chevron"),
-				max_w = ui.raw(100, "cap zenith caption"),
-				ds.FadeText {
-					function(): string
-						local st = nav_snapshot:get()
-						if not st then
-							return "Navigator"
-						end
-						return if st.wave then `Wave {st.wave}` else st.preset_label
-					end,
-					shrink = 1,
-					text_size = "$font.size.xs",
-					weight = "$font.weight.semibold",
-					color = "$text.primary",
-				},
-				ds.Icon { name = "alt-arrow-down", size = 9, color = "$text.tertiary" },
+				max_w = ui.raw(110, "captain wave label"),
+				text_size = "$font.size.xs",
+				weight = "$font.weight.semibold",
+				color = "$text.primary",
 			},
 			ui.text {
 				function(): string
@@ -1209,36 +1076,42 @@ M.Deck = ui.component(function(): Node
 						return "On deck"
 					end
 					if st.active_count > 0 then
-						return `{st.active_count} active · {st.total_tasks}`
+						return `{st.active_count}/{st.total_tasks} active`
 					end
 					return `{st.done_count}/{st.total_tasks} landed`
 				end,
 				literal = true,
-				text_size = ui.raw(10, "micro orbital telemetry"),
+				text_size = ui.raw(10, "micro compass telemetry"),
 				color = "$text.tertiary",
 				tabular = true,
 			},
+			ds.Icon { name = "alt-arrow-down", size = 9, color = "$text.tertiary" },
 		},
 	}
 
-	return ui.show(shown, function(): Node
-		return ui.column {
+	return ui.show(mounted, function(): Node
+		return ui.div {
 			id = "horizon-fleet-deck",
 			w_full = true,
 			shrink = 0,
-			relative = true,
-			on_resize = function(size: { w: number, h: number })
-				if size.w >= 100 and math.abs(deck_w:peek() - size.w) >= 2 then
-					deck_w:set(size.w)
-				end
+			h = function(): number
+				return ui.raw(target_deck_h() * open_t:get(), "smooth fold/expand deck height")
 			end,
-			-- Orbital Arc stage (bounded height so outer stations never spill behind the chat card)
-			ui.div {
+			mb = function(): number
+				return ui.raw(4 * open_t:get(), "clean separation above chat card")
+			end,
+			opacity = open_t,
+			overflow = "hidden",
+			ui.column {
 				w_full = true,
-				h = ui.raw(DECK_H, "orbital horizon deck height"),
+				h = target_deck_h,
 				relative = true,
 				overflow = "hidden",
-				-- WGSL Celestial Horizon backdrop
+				rounded = "$zeron.inset.radius",
+				bg = "$zeron.inset.bg",
+				border = 1,
+				border_color = "$zeron.inset.edge",
+				-- Subtle WGSL Compass Horizon hairline + Captain zenith glow
 				ui.div {
 					ref = backdrop_ref,
 					absolute = true,
@@ -1249,457 +1122,486 @@ M.Deck = ui.component(function(): Node
 					pointer_events = "none",
 					aria_hidden = true,
 					bg_shader = DECK_SHADER,
-					shader_params = { { 0.28, 0.86, 1.0, 0.26 }, "$text.primary", { 1100, 1134, 34, 9 }, { 0, 0, 0, 0 } },
+					shader_params = { { 0.28, 0.86, 1.0, 1 }, "$text.primary", { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
 					on_mount = sync_shader,
 				},
-				-- Left-wing subtle mission title & policy caption (auto-hides when stations extend near edge)
-				ui.column {
-					id = "horizon-deck-caption",
-					absolute = true,
-					left = ui.raw(16, "left wing caption inset"),
-					top = ui.raw(14, "left wing caption"),
-					max_w = ui.raw(160, "keep clear of orbiting stations"),
-					gap = "$zeron.space.hair",
-					hidden = function(): boolean
-						return not arc_layout:get().show_left_caption
-					end,
-					pointer_events = "none",
-					ds.FadeText {
-						function(): string
-							local st = nav_snapshot:get()
-							return if st then st.title else ""
-						end,
-						w_full = true,
-						text_size = "$font.size.xs",
-						weight = "$font.weight.medium",
-						color = "$text.secondary",
-					},
-					ui.text {
-						function(): string
-							local st = nav_snapshot:get()
-							if not st then
-								return ""
-							end
-							return if st.cost then `{st.preset_label} · {st.cost}` else st.preset_label
-						end,
-						literal = true,
-						text_size = ui.raw(10, "subtle wing metadata"),
-						color = "$text.tertiary",
-						truncate = true,
-					},
-				},
-				-- Orbiting Worker / Reviewer stations along the arc
-				ui.each(visible_stations, function(entry: { idx: number, vm: StationVM }, _i: number, row: State<{ idx: number, vm: StationVM }>): Node
-					local function cur(): { idx: number, vm: StationVM }
-						return row:get() or entry
-					end
-					local function is_open(): boolean
-						local cid = cur().vm.chat_id
-						if not cid then
-							return false
-						end
-						return table.find(splits.members:get(), cid) ~= nil or splits.focused:get() == cid
-					end
-					local function is_focused(): boolean
-						local cid = cur().vm.chat_id
-						return cid ~= nil and splits.focused:get() == cid
-					end
-					return ui.button {
-						id = `horizon-station-{entry.vm.id}`,
-						absolute = true,
-						left = function(): number
-							local sx = station_coords(orbit_slot(cur().idx))
-							return math.floor(sx - arc_layout:get().st_w * 0.5)
-						end,
-						top = function(): number
-							local _, sy = station_coords(orbit_slot(cur().idx))
-							return math.floor(sy - 16)
-						end,
-						w = function(): number
-							return ui.raw(arc_layout:get().st_w, "orbiting worker station slot")
-						end,
-						items = "center",
-						cursor = function(): string
-							return if cur().vm.chat_id then "pointer" else "default"
-						end,
-						bg = "#00000000",
-						rounded = "$radius.lg",
-						py = "$zeron.space.hair",
-						hover = { bg = "$hover" },
-						active = { bg = "$pressed" },
-						focus = control.ring,
-						label = function(): string
-							local vm = cur().vm
-							return `{vm.title} ({vm.sublabel})`
-						end,
-						tooltip = ds.Tooltip {
-							function(): string
-								local vm = cur().vm
-								local action = if vm.chat_id then " · Click to inspect beside Captain" else ""
-								return `{vm.title} · {vm.role} · {vm.sublabel}{action}`
-							end,
-						},
-						on_click = function()
-							local vm = (row:peek() or entry).vm
-							local st = nav_snapshot:peek()
-							if vm.chat_id and st then
-								open_worker_beside(st.nav_id, vm.chat_id)
-							else
-								popover_open:set(true)
-							end
-						end,
-						ui.column {
-							w_full = true,
-							items = "center",
-							gap = ui.raw(3, "disc to station label"),
-							ui.div {
-								w = ui.raw(30, "worker orbital disc"),
-								h = ui.raw(30, "worker orbital disc"),
-								rounded = "$radius.full",
-								relative = true,
-								items = "center",
-								justify = "center",
-								border = function(): number
-									return if is_focused() or cur().vm.state == "approval" then 1.5 else 1
-								end,
-								border_color = function(): string
-									return station_ring_color(cur().vm.state, is_open())
-								end,
-								bg = function(): string
-									local vm = cur().vm
-									if vm.state == "approval" then
-										return "$zeron.tone.warning.wash"
-									elseif is_open() then
-										return "$zeron.tone.accent.wash"
-									end
-									return if material.see_through() then "$zeron.composer.tint" else "$zeron.composer.solid"
-								end,
-								ui.presence(function(): string
-									return cur().vm.mark or ""
-								end, function(mark_name: string): Node
-									if mark_name == "" then
-										return ui.div {
-											w = 7,
-											h = 7,
-											rounded = "$radius.full",
-											bg = function(): string
-												return station_text_color(cur().vm.state)
-											end,
-										}
-									end
-									return ds.Mark { name = mark_name :: any, size = 14, bare = true }
-								end),
-								ui.show(function(): boolean
-									local s = cur().vm.state
-									return s == "working" or s == "approval" or s == "done" or s == "failed"
-								end, function(): Node
-									return ui.div {
-										absolute = true,
-										right = ui.raw(-1, "orbital status dot"),
-										bottom = ui.raw(-1, "orbital status dot"),
-										w = ui.raw(9, "orbital status cutout"),
-										h = ui.raw(9, "orbital status cutout"),
-										rounded = "$radius.full",
-										bg = deck_surface_bg,
-										items = "center",
-										justify = "center",
-										pointer_events = "none",
-										ui.div {
-											w = ui.raw(5.5, "orbital status core"),
-											h = ui.raw(5.5, "orbital status core"),
-											rounded = "$radius.full",
-											bg = function(): string
-												return station_text_color(cur().vm.state)
-											end,
-										},
-									}
-								end),
-							},
-							ds.FadeText {
-								function(): string
-									return cur().vm.title
-								end,
-								max_w = function(): number
-									return ui.raw(arc_layout:get().st_w - 4, "station label width")
-								end,
-								text_size = ui.raw(11, "station title"),
-								weight = function(): any
-									return if is_open() then "$font.weight.semibold" else "$font.weight.medium"
-								end,
-								color = function(): string
-									return if is_open() then "$text.primary" else "$text.secondary"
-								end,
-							},
-							ui.text {
-								function(): string
-									return cur().vm.sublabel
-								end,
-								literal = true,
-								text_size = ui.raw(10, "station micro status"),
-								color = function(): string
-									return station_text_color(cur().vm.state)
-								end,
-								truncate = true,
-								tabular = true,
-							},
-						},
-					}
-				end, {
-					key = function(entry: { idx: number, vm: StationVM }): string
-						return entry.vm.id
-					end,
-				}),
-				-- Center Captain Zenith + Mission Control Popover
-				ui.popover(Menu.panel {
-					id = "horizon-mission-popover",
-					open = popover_open,
-					anchor = captain_zenith,
-					placement = { side = "bottom", align = "center", offset = 4 },
-					w = ui.raw(332, "mission control popover width"),
-					p = "$space.1",
-					build = mission_popover_body,
-				}),
-				-- Right-wing floating control pill (overflow count, Solo/Split fleet, Fold deck)
+				-- Row 1: Compact Compass Header (Captain + Mission title + inline Approvals + Mission/Split/Fold controls)
 				ui.row {
-					id = "horizon-deck-controls",
-					absolute = true,
-					right = ui.raw(16, "right wing deck controls inset"),
-					top = ui.raw(12, "right wing deck controls"),
-					items = "center",
-					gap = "$zeron.space.hair",
-					px = "$zeron.space.hair",
-					py = "$zeron.space.hair",
-					rounded = "$radius.full",
-					border = 1,
-					border_color = "$border.subtle",
-					bg = function(): string
-						return if material.see_through() then "$zeron.island.tint" else "$zeron.composer.solid"
-					end,
-					ui.show(function(): boolean
-						local st = nav_snapshot:get()
-						local cap = arc_layout:get().max_stations
-						return st ~= nil and st.total_tasks > cap
-					end, ds.Button {
-						id = "horizon-overflow-tasks",
-						size = "xs",
-						tone = "ghost",
-						on_click = function()
-							popover_open:set(true)
-						end,
-						function(): string
-							local st = nav_snapshot:get()
-							local cap = arc_layout:get().max_stations
-							return if st then `+{st.total_tasks - cap}` else ""
-						end,
-					}),
-					ui.show(function(): boolean
-						return #splits.members:get() >= 2
-					end, ds.IconButton {
-						id = "horizon-solo-captain",
-						icon = "collapse-arrows",
-						label = "Solo Captain",
-						tooltip = "Return to solo Captain view",
-						tooltip_side = "bottom",
-						size = "sm",
-						tone = "quiet",
-						on_click = function()
-							local st = nav_snapshot:peek()
-							if not st then
-								return
-							end
-							for _, mid in table.clone(splits.members:peek()) do
-								if mid ~= st.nav_id then
-									splits.close(mid)
-								end
-							end
-							route.open_session(st.nav_id)
-						end,
-					}),
-					ui.show(function(): boolean
-						local st = nav_snapshot:get()
-						return st ~= nil and #st.crew_ids >= 2 and #splits.members:get() < 2
-					end, ds.IconButton {
-						id = "horizon-split-fleet",
-						icon = "split-columns",
-						label = "Open fleet in Split",
-						tooltip = "Open fleet in Split",
-						tooltip_side = "bottom",
-						size = "sm",
-						tone = "quiet",
-						on_click = function()
-							local st = nav_snapshot:peek()
-							if st and #st.crew_ids >= 2 then
-								local ids = st.crew_ids
-								local preset_layout: any = if #ids == 3 then "studio" elseif #ids >= 4 then "grid" else "columns"
-								splits.open_many(ids, preset_layout)
-							end
-						end,
-					}),
-					ds.IconButton {
-						id = "horizon-fold-deck",
-						icon = "alt-arrow-up",
-						label = "Fold Horizon Deck",
-						tooltip = "Fold Horizon into Bridge Pill",
-						tooltip_side = "bottom",
-						size = "sm",
-						tone = "quiet",
-						on_click = function()
-							popover_open:set(false)
-							M.folded:set(true)
-						end,
-					},
-				},
-			},
-			-- Inline Needs-You / Guardrail Beacon (only appears when action is needed)
-			ui.show(function(): boolean
-				local st = nav_snapshot:get()
-				return st ~= nil and st.has_alert
-			end, function(): Node
-				return ui.row {
-					id = "horizon-alert-bar",
 					w_full = true,
-					px = "$space.4",
-					py = "$space.1",
-					justify = "center",
+					h = ui.raw(HEADER_H, "compact compass header bar"),
+					shrink = 0,
+					px = "$space.2",
+					gap = "$space.2",
+					items = "center",
+					-- Captain Zenith + Mission Control Popover
+					ui.popover(Menu.panel {
+						id = "horizon-mission-popover",
+						open = popover_open,
+						anchor = captain_zenith,
+						placement = { side = "bottom", align = "start", offset = 4 },
+						w = ui.raw(332, "mission control popover width"),
+						p = "$space.1",
+						build = mission_popover_body,
+					}),
+					-- Subtle mission title / cost caption (flexes and truncates cleanly)
 					ui.row {
-						max_w = ui.raw(640, "alert bar aligned to conversation width"),
+						id = "horizon-deck-caption",
+						grow = 1,
+						min_w = 0,
 						items = "center",
 						gap = "$space.2",
-						px = "$space.3",
-						py = "$space.1",
-						rounded = "$radius.full",
-						bg = "$zeron.tone.warning.wash",
-						border = 1,
-						border_color = "$zeron.tone.warning.edge",
-						ds.Badge {
-							function(): string
-								local st = nav_snapshot:get()
-								if st and st.is_paused then
-									return "Guardrail"
-								end
-								local n = if st then #st.approvals else 0
-								local first = st and st.approvals[1]
-								local base = if first and first.is_approval then "Approval" else "Question"
-								return if n > 1 then `{base} ({n})` else base
-							end,
-							tone = "warning",
-							size = "sm",
-						},
 						ds.FadeText {
 							function(): string
 								local st = nav_snapshot:get()
-								if not st then
-									return ""
-								end
-								if st.is_paused then
-									return pause_label(st.pause_reason)
-								end
-								local first = st.approvals[1]
-								return if first then `{first.title}: {first.prompt}` else ""
+								return if st then st.title else ""
 							end,
-							grow = 1,
 							min_w = 0,
+							shrink = 1,
 							text_size = "$font.size.xs",
-							color = "$text.primary",
+							weight = "$font.weight.medium",
+							color = "$text.secondary",
 						},
-						ds.Button {
-							tone = "primary",
-							size = "xs",
-							disabled = busy,
+						ui.show(function(): boolean
+							local st = nav_snapshot:get()
+							return st ~= nil and st.cost ~= nil and not st.has_alert
+						end, ui.text {
+							function(): string
+								local st = nav_snapshot:get()
+								return if st and st.cost then st.cost else ""
+							end,
+							literal = true,
+							shrink = 0,
+							text_size = ui.raw(10, "subtle mission cost"),
+							color = "$text.tertiary",
+							tabular = true,
+						}),
+					},
+					-- Compact inline Approval / Guardrail chip (zero extra vertical height)
+					ui.show(function(): boolean
+						local st = nav_snapshot:get()
+						return st ~= nil and st.has_alert
+					end, function(): Node
+						return ui.row {
+							id = "horizon-alert-bar",
+							h = ui.raw(26, "compact inline approval pill"),
+							shrink = 1,
+							min_w = 0,
+							max_w = ui.raw(380, "compact inline approval max width"),
+							pl = ui.raw(6, "compact approval inset"),
+							pr = ui.raw(4, "compact approval inset"),
+							gap = "$space.1",
+							items = "center",
+							rounded = "$radius.full",
+							bg = "$zeron.tone.warning.wash",
+							border = 1,
+							border_color = "$zeron.tone.warning.edge",
+							ds.Badge {
+								function(): string
+									local st = nav_snapshot:get()
+									if st and st.is_paused then
+										return "Paused"
+									end
+									local n = if st then #st.approvals else 0
+									local first = st and st.approvals[1]
+									local base = if first and first.is_approval then "Approve" else "Input"
+									return if n > 1 then `{base} ({n})` else base
+								end,
+								tone = "warning",
+								size = "sm",
+							},
+							ds.FadeText {
+								function(): string
+									local st = nav_snapshot:get()
+									if not st then
+										return ""
+									end
+									if st.is_paused then
+										return pause_label(st.pause_reason)
+									end
+									local first = st.approvals[1]
+									return if first then first.prompt else ""
+								end,
+								shrink = 1,
+								min_w = 0,
+								max_w = ui.raw(140, "compact inline approval prompt"),
+								text_size = ui.raw(11, "compact approval prompt text"),
+								color = "$text.primary",
+							},
+							ds.Button {
+								tone = "primary",
+								size = "xs",
+								disabled = busy,
+								on_click = function()
+									local st = nav_snapshot:peek()
+									if not st then
+										return
+									end
+									if st.is_paused then
+										local _, opts = guardrail_action(st.pause_reason)
+										busy:set(true)
+										local p = navigator.continue_mission(st.nav_id, opts :: any)
+										if p and p.after then
+											p:after(function()
+												busy:set(false)
+											end, function(err: any)
+												busy:set(false)
+												toast.show { title = "Could not continue", body = err_message(err), tone = "danger" }
+											end)
+										else
+											busy:set(false)
+										end
+										return
+									end
+									local first = st.approvals[1]
+									if not first then
+										return
+									end
+									if first.is_approval and first.req_id ~= "" then
+										busy:set(true)
+										local p = chat_store.respond_child(first.child_id, first.req_id, "once")
+										if p and p.after then
+											p:after(function()
+												busy:set(false)
+											end, function(err: any)
+												busy:set(false)
+												toast.show { title = "Could not approve", body = err_message(err), tone = "danger" }
+											end)
+										else
+											busy:set(false)
+										end
+									else
+										open_worker_beside(st.nav_id, first.child_id)
+									end
+								end,
+								function(): string
+									local st = nav_snapshot:get()
+									if st and st.is_paused then
+										local lbl = guardrail_action(st.pause_reason)
+										return lbl
+									end
+									local first = st and st.approvals[1]
+									return if first and first.is_approval then "Allow" else "Open"
+								end,
+							},
+							ds.Button {
+								tone = "ghost",
+								size = "xs",
+								disabled = busy,
+								on_click = function()
+									local st = nav_snapshot:peek()
+									if not st then
+										return
+									end
+									if st.is_paused then
+										chat_store.interrupt(st.nav_id)
+										return
+									end
+									local first = st.approvals[1]
+									if first and first.is_approval and first.req_id ~= "" then
+										busy:set(true)
+										local p = chat_store.respond_child(first.child_id, first.req_id, "deny")
+										if p and p.after then
+											p:after(function()
+												busy:set(false)
+											end, function()
+												busy:set(false)
+											end)
+										else
+											busy:set(false)
+										end
+									elseif first then
+										open_worker_beside(st.nav_id, first.child_id)
+									end
+								end,
+								function(): string
+									local st = nav_snapshot:get()
+									if st and st.is_paused then
+										return "Stop"
+									end
+									local first = st and st.approvals[1]
+									return if first and first.is_approval then "Deny" else "Inspect"
+								end,
+							},
+						}
+					end),
+					-- Right controls: prominent Mission toggle, Split/Solo fleet, Fold
+					ui.row {
+						id = "horizon-deck-controls",
+						shrink = 0,
+						items = "center",
+						gap = "$zeron.space.hair",
+						ui.button {
+							id = "horizon-open-mission",
+							h = ui.raw(24, "mission board toggle pill"),
+							px = "$space.2",
+							gap = ui.raw(4, "mission icon to label gap"),
+							shrink = 0,
+							items = "center",
+							rounded = "$radius.full",
+							cursor = "pointer",
+							border = 1,
+							border_color = function(): string
+								return if is_mission_panel_open() then "$accent" else "$border.subtle"
+							end,
+							bg = function(): string
+								return if is_mission_panel_open() then "$zeron.tone.accent.wash" else "$surface.raised"
+							end,
+							color = function(): string
+								return if is_mission_panel_open() then "$text.primary" else "$text.secondary"
+							end,
+							hover = { bg = "$hover", color = "$text.primary" },
+							active = { bg = "$pressed" },
+							focus = control.ring,
+							label = "Mission Board",
+							tooltip = "Toggle Mission Board panel",
+							tooltip_placement = { side = "bottom", align = "center", offset = 6 },
+							on_click = function()
+								local panel: any = boundary.load("@app/screens/panel")
+								if panel and panel.toggle_mission then
+									panel.toggle_mission()
+								end
+							end,
+							ds.Icon { name = "star", size = 11, color = function(): string
+								return if is_mission_panel_open() then "$accent" else "$text.tertiary"
+							end },
+							ui.text {
+								"Mission",
+								literal = true,
+								text_size = ui.raw(11, "mission button label"),
+								weight = "$font.weight.medium",
+							},
+						},
+						ui.show(function(): boolean
+							return #splits.members:get() >= 2
+						end, ds.IconButton {
+							id = "horizon-solo-captain",
+							icon = "collapse-arrows",
+							label = "Solo Captain",
+							tooltip = "Return to solo Captain view",
+							tooltip_side = "bottom",
+							size = "sm",
+							tone = "quiet",
 							on_click = function()
 								local st = nav_snapshot:peek()
 								if not st then
 									return
 								end
-								if st.is_paused then
-									local _, opts = guardrail_action(st.pause_reason)
-									busy:set(true)
-									local p = navigator.continue_mission(st.nav_id, opts :: any)
-									if p and p.after then
-										p:after(function()
-											busy:set(false)
-										end, function(err: any)
-											busy:set(false)
-											toast.show { title = "Could not continue", body = err_message(err), tone = "danger" }
-										end)
-									else
-										busy:set(false)
+								for _, mid in table.clone(splits.members:peek()) do
+									if mid ~= st.nav_id then
+										splits.close(mid)
 									end
-									return
 								end
-								local first = st.approvals[1]
-								if not first then
-									return
-								end
-								if first.is_approval and first.req_id ~= "" then
-									busy:set(true)
-									local p = chat_store.respond_child(first.child_id, first.req_id, "once")
-									if p and p.after then
-										p:after(function()
-											busy:set(false)
-										end, function(err: any)
-											busy:set(false)
-											toast.show { title = "Could not approve", body = err_message(err), tone = "danger" }
-										end)
-									else
-										busy:set(false)
-									end
-								else
-									open_worker_beside(st.nav_id, first.child_id)
-								end
+								route.open_session(st.nav_id)
 							end,
-							function(): string
-								local st = nav_snapshot:get()
-								if st and st.is_paused then
-									local lbl = guardrail_action(st.pause_reason)
-									return lbl
-								end
-								local first = st and st.approvals[1]
-								return if first and first.is_approval then "Allow once" else "Open"
-							end,
-						},
-						ds.Button {
-							tone = "ghost",
-							size = "xs",
-							disabled = busy,
+						}),
+						ui.show(function(): boolean
+							local st = nav_snapshot:get()
+							return st ~= nil and #st.crew_ids >= 2 and #splits.members:get() < 2
+						end, ds.IconButton {
+							id = "horizon-split-fleet",
+							icon = "split-columns",
+							label = "Open fleet in Split",
+							tooltip = "Open fleet in Split",
+							tooltip_side = "bottom",
+							size = "sm",
+							tone = "quiet",
 							on_click = function()
 								local st = nav_snapshot:peek()
-								if not st then
-									return
-								end
-								if st.is_paused then
-									chat_store.interrupt(st.nav_id)
-									return
-								end
-								local first = st.approvals[1]
-								if first and first.is_approval and first.req_id ~= "" then
-									busy:set(true)
-									local p = chat_store.respond_child(first.child_id, first.req_id, "deny")
-									if p and p.after then
-										p:after(function()
-											busy:set(false)
-										end, function()
-											busy:set(false)
-										end)
-									else
-										busy:set(false)
-									end
-								elseif first then
-									open_worker_beside(st.nav_id, first.child_id)
+								if st and #st.crew_ids >= 2 then
+									local ids = st.crew_ids
+									local preset_layout: any = if #ids == 3 then "studio" elseif #ids >= 4 then "grid" else "columns"
+									splits.open_many(ids, preset_layout)
 								end
 							end,
-							function(): string
-								local st = nav_snapshot:get()
-								if st and st.is_paused then
-									return "Stop"
-								end
-								local first = st and st.approvals[1]
-								return if first and first.is_approval then "Deny" else "Inspect"
+						}),
+						ds.IconButton {
+							id = "horizon-fold-deck",
+							icon = "alt-arrow-up",
+							label = "Fold Horizon Deck",
+							tooltip = "Fold Compass into Bridge Pill",
+							tooltip_side = "bottom",
+							size = "sm",
+							tone = "quiet",
+							on_click = function()
+								popover_open:set(false)
+								M.folded:set(true)
 							end,
 						},
 					},
-				}
-			end),
+				},
+				-- Row 2: Horizontally Scrollable Compass Ribbon (all stations accessible, zero overflow clipping)
+				ui.show(has_stations, function(): Node
+					return ui.scroll_x {
+						id = "horizon-compass-scroll",
+						w_full = true,
+						h = ui.raw(RIBBON_H, "scrollable compass station ribbon"),
+						shrink = 0,
+						overscroll = "contain",
+						fade_x = { 24, 24 },
+						ui.row {
+							h_full = true,
+							px = "$space.3",
+							gap = "$space.2",
+							items = "center",
+							ui.each(all_stations, function(vm: StationVM, _i: number, row: State<StationVM>): Node
+								local function cur(): StationVM
+									return row:get() or vm
+								end
+								local function is_open(): boolean
+									local cid = cur().chat_id
+									if not cid then
+										return false
+									end
+									return table.find(splits.members:get(), cid) ~= nil or splits.focused:get() == cid
+								end
+								local function is_focused(): boolean
+									local cid = cur().chat_id
+									return cid ~= nil and splits.focused:get() == cid
+								end
+								return ui.button {
+									id = `horizon-station-{vm.id}`,
+									h = ui.raw(36, "scrollable compass station pill"),
+									pl = ui.raw(6, "station pill left inset"),
+									pr = "$space.2",
+									gap = "$space.2",
+									shrink = 0,
+									items = "center",
+									rounded = "$radius.lg",
+									cursor = function(): string
+										return if cur().chat_id then "pointer" else "default"
+									end,
+									border = function(): number
+										return if is_focused() or cur().state == "approval" then 1.5 else 1
+									end,
+									border_color = function(): string
+										return station_ring_color(cur().state, is_open())
+									end,
+									bg = function(): string
+										local item = cur()
+										if item.state == "approval" then
+											return "$zeron.tone.warning.wash"
+										elseif is_open() then
+											return "$zeron.tone.accent.wash"
+										end
+										return "$surface.raised"
+									end,
+									hover = { bg = "$hover" },
+									active = { bg = "$pressed" },
+									focus = control.ring,
+									label = function(): string
+										local item = cur()
+										return `{item.title} ({item.sublabel})`
+									end,
+									tooltip = ds.Tooltip {
+										function(): string
+											local item = cur()
+											local action = if item.chat_id then " · Click to inspect beside Captain" else ""
+											return `{item.title} · {item.role} · {item.sublabel}{action}`
+										end,
+									},
+									on_click = function()
+										local item = row:peek() or vm
+										local st = nav_snapshot:peek()
+										if item.chat_id and st then
+											open_worker_beside(st.nav_id, item.chat_id)
+										else
+											popover_open:set(true)
+										end
+									end,
+									ui.div {
+										w = ui.raw(24, "station harness disc"),
+										h = ui.raw(24, "station harness disc"),
+										shrink = 0,
+										rounded = "$radius.full",
+										relative = true,
+										items = "center",
+										justify = "center",
+										bg = "$zeron.inset.bg",
+										border = 1,
+										border_color = "$border.subtle",
+										ui.presence(function(): string
+											return cur().mark or ""
+										end, function(mark_name: string): Node
+											if mark_name == "" then
+												return ui.div {
+													w = 6,
+													h = 6,
+													rounded = "$radius.full",
+													bg = function(): string
+														return station_text_color(cur().state)
+													end,
+												}
+											end
+											return ds.Mark { name = mark_name :: any, size = 12, bare = true }
+										end),
+										ui.show(function(): boolean
+											local s = cur().state
+											return s == "working" or s == "approval" or s == "done" or s == "failed"
+										end, function(): Node
+											return ui.div {
+												absolute = true,
+												right = ui.raw(-1, "station status jewel"),
+												bottom = ui.raw(-1, "station status jewel"),
+												w = ui.raw(8, "station status cutout"),
+												h = ui.raw(8, "station status cutout"),
+												rounded = "$radius.full",
+												bg = "$zeron.inset.bg",
+												items = "center",
+												justify = "center",
+												pointer_events = "none",
+												ui.div {
+													w = ui.raw(5, "station status core"),
+													h = ui.raw(5, "station status core"),
+													rounded = "$radius.full",
+													bg = function(): string
+														return station_text_color(cur().state)
+													end,
+												},
+											}
+										end),
+									},
+									ui.column {
+										shrink = 0,
+										gap = ui.raw(1, "station title to status gap"),
+										ds.FadeText {
+											function(): string
+												return cur().title
+											end,
+											max_w = ui.raw(136, "station pill title width"),
+											text_size = ui.raw(11, "station title"),
+											weight = function(): any
+												return if is_open() then "$font.weight.semibold" else "$font.weight.medium"
+											end,
+											color = function(): string
+												return if is_open() then "$text.primary" else "$text.secondary"
+											end,
+										},
+										ui.text {
+											function(): string
+												return cur().sublabel
+											end,
+											literal = true,
+											text_size = ui.raw(10, "station micro status"),
+											color = function(): string
+												return station_text_color(cur().state)
+											end,
+											truncate = true,
+											tabular = true,
+										},
+									},
+								}
+							end, {
+								key = function(item: StationVM): string
+									return item.id
+								end,
+								direction = "row",
+								items = "center",
+								gap = "$space.2",
+							}),
+						},
+					}
+				end),
+			},
 		}
 	end)
 end)

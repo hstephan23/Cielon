@@ -4000,6 +4000,10 @@ impl AcpHarness {
         spawned: Option<Spawned>,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let access = self.validate_run(&request)?;
+        let permission_access = request
+            .effective_access()
+            .honored_by(self.spec.access_modes)
+            .unwrap_or(access);
         let (guards, mut child, stderr_tail, sign_in_prompted) = match spawned {
             Some(spawned) => spawned,
             None => {
@@ -4066,6 +4070,7 @@ impl AcpHarness {
             event_tx,
             controls,
             access,
+            permission_access,
             request,
             harness: self.spec.id,
             agent_name: self.spec.display_name,
@@ -4114,6 +4119,7 @@ struct Session {
     controls: RunControls,
     request: RunRequest,
     access: AccessMode,
+    permission_access: AccessMode,
     harness: HarnessId,
     agent_name: &'static str,
     prompt_complete_extension: bool,
@@ -6391,6 +6397,7 @@ async fn run_session(session: Session) {
         controls,
         mut request,
         access,
+        permission_access,
         harness,
         agent_name,
         prompt_complete_extension,
@@ -7231,7 +7238,7 @@ async fn run_session(session: Session) {
                                     &request_input,
                                     &session_id,
                                     &mut questions,
-                                    access,
+                                    permission_access,
                                     request.sandbox,
                                     agent_name,
                                 ) {
@@ -7761,7 +7768,7 @@ async fn run_session(session: Session) {
                             &request_input,
                             &session_id,
                             &mut questions,
-                            access,
+                            permission_access,
                             request.sandbox,
                             agent_name,
                         ) {
@@ -7937,7 +7944,7 @@ async fn run_session(session: Session) {
                                         &params,
                                         &request_input,
                                 &session_id, &mut questions,
-                                access, request.sandbox, agent_name,
+                                permission_access, request.sandbox, agent_name,
                                     ) {
                                         if !send(&event_tx, ev).await {
                                             consumer_gone = true;
