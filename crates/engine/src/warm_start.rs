@@ -22,9 +22,13 @@ fn lease(inner: &Inner, typed: bool) -> Duration {
             .map(Duration::from_millis)
     };
     if typed {
-        ms("ZERON_WARM_TYPED_MS").unwrap_or(super::AGENT_IDLE_STOP)
+        ms("CIELON_WARM_TYPED_MS")
+            .or_else(|| ms("ZERON_WARM_TYPED_MS"))
+            .unwrap_or(super::AGENT_IDLE_STOP)
     } else {
-        ms("ZERON_WARM_OPEN_MS").unwrap_or(OPEN_LEASE)
+        ms("CIELON_WARM_OPEN_MS")
+            .or_else(|| ms("ZERON_WARM_OPEN_MS"))
+            .unwrap_or(OPEN_LEASE)
     }
 }
 
@@ -198,7 +202,9 @@ impl SessionsEngine {
                 "a warm start needs the chat's id".into(),
             ));
         }
-        if std::env::var("ZERON_WARM_START").is_ok_and(|v| v == "0")
+        if std::env::var("CIELON_WARM_START")
+            .or_else(|_| std::env::var("ZERON_WARM_START"))
+            .is_ok_and(|v| v == "0")
             || self
                 .inner
                 .shutting_down
@@ -376,14 +382,22 @@ impl SessionsEngine {
                 .extra_mcp_servers(Some(&extra_origin), include_managed_external_mcp);
             request.extra_mcp = extra_mcp.clone();
             let extra_mcp_key = super::extra_mcp_digest(&request.extra_mcp);
-            request.env.insert(
-                cielon_proto::ORIGIN_ENV.into(),
-                cielon_proto::chat_origin(chat_id),
-            );
+            let origin = cielon_proto::chat_origin(chat_id);
+            request
+                .env
+                .insert(cielon_proto::ORIGIN_ENV.into(), origin.clone());
+            request
+                .env
+                .insert(cielon_proto::LEGACY_ORIGIN_ENV.into(), origin);
             if let Some(path) = run_file.as_ref() {
+                let run_file_val = path.to_string_lossy().into_owned();
                 request.env.insert(
                     cielon_proto::McpServer::RUN_FILE_ENV.into(),
-                    path.to_string_lossy().into_owned(),
+                    run_file_val.clone(),
+                );
+                request.env.insert(
+                    cielon_proto::McpServer::LEGACY_RUN_FILE_ENV.into(),
+                    run_file_val,
                 );
             }
             self.inner

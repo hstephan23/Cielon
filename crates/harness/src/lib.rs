@@ -1086,7 +1086,7 @@ impl PromptInstructions {
         let Some(instr) = self.instructions.as_deref() else {
             return (prompt.to_owned(), false);
         };
-        (format!("<zeron_cli>\n{instr}\n</zeron_cli>\n\n{prompt}"), true)
+        (format!("<cielon_cli>\n{instr}\n</cielon_cli>\n\n{prompt}"), true)
     }
 
     pub(crate) fn acknowledge_sent(&mut self, instructions_attached: bool) {
@@ -1116,7 +1116,7 @@ pub(crate) fn with_system_instructions(
     if starts_with_slash_command(prompt) {
         return prompt.to_owned();
     }
-    format!("<zeron_cli>\n{instr}\n</zeron_cli>\n\n{prompt}")
+    format!("<cielon_cli>\n{instr}\n</cielon_cli>\n\n{prompt}")
 }
 
 pub fn supports_titles(id: HarnessId) -> bool {
@@ -1262,7 +1262,7 @@ mod stderr_tests {
     fn with_system_instructions_wraps_only_fresh_non_slash_prompts() {
         assert_eq!(
             super::with_system_instructions(Some("use zeron tool"), true, "hello"),
-            "<zeron_cli>\nuse zeron tool\n</zeron_cli>\n\nhello"
+            "<cielon_cli>\nuse zeron tool\n</cielon_cli>\n\nhello"
         );
         assert_eq!(
             super::with_system_instructions(Some("use zeron tool"), false, "hello"),
@@ -1278,7 +1278,7 @@ mod stderr_tests {
                 true,
                 "/Users/me/repo/main.rs fix this"
             ),
-            "<zeron_cli>\nuse zeron tool\n</zeron_cli>\n\n/Users/me/repo/main.rs fix this"
+            "<cielon_cli>\nuse zeron tool\n</cielon_cli>\n\n/Users/me/repo/main.rs fix this"
         );
         assert_eq!(super::with_system_instructions(None, true, "hello"), "hello");
     }
@@ -1299,7 +1299,7 @@ mod stderr_tests {
         tracker.acknowledge_sent(cmd_attached);
 
         let (failed_prompt, failed_attached) = tracker.prepare("/Users/me/file.rs review", false);
-        assert!(failed_prompt.starts_with("<zeron_cli>\nv1 instructions\n</zeron_cli>\n\n"));
+        assert!(failed_prompt.starts_with("<cielon_cli>\nv1 instructions\n</cielon_cli>\n\n"));
         assert!(failed_attached);
         let resumed_after_failure = super::PromptInstructions::new(
             cielon_proto::HarnessId::Cursor,
@@ -1309,10 +1309,10 @@ mod stderr_tests {
         );
         let (retry_on_resume, retry_attached) = resumed_after_failure.prepare("retry", false);
         assert!(retry_attached);
-        assert!(retry_on_resume.starts_with("<zeron_cli>\nv1 instructions\n</zeron_cli>\n\n"));
+        assert!(retry_on_resume.starts_with("<cielon_cli>\nv1 instructions\n</cielon_cli>\n\n"));
 
         let (turn2, turn2_attached) = tracker.prepare("/Users/me/file.rs review", false);
-        assert!(turn2.starts_with("<zeron_cli>\nv1 instructions\n</zeron_cli>\n\n"));
+        assert!(turn2.starts_with("<cielon_cli>\nv1 instructions\n</cielon_cli>\n\n"));
         assert!(turn2_attached);
         tracker.acknowledge_sent(turn2_attached);
 
@@ -1331,7 +1331,7 @@ mod stderr_tests {
             false,
         );
         let (updated, updated_attached) = resumed_updated.prepare("follow up", false);
-        assert!(updated.starts_with("<zeron_cli>\nv2 instructions\n</zeron_cli>\n\n"));
+        assert!(updated.starts_with("<cielon_cli>\nv2 instructions\n</cielon_cli>\n\n"));
         assert!(updated_attached);
         resumed_updated.acknowledge_sent(updated_attached);
         assert_eq!(
@@ -1348,7 +1348,7 @@ mod stderr_tests {
         );
         let (pre_pr_prompt, pre_pr_attached) = pre_pr.prepare("hello", false);
         assert!(pre_pr_attached);
-        assert!(pre_pr_prompt.starts_with("<zeron_cli>\nv1 instructions\n</zeron_cli>\n\n"));
+        assert!(pre_pr_prompt.starts_with("<cielon_cli>\nv1 instructions\n</cielon_cli>\n\n"));
 
         let lost = super::PromptInstructions::new(
             cielon_proto::HarnessId::Cursor,
@@ -1358,6 +1358,6 @@ mod stderr_tests {
         );
         let (lost_prompt, lost_attached) = lost.prepare("continue", false);
         assert!(lost_attached);
-        assert!(lost_prompt.starts_with("<zeron_cli>\nv2 instructions\n</zeron_cli>\n\n"));
+        assert!(lost_prompt.starts_with("<cielon_cli>\nv2 instructions\n</cielon_cli>\n\n"));
     }
 }

@@ -36,7 +36,7 @@ use self::vault_client::{
 };
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
-const RESERVED_SERVER_ID: &str = "zeron";
+const RESERVED_SERVER_IDS: &[&str] = &["cielon", "zeron"];
 const MAX_SERVER_ID_LEN: usize = 64;
 const MAX_ACCOUNT_LABEL_LEN: usize = 40;
 const MAX_AGENT_NAME_LEN: usize = 32;
@@ -955,8 +955,7 @@ impl McpServers {
     ) -> (Vec<McpServer>, Vec<cielon_mcp::http::Grant>) {
         let mut out = Vec::new();
         let mut grants = Vec::new();
-        let mut seen = HashSet::new();
-        seen.insert(RESERVED_SERVER_ID.to_owned());
+        let mut seen: HashSet<String> = RESERVED_SERVER_IDS.iter().map(|&id| id.to_owned()).collect();
 
         let proxy_cmd = crate::managed::mcp_executable()
             .and_then(|p| p.to_str().map(str::to_owned))
@@ -1553,7 +1552,7 @@ impl McpServers {
             .filter(|s| !s.is_empty())
             .unwrap_or(name);
         let base = slugify_id(seed);
-        let base = if base.is_empty() || base == RESERVED_SERVER_ID {
+        let base = if base.is_empty() || RESERVED_SERVER_IDS.contains(&base.as_str()) {
             "mcp-server".to_owned()
         } else {
             base
@@ -1849,7 +1848,7 @@ fn shown_to(caller: &cielon_rpc::Caller, mut snapshot: McpServersSnapshot) -> Mc
 fn build_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
-        .user_agent(concat!("zeron/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("cielon/", env!("CARGO_PKG_VERSION")))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -1891,7 +1890,12 @@ fn build_gateway_mcp_server(
     .collect();
     let mut env = BTreeMap::new();
     env.insert(McpServer::URL_ENV.to_owned(), url.clone());
+    env.insert(McpServer::LEGACY_URL_ENV.to_owned(), url.clone());
     env.insert(McpServer::TOKEN_ENV.to_owned(), grant_token.to_owned());
+    env.insert(
+        McpServer::LEGACY_TOKEN_ENV.to_owned(),
+        grant_token.to_owned(),
+    );
 
     let args = if proxy_cmd.is_empty() {
         Vec::new()
@@ -1946,8 +1950,8 @@ fn validate_server_id(id: &str) -> Result<(), String> {
             "MCP server id must be 1..={MAX_SERVER_ID_LEN} characters"
         ));
     }
-    if id == RESERVED_SERVER_ID {
-        return Err("MCP server id 'zeron' is reserved".into());
+    if RESERVED_SERVER_IDS.contains(&id) {
+        return Err(format!("MCP server id '{id}' is reserved"));
     }
     let bytes = id.as_bytes();
     if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
@@ -1993,7 +1997,7 @@ fn assign_agent_names(servers: &mut [McpServerView]) {
         let slug = agent_slug(seed, SERVICE_MAX);
         match slug.as_str() {
             "" => "mcp".to_owned(),
-            RESERVED_SERVER_ID => format!("{RESERVED_SERVER_ID}_mcp"),
+            reserved if RESERVED_SERVER_IDS.contains(&reserved) => format!("{reserved}_mcp"),
             _ => slug,
         }
     };
@@ -2005,7 +2009,7 @@ fn assign_agent_names(servers: &mut [McpServerView]) {
             None => groups.push((key, vec![i])),
         }
     }
-    let mut taken: HashSet<String> = HashSet::from([RESERVED_SERVER_ID.to_owned()]);
+    let mut taken: HashSet<String> = RESERVED_SERVER_IDS.iter().map(|&id| id.to_owned()).collect();
     for (key, members) in groups {
         let several = members.len() > 1;
         for (place, &i) in members.iter().enumerate() {
@@ -2895,17 +2899,21 @@ mod tests {
 
     #[test]
     fn agent_names_are_never_zeron_alike_or_long() {
+        assert!(validate_server_id("cielon").is_err());
+        assert!(validate_server_id("zeron").is_err());
         let mut servers = [
             view("zeron-1", "Zeron", None, None),
+            view("cielon-1", "Cielon", None, None),
             view("a", "Sentry", Some("sentry"), Some("Work")),
             view("b", "Sentry", Some("sentry"), Some("work")),
             view("c", "Sentry", Some("sentry"), Some("an account name far longer than any tool name allows")),
         ];
         let names = named(&mut servers);
         assert_eq!(names[0].1, "zeron_mcp");
-        assert_eq!(names[1].1, "sentry_work");
-        assert_eq!(names[2].1, "sentry_work_2");
-        assert!(names[3].1.starts_with("sentry_an_account"));
+        assert_eq!(names[1].1, "cielon_mcp");
+        assert_eq!(names[2].1, "sentry_work");
+        assert_eq!(names[3].1, "sentry_work_2");
+        assert!(names[4].1.starts_with("sentry_an_account"));
         assert!(names.iter().all(|(_, n)| n.len() <= MAX_AGENT_NAME_LEN && !n.is_empty()));
     }
 

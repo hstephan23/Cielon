@@ -5,7 +5,8 @@ pub const TOKEN_FILE_NAME: &str = "ipc-token";
 pub const TOKEN_ENV: &str = "CIELON_IPC_TOKEN";
 pub const TOKEN_FILE_ENV: &str = "CIELON_IPC_TOKEN_FILE";
 pub const AGENT_TOKEN_FILE_NAME: &str = "ipc-token-agent";
-pub const CHAT_HEADER: &str = "x-zeron-chat";
+pub const CHAT_HEADER: &str = "x-cielon-chat";
+pub const LEGACY_CHAT_HEADER: &str = "x-zeron-chat";
 
 pub fn token_path(data_dir: &Path) -> PathBuf {
     data_dir.join(TOKEN_FILE_NAME)

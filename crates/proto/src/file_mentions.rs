@@ -1,5 +1,6 @@
 use std::ops::Range;
 pub const FILE_MENTION_SCHEME: &str = "zeron-file:";
+pub const CIELON_FILE_MENTION_SCHEME: &str = "cielon-file:";
 
 pub struct FileMentionLink {
     pub range: Range<usize>,
@@ -46,7 +47,7 @@ pub(crate) fn escape_mention_label(label: &str) -> String {
         .replace('`', "\\`")
 }
 
-pub fn local_file_link(path: &str, is_dir: bool) -> String {
+fn local_file_link_with_scheme(path: &str, is_dir: bool, scheme: &str) -> String {
     let path = path.trim_end_matches('/');
     let basename = path
         .rsplit('/')
@@ -56,9 +57,13 @@ pub fn local_file_link(path: &str, is_dir: bool) -> String {
     format!(
         "[{}]({}{})",
         escape_mention_label(basename),
-        FILE_MENTION_SCHEME,
+        scheme,
         percent_encode_path(&format!("{path}{}", if is_dir { "/" } else { "" }))
     )
+}
+
+pub fn local_file_link(path: &str, is_dir: bool) -> String {
+    local_file_link_with_scheme(path, is_dir, FILE_MENTION_SCHEME)
 }
 
 pub fn local_path_is_safe(path: &str) -> bool {
@@ -72,7 +77,7 @@ pub fn local_path_is_safe(path: &str) -> bool {
 }
 
 pub fn file_mention_links(text: &str) -> Vec<FileMentionLink> {
-    if !text.contains(FILE_MENTION_SCHEME) {
+    if !text.contains(FILE_MENTION_SCHEME) && !text.contains(CIELON_FILE_MENTION_SCHEME) {
         return Vec::new();
     }
     let mut image_depth = 0;
@@ -95,13 +100,16 @@ pub fn file_mention_links(text: &str) -> Vec<FileMentionLink> {
             else {
                 return None;
             };
-            let target = percent_decode_path(dest_url.strip_prefix(FILE_MENTION_SCHEME)?)?;
+            let (scheme, encoded) = [FILE_MENTION_SCHEME, CIELON_FILE_MENTION_SCHEME]
+                .into_iter()
+                .find_map(|scheme| dest_url.strip_prefix(scheme).map(|rest| (scheme, rest)))?;
+            let target = percent_decode_path(encoded)?;
             let is_dir = target.ends_with('/');
             let path = target.strip_suffix('/').unwrap_or(&target);
             if !local_path_is_safe(path) {
                 return None;
             }
-            let canonical = local_file_link(path, is_dir);
+            let canonical = local_file_link_with_scheme(path, is_dir, scheme);
             let source = &text[range.clone()];
             if canonical != source && canonical.replace("\\`", "`") != source {
                 return None;
@@ -165,5 +173,16 @@ mod tests {
             assert_eq!(file_mention_links(&raw)[0].path, name);
             assert!(!file_mention_prompt(&raw).contains("](zeron-file:src/"));
         }
+        let cielon = "Check [lib.rs](cielon-file:src/lib.rs) and [components](cielon-file:src/components/)";
+        let cielon_links = file_mention_links(cielon);
+        assert_eq!(cielon_links.len(), 2);
+        assert_eq!(cielon_links[0].path, "src/lib.rs");
+        assert!(!cielon_links[0].is_dir);
+        assert_eq!(cielon_links[1].path, "src/components");
+        assert!(cielon_links[1].is_dir);
+        assert_eq!(
+            file_mention_prompt(cielon),
+            "Check [lib.rs](src/lib.rs) and [components](src/components/)"
+        );
     }
 }

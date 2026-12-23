@@ -84,29 +84,53 @@ impl Delegation {
 
 impl Origin {
     pub fn from_env() -> Self {
-        let read = |key: &str| {
-            std::env::var(key)
-                .ok()
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty())
+        let read = |primary: &str, legacy: &str| {
+            [primary, legacy].into_iter().find_map(|key| {
+                std::env::var(key)
+                    .ok()
+                    .map(|v| v.trim().to_owned())
+                    .filter(|v| !v.is_empty())
+            })
         };
         Self {
-            chat_id: read("ZERON_CHAT_ID"),
-            device_id: read("ZERON_DEVICE_ID"),
-            side_chats_only: read(cielon_proto::McpServer::SIDE_CHATS_ONLY_ENV).as_deref()
+            chat_id: read(
+                cielon_proto::McpServer::CHAT_ID_ENV,
+                cielon_proto::McpServer::LEGACY_CHAT_ID_ENV,
+            ),
+            device_id: read(
+                cielon_proto::McpServer::DEVICE_ID_ENV,
+                cielon_proto::McpServer::LEGACY_DEVICE_ID_ENV,
+            ),
+            side_chats_only: read(
+                cielon_proto::McpServer::SIDE_CHATS_ONLY_ENV,
+                cielon_proto::McpServer::LEGACY_SIDE_CHATS_ONLY_ENV,
+            )
+            .as_deref()
                 == Some("1"),
-            waits_on_background: read(cielon_proto::McpServer::WAITS_ON_BACKGROUND_ENV)
-                .as_deref()
+            waits_on_background: read(
+                cielon_proto::McpServer::WAITS_ON_BACKGROUND_ENV,
+                cielon_proto::McpServer::LEGACY_WAITS_ON_BACKGROUND_ENV,
+            )
+            .as_deref()
                 == Some("1"),
             delegation: Delegation::from_env_value(
-                read(cielon_proto::McpServer::ASYNC_DELEGATION_ENV).as_deref(),
+                read(
+                    cielon_proto::McpServer::ASYNC_DELEGATION_ENV,
+                    cielon_proto::McpServer::LEGACY_ASYNC_DELEGATION_ENV,
+                )
+                .as_deref(),
             ),
             compact_bridge: false,
             access: cielon_proto::AccessMode::FullAccess,
             cwd: std::env::current_dir()
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned()),
-            allow_external_pool_calls: read("ZERON_RESTRICT_EXTERNAL_POOL").as_deref() != Some("1"),
+            allow_external_pool_calls: read(
+                cielon_proto::McpServer::RESTRICT_EXTERNAL_POOL_ENV,
+                cielon_proto::McpServer::LEGACY_RESTRICT_EXTERNAL_POOL_ENV,
+            )
+            .as_deref()
+                != Some("1"),
         }
     }
 }
@@ -212,7 +236,7 @@ impl Zeron {
             .await
             .map_err(|e| {
                 anyhow!(
-                    "no Zeron engine reachable at ws://127.0.0.1:{port} ({e}) — is Zeron running?"
+                    "no Cielon engine reachable at ws://127.0.0.1:{port} ({e}) — is Cielon running?"
                 )
             })?;
         let client = Arc::new(client);

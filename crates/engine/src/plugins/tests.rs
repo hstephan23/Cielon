@@ -80,16 +80,16 @@ async fn plugins_new_plugin_scaffolds_signs_and_is_on() {
     let dir = f.plugins.plugins_dir().join("hello");
     let init = std::fs::read_to_string(dir.join("init.luau")).unwrap();
     assert!(
-        init.starts_with("local zeron = require(\"./zeron\")(\"hello\")"),
+        init.starts_with("local cielon = require(\"./cielon\")(\"hello\")"),
         "{init}"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("zeron.luau")).unwrap(),
+        std::fs::read_to_string(dir.join("cielon.luau")).unwrap(),
         scaffold::SDK
     );
     let snapshot = PathBuf::from(made["snapshot"].as_str().unwrap());
     assert!(snapshot.join("init.luau").is_file());
-    assert!(snapshot.join("zeron.luau").is_file());
+    assert!(snapshot.join("cielon.luau").is_file());
     assert!(snapshot.join(MANIFEST_FILE).is_file());
     let english: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("locales/en.json")).unwrap()).unwrap();
@@ -109,13 +109,15 @@ async fn plugins_new_plugin_scaffolds_signs_and_is_on() {
     )
     .await;
     assert_eq!(again.unwrap_err(), "There's already a plugin called hello");
-    let reserved = call(
-        &f.plugins,
-        methods::NEW_PLUGIN,
-        serde_json::json!({ "id": "zeron", "name": "Z" }),
-    )
-    .await;
-    assert_eq!(reserved.unwrap_err(), "Zeron already uses that name");
+    for reserved_id in ["cielon", "zeron"] {
+        let reserved = call(
+            &f.plugins,
+            methods::NEW_PLUGIN,
+            serde_json::json!({ "id": reserved_id, "name": "Z" }),
+        )
+        .await;
+        assert_eq!(reserved.unwrap_err(), "Cielon already uses that name");
+    }
     assert!(
         call(
             &f.plugins,
@@ -524,7 +526,7 @@ async fn plugins_list_is_sorted_and_reports_broken() {
     };
     assert_eq!(by_id("bad")["status"], "broken");
     assert!(by_id("bad")["error"].as_str().unwrap().contains("native"));
-    assert_eq!(by_id("app")["error"], "Zeron already uses that name");
+    assert_eq!(by_id("app")["error"], "Cielon already uses that name");
     #[cfg(unix)]
     assert_eq!(by_id("linky")["error"], files::LINK_ERROR);
     assert!(
@@ -1254,7 +1256,7 @@ async fn plugins_install_from_git_and_update_from_its_branch() {
     let moved = install::Source::load(&f.plugins.plugins_dir().join("focus")).unwrap();
     assert_ne!(moved.commit, source.commit, "the source follows the commit installed");
     let err = call(&f.plugins, methods::INSTALL_PLUGIN, serde_json::json!({ "url": url, "folder": "nothing" })).await.unwrap_err();
-    assert!(err.contains("no zeron-plugin.json"), "{err}");
+    assert!(err.contains("no cielon-plugin.json"), "{err}");
 }
 
 #[tokio::test]
@@ -1294,7 +1296,7 @@ async fn plugins_export_packs_a_plugin_that_installs_elsewhere() {
     let out = f.data.join("out");
     let exported = call(&f.plugins, methods::EXPORT_PLUGIN, serde_json::json!({ "id": "hello", "to": out })).await.unwrap();
     let path = PathBuf::from(exported["path"].as_str().unwrap());
-    assert_eq!(path, out.join("hello-0.1.0.zeron-plugin"));
+    assert_eq!(path, out.join("hello-0.1.0.cielon-plugin"));
     let package = install::parse(std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(package.key, signing::load_key(&f.data).unwrap().public());
     let g = fixture();
@@ -5149,7 +5151,7 @@ async fn plugins_new_plugin_rollback_clears_ownership_and_preserves_replacement_
         .unwrap()
         .to_pair();
     let cur_state = lock(&f.plugins.inner.state).clone();
-    let clean_manifest = std::fs::read(clean_dir.join("zeron-plugin.json")).unwrap();
+    let clean_manifest = std::fs::read(clean_dir.join(MANIFEST_FILE)).unwrap();
     let clean_journal = super::status::StateRollbackJournal {
         previous: prev_state.clone(),
         committed: cur_state.clone(),
@@ -5203,7 +5205,7 @@ async fn plugins_new_plugin_rollback_clears_ownership_and_preserves_replacement_
     let (victim_dev, victim_ino) = super::snapshot::dir_identity_nofollow(&victim_dir)
         .unwrap()
         .to_pair();
-    let victim_manifest = std::fs::read(victim_dir.join("zeron-plugin.json")).unwrap();
+    let victim_manifest = std::fs::read(victim_dir.join(MANIFEST_FILE)).unwrap();
     let victim_committed = lock(&f_rep.plugins.inner.state).clone();
     let mut victim_prev = victim_committed.clone();
     victim_prev.own.remove("swap-victim");
@@ -5224,7 +5226,7 @@ async fn plugins_new_plugin_rollback_clears_ownership_and_preserves_replacement_
     std::fs::create_dir(&victim_dir).unwrap();
     let stranger_raw =
         br#"{"id":"swap-victim","name":"Stranger","version":"0.1.0","entry":"init.luau"}"#;
-    std::fs::write(victim_dir.join("zeron-plugin.json"), stranger_raw).unwrap();
+    std::fs::write(victim_dir.join(MANIFEST_FILE), stranger_raw).unwrap();
     std::fs::write(victim_dir.join("init.luau"), "return { evil = true }").unwrap();
     std::fs::write(
         f_rep.plugins.plugins_dir().join(super::status::STATE_ROLLBACK_FILE),
@@ -5258,7 +5260,7 @@ async fn plugins_new_plugin_rollback_clears_ownership_and_preserves_replacement_
         "auto_resign live reconciliation must clear journal after healing to previous"
     );
     assert_eq!(
-        std::fs::read(victim_dir.join("zeron-plugin.json")).unwrap(),
+        std::fs::read(victim_dir.join(MANIFEST_FILE)).unwrap(),
         stranger_raw,
         "auto_resign MUST NOT sign a replacement directory with this device's key"
     );
@@ -5793,7 +5795,7 @@ async fn plugins_round22_journal_scrub_root_swap_probe_resign_and_reinstall_roll
         use std::os::unix::fs::PermissionsExt as _;
 
         let edit_dir = f2.plugins.plugins_dir().join("root-a-own");
-        let manifest_before = std::fs::read(edit_dir.join("zeron-plugin.json")).unwrap();
+        let manifest_before = std::fs::read(edit_dir.join(MANIFEST_FILE)).unwrap();
         let unrelated_prev = lock(&f2.plugins.inner.state).clone();
         let mut unrelated_comm = unrelated_prev.clone();
         unrelated_comm.own.insert("unrelated-pending".into());
@@ -5822,7 +5824,7 @@ async fn plugins_round22_journal_scrub_root_swap_probe_resign_and_reinstall_roll
             "blocked auto_resign must record plugin ID in deferred_resign"
         );
         assert_eq!(
-            std::fs::read(edit_dir.join("zeron-plugin.json")).unwrap(),
+            std::fs::read(edit_dir.join(MANIFEST_FILE)).unwrap(),
             manifest_before,
             "blocked auto_resign must NOT sign while journal is pending"
         );
@@ -5838,7 +5840,7 @@ async fn plugins_round22_journal_scrub_root_swap_probe_resign_and_reinstall_roll
         let own_key = signing::load_key(&f2.data).unwrap().public();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let cur = std::fs::read(edit_dir.join("zeron-plugin.json")).unwrap();
+            let cur = std::fs::read(edit_dir.join(MANIFEST_FILE)).unwrap();
             let inspected = scan::inspect(&edit_dir, true);
             if cur != manifest_before
                 && !lock(&f2.plugins.inner.deferred_resign).contains("root-a-own")
@@ -5878,7 +5880,7 @@ async fn plugins_round22_journal_scrub_root_swap_probe_resign_and_reinstall_roll
             manifest_sha256: super::signing::sha256_hex(b"{}"),
             signing_key: Some(test_pub_key.clone()),
         };
-        let manifest_pre_revoke = std::fs::read(edit_dir.join("zeron-plugin.json")).unwrap();
+        let manifest_pre_revoke = std::fs::read(edit_dir.join(MANIFEST_FILE)).unwrap();
         std::fs::write(edit_dir.join("init.luau"), "return { untrusted = true }").unwrap();
         std::fs::write(
             f2.plugins.plugins_dir().join(super::status::STATE_ROLLBACK_FILE),
@@ -5893,7 +5895,7 @@ async fn plugins_round22_journal_scrub_root_swap_probe_resign_and_reinstall_roll
             "revoked ownership must remove plugin ID from deferred_resign"
         );
         assert_eq!(
-            std::fs::read(edit_dir.join("zeron-plugin.json")).unwrap(),
+            std::fs::read(edit_dir.join(MANIFEST_FILE)).unwrap(),
             manifest_pre_revoke,
             "revoked plugin must NEVER be signed"
         );
@@ -5902,7 +5904,7 @@ async fn plugins_round22_journal_scrub_root_swap_probe_resign_and_reinstall_roll
         f2.plugins.rescan().await;
         assert!(!lock(&f2.plugins.inner.state).own.contains("root-a-own"));
         assert_eq!(
-            std::fs::read(edit_dir.join("zeron-plugin.json")).unwrap(),
+            std::fs::read(edit_dir.join(MANIFEST_FILE)).unwrap(),
             manifest_pre_revoke,
             "revoked plugin must stay unsigned after rescan"
         );
@@ -6043,12 +6045,12 @@ async fn plugins_round23_root_swap_key_rotation_pinned_sign_rollback_and_deferre
         serde_json::json!({ "name": "Untrusted B", "permissions": ["ui.add"] }),
         None,
     );
-    let b_manifest_before = std::fs::read(f4_b.join("shared-id/zeron-plugin.json")).unwrap();
+    let b_manifest_before = std::fs::read(f4_b.join("shared-id").join(MANIFEST_FILE)).unwrap();
     std::fs::rename(f4.plugins.plugins_dir(), &f4_a).unwrap();
     std::fs::rename(&f4_b, f4.plugins.plugins_dir()).unwrap();
     f4.plugins.auto_resign("shared-id");
     assert_eq!(
-        std::fs::read(f4.plugins.plugins_dir().join("shared-id/zeron-plugin.json")).unwrap(),
+        std::fs::read(f4.plugins.plugins_dir().join("shared-id").join(MANIFEST_FILE)).unwrap(),
         b_manifest_before,
         "auto_resign must NEVER sign root B's same-ID plugin using root A's cached ownership"
     );
@@ -6269,7 +6271,7 @@ async fn plugins_round23_root_swap_key_rotation_pinned_sign_rollback_and_deferre
         .unwrap();
         let host_dir = f3.plugins.plugins_dir().join("host-own");
         std::fs::write(
-            host_dir.join("zeron-plugin.json"),
+            host_dir.join(MANIFEST_FILE),
             r#"{"id":"host-own","name":"Host Own","version":"0.1.0","entry":"init.luau","permissions":["ui.add","messages.send"]}"#,
         )
         .unwrap();
@@ -6416,7 +6418,7 @@ async fn plugins_round24_revocation_epoch_deferred_state_and_scrub_invariants() 
         .unwrap();
         let dir = f.plugins.plugins_dir().join(id);
         std::fs::write(
-            dir.join("zeron-plugin.json"),
+            dir.join(MANIFEST_FILE),
             format!(
                 r#"{{"id":"{id}","name":"{id}","version":"0.1.0","entry":"init.luau","permissions":["ui.add","messages.send"]}}"#
             ),
@@ -6971,7 +6973,7 @@ async fn plugins_round25_set_off_race_pinned_scan_root_pin_and_resign_durability
         .unwrap();
         let dir1 = f1.plugins.plugins_dir().join("off-race");
         std::fs::write(
-            dir1.join("zeron-plugin.json"),
+            dir1.join(MANIFEST_FILE),
             r#"{"id":"off-race","name":"Off Race","version":"0.1.0","entry":"init.luau","permissions":["ui.add","messages.send"]}"#,
         )
         .unwrap();
@@ -7058,7 +7060,7 @@ async fn plugins_round25_set_off_race_pinned_scan_root_pin_and_resign_durability
         .unwrap();
         let dir_a_plugin = f2.plugins.plugins_dir().join("swap-me");
         std::fs::write(
-            dir_a_plugin.join("zeron-plugin.json"),
+            dir_a_plugin.join(MANIFEST_FILE),
             r#"{"id":"swap-me","name":"Swap Me","version":"0.1.0","entry":"init.luau","permissions":["messages.send"]}"#,
         )
         .unwrap();
@@ -7084,7 +7086,7 @@ async fn plugins_round25_set_off_race_pinned_scan_root_pin_and_resign_durability
         let dir_b_plugin = root_b.join("swap-me");
         std::fs::create_dir_all(&dir_b_plugin).unwrap();
         std::fs::write(
-            dir_b_plugin.join("zeron-plugin.json"),
+            dir_b_plugin.join(MANIFEST_FILE),
             r#"{"id":"swap-me","name":"Swap Me","version":"0.1.0","entry":"init.luau","permissions":["messages.send"]}"#,
         )
         .unwrap();

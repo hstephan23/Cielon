@@ -12,7 +12,8 @@ use std::sync::Mutex;
 #[cfg(windows)]
 use std::sync::OnceLock;
 
-const DISABLE_ENV: &str = "ZERON_DISABLE_NOTIFICATIONS";
+const DISABLE_ENV: &str = "CIELON_DISABLE_NOTIFICATIONS";
+const LEGACY_DISABLE_ENV: &str = "ZERON_DISABLE_NOTIFICATIONS";
 
 pub const AGENT_UPDATES_TARGET: &str = "__zeron_agent_updates__";
 pub const MAX_NOTIFICATION_ID_LEN: usize = 128;
@@ -129,7 +130,7 @@ type ClickHandler = Box<dyn Fn(String) + Send>;
 static CLICK: Mutex<Option<ClickHandler>> = Mutex::new(None);
 
 pub fn post(title: &str, body: &str, target: Option<&str>) {
-    if std::env::var_os(DISABLE_ENV).is_some() {
+    if std::env::var_os(DISABLE_ENV).is_some() || std::env::var_os(LEGACY_DISABLE_ENV).is_some() {
         return;
     }
     post_impl(title, body, target);
@@ -528,8 +529,8 @@ mod macos {
     pub(super) fn delegate() -> *mut Object {
         static DELEGATE: OnceLock<usize> = OnceLock::new();
         *DELEGATE.get_or_init(|| unsafe {
-            let mut decl = ClassDecl::new("ZeronNotifyDelegate", class!(NSObject))
-                .expect("ZeronNotifyDelegate registered twice");
+            let mut decl = ClassDecl::new("CielonNotifyDelegate", class!(NSObject))
+                .expect("CielonNotifyDelegate registered twice");
             decl.add_method(
                 sel!(userNotificationCenter:shouldPresentNotification:),
                 should_present as extern "C" fn(&Object, Sel, *mut Object, *mut Object) -> BOOL,

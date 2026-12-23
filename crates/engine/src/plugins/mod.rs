@@ -34,6 +34,7 @@ use cielon_rpc::{RpcError, RpcReply, methods, parse_params};
 
 use broker::{CallError, Slot, ToolAnswer, ToolBroker};
 use keys::{CachedKey, KeyCache, KeyDirectory};
+#[cfg(test)]
 use manifest::MANIFEST_FILE;
 use scan::{Entry, Inspected};
 use signing::{SigCheck, SigningKey};
@@ -121,8 +122,8 @@ struct BundledInstallSpec {
 /// tree (with `apps/zgx/plugins-sdk/zeron.luau` overlaid as each plugin's
 /// `zeron.luau`, excluding dot-named entries), computed by `crates/engine/build.rs`.
 /// Used to authenticate `package-manifest.json` before auto-trusting built-ins.
-pub(crate) const EMBEDDED_BUILTIN_PLUGINS_DIGEST: &str = env!("ZERON_BUILTIN_PLUGINS_DIGEST");
-pub(super) const EMBEDDED_BUILTIN_PLUGIN_IDS: &str = env!("ZERON_BUILTIN_PLUGIN_IDS");
+pub(crate) const EMBEDDED_BUILTIN_PLUGINS_DIGEST: &str = env!("CIELON_BUILTIN_PLUGINS_DIGEST");
+pub(super) const EMBEDDED_BUILTIN_PLUGIN_IDS: &str = env!("CIELON_BUILTIN_PLUGIN_IDS");
 
 fn embedded_builtin_plugin_ids() -> impl Iterator<Item = String> {
     EMBEDDED_BUILTIN_PLUGIN_IDS
@@ -242,7 +243,7 @@ fn verify_packaged_builtin_package(
             .map(|(id, files)| {
                 let non_manifest = files
                     .into_iter()
-                    .filter(|rel| rel != manifest::MANIFEST_FILE)
+                    .filter(|rel| !manifest::is_manifest_file(rel))
                     .collect();
                 (id, non_manifest)
             })
@@ -251,6 +252,7 @@ fn verify_packaged_builtin_package(
     for (id, digest_map) in manifest.builtins_sha256 {
         let manifest_sha = digest_map
             .get(manifest::MANIFEST_FILE)
+            .or_else(|| digest_map.get(manifest::LEGACY_MANIFEST_FILE))
             .cloned()
             .ok_or_else(|| {
                 cielon_update::PackageVerifyError::Integrity(format!(
@@ -260,7 +262,7 @@ fn verify_packaged_builtin_package(
             })?;
         let file_hashes: signing::FileHashes = digest_map
             .into_iter()
-            .filter(|(rel, _)| rel != manifest::MANIFEST_FILE)
+            .filter(|(rel, _)| !manifest::is_manifest_file(rel))
             .collect();
         expected_digests.insert(id, (manifest_sha, file_hashes));
     }
@@ -487,7 +489,8 @@ fn packaged_layout_matches_typed(
 /// Environment opt-in that allows an unpackaged (non-bundled) engine built in
 /// release mode to register a development built-in plugins folder (`dev: true`).
 /// Packaged engines (`bundled_install.is_some()`) always remain verified-only.
-pub(crate) const DEV_BUILTIN_PLUGINS_ENV: &str = "ZERON_DEV_BUILTIN_PLUGINS";
+pub(crate) const DEV_BUILTIN_PLUGINS_ENV: &str = "CIELON_DEV_BUILTIN_PLUGINS";
+pub(crate) const LEGACY_DEV_BUILTIN_PLUGINS_ENV: &str = "ZERON_DEV_BUILTIN_PLUGINS";
 
 fn allow_dev_builtin_registration(
     debug_or_test: bool,
@@ -1433,7 +1436,8 @@ fn sign_folder_in_pinned_dir(
     dir: &snapshot::PinnedRoot,
     key: &SigningKey,
 ) -> Result<Option<Vec<u8>>, SignPinnedError> {
-    let (manifest_bytes, files) = dir.read_plugin_for_signing().map_err(|err| match err {
+    let (manifest_name, manifest_bytes, files) =
+        dir.read_plugin_for_signing_with_name().map_err(|err| match err {
         snapshot::CacheVerifyError::Transient(msg) => SignPinnedError::Transient(msg),
         snapshot::CacheVerifyError::Invalid(msg) => SignPinnedError::Permanent(msg),
     })?;
@@ -1450,9 +1454,9 @@ fn sign_folder_in_pinned_dir(
         return Ok(None);
     }
     let bytes = signing::pretty(&key.sign_manifest(&manifest.raw, &files));
-    dir.write_regular_in_root_io(MANIFEST_FILE, &bytes)
+    dir.write_regular_in_root_io(manifest_name, &bytes)
         .map_err(|err| {
-            let msg = format!("Couldn't write its zeron-plugin.json: {err}");
+            let msg = format!("Couldn't write its {manifest_name}: {err}");
             if cielon_update::is_transient_io_error(&err) {
                 SignPinnedError::Transient(msg)
             } else {
@@ -1480,9 +1484,10 @@ fn sign_folder(dir: &Path, key: &SigningKey) -> Result<Option<Vec<u8>>, String> 
     if inspected.sig == SigCheck::Valid(key.public()) {
         return Ok(None);
     }
+    let (manifest_name, manifest_path) = manifest::manifest_file_in(dir);
     let bytes = signing::pretty(&key.sign_manifest(&manifest.raw, &inspected.files));
-    write_replace(&dir.join(MANIFEST_FILE), &bytes)
-        .map_err(|_| "Couldn't write its zeron-plugin.json".to_string())?;
+    write_replace(&manifest_path, &bytes)
+        .map_err(|_| format!("Couldn't write its {manifest_name}"))?;
     Ok(Some(bytes))
 }
 
@@ -2210,7 +2215,7 @@ impl Plugins {
             if !lock(&self.inner.state).own.contains(id) {
                 continue;
             }
-            if parts.len() == 2 && parts[1] == MANIFEST_FILE {
+            if parts.len() == 2 && manifest::is_manifest_file(&parts[1]) {
                 let written = lock(&self.inner.written).get(id).cloned();
                 if written.is_some_and(|bytes| std::fs::read(&path).is_ok_and(|now| now == bytes)) {
                     continue;
@@ -5655,7 +5660,9 @@ impl Plugins {
                 }
                 let this = self.clone();
                 let dev = p.dev;
-                let dev_env = std::env::var(DEV_BUILTIN_PLUGINS_ENV).ok();
+                let dev_env = std::env::var(DEV_BUILTIN_PLUGINS_ENV)
+                    .ok()
+                    .or_else(|| std::env::var(LEGACY_DEV_BUILTIN_PLUGINS_ENV).ok());
                 let value = tokio::spawn(async move {
                     if this.inner.shut_down.load(Ordering::SeqCst) {
                         return Err(failed("Zeron is shutting down"));

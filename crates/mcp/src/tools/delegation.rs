@@ -4,7 +4,7 @@ use cielon_proto::{AccessMode, Chat, ChildKind, DelegatedStatus, DelegatedTask, 
 use cielon_rpc::methods;
 
 use super::{Delivered, ToolDef, Tools};
-use crate::zeron::{Delegation, short};
+use crate::cielon::{Delegation, short};
 
 pub(super) const TASK_STATUS: &str = "task_status";
 pub(super) const CANCEL_TASK: &str = "cancel_task";
@@ -464,7 +464,7 @@ impl Tools {
             .space_id
             .as_deref()
             .and_then(|id| spaces.iter().find(|s| s.id == id));
-        let baseline = crate::zeron::session_for(&sessions, &nav_chat);
+        let baseline = crate::cielon::session_for(&sessions, &nav_chat);
 
         let origin_title = origin
             .title
@@ -494,7 +494,7 @@ impl Tools {
                     .config
                     .as_ref()
                     .and_then(|cfg| harnesses.iter().find(|h| h.id == cfg.harness))
-                    .map(crate::zeron::HarnessInfo::steers_mid_turn)
+                    .map(crate::cielon::HarnessInfo::steers_mid_turn)
                     .unwrap_or(false);
                 if steerable { "steer" } else { "queue" }
             }

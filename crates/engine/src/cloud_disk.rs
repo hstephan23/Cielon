@@ -10,7 +10,13 @@ pub const CLEANUP_BUDGET: Duration = Duration::from_secs(25);
 
 const TARGET_SEARCH_DEPTH: usize = 4;
 
-const REMOVING_SUFFIX: &str = ".zeron-removing";
+const REMOVING_SUFFIX: &str = ".cielon-removing";
+const LEGACY_REMOVING_SUFFIX: &str = ".zeron-removing";
+
+fn has_removing_suffix(path: &Path) -> bool {
+    let text = path.as_os_str().to_string_lossy();
+    text.ends_with(REMOVING_SUFFIX) || text.ends_with(LEGACY_REMOVING_SUFFIX)
+}
 
 const PACKAGE_CACHES: &[&str] = &[
     ".cargo/registry/cache",
@@ -135,9 +141,14 @@ pub fn clean_codex_caches(codex_home: &Path, budget: Duration) -> CleanupReport 
     let deadline = Instant::now() + budget;
     let mut report = CleanupReport::default();
     for cache in CODEX_CACHES {
-        let renamed = codex_home.join(format!("{cache}{REMOVING_SUFFIX}"));
-        if renamed.exists() {
-            remove(&renamed, deadline, &mut report);
+        for suffix in [REMOVING_SUFFIX, LEGACY_REMOVING_SUFFIX] {
+            let renamed = codex_home.join(format!("{cache}{suffix}"));
+            if renamed.exists() {
+                remove(&renamed, deadline, &mut report);
+            }
+            if report.timed_out {
+                break;
+            }
         }
         if report.timed_out {
             break;
@@ -167,9 +178,11 @@ pub fn clean(
     }
     if let Some(home) = home {
         for cache in PACKAGE_CACHES {
-            let renamed = home.join(format!("{cache}{REMOVING_SUFFIX}"));
-            if renamed.exists() {
-                remove(&renamed, deadline, &mut report);
+            for suffix in [REMOVING_SUFFIX, LEGACY_REMOVING_SUFFIX] {
+                let renamed = home.join(format!("{cache}{suffix}"));
+                if renamed.exists() {
+                    remove(&renamed, deadline, &mut report);
+                }
             }
         }
     }
@@ -197,11 +210,7 @@ fn remove(path: &Path, deadline: Instant, report: &mut CleanupReport) {
     if !is_real_dir(path) {
         return;
     }
-    let doomed = if path
-        .as_os_str()
-        .to_string_lossy()
-        .ends_with(REMOVING_SUFFIX)
-    {
+    let doomed = if has_removing_suffix(path) {
         path.to_path_buf()
     } else {
         let mut name = path.as_os_str().to_owned();
@@ -327,7 +336,7 @@ fn removing_leftovers(target: &Path) -> Vec<PathBuf> {
     target_profiles(target)
         .iter()
         .flat_map(|profile| real_child_dirs(profile))
-        .filter(|dir| dir.to_string_lossy().ends_with(REMOVING_SUFFIX))
+        .filter(|dir| has_removing_suffix(dir))
         .collect()
 }
 

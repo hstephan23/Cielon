@@ -740,7 +740,7 @@ impl McpClientPool {
             }))
             .connect_timeout(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(120))
-            .user_agent(concat!("zeron/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("cielon/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| format!("failed to construct MCP pool HTTP client: {e}"));
 
@@ -3739,7 +3739,7 @@ fn init_request_payload(id: u64) -> Value {
             "protocolVersion": POOL_PROTOCOL_VERSION,
             "capabilities": {},
             "clientInfo": {
-                "name": "zeron",
+                "name": "cielon",
                 "version": env!("CARGO_PKG_VERSION"),
             },
         },

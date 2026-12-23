@@ -581,7 +581,7 @@ mod tests {
         assert_eq!(code.unwrap(), "c0de");
         socket
             .write_all(
-                http_response("302 Found", &[("Location", "zeron://signed-in")], "").as_bytes(),
+                http_response("302 Found", &[("Location", "cielon://signed-in")], "").as_bytes(),
             )
             .await
             .unwrap();
@@ -589,6 +589,6 @@ mod tests {
         let mut browser = browser.await.unwrap();
         let mut reply = String::new();
         browser.read_to_string(&mut reply).await.unwrap();
-        assert!(reply.starts_with("HTTP/1.1 302") && reply.contains("Location: zeron://signed-in"));
+        assert!(reply.starts_with("HTTP/1.1 302") && reply.contains("Location: cielon://signed-in"));
     }
 }

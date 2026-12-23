@@ -157,7 +157,7 @@ fn validate_directory(value: &str) -> Result<PathBuf, EngineError> {
         ));
     }
     let _probe = tempfile::Builder::new()
-        .prefix(".zeron-write-check-")
+        .prefix(".cielon-write-check-")
         .tempfile_in(&path)?;
     Ok(path)
 }

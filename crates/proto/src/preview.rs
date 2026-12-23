@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 
 pub const PREVIEW_PROXY_PORT: u16 = 7331;
 
-pub const ORIGIN_ENV: &str = "ZERON_ORIGIN";
+pub const ORIGIN_ENV: &str = "CIELON_ORIGIN";
+pub const LEGACY_ORIGIN_ENV: &str = "ZERON_ORIGIN";
 
 pub fn chat_origin(chat_id: &str) -> String {
     format!("chat:{chat_id}")

@@ -91,7 +91,7 @@ fn plain(error: RpcError) -> String {
         RpcError::Failed(message) => message,
         RpcError::PermissionDenied(message) => format!("permission denied: {message}"),
         RpcError::UnknownMethod(_) => {
-            "This Zeron doesn't support org multiplayer inspection yet; update Zeron to use it."
+            "This Cielon doesn't support org multiplayer inspection yet; update Cielon to use it."
                 .into()
         }
         other => other.to_string(),
@@ -202,7 +202,7 @@ impl Tools {
 mod tests {
     use super::*;
     use crate::tools::catalog;
-    use crate::zeron::{Origin, Zeron};
+    use crate::cielon::{Origin, Zeron};
     use async_trait::async_trait;
     use futures::StreamExt;
     use std::sync::Arc;

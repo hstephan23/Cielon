@@ -32,8 +32,10 @@ pub fn engine_config_from_env() -> cielon_engine::EngineConfig {
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
         });
-    let idle_exit_secs = std::env::var("ZERON_IDLE_EXIT_SECS")
+    let idle_exit_secs = std::env::var("CIELON_IDLE_EXIT_SECS")
         .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("ZERON_IDLE_EXIT_SECS").ok())
         .and_then(|s| s.trim().parse::<u64>().ok());
     let auth_mode = auth_mode_from_env(&edge_token)
         .as_deref()
@@ -99,17 +101,21 @@ pub(crate) async fn connect_configured_ipc(
 }
 
 pub fn harness_from_env() -> cielon_engine::HarnessId {
-    match std::env::var("ZERON_HARNESS").as_deref().map(str::trim) {
-        Ok("mock") => cielon_engine::HarnessId::Mock,
-        Ok("codex") => cielon_engine::HarnessId::Codex,
-        Ok("cursor") => cielon_engine::HarnessId::Cursor,
-        Ok("devin") => cielon_engine::HarnessId::Devin,
-        Ok("grok") => cielon_engine::HarnessId::Grok,
-        Ok("hermes") => cielon_engine::HarnessId::Hermes,
-        Ok("pi") => cielon_engine::HarnessId::Pi,
-        Ok("omp") => cielon_engine::HarnessId::Omp,
-        Ok("antigravity") => cielon_engine::HarnessId::Antigravity,
-        Ok("muse") => cielon_engine::HarnessId::Muse,
+    let raw = std::env::var("CIELON_HARNESS")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("ZERON_HARNESS").ok());
+    match raw.as_deref().map(str::trim) {
+        Some("mock") => cielon_engine::HarnessId::Mock,
+        Some("codex") => cielon_engine::HarnessId::Codex,
+        Some("cursor") => cielon_engine::HarnessId::Cursor,
+        Some("devin") => cielon_engine::HarnessId::Devin,
+        Some("grok") => cielon_engine::HarnessId::Grok,
+        Some("hermes") => cielon_engine::HarnessId::Hermes,
+        Some("pi") => cielon_engine::HarnessId::Pi,
+        Some("omp") => cielon_engine::HarnessId::Omp,
+        Some("antigravity") => cielon_engine::HarnessId::Antigravity,
+        Some("muse") => cielon_engine::HarnessId::Muse,
         _ => cielon_engine::HarnessId::ClaudeCode,
     }
 }

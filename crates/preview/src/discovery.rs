@@ -7,7 +7,7 @@ use std::{
 #[cfg(not(windows))]
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use cielon_proto::ORIGIN_ENV;
+use cielon_proto::{LEGACY_ORIGIN_ENV, ORIGIN_ENV};
 
 #[derive(Debug, Clone)]
 pub struct Listener {
@@ -24,10 +24,11 @@ pub struct Listener {
     pub test_run: bool,
 }
 
-pub const SIGN_IN_ENV: &str = "ZERON_LOGIN_URL_FILE";
+pub const SIGN_IN_ENV: &str = "CIELON_LOGIN_URL_FILE";
+pub const LEGACY_SIGN_IN_ENV: &str = "ZERON_LOGIN_URL_FILE";
 
 /// Synthetic origin marker for a SIP-stripped shell directly spawned by this engine on macOS,
-/// whose `ZERON_ORIGIN` environment variable is hidden by SIP (`KERN_PROCARGS2` strips env).
+/// whose `CIELON_ORIGIN` / `ZERON_ORIGIN` environment variable is hidden by SIP (`KERN_PROCARGS2` strips env).
 pub(crate) const SIP_ENGINE_SHELL_ORIGIN: &str = "sip-shell";
 
 enum EnvRead {
@@ -389,7 +390,7 @@ impl Origins {
                     EnvRead::Present(environment) => {
                         let marker = (
                             origin_marker(&environment),
-                            has_variable(&environment, SIGN_IN_ENV),
+                            has_sign_in_variable(&environment),
                         );
                         self.markers.insert(key, marker.clone());
                         marker
@@ -461,7 +462,7 @@ impl Origins {
                 None => match read(pid) {
                     EnvRead::Present(environment) => {
                         let marker = origin_marker(&environment);
-                        let sign_in = has_variable(&environment, SIGN_IN_ENV);
+                        let sign_in = has_sign_in_variable(&environment);
                         self.markers.insert(key, (marker.clone(), sign_in));
                         self.unreadable.remove(&key);
                         marker
@@ -776,17 +777,26 @@ fn has_variable(environment: &[u8], name: &str) -> bool {
     has_variable_in(environment, name, cfg!(windows))
 }
 
-fn origin_marker_in(environment: &[u8], case_insensitive: bool) -> Option<String> {
+fn has_sign_in_variable(environment: &[u8]) -> bool {
+    has_variable(environment, SIGN_IN_ENV) || has_variable(environment, LEGACY_SIGN_IN_ENV)
+}
+
+fn origin_marker_for(environment: &[u8], name: &str, case_insensitive: bool) -> Option<String> {
     environment.split(|b| *b == 0).find_map(|entry| {
         let eq = entry.iter().position(|b| *b == b'=')?;
         let key = &entry[..eq];
         let matched = if case_insensitive {
-            key.eq_ignore_ascii_case(ORIGIN_ENV.as_bytes())
+            key.eq_ignore_ascii_case(name.as_bytes())
         } else {
-            key == ORIGIN_ENV.as_bytes()
+            key == name.as_bytes()
         };
         matched.then(|| String::from_utf8_lossy(&entry[eq + 1..]).into_owned())
     })
+}
+
+fn origin_marker_in(environment: &[u8], case_insensitive: bool) -> Option<String> {
+    origin_marker_for(environment, ORIGIN_ENV, case_insensitive)
+        .or_else(|| origin_marker_for(environment, LEGACY_ORIGIN_ENV, case_insensitive))
 }
 
 fn origin_marker(environment: &[u8]) -> Option<String> {
@@ -2657,8 +2667,10 @@ mod tests {
         origins.attribute(&mut listeners, &processes, read, |_| None);
         assert!(listeners[0].zeron_owned && listeners[0].signing_in, "the sign-in's callback");
         assert!(listeners[1].zeron_owned && !listeners[1].signing_in, "a dev server beside it");
-        assert!(has_variable(&environment(&["A=1", "ZERON_LOGIN_URL_FILE="]), SIGN_IN_ENV));
-        assert!(!has_variable(&environment(&["XZERON_LOGIN_URL_FILE=1"]), SIGN_IN_ENV));
+        assert!(has_sign_in_variable(&environment(&["A=1", "CIELON_LOGIN_URL_FILE="])));
+        assert!(has_sign_in_variable(&environment(&["A=1", "ZERON_LOGIN_URL_FILE="])));
+        assert!(!has_sign_in_variable(&environment(&["XCIELON_LOGIN_URL_FILE=1"])));
+        assert!(!has_sign_in_variable(&environment(&["XZERON_LOGIN_URL_FILE=1"])));
     }
     #[test]
     fn an_unreadable_environment_is_retried_not_remembered() {
@@ -3155,10 +3167,14 @@ mod tests {
         assert!(windows_path_starts_with(r"C:\foo", r"C:\"));
         assert!(!windows_path_starts_with(r"C:\Users\Me\App2", r"C:\Users\Me\App"));
         assert!(!windows_path_starts_with(r"C:\Users\Me\App", ""));
-        let env = environment(&["Zeron_Origin=chat:mixed", "zeron_login_url_file=C:\\tmp\\u"]);
+        let env = environment(&["Cielon_Origin=chat:mixed", "cielon_login_url_file=C:\\tmp\\u"]);
         assert_eq!(origin_marker_in(&env, true).as_deref(), Some("chat:mixed"));
         assert!(has_variable_in(&env, SIGN_IN_ENV, true));
         assert!(!has_variable_in(&env, SIGN_IN_ENV, false));
+        let legacy_env = environment(&["Zeron_Origin=chat:legacy", "zeron_login_url_file=C:\\tmp\\u"]);
+        assert_eq!(origin_marker_in(&legacy_env, true).as_deref(), Some("chat:legacy"));
+        assert!(has_variable_in(&legacy_env, LEGACY_SIGN_IN_ENV, true));
+        assert!(!has_variable_in(&legacy_env, LEGACY_SIGN_IN_ENV, false));
     }
 
     #[test]

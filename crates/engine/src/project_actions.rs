@@ -19,7 +19,8 @@ pub const MAX_PROJECT_ACTION_ID_BYTES: usize = 96;
 
 const STORE_FILE: &str = "project-actions.json";
 const STORE_VERSION: u32 = 1;
-const PROJECT_FILE: &str = "zeron.json";
+const PROJECT_FILE: &str = "cielon.json";
+const LEGACY_PROJECT_FILE: &str = "zeron.json";
 const MAX_PROJECT_FILE_BYTES: u64 = 256 * 1024;
 const SETUP_HANDOFF_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -321,10 +322,15 @@ fn launch_project_action_with_environment(
     rows: u16,
     always_include_worktree: bool,
 ) -> Result<ProjectActionRun, EngineError> {
-    let mut environment =
-        HashMap::from([("ZERON_PROJECT_ROOT".to_string(), root_string(project_root))]);
+    let root = root_string(project_root);
+    let mut environment = HashMap::from([
+        ("CIELON_PROJECT_ROOT".to_string(), root.clone()),
+        ("ZERON_PROJECT_ROOT".to_string(), root),
+    ]);
     if always_include_worktree || cwd != project_root {
-        environment.insert("ZERON_WORKTREE_PATH".to_string(), root_string(cwd));
+        let worktree = root_string(cwd);
+        environment.insert("CIELON_WORKTREE_PATH".to_string(), worktree.clone());
+        environment.insert("ZERON_WORKTREE_PATH".to_string(), worktree);
     }
     let session = terminals.open_with_command(
         &root_string(cwd),
@@ -507,24 +513,35 @@ fn snapshot_from_actions(
 }
 
 fn read_project_file(project_root: &Path) -> (Vec<ProjectActionDraft>, Option<String>) {
-    let path = project_root.join(PROJECT_FILE);
-    let file = match open_project_file(&path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), None),
-        Err(err) => return project_file_issue(format!("could not read file: {err}")),
+    let (file_name, file) = match open_project_file(&project_root.join(PROJECT_FILE)) {
+        Ok(file) => (PROJECT_FILE, file),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            match open_project_file(&project_root.join(LEGACY_PROJECT_FILE)) {
+                Ok(file) => (LEGACY_PROJECT_FILE, file),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), None),
+                Err(err) => {
+                    return project_file_issue(
+                        LEGACY_PROJECT_FILE,
+                        format!("could not read file: {err}"),
+                    );
+                }
+            }
+        }
+        Err(err) => return project_file_issue(PROJECT_FILE, format!("could not read file: {err}")),
     };
     let bytes = match read_project_file_bytes(file) {
         Ok(bytes) => bytes,
-        Err(err) => return project_file_issue(err),
+        Err(err) => return project_file_issue(file_name, err),
     };
     let file: ProjectFile = match serde_json::from_slice(&bytes) {
         Ok(file) => file,
-        Err(err) => return project_file_issue(format!("invalid JSON: {err}")),
+        Err(err) => return project_file_issue(file_name, format!("invalid JSON: {err}")),
     };
     if file.actions.len() > MAX_PROJECT_ACTIONS {
-        return project_file_issue(format!(
-            "file contains more than {MAX_PROJECT_ACTIONS} actions"
-        ));
+        return project_file_issue(
+            file_name,
+            format!("file contains more than {MAX_PROJECT_ACTIONS} actions"),
+        );
     }
     let mut actions = Vec::with_capacity(file.actions.len());
     for action in file.actions {
@@ -536,7 +553,7 @@ fn read_project_file(project_root: &Path) -> (Vec<ProjectActionDraft>, Option<St
         };
         match normalize_draft(draft) {
             Ok(draft) => actions.push(draft),
-            Err(err) => return project_file_issue(err.to_string()),
+            Err(err) => return project_file_issue(file_name, err.to_string()),
         }
     }
     (actions, None)
@@ -594,8 +611,11 @@ fn read_project_file_bytes(reader: impl Read) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn project_file_issue(message: String) -> (Vec<ProjectActionDraft>, Option<String>) {
-    (Vec::new(), Some(format!("Invalid zeron.json: {message}")))
+fn project_file_issue(
+    file_name: &str,
+    message: String,
+) -> (Vec<ProjectActionDraft>, Option<String>) {
+    (Vec::new(), Some(format!("Invalid {file_name}: {message}")))
 }
 
 #[cfg(test)]
@@ -972,7 +992,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn project_file_special_files_do_not_block() {
-        const CHILD_ENV: &str = "ZERON_TEST_PROJECT_FILE_SPECIAL_FILES";
+        const CHILD_ENV: &str = "CIELON_TEST_PROJECT_FILE_SPECIAL_FILES";
         if std::env::var_os(CHILD_ENV).is_some() {
             use std::os::unix::{ffi::OsStrExt, fs::symlink, net::UnixListener};
             let (_temp, store_root, project_root) = roots();
@@ -1077,5 +1097,31 @@ mod tests {
             preferred_action(&actions, Some("missing")).unwrap().id,
             "run"
         );
+    }
+
+    #[test]
+    fn project_file_dual_reads_cielon_json_and_legacy_zeron_json() {
+        let (_temp, store_root, project_root) = roots();
+        let store = ProjectActionsStore::open(&store_root).unwrap();
+
+        std::fs::write(
+            project_root.join(LEGACY_PROJECT_FILE),
+            r#"{"actions":[{"name":"Legacy","command":"echo legacy","icon":"play"}]}"#,
+        )
+        .unwrap();
+        let from_legacy = store.snapshot("space", &project_root).unwrap();
+        assert!(from_legacy.project_file_issue.is_none());
+        assert_eq!(from_legacy.importable_actions.len(), 1);
+        assert_eq!(from_legacy.importable_actions[0].name, "Legacy");
+
+        std::fs::write(
+            project_root.join(PROJECT_FILE),
+            r#"{"actions":[{"name":"Primary","command":"echo primary","icon":"play"}]}"#,
+        )
+        .unwrap();
+        let from_primary = store.snapshot("space", &project_root).unwrap();
+        assert!(from_primary.project_file_issue.is_none());
+        assert_eq!(from_primary.importable_actions.len(), 1);
+        assert_eq!(from_primary.importable_actions[0].name, "Primary");
     }
 }

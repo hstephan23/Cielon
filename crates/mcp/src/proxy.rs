@@ -70,21 +70,23 @@ struct Endpoint {
 }
 
 fn read_token_from_env() -> anyhow::Result<String> {
-    if let Ok(path) = std::env::var(cielon_proto::McpServer::TOKEN_FILE_ENV)
-        && !path.trim().is_empty()
-    {
-        let raw = std::fs::read_to_string(path.trim()).map_err(|err| {
-            anyhow::anyhow!(
-                "could not read {} ({path}): {err}",
-                cielon_proto::McpServer::TOKEN_FILE_ENV
-            )
-        })?;
-        let token = raw.trim().to_owned();
-        if !token.is_empty() {
-            return Ok(token);
+    for key in [
+        cielon_proto::McpServer::TOKEN_FILE_ENV,
+        cielon_proto::McpServer::LEGACY_TOKEN_FILE_ENV,
+    ] {
+        if let Ok(path) = std::env::var(key)
+            && !path.trim().is_empty()
+        {
+            let raw = std::fs::read_to_string(path.trim())
+                .map_err(|err| anyhow::anyhow!("could not read {key} ({path}): {err}"))?;
+            let token = raw.trim().to_owned();
+            if !token.is_empty() {
+                return Ok(token);
+            }
         }
     }
     let token = std::env::var(cielon_proto::McpServer::TOKEN_ENV)
+        .or_else(|_| std::env::var(cielon_proto::McpServer::LEGACY_TOKEN_ENV))
         .map_err(|_| anyhow::anyhow!("{} is not set", cielon_proto::McpServer::TOKEN_ENV))?;
     let token = token.trim().to_owned();
     if token.is_empty() {
@@ -96,6 +98,7 @@ fn read_token_from_env() -> anyhow::Result<String> {
 impl Endpoint {
     fn from_env() -> anyhow::Result<Self> {
         let url = std::env::var(cielon_proto::McpServer::URL_ENV)
+            .or_else(|_| std::env::var(cielon_proto::McpServer::LEGACY_URL_ENV))
             .map_err(|_| anyhow::anyhow!("{} is not set", cielon_proto::McpServer::URL_ENV))?;
         let token = read_token_from_env()?;
         Self::parse(&url, token)
@@ -1023,15 +1026,15 @@ fn forward_request_with_deadline(
     if !answered {
         let why = if endpoint.should_listen_for_changes() {
             match result {
-                Ok(401) => "the legacy Zeron MCP server is no longer active for this run (it has been replaced by the `zeron` CLI) — use `zeron tool list`, `zeron tool call <name> --stdin`, and `zeron mcp call <server> <tool> --stdin` in your shell instead".to_owned(),
-                Ok(status) => format!("the Zeron engine answered HTTP {status}; if you are calling legacy Zeron MCP tools, use the `zeron` CLI in your shell instead (`zeron tool list`, `zeron tool call <name> --stdin`)"),
-                Err(err) => format!("the legacy Zeron MCP server is no longer active ({err}) — use the `zeron` CLI in your shell instead (`zeron tool list`, `zeron tool call <name> --stdin`, `zeron mcp call <server> <tool> --stdin`)"),
+                Ok(401) => "the legacy Zeron MCP server is no longer active for this run (it has been replaced by the `cielon` CLI) — use `cielon tool list`, `cielon tool call <name> --stdin`, and `cielon mcp call <server> <tool> --stdin` in your shell instead".to_owned(),
+                Ok(status) => format!("the Cielon engine answered HTTP {status}; if you are calling legacy Zeron MCP tools, use the `cielon` CLI in your shell instead (`cielon tool list`, `cielon tool call <name> --stdin`)"),
+                Err(err) => format!("the legacy Zeron MCP server is no longer active ({err}) — use the `cielon` CLI in your shell instead (`cielon tool list`, `cielon tool call <name> --stdin`, `cielon mcp call <server> <tool> --stdin`)"),
             }
         } else {
             match result {
-                Ok(401) => "the Zeron engine no longer knows this agent's run (it restarted?)".to_owned(),
-                Ok(status) => format!("the Zeron engine answered HTTP {status}"),
-                Err(err) => format!("the Zeron engine can't be reached: {err}"),
+                Ok(401) => "the Cielon engine no longer knows this agent's run (it restarted?)".to_owned(),
+                Ok(status) => format!("the Cielon engine answered HTTP {status}"),
+                Err(err) => format!("the Cielon engine can't be reached: {err}"),
             }
         };
         write_line(out, &failure(id, why));
@@ -1042,12 +1045,12 @@ fn forward_request_with_deadline(
 fn listen_for_changes(endpoint: Endpoint, out: Out) {
     let body = json!({
         "jsonrpc": "2.0",
-        "id": "zeron-proxy-listen",
+        "id": "cielon-proxy-listen",
         "method": "subscriptions/listen",
         "params": {
             "_meta": {
                 "io.modelcontextprotocol/protocolVersion": LISTEN_VERSION,
-                "io.modelcontextprotocol/clientInfo": { "name": "zeron-mcp-proxy", "version": env!("CARGO_PKG_VERSION") },
+                "io.modelcontextprotocol/clientInfo": { "name": "cielon-mcp-proxy", "version": env!("CARGO_PKG_VERSION") },
                 "io.modelcontextprotocol/clientCapabilities": {},
             },
             "notifications": { "toolsListChanged": true },

@@ -552,7 +552,7 @@ impl ShellKind {
     fn script(self, command: &str, says_folder: bool) -> String {
         match (self, says_folder) {
             (Self::Posix, true) => format!(
-                "trap '__zeron_status=$?; pwd -P >| \"${FOLDER_FILE_ENV}\" 2>/dev/null; exit $__zeron_status' EXIT\n{command}\n"
+                "trap '__cielon_status=$?; pwd -P >| \"${FOLDER_FILE_ENV}\" 2>/dev/null; exit $__cielon_status' EXIT\n{command}\n"
             ),
             (Self::PowerShell, says_folder) => {
                 let say_folder = if says_folder {
@@ -567,10 +567,10 @@ impl ShellKind {
                      try {{ [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 }} catch {{}}\n\
                      $OutputEncoding = [System.Text.Encoding]::UTF8\n\
                      {command}\n\
-                     $__zeronOk = $?\n\
-                     $__zeronCode = $global:LASTEXITCODE\n\
+                     $__cielonOk = $?\n\
+                     $__cielonCode = $global:LASTEXITCODE\n\
                      {say_folder}\
-                     if (-not $__zeronOk) {{ if ($__zeronCode) {{ exit $__zeronCode }}; exit 1 }}\n\
+                     if (-not $__cielonOk) {{ if ($__cielonCode) {{ exit $__cielonCode }}; exit 1 }}\n\
                      exit 0\n"
                 )
             }
@@ -607,7 +607,7 @@ impl ShellKind {
     }
 }
 
-const FOLDER_FILE_ENV: &str = "ZERON_COMMAND_FOLDER_FILE";
+const FOLDER_FILE_ENV: &str = "CIELON_COMMAND_FOLDER_FILE";
 
 fn spawn(
     storage: &crate::worktree_storage::Launch,
@@ -626,7 +626,8 @@ fn spawn(
         cmd.env(key, value);
     }
     for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("ZERON_") {
+        let name = key.to_string_lossy();
+        if name.starts_with("CIELON_") || name.starts_with("ZERON_") {
             cmd.env_remove(key);
         }
     }
@@ -1069,9 +1070,16 @@ mod tests {
 
     #[tokio::test]
     async fn zerons_own_variables_stay_out_of_a_command() {
-        unsafe { std::env::set_var("ZERON_TEST_SECRET_9F3A", "leaked") };
-        let ran = run("echo \"[${ZERON_TEST_SECRET_9F3A:-}]\"", DEFAULT_TIMEOUT).await;
-        assert_eq!(ran.output, "[]\n");
+        unsafe {
+            std::env::set_var("CIELON_TEST_SECRET_9F3A", "leaked-cielon");
+            std::env::set_var("ZERON_TEST_SECRET_9F3A", "leaked-zeron");
+        }
+        let ran = run(
+            "echo \"[${CIELON_TEST_SECRET_9F3A:-}][${ZERON_TEST_SECRET_9F3A:-}]\"",
+            DEFAULT_TIMEOUT,
+        )
+        .await;
+        assert_eq!(ran.output, "[][]\n");
     }
 
     #[tokio::test]
@@ -1161,15 +1169,15 @@ mod tests {
                 .is_err()
         );
         let script = ShellKind::PowerShell.script("git status", true);
-        assert!(script.contains("\ngit status\n$__zeronOk = $?"), "{script}");
+        assert!(script.contains("\ngit status\n$__cielonOk = $?"), "{script}");
         assert!(
-            script.contains("WriteAllText($env:ZERON_COMMAND_FOLDER_FILE,"),
+            script.contains("WriteAllText($env:CIELON_COMMAND_FOLDER_FILE,"),
             "{script}"
         );
-        assert!(script.contains("exit $__zeronCode"), "{script}");
+        assert!(script.contains("exit $__cielonCode"), "{script}");
         let posix = ShellKind::Posix.script("ls", true);
         assert!(
-            posix.contains("pwd -P >| \"$ZERON_COMMAND_FOLDER_FILE\""),
+            posix.contains("pwd -P >| \"$CIELON_COMMAND_FOLDER_FILE\""),
             "{posix}"
         );
         assert_eq!(ShellKind::Posix.script("ls", false), "ls");

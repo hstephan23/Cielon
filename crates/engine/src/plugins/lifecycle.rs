@@ -232,7 +232,7 @@ impl Plugins {
     /// can never recreate a moved-aside `<data>/plugins` root.
     fn fetch_scratch() -> Result<tempfile::TempDir, RpcError> {
         tempfile::Builder::new()
-            .prefix("zeron-plugin-fetch-")
+            .prefix("cielon-plugin-fetch-")
             .tempdir()
             .map_err(|_| failed("Couldn't make room for it"))
     }
@@ -603,7 +603,7 @@ impl Plugins {
         if let Some(refused) = found.refused {
             return Err(failed(refused));
         }
-        let path = install::found_package_path(&self.inner.plugins_dir, id);
+        let path = install::existing_found_package_path(&self.inner.plugins_dir, id);
         let package = blocking(move || package::read(&path, &install::WORDS).and_then(install::parse)).await?;
         if package.hash != found.hash {
             return Err(failed("The update changed since it was found; check again"));

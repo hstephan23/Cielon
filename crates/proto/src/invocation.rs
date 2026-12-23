@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
 pub const INVOCATION_SCHEME: &str = "zeron-invoke:";
+pub const CIELON_INVOCATION_SCHEME: &str = "cielon-invoke:";
 
 fn escape_label(label: &str) -> String {
     label
@@ -80,11 +81,14 @@ impl Invocation {
             Self::Skill { path, .. } => path.clone(),
         }
     }
-    pub fn link(&self) -> String {
+    fn link_with_scheme(&self, scheme: &str) -> String {
         let json = serde_json::to_vec(self).expect("invocation serializes");
         let payload: String = json.iter().map(|b| format!("{b:02x}")).collect();
         let label = escape_label(self.name());
-        format!("[{}{label}]({INVOCATION_SCHEME}{payload})", self.prefix())
+        format!("[{}{label}]({scheme}{payload})", self.prefix())
+    }
+    pub fn link(&self) -> String {
+        self.link_with_scheme(INVOCATION_SCHEME)
     }
     pub fn prompt_text(&self) -> String {
         match self {
@@ -110,7 +114,7 @@ impl Invocation {
 }
 
 pub fn invocation_links(text: &str) -> Vec<(Range<usize>, Invocation)> {
-    if !text.contains(INVOCATION_SCHEME) {
+    if !text.contains(INVOCATION_SCHEME) && !text.contains(CIELON_INVOCATION_SCHEME) {
         return Vec::new();
     }
     let mut links = Vec::new();
@@ -131,7 +135,10 @@ pub fn invocation_links(text: &str) -> Vec<(Range<usize>, Invocation)> {
         let pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { dest_url, .. }) = event else {
             continue;
         };
-        let Some(hex) = dest_url.strip_prefix(INVOCATION_SCHEME) else {
+        let Some((scheme, hex)) = [INVOCATION_SCHEME, CIELON_INVOCATION_SCHEME]
+            .into_iter()
+            .find_map(|scheme| dest_url.strip_prefix(scheme).map(|hex| (scheme, hex)))
+        else {
             continue;
         };
         let (start, end) = (range.start, range.end);
@@ -157,7 +164,7 @@ pub fn invocation_links(text: &str) -> Vec<(Range<usize>, Invocation)> {
         {
             continue;
         }
-        let canonical = invocation.link();
+        let canonical = invocation.link_with_scheme(scheme);
         let source = &text[start..end];
         if (canonical == source || canonical.replace("\\`", "`") == source)
             && links
@@ -587,6 +594,16 @@ mod tests {
         assert_eq!(invocation_links(&raw).len(), 2);
         assert_eq!(
             invocation_prompt(&raw),
+            "first /compact then [$review](/repo/a%20b/SKILL.md) finally"
+        );
+        let cielon_raw = format!(
+            "first {} then {} finally",
+            command.link_with_scheme(CIELON_INVOCATION_SCHEME),
+            skill.link_with_scheme(CIELON_INVOCATION_SCHEME),
+        );
+        assert_eq!(invocation_links(&cielon_raw).len(), 2);
+        assert_eq!(
+            invocation_prompt(&cielon_raw),
             "first /compact then [$review](/repo/a%20b/SKILL.md) finally"
         );
         assert_eq!(invocation_prompt("/$not-a-chip"), "/$not-a-chip");

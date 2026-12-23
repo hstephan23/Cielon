@@ -1044,7 +1044,7 @@ impl AgentAccounts {
     ) -> Result<AgentAccountsSnapshot, EngineError> {
         if harness == HarnessId::Hermes {
             return Err(EngineError::Other(
-                "Hermes picks from its own credential pool — zeron doesn't reorder it. Use \
+                "Hermes picks from its own credential pool — Cielon doesn't reorder it. Use \
                  `hermes auth` to manage it."
                     .into(),
             ));
@@ -1847,7 +1847,7 @@ impl AgentAccounts {
                 &[("Content-Type", "text/html; charset=utf-8")],
                 &format!(
                     "<!doctype html><title>Sign-in failed</title><p>{}</p>\
-                     <p>Return to Zeron to try again.</p>",
+                     <p>Return to Cielon to try again.</p>",
                     html_escape(&cielon_harness::redact::redact_output(&error.to_string()))
                 ),
             ),
@@ -6062,7 +6062,7 @@ fn usage_error_message(
         ProbeError::Http { status, .. } => format!("Usage check failed ({status})"),
         ProbeError::Network { timeout: true } => format!("{provider} didn't respond{retry}"),
         ProbeError::Network { .. } => format!("Couldn't reach {provider}{retry}"),
-        ProbeError::Schema => "Usage format changed — update zeron".to_string(),
+        ProbeError::Schema => "Usage format changed — update Cielon".to_string(),
         ProbeError::NoCredentials {
             why: NoCredentials::ApiKey,
         } => "API keys have no plan usage".to_string(),
@@ -6076,7 +6076,7 @@ fn usage_error_message(
             why: NoCredentials::Unsupported,
         } => "No usage view for this login".to_string(),
         ProbeError::UntrustedEndpoint => {
-            "Usage skipped — this login names a server zeron doesn't recognize".to_string()
+            "Usage skipped — this login names a server Cielon doesn't recognize".to_string()
         }
     })
 }
@@ -6291,8 +6291,8 @@ fn ensure_noop_browser(root: &Path) -> Option<PathBuf> {
 
 #[cfg(unix)]
 fn ensure_recording_browser(root: &Path) -> Option<PathBuf> {
-    const SCRIPT: &str = "#!/bin/sh\numask 077\n[ -n \"$ZERON_LOGIN_URL_FILE\" ] && \
-                          printf '%s\\n' \"$1\" >> \"$ZERON_LOGIN_URL_FILE\"\nexit 0\n";
+    const SCRIPT: &str = "#!/bin/sh\numask 077\n__f=\"${CIELON_LOGIN_URL_FILE:-$ZERON_LOGIN_URL_FILE}\"\n[ -n \"$__f\" ] && \
+                          printf '%s\\n' \"$1\" >> \"$__f\"\nexit 0\n";
     let path = root.join(".record-browser");
     if std::fs::read_to_string(&path).ok().as_deref() != Some(SCRIPT) {
         std::fs::write(&path, SCRIPT).ok()?;
@@ -6317,10 +6317,12 @@ fn windows_recording_browser_script() -> &'static str {
     "@echo off\r\n\
      setlocal DisableDelayedExpansion\r\n\
      if \"%~1\"==\"\" exit /b 0\r\n\
-     if not defined ZERON_LOGIN_URL_FILE exit /b 0\r\n\
-     set \"ZERON_LOGIN_URL_ARG=%~1\"\r\n\
+     set \"CIELON_LOGIN_URL_TARGET=%CIELON_LOGIN_URL_FILE%\"\r\n\
+     if not defined CIELON_LOGIN_URL_TARGET set \"CIELON_LOGIN_URL_TARGET=%ZERON_LOGIN_URL_FILE%\"\r\n\
+     if not defined CIELON_LOGIN_URL_TARGET exit /b 0\r\n\
+     set \"CIELON_LOGIN_URL_ARG=%~1\"\r\n\
      setlocal EnableDelayedExpansion\r\n\
-     >>\"!ZERON_LOGIN_URL_FILE!\" echo(!ZERON_LOGIN_URL_ARG!\r\n\
+     >>\"!CIELON_LOGIN_URL_TARGET!\" echo(!CIELON_LOGIN_URL_ARG!\r\n\
      exit /b 0\r\n"
 }
 
@@ -7877,11 +7879,12 @@ mod tests {
     fn windows_recording_browser_script_protects_query_metacharacters() {
         let script = windows_recording_browser_script();
         let disable_at = script.find("setlocal DisableDelayedExpansion").unwrap();
-        let arg_at = script.find("set \"ZERON_LOGIN_URL_ARG=%~1\"").unwrap();
+        let arg_at = script.find("set \"CIELON_LOGIN_URL_ARG=%~1\"").unwrap();
         let enable_at = script.find("setlocal EnableDelayedExpansion").unwrap();
         assert!(disable_at < arg_at && arg_at < enable_at);
+        assert!(script.contains("CIELON_LOGIN_URL_FILE"));
         assert!(script.contains("ZERON_LOGIN_URL_FILE"));
-        assert!(script.contains(">>\"!ZERON_LOGIN_URL_FILE!\" echo(!ZERON_LOGIN_URL_ARG!"));
+        assert!(script.contains(">>\"!CIELON_LOGIN_URL_TARGET!\" echo(!CIELON_LOGIN_URL_ARG!"));
     }
 
     #[test]

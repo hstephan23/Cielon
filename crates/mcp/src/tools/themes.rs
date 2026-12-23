@@ -133,7 +133,7 @@ impl Tools {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zeron::{Origin, Zeron};
+    use crate::cielon::{Origin, Zeron};
     use async_trait::async_trait;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -206,7 +206,7 @@ mod tests {
         assert_eq!(listed["wearing"]["dark"]["variant"], "custom-ink-dark");
         assert_eq!(tools.call(DELETE_THEME, json!({ "id": "custom-ink" })).await.unwrap(), json!({ "deleted": "custom-ink" }));
         let listed = tools.call(LIST_THEMES, json!({})).await.unwrap();
-        assert_eq!(listed["wearing"]["dark"]["variant"], "zeron-dark");
+        assert_eq!(listed["wearing"]["dark"]["variant"], "cielon-dark");
     }
 
     #[tokio::test]

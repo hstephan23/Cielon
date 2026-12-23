@@ -381,7 +381,7 @@ fn tool_call(tool: &str, args: &Value) -> ToolCall {
                 })
                 .collect(),
         },
-        name if name.starts_with("zeron_") => ToolCall::Mcp {
+        name if name.starts_with("cielon_") || name.starts_with("zeron_") => ToolCall::Mcp {
             server: "zeron".into(),
             tool: name[6..].into(),
             input: Some(args.clone()),

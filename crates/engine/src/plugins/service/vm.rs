@@ -535,7 +535,8 @@ fn setup(
 
     let host = natives(&lua, spec, ops, tx, state).map_err(fail)?;
     let (service, dispatch, describe, done, stopping, heard): (Function, Function, Function, Function, Function, Function) =
-        lua.load(PRELUDE).set_name("=zeron").set_mode(ChunkMode::Text).call(host).map_err(fail)?;
+        lua.load(PRELUDE).set_name("=cielon").set_mode(ChunkMode::Text).call(host).map_err(fail)?;
+    globals.raw_set("cielon_service", service.clone()).map_err(fail)?;
     globals.raw_set("zeron_service", service).map_err(fail)?;
     lua.sandbox(true).map_err(fail)?;
     Ok((

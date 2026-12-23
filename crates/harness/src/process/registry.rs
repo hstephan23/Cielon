@@ -68,7 +68,8 @@ pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
             .to_string_lossy()
             .into_owned();
         let claude_config = claude_config_of(command);
-        let origin = env_of(command, cielon_proto::ORIGIN_ENV);
+        let origin = env_of(command, cielon_proto::ORIGIN_ENV)
+            .or_else(|| env_of(command, cielon_proto::LEGACY_ORIGIN_ENV));
         #[cfg(target_os = "linux")]
         let child = linux::spawn(command)?;
         #[cfg(not(target_os = "linux"))]
@@ -447,7 +448,7 @@ pub fn sweep_in_background(data_dir: &Path) {
     {
         let dir = data_dir.to_path_buf();
         let started = std::thread::Builder::new()
-            .name("zeron-agent-sweep".into())
+            .name("cielon-agent-sweep".into())
             .spawn(move || {
                 let runtime = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -602,7 +603,7 @@ mod linux {
             .get_or_init(|| {
                 let (sender, jobs) = mpsc::channel::<Job>();
                 std::thread::Builder::new()
-                    .name("zeron-agent-spawner".into())
+                    .name("cielon-agent-spawner".into())
                     .spawn(move || {
                         for mut job in jobs {
                             let entered = job.runtime.as_ref().map(|runtime| runtime.enter());

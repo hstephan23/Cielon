@@ -1719,7 +1719,7 @@ impl EngineRpc {
                     .map_err(failed)?
                     .ok_or_else(|| {
                         RpcError::Failed(format!(
-                            "Cloud can't reach {full_name} — install the Zeron GitHub App on it in Settings → Cloud."
+                            "Cloud can't reach {full_name} — install the Cielon GitHub App on it in Settings → Cloud."
                         ))
                     })?;
                 let session = cloud_client
@@ -3394,7 +3394,8 @@ async fn run_requested_install(
     cancel: cielon_harness::CancellationToken,
 ) -> Result<(), cielon_harness::HarnessError> {
     #[cfg(test)]
-    if let Ok(script) = std::env::var(format!("ZERON_INSTALLER_COMMAND_{harness:?}").to_uppercase())
+    if let Ok(script) = std::env::var(format!("CIELON_INSTALLER_COMMAND_{harness:?}").to_uppercase())
+        .or_else(|_| std::env::var(format!("ZERON_INSTALLER_COMMAND_{harness:?}").to_uppercase()))
     {
         return cielon_harness::install::install_with_command(harness, &script, cancel).await;
     }
@@ -12694,7 +12695,8 @@ mod cold_open_tests {
     #[ignore = "benchmark: builds tens of MB of chat"]
     async fn cold_open_first_frame_bench() {
         const RUNS: usize = 7;
-        let sizes: Vec<usize> = std::env::var("ZERON_COLD_OPEN_ENTRIES")
+        let sizes: Vec<usize> = std::env::var("CIELON_COLD_OPEN_ENTRIES")
+            .or_else(|_| std::env::var("ZERON_COLD_OPEN_ENTRIES"))
             .ok()
             .map(|v| v.split(',').map(|n| n.parse().unwrap()).collect())
             .unwrap_or_else(|| vec![4_000, 20_000]);

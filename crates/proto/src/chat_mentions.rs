@@ -3,6 +3,7 @@ use std::ops::Range;
 use crate::file_mentions::escape_mention_label;
 
 pub const CHAT_MENTION_SCHEME: &str = "zeron-chat:";
+pub const CIELON_CHAT_MENTION_SCHEME: &str = "cielon-chat:";
 
 pub struct ChatMentionLink {
     pub range: Range<usize>,
@@ -27,21 +28,25 @@ fn clean_title(title: &str) -> String {
     }
 }
 
-pub fn chat_mention_link(chat_id: &str, title: &str) -> Option<String> {
+fn chat_mention_link_with_scheme(chat_id: &str, title: &str, scheme: &str) -> Option<String> {
     valid_chat_id(chat_id).then(|| {
         format!(
-            "[{}]({CHAT_MENTION_SCHEME}{chat_id})",
+            "[{}]({scheme}{chat_id})",
             escape_mention_label(&clean_title(title))
         )
     })
 }
 
+pub fn chat_mention_link(chat_id: &str, title: &str) -> Option<String> {
+    chat_mention_link_with_scheme(chat_id, title, CHAT_MENTION_SCHEME)
+}
+
 pub fn chat_mention_links(text: &str) -> Vec<ChatMentionLink> {
-    if !text.contains(CHAT_MENTION_SCHEME) {
+    if !text.contains(CHAT_MENTION_SCHEME) && !text.contains(CIELON_CHAT_MENTION_SCHEME) {
         return Vec::new();
     }
     let mut image_depth = 0;
-    let mut open: Option<(Range<usize>, String)> = None;
+    let mut open: Option<(Range<usize>, String, &'static str)> = None;
     let mut title = String::new();
     let mut links = Vec::new();
     for (event, range) in pulldown_cmark::Parser::new(text).into_offset_iter() {
@@ -55,10 +60,12 @@ pub fn chat_mention_links(text: &str) -> Vec<ChatMentionLink> {
         }
         match event {
             pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { dest_url, .. }) => {
-                if let Some(id) = dest_url.strip_prefix(CHAT_MENTION_SCHEME)
+                if let Some((scheme, id)) = [CHAT_MENTION_SCHEME, CIELON_CHAT_MENTION_SCHEME]
+                    .into_iter()
+                    .find_map(|scheme| dest_url.strip_prefix(scheme).map(|id| (scheme, id)))
                     && valid_chat_id(id)
                 {
-                    open = Some((range, id.to_owned()));
+                    open = Some((range, id.to_owned(), scheme));
                     title.clear();
                 }
             }
@@ -68,8 +75,9 @@ pub fn chat_mention_links(text: &str) -> Vec<ChatMentionLink> {
                 title.push_str(&text);
             }
             pulldown_cmark::Event::End(pulldown_cmark::TagEnd::Link) => {
-                if let Some((range, chat_id)) = open.take()
-                    && chat_mention_link(&chat_id, &title).as_deref() == Some(&text[range.clone()])
+                if let Some((range, chat_id, scheme)) = open.take()
+                    && chat_mention_link_with_scheme(&chat_id, &title, scheme).as_deref()
+                        == Some(&text[range.clone()])
                 {
                     links.push(ChatMentionLink {
                         range,
@@ -90,7 +98,7 @@ pub fn chat_mention_prompt(text: &str) -> String {
     for link in chat_mention_links(text) {
         out.push_str(&text[at..link.range.start]);
         out.push_str(&format!(
-            "the Zeron chat \"{}\" (chat id {}; read it with the Zeron read_chat tool)",
+            "the Cielon chat \"{}\" (chat id {}; read it with the Cielon read_chat tool)",
             link.title, link.chat_id
         ));
         at = link.range.end;
@@ -115,11 +123,22 @@ mod tests {
         assert_eq!(&text[links[0].range.clone()], link);
         assert_eq!(
             chat_mention_prompt(&text),
-            "Compare the Zeron chat \"Brief Hello Interaction\" (chat id 0fd51606-ab; \
-             read it with the Zeron read_chat tool) with this one"
+            "Compare the Cielon chat \"Brief Hello Interaction\" (chat id 0fd51606-ab; \
+             read it with the Cielon read_chat tool) with this one"
         );
         let marked = chat_mention_link("a1", "[x](y) `z`").unwrap();
         assert_eq!(chat_mention_links(&marked)[0].title, "[x](y) `z`");
+
+        let cielon_text = "Compare [Release Notes](cielon-chat:rel-1) too";
+        let cielon_links = chat_mention_links(cielon_text);
+        assert_eq!(cielon_links.len(), 1);
+        assert_eq!(cielon_links[0].chat_id, "rel-1");
+        assert_eq!(cielon_links[0].title, "Release Notes");
+        assert_eq!(
+            chat_mention_prompt(cielon_text),
+            "Compare the Cielon chat \"Release Notes\" (chat id rel-1; \
+             read it with the Cielon read_chat tool) too"
+        );
     }
 
     #[test]

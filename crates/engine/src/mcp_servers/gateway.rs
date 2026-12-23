@@ -69,7 +69,7 @@ impl McpGateway {
                 if same && attempt.previous().len() <= 5 { attempt.follow() } else { attempt.stop() }
             }))
             .connect_timeout(Duration::from_secs(30))
-            .user_agent(concat!("zeron/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("cielon/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| format!("failed to construct MCP gateway HTTP client: {e}"));
         Self { servers, http }

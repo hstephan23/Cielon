@@ -45,6 +45,7 @@ pub unsafe fn init_community() {
         std::env::set_var("CIELON_AUTH_MODE", "native");
         std::env::set_var("CIELON_DATA_DIR", profile);
         std::env::remove_var("ZERON_EDGE_URL");
+        std::env::set_var("CIELON_DISABLE_ERROR_REPORTING", "1");
         std::env::set_var("ZERON_DISABLE_ERROR_REPORTING", "1");
     }
 }
@@ -183,7 +184,7 @@ enum Command {
         command: Option<McpCommand>,
     },
     #[command(
-        about = "Call Cielon's own agent tools statelessly (`list`, `schema`, `call`) from an agent shell using `ZERON_RUN_FILE` (or `ZERON_MCP_URL` + token)."
+        about = "Call Cielon's own agent tools statelessly (`list`, `schema`, `call`) from an agent shell using `CIELON_RUN_FILE` (or `CIELON_MCP_URL` + token)."
     )]
     Tool {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -195,7 +196,7 @@ enum Command {
         command: PluginCommand,
     },
     #[command(
-        about = "List, make, use and delete templates: whole replacements of Cielon's interface (through the running Cielon). `cielon template use zeron` puts Cielon's own back."
+        about = "List, make, use and delete templates: whole replacements of Cielon's interface (through the running Cielon). `cielon template use cielon` puts Cielon's own back."
     )]
     Template {
         #[command(subcommand)]
@@ -469,7 +470,7 @@ pub enum PairCommand {
 
 #[derive(Subcommand)]
 enum DaemonCommand {
-    #[command(about = "Install, enable, and start the service (captures ZERON_* env).")]
+    #[command(about = "Install, enable, and start the service (captures CIELON_* env).")]
     Install,
     #[command(about = "Stop and remove the service.")]
     Uninstall,
@@ -505,7 +506,7 @@ pub enum PluginCommand {
     #[command(about = "List the plugins Cielon knows.")]
     List,
     #[command(
-        about = "Save a plugin as one signed .zeron-plugin file to share (attach it to a GitHub release, or send it): anyone installs it from that file or its link. Your own plugin is signed again first."
+        about = "Save a plugin as one signed .cielon-plugin file to share (attach it to a GitHub release, or send it): anyone installs it from that file or its link. Your own plugin is signed again first."
     )]
     Export {
         #[arg(help = "The plugin's id (`cielon plugin list` names them).")]
@@ -514,7 +515,7 @@ pub enum PluginCommand {
             long,
             value_name = "PATH",
             value_parser = absolute_path,
-            help = "Where to save it: a folder, or a file ending .zeron-plugin (defaults to Cielon's plugin-exports folder)."
+            help = "Where to save it: a folder, or a file ending .cielon-plugin (defaults to Cielon's plugin-exports folder)."
         )]
         to: Option<std::path::PathBuf>,
     },
@@ -532,7 +533,7 @@ pub enum TemplateCommand {
     #[command(about = "List the templates on this device, Cielon's own first.")]
     List,
     #[command(
-        about = "Run Cielon's window with a template. `cielon template use zeron` puts Cielon's own back, even with Cielon closed."
+        about = "Run Cielon's window with a template. `cielon template use cielon` puts Cielon's own back, even with Cielon closed."
     )]
     Use { id: String },
     #[command(about = "Make a new template: a full copy of Cielon's interface to rewrite.")]

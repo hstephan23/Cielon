@@ -286,7 +286,7 @@ impl CodexHarness {
                     "initialize",
                     json!({
                         "clientInfo": {
-                            "name": "zeron-native",
+                            "name": "cielon-native",
                             "title": "Cielon",
                             "version": env!("CARGO_PKG_VERSION"),
                         },
@@ -334,7 +334,7 @@ impl CodexHarness {
                     "initialize",
                     json!({
                         "clientInfo": {
-                            "name": "zeron-native",
+                            "name": "cielon-native",
                             "title": "Cielon",
                             "version": env!("CARGO_PKG_VERSION"),
                         },
@@ -1115,7 +1115,7 @@ fn initialize_params(opt_out: bool) -> Value {
     }
     json!({
         "clientInfo": {
-            "name": "zeron-native",
+            "name": "cielon-native",
             "title": "Cielon",
             "version": env!("CARGO_PKG_VERSION"),
         },
@@ -3056,7 +3056,7 @@ fn handle_server_request(
             let mode = params["mode"].as_str().unwrap_or_default();
             tracing::info!(
                 target: "cielon_harness::codex",
-                mode, "declining an MCP elicitation Zeron can't ask"
+                mode, "declining an MCP elicitation Cielon can't ask"
             );
             client.respond(&id, elicitation::decline());
             return;

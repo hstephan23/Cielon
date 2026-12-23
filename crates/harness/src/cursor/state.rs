@@ -12,10 +12,22 @@ pub(super) struct Lease {
 }
 
 pub(super) fn state_root() -> PathBuf {
-    let root = std::env::var_os("ZERON_CURSOR_STATE_DIR")
+    let root = std::env::var_os("CIELON_CURSOR_STATE_DIR")
         .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::env::var_os("ZERON_CURSOR_STATE_DIR").filter(|v| !v.is_empty())
+        })
         .map(PathBuf::from)
-        .unwrap_or_else(|| crate::executable::home_or_current_dir().join(".zeron/cursor-state"));
+        .unwrap_or_else(|| {
+            let home = crate::executable::home_or_current_dir();
+            let primary = home.join(".cielon/cursor-state");
+            let legacy = home.join(".zeron/cursor-state");
+            if !primary.exists() && legacy.exists() {
+                legacy
+            } else {
+                primary
+            }
+        });
     if root.is_absolute() {
         root
     } else {

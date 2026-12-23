@@ -282,10 +282,20 @@ impl<'de> Deserialize<'de> for Color {
 #[error("expected a CSS hex color (#rgb, #rgba, #rrggbb, or #rrggbbaa)")]
 pub struct ColorParseError;
 
+pub fn canonical_builtin_id(id: &str) -> &str {
+    match id {
+        "zeron" => "cielon",
+        "zeron-dark" => "cielon-dark",
+        "zeron-light" => "cielon-light",
+        other => other,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AccentPreset {
     #[default]
+    #[serde(alias = "cielon")]
     Zeron,
     Orange,
     Amber,
@@ -424,8 +434,8 @@ pub struct ThemeSelection {
 impl Default for ThemeSelection {
     fn default() -> Self {
         Self {
-            light: "zeron-light".into(),
-            dark: "zeron-dark".into(),
+            light: "cielon-light".into(),
+            dark: "cielon-dark".into(),
         }
     }
 }
@@ -558,10 +568,19 @@ impl ThemeRegistry {
     }
 
     pub fn variant(&self, id: &str) -> Option<&ThemeVariant> {
+        let canonical = canonical_builtin_id(id);
         self.families
             .iter()
             .flat_map(|family| &family.variants)
             .find(|variant| variant.id == id)
+            .or_else(|| {
+                (canonical != id).then(|| {
+                    self.families
+                        .iter()
+                        .flat_map(|family| &family.variants)
+                        .find(|variant| variant.id == canonical)
+                })?
+            })
     }
 
     pub fn variants_for(&self, appearance: Appearance) -> impl Iterator<Item = &ThemeVariant> {
@@ -575,12 +594,12 @@ impl ThemeRegistry {
         self.variant(selection.variant_id(appearance))
             .or_else(|| {
                 self.variant(if appearance.is_dark() {
-                    "zeron-dark"
+                    "cielon-dark"
                 } else {
-                    "zeron-light"
+                    "cielon-light"
                 })
             })
-            .expect("the built-in registry always contains both Zeron variants")
+            .expect("the built-in registry always contains both Cielon variants")
     }
 
     pub fn validate(&self) -> Vec<ValidationIssue> {
@@ -827,8 +846,13 @@ mod tests {
     fn builtins_have_complete_provenance_and_no_validation_errors() {
         let registry = ThemeRegistry::builtin();
         assert_eq!(registry.families.len(), 19);
-        assert!(registry.variant("zeron-light").is_some());
-        assert!(registry.variant("zeron-dark").is_some());
+        assert_eq!(registry.variant("cielon-light").map(|v| v.id.as_str()), Some("cielon-light"));
+        assert_eq!(registry.variant("cielon-dark").map(|v| v.id.as_str()), Some("cielon-dark"));
+        assert_eq!(registry.variant("zeron-light").map(|v| v.id.as_str()), Some("cielon-light"));
+        assert_eq!(registry.variant("zeron-dark").map(|v| v.id.as_str()), Some("cielon-dark"));
+        let legacy = ThemeSelection { light: "zeron-light".into(), dark: "zeron-dark".into() };
+        assert_eq!(registry.resolve(&legacy, Appearance::Light).id, "cielon-light");
+        assert_eq!(registry.resolve(&legacy, Appearance::Dark).id, "cielon-dark");
         let errors: Vec<_> = registry
             .validate()
             .into_iter()

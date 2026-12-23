@@ -9,6 +9,7 @@ use std::{
 #[derive(Clone)]
 pub(super) struct Store {
     root: PathBuf,
+    legacy_root: PathBuf,
     agent: PathBuf,
     legacy: PathBuf,
 }
@@ -24,8 +25,12 @@ impl Store {
     pub fn new(root: Option<PathBuf>, agent: Option<PathBuf>) -> Self {
         let home = crate::executable::home_or_current_dir();
         let agent = agent_dir(agent);
+        let legacy_root = root
+            .clone()
+            .unwrap_or_else(|| agent.join("zeron-sessions"));
         Self {
-            root: root.unwrap_or_else(|| agent.join("zeron-sessions")),
+            root: root.unwrap_or_else(|| agent.join("cielon-sessions")),
+            legacy_root,
             agent,
             legacy: home.join(".pi/pi-acp/session-map.json"),
         }
@@ -38,9 +43,24 @@ impl Store {
         .iter()
         .any(|settings| json_file(settings).get("steeringMode").is_some())
     }
+    fn key_in(dir: &Path, id: &str) -> PathBuf {
+        dir.join(format!("{:x}.json", Sha256::digest(id.as_bytes())))
+    }
     fn key(&self, id: &str) -> PathBuf {
-        self.root
-            .join(format!("{:x}.json", Sha256::digest(id.as_bytes())))
+        Self::key_in(&self.root, id)
+    }
+    fn read_record(&self, id: &str) -> Value {
+        let primary = json_file(&self.key(id));
+        if primary.is_object() {
+            return primary;
+        }
+        if self.legacy_root != self.root {
+            let legacy = json_file(&Self::key_in(&self.legacy_root, id));
+            if legacy.is_object() {
+                return legacy;
+            }
+        }
+        primary
     }
     pub fn remember(&self, id: &str, file: &Path) -> Result<(), HarnessError> {
         if !file.is_absolute() {
@@ -54,7 +74,7 @@ impl Store {
         write_record(&self.root, &self.key(id), value)
     }
     pub fn mark_submitted(&self, id: &str) -> Result<(), HarnessError> {
-        let mut record = json_file(&self.key(id));
+        let mut record = self.read_record(id);
         if let Some(map) = record.as_object_mut() {
             if map.remove("emptyState").is_some() {
                 self.write(id, &record)?;
@@ -66,7 +86,7 @@ impl Store {
         let id = state["sessionId"]
             .as_str()
             .ok_or_else(|| HarnessError::Protocol("Pi omitted sessionId".into()))?;
-        let mut record = json_file(&self.key(id));
+        let mut record = self.read_record(id);
         if record.is_object() {
             record["emptyState"] = state.clone();
             record["cwd"] = json!(canonical(cwd)?);
@@ -78,7 +98,7 @@ impl Store {
         match self.resolve(id, cwd) {
             Ok(file) => Ok(vec!["--session".into(), file.display().to_string()]),
             Err(error) => {
-                let record = json_file(&self.key(id));
+                let record = self.read_record(id);
                 let state = &record["emptyState"];
                 let file = record["sessionFile"].as_str().map(Path::new);
                 if state.is_null()
@@ -112,7 +132,7 @@ impl Store {
     }
     pub fn resolve(&self, id: &str, cwd: &Path) -> Result<PathBuf, HarnessError> {
         let mut candidates = vec![];
-        if let Some(file) = json_file(&self.key(id))["sessionFile"].as_str() {
+        if let Some(file) = self.read_record(id)["sessionFile"].as_str() {
             candidates.push(PathBuf::from(file));
         }
         if let Some(file) = json_file(&self.legacy)["sessions"][id]["sessionFile"].as_str() {

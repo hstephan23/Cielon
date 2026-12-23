@@ -1087,9 +1087,10 @@ fn normalize_watch_path_including_temp(root: &Path, path: &Path) -> Option<Strin
 }
 
 fn is_internal_temp_wire_path(path: &str) -> bool {
-    path.rsplit('/')
-        .next()
-        .is_some_and(|name| name.starts_with(".zeron-save-") && name.ends_with(".tmp"))
+    path.rsplit('/').next().is_some_and(|name| {
+        (name.starts_with(".cielon-save-") || name.starts_with(".zeron-save-"))
+            && name.ends_with(".tmp")
+    })
 }
 
 fn exceeds_watch_budget(root: &Path) -> bool {
@@ -2058,7 +2059,7 @@ fn write_file_blocking(
     let parent = target
         .parent()
         .ok_or_else(|| WorkspaceFilesError::Io("file has no parent directory".into()))?;
-    let temp_path = parent.join(format!(".zeron-save-{}.tmp", uuid::Uuid::new_v4()));
+    let temp_path = parent.join(format!(".cielon-save-{}.tmp", uuid::Uuid::new_v4()));
     let mut temp = TempFileGuard::new(temp_path.clone());
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -3242,11 +3243,8 @@ mod tests {
         ));
         assert_eq!(std::fs::read(&path).unwrap(), b"current\n");
         assert!(std::fs::read_dir(root.path()).unwrap().all(|entry| {
-            !entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with(".zeron-save-")
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            !name.starts_with(".cielon-save-") && !name.starts_with(".zeron-save-")
         }));
     }
 

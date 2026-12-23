@@ -12,7 +12,7 @@ pub(crate) struct Local {
 pub(crate) fn local() -> &'static [Local] {
     static LOCAL: OnceLock<Vec<Local>> = OnceLock::new();
     LOCAL.get_or_init(|| {
-        let Ok(list) = std::env::var("ZERON_DEMO_VISUALS") else {
+        let Ok(list) = std::env::var("CIELON_DEMO_VISUALS").or_else(|_| std::env::var("ZERON_DEMO_VISUALS")) else {
             return Vec::new();
         };
         std::fs::read(&list)
@@ -44,7 +44,7 @@ pub(crate) const DEMO_VISUALS: &[(&str, &str, &str)] = &[
 ];
 
 pub(crate) fn path(id: &str) -> String {
-    format!("/Users/dev/.zeron/uploads/{id}-visual.luau")
+    format!("/Users/dev/.cielon/uploads/{id}-visual.luau")
 }
 
 pub(crate) fn read(path: &str) -> Option<Vec<u8>> {

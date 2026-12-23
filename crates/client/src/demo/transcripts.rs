@@ -285,13 +285,13 @@ fn assistant(id: &str, host: &str, at: i64, parts: Vec<MessagePart>) -> SessionM
 
 pub(crate) const DEMO_IMAGES: &[(&str, u32, u32, u32)] = &[
     (
-        "/Users/dev/.zeron/uploads/4f1c9a2e-Image_1.png",
+        "/Users/dev/.cielon/uploads/4f1c9a2e-Image_1.png",
         960,
         540,
         1,
     ),
-    ("/Users/dev/.zeron/uploads/scroll-tall.png", 400, 800, 2),
-    ("/Users/dev/.zeron/uploads/square.png", 600, 600, 3),
+    ("/Users/dev/.cielon/uploads/scroll-tall.png", 400, 800, 2),
+    ("/Users/dev/.cielon/uploads/square.png", 600, 600, 3),
 ];
 
 const VEIL_PLAN: &str = r#"## Veil port plan
@@ -333,7 +333,7 @@ pub fn veil_alpha(elapsed_ms: f32, duration_ms: f32) -> f32 {
 }
 ```
 
-The row keeps one `RowVeil` while streaming and drops it on the live→complete flip, exactly like the desktop lifecycle. Details in [the veil design note](https://github.com/zeron-sh/zeron/blob/main/docs/design/transcript-veil.md#lifecycle)."#;
+The row keeps one `RowVeil` while streaming and drops it on the live→complete flip, exactly like the desktop lifecycle. Details in [the veil design note](https://github.com/hstephan23/Cielon/blob/main/docs/design/transcript-veil.md#lifecycle)."#;
 
 const CJK_REPLY: &str = r#"### Grapheme-safe fading
 
@@ -351,7 +351,7 @@ Chunk boundaries now snap to **extended grapheme clusters**, so these all fade a
 | Emoji ZWJ | 👨‍👩‍👧‍👦 | 1 |
 | Flags | 🇨🇦🇯🇵 | 2 |
 
-The splitter lives in `/Users/dev/zeron/crates/ui/src/markdown/veil/grapheme_boundaries_for_streamed_chunks.rs` and is covered by a table test:
+The splitter lives in `/Users/dev/cielon/crates/ui/src/markdown/veil/grapheme_boundaries_for_streamed_chunks.rs` and is covered by a table test:
 
 ```python
 CASES = [
@@ -376,8 +376,8 @@ const VEIL_LIVE_PREFIX: &str = "All 14 veil tests pass. Pushing `veil-fade` and"
 
 pub(crate) const VEIL_LIVE_REST: &str = r#" opening the pull request against `main`:
 
-- [x] `cargo test -p zeron-ui veil` — 14 passed
-- [x] `xcodebuild -scheme Zeron build`
+- [x] `cargo test -p cielon-veil` — 14 passed
+- [x] `xcodebuild -scheme Cielon build`
 - [ ] Screenshots for the PR description
 
 ```bash
@@ -385,7 +385,7 @@ git push -u origin veil-fade
 gh pr create --base main --title "Stream pull request status on every client"
 ```
 
-PR **#90** is open: https://github.com/zeron-sh/zeron/pull/90"#;
+PR **#90** is open: https://github.com/hstephan23/Cielon/pull/90"#;
 
 fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     let review = cielon_proto::invocation::Invocation::Skill {
@@ -400,7 +400,7 @@ fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
         ),
         &[
             DEMO_IMAGES[0].0.to_owned(),
-            "/Users/dev/.zeron/uploads/7d03b6e1-veil-recording.zip".to_owned(),
+            "/Users/dev/.cielon/uploads/7d03b6e1-veil-recording.zip".to_owned(),
         ],
     );
     let mut live = assistant(
@@ -411,7 +411,7 @@ fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
             text("t0", "Opening the PR now. Running the checks first:"),
             tool(
                 "k1",
-                exec("cargo test -p zeron-ui veil -- --nocapture"),
+                exec("cargo test -p cielon-veil -- --nocapture"),
                 false,
                 Some("test result: ok. 14 passed; 0 failed; 0 ignored"),
             ),
@@ -454,7 +454,7 @@ fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                 tool(
                     "k4",
                     exec(
-                        "xcodebuild -scheme Zeron -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build",
+                        "xcodebuild -scheme Cielon -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build",
                     ),
                     false,
                     Some("** BUILD SUCCEEDED **"),
@@ -1196,7 +1196,7 @@ pub(crate) fn reply(prompt: &str, long: bool) -> Vec<Step> {
             run_ms: 350,
         },
         Step::Tool {
-            call: exec("cargo test -p zeron-client transcript"),
+            call: exec("cargo test -p cielon-client transcript"),
             output: Some("test result: ok. 12 passed; 0 failed".into()),
             is_error: false,
             run_ms: 900,

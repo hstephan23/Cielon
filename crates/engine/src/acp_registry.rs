@@ -513,7 +513,7 @@ impl AcpRegistry {
 
     async fn add(&self, id: &str) -> Result<reg::Record, RpcError> {
         if reg::built_in(id).is_some() {
-            return Err(RpcError::Failed("Zeron drives this agent itself".into()));
+            return Err(RpcError::Failed("Cielon drives this agent itself".into()));
         }
         let mut entry = self.cache().entries.iter().find(|e| e.id == id).cloned();
         if entry.is_none() {

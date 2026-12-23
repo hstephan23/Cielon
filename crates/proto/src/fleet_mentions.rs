@@ -3,7 +3,9 @@ use std::ops::Range;
 use crate::file_mentions::escape_mention_label;
 
 pub const FLEET_ROLE_MENTION_SCHEME: &str = "zeron-role:";
+pub const CIELON_FLEET_ROLE_MENTION_SCHEME: &str = "cielon-role:";
 pub const NAVIGATOR_MENTION_SCHEME: &str = "zeron-navigator:";
+pub const CIELON_NAVIGATOR_MENTION_SCHEME: &str = "cielon-navigator:";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleMentionLink {
@@ -60,21 +62,29 @@ fn clean_navigator_label(label: Option<&str>) -> String {
     }
 }
 
-pub fn role_mention_link(role: &str, label: Option<&str>) -> Option<String> {
+fn role_mention_link_with_scheme(
+    role: &str,
+    label: Option<&str>,
+    scheme: &str,
+) -> Option<String> {
     valid_role_slug(role).then(|| {
         format!(
-            "[{}]({FLEET_ROLE_MENTION_SCHEME}{role})",
+            "[{}]({scheme}{role})",
             escape_mention_label(&clean_role_label(role, label))
         )
     })
 }
 
+pub fn role_mention_link(role: &str, label: Option<&str>) -> Option<String> {
+    role_mention_link_with_scheme(role, label, FLEET_ROLE_MENTION_SCHEME)
+}
+
 pub fn role_mention_links(text: &str) -> Vec<RoleMentionLink> {
-    if !text.contains(FLEET_ROLE_MENTION_SCHEME) {
+    if !text.contains(FLEET_ROLE_MENTION_SCHEME) && !text.contains(CIELON_FLEET_ROLE_MENTION_SCHEME) {
         return Vec::new();
     }
     let mut image_depth = 0;
-    let mut open: Option<(Range<usize>, String)> = None;
+    let mut open: Option<(Range<usize>, String, &'static str)> = None;
     let mut label = String::new();
     let mut links = Vec::new();
     for (event, range) in pulldown_cmark::Parser::new(text).into_offset_iter() {
@@ -88,10 +98,15 @@ pub fn role_mention_links(text: &str) -> Vec<RoleMentionLink> {
         }
         match event {
             pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { dest_url, .. }) => {
-                if let Some(role) = dest_url.strip_prefix(FLEET_ROLE_MENTION_SCHEME)
+                if let Some((scheme, role)) = [
+                    FLEET_ROLE_MENTION_SCHEME,
+                    CIELON_FLEET_ROLE_MENTION_SCHEME,
+                ]
+                .into_iter()
+                .find_map(|scheme| dest_url.strip_prefix(scheme).map(|role| (scheme, role)))
                     && valid_role_slug(role)
                 {
-                    open = Some((range, role.to_owned()));
+                    open = Some((range, role.to_owned(), scheme));
                     label.clear();
                 }
             }
@@ -101,9 +116,10 @@ pub fn role_mention_links(text: &str) -> Vec<RoleMentionLink> {
                 label.push_str(&chunk);
             }
             pulldown_cmark::Event::End(pulldown_cmark::TagEnd::Link) => {
-                if let Some((range, role)) = open.take()
+                if let Some((range, role, scheme)) = open.take()
                     && !label.trim().is_empty()
-                    && role_mention_link(&role, Some(&label)).as_deref() == Some(&text[range.clone()])
+                    && role_mention_link_with_scheme(&role, Some(&label), scheme).as_deref()
+                        == Some(&text[range.clone()])
                 {
                     links.push(RoleMentionLink {
                         range,
@@ -118,21 +134,29 @@ pub fn role_mention_links(text: &str) -> Vec<RoleMentionLink> {
     links
 }
 
-pub fn navigator_mention_link(chat_id: &str, label: Option<&str>) -> Option<String> {
+fn navigator_mention_link_with_scheme(
+    chat_id: &str,
+    label: Option<&str>,
+    scheme: &str,
+) -> Option<String> {
     valid_chat_id(chat_id).then(|| {
         format!(
-            "[{}]({NAVIGATOR_MENTION_SCHEME}{chat_id})",
+            "[{}]({scheme}{chat_id})",
             escape_mention_label(&clean_navigator_label(label))
         )
     })
 }
 
+pub fn navigator_mention_link(chat_id: &str, label: Option<&str>) -> Option<String> {
+    navigator_mention_link_with_scheme(chat_id, label, NAVIGATOR_MENTION_SCHEME)
+}
+
 pub fn navigator_mention_links(text: &str) -> Vec<NavigatorMentionLink> {
-    if !text.contains(NAVIGATOR_MENTION_SCHEME) {
+    if !text.contains(NAVIGATOR_MENTION_SCHEME) && !text.contains(CIELON_NAVIGATOR_MENTION_SCHEME) {
         return Vec::new();
     }
     let mut image_depth = 0;
-    let mut open: Option<(Range<usize>, String)> = None;
+    let mut open: Option<(Range<usize>, String, &'static str)> = None;
     let mut label = String::new();
     let mut links = Vec::new();
     for (event, range) in pulldown_cmark::Parser::new(text).into_offset_iter() {
@@ -146,10 +170,15 @@ pub fn navigator_mention_links(text: &str) -> Vec<NavigatorMentionLink> {
         }
         match event {
             pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { dest_url, .. }) => {
-                if let Some(chat_id) = dest_url.strip_prefix(NAVIGATOR_MENTION_SCHEME)
+                if let Some((scheme, chat_id)) = [
+                    NAVIGATOR_MENTION_SCHEME,
+                    CIELON_NAVIGATOR_MENTION_SCHEME,
+                ]
+                .into_iter()
+                .find_map(|scheme| dest_url.strip_prefix(scheme).map(|id| (scheme, id)))
                     && valid_chat_id(chat_id)
                 {
-                    open = Some((range, chat_id.to_owned()));
+                    open = Some((range, chat_id.to_owned(), scheme));
                     label.clear();
                 }
             }
@@ -159,9 +188,9 @@ pub fn navigator_mention_links(text: &str) -> Vec<NavigatorMentionLink> {
                 label.push_str(&chunk);
             }
             pulldown_cmark::Event::End(pulldown_cmark::TagEnd::Link) => {
-                if let Some((range, chat_id)) = open.take()
+                if let Some((range, chat_id, scheme)) = open.take()
                     && !label.trim().is_empty()
-                    && navigator_mention_link(&chat_id, Some(&label)).as_deref()
+                    && navigator_mention_link_with_scheme(&chat_id, Some(&label), scheme).as_deref()
                         == Some(&text[range.clone()])
                 {
                     links.push(NavigatorMentionLink {
@@ -192,7 +221,11 @@ impl FleetReplacement {
 }
 
 pub fn fleet_mention_prompt(text: &str) -> String {
-    if !text.contains(FLEET_ROLE_MENTION_SCHEME) && !text.contains(NAVIGATOR_MENTION_SCHEME) {
+    if !text.contains(FLEET_ROLE_MENTION_SCHEME)
+        && !text.contains(CIELON_FLEET_ROLE_MENTION_SCHEME)
+        && !text.contains(NAVIGATOR_MENTION_SCHEME)
+        && !text.contains(CIELON_NAVIGATOR_MENTION_SCHEME)
+    {
         return text.to_owned();
     }
     let mut items: Vec<FleetReplacement> = role_mention_links(text)
@@ -315,6 +348,11 @@ mod tests {
         let text = format!("{nav} please assign {role} to verify");
         assert_eq!(
             fleet_mention_prompt(&text),
+            "the parent Navigator chat \"@navigator\" (chat id nav-42) please assign Fleet role `tester` (dispatch this specialist with `role: \"tester\"` via `create_chat`/`create_chats`) to verify"
+        );
+        let cielon_text = "[@navigator](cielon-navigator:nav-42) please assign [@tester](cielon-role:tester) to verify";
+        assert_eq!(
+            fleet_mention_prompt(cielon_text),
             "the parent Navigator chat \"@navigator\" (chat id nav-42) please assign Fleet role `tester` (dispatch this specialist with `role: \"tester\"` via `create_chat`/`create_chats`) to verify"
         );
     }

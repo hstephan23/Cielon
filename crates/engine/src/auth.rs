@@ -383,7 +383,7 @@ impl std::fmt::Display for DeleteOrgError {
                 write!(f, "Sign in again to confirm it's you, then delete the organization")
             }
             DeleteOrgError::SignedOut => write!(f, "Sign in first"),
-            DeleteOrgError::Offline(why) => write!(f, "Zeron couldn't reach its server: {why}"),
+            DeleteOrgError::Offline(why) => write!(f, "Cielon couldn't reach its server: {why}"),
             DeleteOrgError::Refused { code } => match code.as_str() {
                 "invalid" => write!(f, "That doesn't match the organization's name"),
                 "forbidden" => write!(f, "Only an organization admin can delete it"),

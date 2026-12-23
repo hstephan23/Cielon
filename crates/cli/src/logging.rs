@@ -389,7 +389,7 @@ fn open_log_file_in(
     mode: &str,
 ) -> Option<(std::fs::File, std::path::PathBuf)> {
     std::fs::create_dir_all(dir).ok()?;
-    let path = dir.join(format!("zeron-{mode}.log"));
+    let path = dir.join(format!("cielon-{mode}.log"));
     #[cfg(unix)]
     {
         use std::os::unix::io::AsRawFd;
@@ -406,7 +406,7 @@ fn open_log_file_in(
         if rc != 0 {
             drop(existing);
             drop(_rot_lock);
-            let overflow = dir.join(format!("zeron-{mode}.{}.log", std::process::id()));
+            let overflow = dir.join(format!("cielon-{mode}.{}.log", std::process::id()));
             return std::fs::File::create(&overflow)
                 .ok()
                 .map(|file| (file, overflow));
@@ -548,19 +548,19 @@ mod log_file_tests {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         let first = open_log_file_in(dir, "headed").expect("first log");
-        assert!(dir.join("zeron-headed.log").is_file());
+        assert!(dir.join("cielon-headed.log").is_file());
         let second = open_log_file_in(dir, "headed").expect("second log");
-        let pid_path = dir.join(format!("zeron-headed.{}.log", std::process::id()));
+        let pid_path = dir.join(format!("cielon-headed.{}.log", std::process::id()));
         assert!(pid_path.is_file(), "expected pid-suffixed overflow log");
         assert!(
-            !dir.join("zeron-headed.log.old").exists(),
+            !dir.join("cielon-headed.log.old").exists(),
             "live canonical log must not be rotated away"
         );
         drop(second);
         drop(first);
         let third = open_log_file_in(dir, "headed").expect("third log");
         assert!(
-            dir.join("zeron-headed.log.old").is_file(),
+            dir.join("cielon-headed.log.old").is_file(),
             "rotation resumes"
         );
         drop(third);
@@ -576,9 +576,9 @@ mod log_file_tests {
             writeln!(file, "launch {n}").unwrap();
         }
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
-        assert_eq!(read("zeron-headless.log"), "launch 3\n");
-        assert_eq!(read("zeron-headless.log.old"), "launch 2\n");
-        assert_eq!(read("zeron-headless.log.old.2"), "launch 1\n");
+        assert_eq!(read("cielon-headless.log"), "launch 3\n");
+        assert_eq!(read("cielon-headless.log.old"), "launch 2\n");
+        assert_eq!(read("cielon-headless.log.old.2"), "launch 1\n");
     }
 
     #[test]
@@ -589,7 +589,7 @@ mod log_file_tests {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         let (file, path) = open_log_file_in(dir, "engine").expect("first log");
-        let canonical = dir.join("zeron-engine.log");
+        let canonical = dir.join("cielon-engine.log");
         assert_eq!(path, canonical);
 
         let log = RotatingLog::new(file, path, 16);
@@ -618,7 +618,7 @@ mod log_file_tests {
 
         let dir = tempfile::tempdir().unwrap();
         let dir_path = dir.path().to_path_buf();
-        let canonical = dir_path.join("zeron-race.log");
+        let canonical = dir_path.join("cielon-race.log");
         let threads = 8usize;
         let start = Arc::new(Barrier::new(threads));
         let done = Arc::new(Barrier::new(threads));
@@ -646,7 +646,7 @@ mod log_file_tests {
             .count();
         assert_eq!(winners, 1, "exactly one concurrent launcher must own canonical log");
         assert!(
-            !dir_path.join("zeron-race.log.old").exists(),
+            !dir_path.join("cielon-race.log.old").exists(),
             "fresh concurrent launches must not rotate away the winner's log"
         );
     }
@@ -780,13 +780,14 @@ fn sweep_stale_pid_logs(dir: &std::path::Path, mode: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let prefix = format!("zeron-{mode}.");
+    let prefixes = [format!("cielon-{mode}."), format!("zeron-{mode}.")];
     let week = std::time::Duration::from_secs(7 * 24 * 60 * 60);
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let Some(middle) = name
-            .strip_prefix(&prefix)
+        let Some(middle) = prefixes
+            .iter()
+            .find_map(|prefix| name.strip_prefix(prefix.as_str()))
             .and_then(|rest| rest.strip_suffix(".log"))
         else {
             continue;

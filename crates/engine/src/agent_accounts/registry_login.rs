@@ -38,7 +38,10 @@ impl AgentAccounts {
         let options = cielon_harness::acp::SignInOptions {
             browser,
             method: method.map(str::to_owned),
-            env: vec![("ZERON_LOGIN_URL_FILE".into(), url_file.clone().into())],
+            env: vec![
+                ("CIELON_LOGIN_URL_FILE".into(), url_file.clone().into()),
+                ("ZERON_LOGIN_URL_FILE".into(), url_file.clone().into()),
+            ],
             url_filter: None,
         };
         let state = Arc::new(Mutex::new(TaskLoginState {

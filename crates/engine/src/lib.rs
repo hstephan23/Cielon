@@ -22,7 +22,7 @@ pub fn build_id() -> &'static str {
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs());
-        format!("{}.{built}", env!("ZERON_GIT_COMMIT"))
+        format!("{}.{built}", env!("CIELON_GIT_COMMIT"))
     })
 }
 
@@ -1527,7 +1527,7 @@ impl Engine {
             .serve_mcp_endpoint(runtime.core().rpc_service())
             .await
         {
-            tracing::warn!(error = %err, "agent MCP endpoint not served; agents get `zeron mcp`");
+            tracing::warn!(error = %err, "agent MCP endpoint not served; agents get `cielon mcp`");
         }
         runtime.core().sessions.set_ipc_port(actual_port);
         update_trial::prove_and_commit(runtime.core(), &config, actual_port, &token_dir);
@@ -1640,7 +1640,8 @@ pub(crate) fn effective_idle_exit_secs(config: &EngineConfig) -> Option<u64> {
     config
         .idle_exit_secs
         .or_else(|| {
-            std::env::var("ZERON_IDLE_EXIT_SECS")
+            std::env::var("CIELON_IDLE_EXIT_SECS")
+                .or_else(|_| std::env::var("ZERON_IDLE_EXIT_SECS"))
                 .ok()
                 .and_then(|raw| raw.trim().parse::<u64>().ok())
         })
@@ -1785,7 +1786,7 @@ pub async fn terminal_sign_in(auth: &Auth) -> Result<(), EngineError> {
             AuthState::NeedsOrganization { user } => {
                 if !interactive {
                     return Err(EngineError::Other(format!(
-                        "signed in as {} but no workspace is selected — run `zeron login` on this machine to pick one",
+                        "signed in as {} but no workspace is selected — run `cielon login` on this machine to pick one",
                         user.email
                     )));
                 }
@@ -1797,12 +1798,12 @@ pub async fn terminal_sign_in(auth: &Auth) -> Result<(), EngineError> {
             AuthState::SignedOut => {
                 if !interactive {
                     return Err(EngineError::Other(
-                        "not signed in — run `zeron login` on this machine first".into(),
+                        "not signed in — run `cielon login` on this machine first".into(),
                     ));
                 }
                 if stdin_reader.is_none() {
                     let url = auth.start_headless_sign_in();
-                    println!("Sign in to Zeron:\n\n  {url}\n");
+                    println!("Sign in to Cielon:\n\n  {url}\n");
                     println!("Then paste the code shown in the browser here and press enter.");
                     let auth = auth.clone();
                     stdin_reader = Some(tokio::spawn(async move {
@@ -1854,7 +1855,7 @@ async fn run_org_onboarding(auth: Auth) {
         Ok(orgs) => orgs,
         Err(err) => {
             println!(
-                "Could not list workspaces ({err}) — create or select one from the Zeron UI to continue."
+                "Could not list workspaces ({err}) — create or select one from the Cielon UI to continue."
             );
             return;
         }
@@ -1915,6 +1916,7 @@ async fn run_org_onboarding(auth: Auth) {
 pub(crate) fn local_device_name(device_id: &str) -> String {
     select_local_device_name(
         [
+            std::env::var("CIELON_DEVICE_NAME").ok(),
             std::env::var("ZERON_DEVICE_NAME").ok(),
             native_friendly_device_name(),
             std::env::var("HOSTNAME").ok(),

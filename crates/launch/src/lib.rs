@@ -90,7 +90,9 @@ fn launch_command(config: &LaunchConfig, app_exe: &Path) -> Command {
         .env_remove("ZERON_EDGE_TOKEN")
         .env_remove("CIELON_IPC_TOKEN")
         .env_remove("CIELON_IPC_TOKEN_FILE")
+        .env_remove("CIELON_ORIGIN")
         .env_remove("ZERON_ORIGIN")
+        .env_remove("CIELON_DEV_BUILTIN_PLUGINS")
         .env_remove("ZERON_DEV_BUILTIN_PLUGINS")
         .env("CIELON_EDGE_URL", &config.edge_url)
         .env(
@@ -118,8 +120,12 @@ fn launch_command(config: &LaunchConfig, app_exe: &Path) -> Command {
         None => command.env_remove("CIELON_ORG_ID"),
     };
     match config.idle_exit_secs {
-        Some(secs) => command.env("ZERON_IDLE_EXIT_SECS", secs.to_string()),
-        None => command.env_remove("ZERON_IDLE_EXIT_SECS"),
+        Some(secs) => command
+            .env("CIELON_IDLE_EXIT_SECS", secs.to_string())
+            .env("ZERON_IDLE_EXIT_SECS", secs.to_string()),
+        None => command
+            .env_remove("CIELON_IDLE_EXIT_SECS")
+            .env_remove("ZERON_IDLE_EXIT_SECS"),
     };
     command
 }
@@ -544,7 +550,9 @@ mod tests {
         for key in [
             "CIELON_IPC_TOKEN",
             "CIELON_IPC_TOKEN_FILE",
+            "CIELON_ORIGIN",
             "ZERON_ORIGIN",
+            "CIELON_DEV_BUILTIN_PLUGINS",
             "ZERON_DEV_BUILTIN_PLUGINS",
         ] {
             assert!(

@@ -59,7 +59,7 @@ fn worker() -> Option<&'static mpsc::SyncSender<ToastRequest>> {
         .get_or_init(|| {
             let (tx, rx) = mpsc::sync_channel::<ToastRequest>(WORKER_QUEUE_CAPACITY);
             let spawned = std::thread::Builder::new()
-                .name("zeron-notify-win".into())
+                .name("cielon-notify-win".into())
                 .spawn(move || run_worker(rx));
             match spawned {
                 Ok(_handle) => Some(tx),

@@ -19,7 +19,8 @@ use crate::process::{Child, Command, Stdio};
 use crate::{Harness, HarnessError, RunControls};
 
 const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(300);
-const STARTUP_TIMEOUT_ENV: &str = "ZERON_OPENCODE_STARTUP_TIMEOUT_SECS";
+const STARTUP_TIMEOUT_ENV: &str = "CIELON_OPENCODE_STARTUP_TIMEOUT_SECS";
+const LEGACY_STARTUP_TIMEOUT_ENV: &str = "ZERON_OPENCODE_STARTUP_TIMEOUT_SECS";
 
 const HEALTH_POLL: Duration = Duration::from_millis(150);
 
@@ -65,7 +66,8 @@ const RETRY_REPORT_ATTEMPT: u64 = 3;
 const RETRY_ABORT_ATTEMPT: u64 = 8;
 
 const DEFAULT_STALL_BOUND: Duration = Duration::from_secs(60);
-const STALL_ENV: &str = "ZERON_OPENCODE_STALL_MS";
+const STALL_ENV: &str = "CIELON_OPENCODE_STALL_MS";
+const LEGACY_STALL_ENV: &str = "ZERON_OPENCODE_STALL_MS";
 
 const STALL_HINT: &str = "The model provider is likely unreachable or rejecting requests. \
      Check the model/provider setup (`opencode auth list`, opencode.json) or the opencode \
@@ -73,6 +75,7 @@ const STALL_HINT: &str = "The model provider is likely unreachable or rejecting 
 
 fn startup_timeout() -> Duration {
     std::env::var(STARTUP_TIMEOUT_ENV)
+        .or_else(|_| std::env::var(LEGACY_STARTUP_TIMEOUT_ENV))
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|s| *s > 0)
@@ -81,7 +84,7 @@ fn startup_timeout() -> Duration {
 }
 
 fn stall_bound() -> Option<Duration> {
-    match std::env::var(STALL_ENV) {
+    match std::env::var(STALL_ENV).or_else(|_| std::env::var(LEGACY_STALL_ENV)) {
         Ok(v) => match v.parse::<u64>() {
             Ok(0) => None,
             Ok(ms) => Some(Duration::from_millis(ms)),
@@ -310,8 +313,10 @@ impl OpencodeHarness {
         let mut run_env = run_env.clone();
         let logins = run_env
             .remove(credentials::CREDENTIALS_ENV)
+            .or_else(|| run_env.remove(credentials::LEGACY_CREDENTIALS_ENV))
             .map(|raw| credentials::parse(&raw))
             .transpose()?;
+        run_env.remove(credentials::LEGACY_CREDENTIALS_ENV);
         let mut server = if let Some(base) = &self.base_url {
             if !extra_mcp.is_empty() {
                 tracing::warn!(
@@ -782,14 +787,14 @@ impl Server {
                 }
                 None => tracing::warn!(
                     binary_path = %exe.display(),
-                    "opencode version unknown; starting without the Zeron MCP server"
+                    "opencode version unknown; starting without the Cielon MCP server"
                 ),
             }
         }
         cmd.env("OPENCODE_PASSWORD", &password)
             .env("OPENCODE_SERVER_PASSWORD", &password)
             .env("OPENCODE_SERVER_USERNAME", "opencode")
-            .env("OPENCODE_CLIENT", "zeron");
+            .env("OPENCODE_CLIENT", "cielon");
         match cwd {
             Some(cwd) => {
                 cmd.current_dir(cwd);
