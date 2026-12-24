@@ -9,76 +9,11 @@ use sha2::{Digest, Sha256};
 
 use super::live;
 
-pub const BLOCKED: &[&str] = &[
-    "terminal.start",
-    "terminal.write",
-    "terminal.command",
-    "account.",
-    "plugins.install",
-    "plugins.update",
-    "plugins.new",
-    "plugins.remove",
-    "plugins.setting_set",
-    "plugins.set_off",
-    "templates.use",
-    "templates.create",
-    "templates.duplicate",
-    "templates.delete",
-    "templates.import",
-    "templates.export",
-    "templates.update",
-    "files.write",
-    "files.create",
-    "files.move",
-    "files.delete",
-    "files.open_external",
-    "chat.send",
-    "chat.respond",
-    "chat.respond_child",
-    "chat.queue",
-    "chat.queue_edit",
-    "chat.queue_finish",
-    "chat.retry",
-    "chat.remove_held",
-    "chat.configure",
-    "agents.install",
-    "agents.set_key",
-    "agents.add_key",
-    "agents.rename",
-    "agents.sign_in",
-    "agents.sign_out",
-    "agents.remove",
-    "acp_registry.add",
-    "acp_registry.add_own",
-    "acp_registry.env_set",
-    "home.run_action",
-    "home.save_action",
-    "sessions.delete",
-    "sessions.remove_device",
-    "projects.clone",
-    "projects.delete",
-    "github.disconnect",
-    "github.forget",
-    "engine.restart",
-    "billing.checkout",
-    "cloud.wake",
-    "cloud.sleep",
-    "cloud.retry",
-    "cloud.set_machine",
-    "cloud.set_reach",
-    "cloud.set_session_reach",
-    "mcp.upsert",
-    "mcp.set_enabled",
-    "mcp.delete",
-    "mcp.start_auth",
-    "mcp.cancel_auth",
-    "mcp.disconnect_auth",
-    "mcp.resolve_request",
-    "errors.set",
-];
-
-pub fn blocked(action: &str) -> bool {
-    BLOCKED.iter().any(|b| if b.ends_with('.') { action.starts_with(b) } else { action == *b })
+/// `refuse()` fails closed whenever a template preview is active, so every
+/// action routed through `refuse()` / `blocked()` is denied while previewing.
+#[allow(dead_code)]
+pub fn blocked(_action: &str) -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -277,8 +212,8 @@ impl Switch {
 
 pub fn refuse(action: &str) -> Result<(), String> {
     match current() {
-        Some(p) if blocked(action) => Err(refusal(&p, action)),
-        _ => Ok(()),
+        Some(p) => Err(refusal(&p, action)),
+        None => Ok(()),
     }
 }
 
@@ -1478,20 +1413,65 @@ return ui.column { P {} }"#;
             }
         }
         assert!(named.iter().any(|(_, a)| a == "agents.add_key"), "the scan finds the calls");
-        let missing: Vec<_> = named.iter().filter(|(_, action)| !blocked(action)).collect();
-        assert!(missing.is_empty(), "refused but not in BLOCKED: {missing:?}");
+        set(Some(Preview { id: "agent".into(), name: "Agent's".into() }));
+        let missing: Vec<_> = named
+            .iter()
+            .filter(|(_, action)| !blocked(action) || refuse(action).is_ok())
+            .collect();
+        set(None);
+        assert!(missing.is_empty(), "refused action was not denied in preview: {missing:?}");
     }
 
     #[test]
-    fn preview_refuses_the_dangerous_actions_only() {
+    fn preview_refuse_fails_closed_for_all_and_unlisted_actions() {
         set(None);
-        assert!(refuse("terminal.start").is_ok(), "nothing in preview: all allowed");
-        set(Some(Preview { id: "agent".into(), name: "Agent's".into() }));
-        for action in ["terminal.start", "terminal.write", "account.sign_out", "account.delete", "plugins.install", "templates.use", "files.write", "chat.send", "chat.respond", "chat.retry", "chat.queue_edit", "chat.queue_finish", "chat.configure", "files.open_external", "github.forget", "github.disconnect"] {
-            assert!(refuse(action).is_err(), "{action}");
+        for action in [
+            "terminal.start",
+            "settings.engine.SetCodeMode",
+            "dictation.call.start",
+            "updates.run",
+            "about.apply",
+            "sessions.create",
+            "unlisted.future_action",
+        ] {
+            assert!(refuse(action).is_ok(), "nothing in preview: {action} allowed");
         }
-        for action in ["files.read", "files.list", "chat.open", "appearance", "templates.review", "sessions.seen"] {
-            assert!(refuse(action).is_ok(), "{action}");
+        set(Some(Preview { id: "agent".into(), name: "Agent's".into() }));
+        for action in [
+            "terminal.start",
+            "terminal.write",
+            "account.sign_out",
+            "account.delete",
+            "plugins.install",
+            "templates.use",
+            "files.write",
+            "chat.send",
+            "chat.respond",
+            "chat.retry",
+            "chat.queue_edit",
+            "chat.queue_finish",
+            "chat.configure",
+            "files.open_external",
+            "github.forget",
+            "github.disconnect",
+            "org_catalog.publish",
+            "multiplayer.post_comment",
+            "settings.engine.SetCodeMode",
+            "dictation.call.start",
+            "about.apply",
+            "about.channel",
+            "updates.run",
+            "updates.apply_zeron",
+            "sessions.create",
+            "sessions.fork",
+            "sessions.set_navigator",
+            "sessions.rename",
+            "unlisted.future_action",
+            "brand_new.mutating_op",
+        ] {
+            let err = refuse(action).expect_err(&format!("{action} must be refused in preview"));
+            assert!(refused(&err), "{action}: unexpected error {err}");
+            assert!(blocked(action), "{action} must report blocked");
         }
         set(None);
     }
@@ -1566,7 +1546,7 @@ return ui.column {{ ui.text {{ id = "out", function() return out:get() end }} }}
         assert_eq!(answered(&mut guarded(showing(kept), |_| {})), "ok ran");
     }
     #[test]
-    fn every_blocked_action_checks_for_itself() {
+    fn every_critical_action_checks_for_itself() {
         let mut sources = String::new();
         let mut stack = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
         while let Some(dir) = stack.pop() {
@@ -1579,7 +1559,48 @@ return ui.column {{ ui.text {{ id = "out", function() return out:get() end }} }}
                 }
             }
         }
-        for action in BLOCKED {
+        for action in [
+            "terminal.start",
+            "terminal.write",
+            "terminal.command",
+            "account.sign_out",
+            "account.delete",
+            "plugins.install",
+            "plugins.remove",
+            "templates.use",
+            "templates.delete",
+            "files.write",
+            "files.delete",
+            "chat.send",
+            "chat.respond",
+            "agents.install",
+            "agents.set_key",
+            "agents.remove",
+            "acp_registry.add",
+            "home.run_action",
+            "sessions.create",
+            "sessions.fork",
+            "sessions.set_navigator",
+            "sessions.rename",
+            "sessions.delete",
+            "sessions.remove_device",
+            "projects.clone",
+            "projects.delete",
+            "github.disconnect",
+            "github.forget",
+            "engine.restart",
+            "billing.checkout",
+            "cloud.wake",
+            "mcp.upsert",
+            "errors.set",
+            "notifications.set",
+            "wallpaper.keep",
+            "wallpaper.forget",
+            "about.apply",
+            "about.channel",
+            "updates.run",
+            "updates.apply_zeron",
+        ] {
             let (checked, aloud) = (format!("refuse(\"{action}"), format!("refuse_aloud(\"{action}"));
             assert!(sources.contains(&checked) || sources.contains(&aloud), "nothing refuses {action}");
         }

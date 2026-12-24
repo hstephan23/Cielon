@@ -353,7 +353,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let a = about.clone();
     host.async_action("about.apply", move |_| {
         let a = a.clone();
+        let allowed = crate::plugins::preview::refuse("about.apply");
         async move {
+            allowed?;
             let desktop = a.desktop.borrow().clone();
             if let Some(desktop) = desktop {
                 if let Some(why) = desktop.status.borrow().as_ref().and_then(|s| s.held.clone()) {
@@ -410,6 +412,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
     let a = about.clone();
     host.action("about.channel", move |beta| {
+        if crate::plugins::preview::refuse_aloud("about.channel") {
+            return;
+        }
         if PRIVATE_SELFHOST {
             return;
         }

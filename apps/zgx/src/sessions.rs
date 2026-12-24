@@ -820,7 +820,9 @@ fn install_actions(s: Rc<Sessions>, host: &ScriptHost) {
     let a = s.clone();
     host.async_action("sessions.create", move |args| {
         let a = a.clone();
+        let allowed = crate::plugins::preview::refuse("sessions.create");
         async move {
+            allowed?;
             if args.field("cloud").is_some_and(Value::truthy) {
                 a.create_on_cloud(args).await
             } else {
@@ -831,19 +833,28 @@ fn install_actions(s: Rc<Sessions>, host: &ScriptHost) {
     let a = s.clone();
     host.async_action("sessions.fork", move |args| {
         let a = a.clone();
-        async move { a.fork(args).await }
+        let allowed = crate::plugins::preview::refuse("sessions.fork");
+        async move {
+            allowed?;
+            a.fork(args).await
+        }
     });
     for (name, archived) in [("sessions.archive", true), ("sessions.unarchive", false)] {
         let a = s.clone();
         host.async_action(name, move |id| {
             let a = a.clone();
+            let allowed = crate::plugins::preview::refuse(name);
             let params = json!({ "op": "setChatArchived", "chatId": text(&id), "archived": archived });
-            async move { a.mutate(params).await.map_err(String::from) }
+            async move {
+                allowed?;
+                a.mutate(params).await.map_err(String::from)
+            }
         });
     }
     let a = s.clone();
     host.async_action("sessions.set_navigator", move |args| {
         let a = a.clone();
+        let allowed = crate::plugins::preview::refuse("sessions.set_navigator");
         let id = args.field("id").map(text).unwrap_or_default();
         let kind = args.field("kind").map(text).filter(|s| !s.is_empty()).unwrap_or_else(|| "navigator".into());
         let navigator = args
@@ -857,32 +868,43 @@ fn install_actions(s: Rc<Sessions>, host: &ScriptHost) {
             "kind": kind,
             "navigator": navigator,
         });
-        async move { a.mutate(params).await.map_err(String::from) }
+        async move {
+            allowed?;
+            a.mutate(params).await.map_err(String::from)
+        }
     });
     let a = s.clone();
     host.async_action("sessions.rename", move |args| {
         let a = a.clone();
+        let allowed = crate::plugins::preview::refuse("sessions.rename");
         let id = args.field("id").map(text).unwrap_or_default();
         let title = args.field("title").map(text).unwrap_or_default();
         let params = json!({ "op": "renameChat", "chatId": id, "title": title.trim() });
-        async move { a.mutate(params).await.map_err(String::from) }
+        async move {
+            allowed?;
+            a.mutate(params).await.map_err(String::from)
+        }
     });
     let a = s.clone();
     host.async_action("sessions.rename_project", move |args| {
         let a = a.clone();
+        let allowed = crate::plugins::preview::refuse("sessions.rename_project");
         let id = args.field("id").map(text).unwrap_or_default();
         let name = args.field("name").map(text).filter(|n| !n.trim().is_empty());
         let params = json!({ "op": "renameSpace", "spaceId": id, "name": name });
-        async move { a.mutate(params).await.map_err(String::from) }
+        async move {
+            allowed?;
+            a.mutate(params).await.map_err(String::from)
+        }
     });
-    let a = s.clone();
     host.async_action("sessions.set_project_icon", move |args| {
-        let a = a.clone();
+        let allowed = crate::plugins::preview::refuse("sessions.set_project_icon");
         let id = args.field("id").map(text).unwrap_or_default();
         let part = |key: &str| args.field(key).map(text).filter(|v| !v.trim().is_empty());
         let icon = json!({ "emoji": part("emoji"), "image": part("image"), "hue": part("hue") });
         let params = json!({ "op": "setSpaceIcon", "spaceId": id, "icon": icon });
         async move {
+            allowed?;
             match engine::get().call("Mutate", params).await {
                 Ok(_) => Ok(Value::Nil),
                 Err(error) => Err(icon_fail(&error).to_string()),
@@ -892,10 +914,12 @@ fn install_actions(s: Rc<Sessions>, host: &ScriptHost) {
     let a = s.clone();
     host.async_action("sessions.rename_device", move |args| {
         let a = a.clone();
+        let allowed = crate::plugins::preview::refuse("sessions.rename_device");
         let id = args.field("id").map(text).unwrap_or_default();
         let name = args.field("name").map(text).unwrap_or_default();
         let params = json!({ "op": "renameDevice", "deviceId": id, "name": name.trim() });
         async move {
+            allowed?;
             if name.trim().is_empty() {
                 return Err("invalid".to_string());
             }
@@ -926,10 +950,12 @@ fn install_actions(s: Rc<Sessions>, host: &ScriptHost) {
         }
     });
     host.async_action("sessions.sleep", move |args| {
+        let allowed = crate::plugins::preview::refuse("sessions.sleep");
         let id = args.field("id").map(text).unwrap_or_default();
         let until = args.field("until").and_then(|v| v.as_f64()).map(|secs| (secs * 1000.0) as i64);
         let params = json!({ "op": "setChatSleep", "chatId": id, "until": until });
         async move {
+            allowed?;
             if id.is_empty() {
                 return Err("missing".to_string());
             }
@@ -957,7 +983,12 @@ fn install_actions(s: Rc<Sessions>, host: &ScriptHost) {
         a.collapse(id, collapsed);
     });
     let a = s;
-    host.action("sessions.places", move |wanted| a.want(places_of_value(&wanted)));
+    host.action("sessions.places", move |wanted| {
+        if crate::plugins::preview::refuse("sessions.places").is_err() {
+            return;
+        }
+        a.want(places_of_value(&wanted));
+    });
 }
 
 pub(crate) fn other_devices_online() -> Vec<String> {

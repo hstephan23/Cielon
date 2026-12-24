@@ -463,6 +463,13 @@ fn levels_value(levels: &[f32]) -> Value {
     json_value(&json!(rounded))
 }
 
+fn check_dictation_op(op: &str) -> Result<(), String> {
+    match op {
+        "status" | "inputs" => Ok(()),
+        other => crate::plugins::preview::refuse(&format!("dictation.call.{other}")),
+    }
+}
+
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let (wake, mut work) = zgx::task::latest::<()>();
     let models = crate::engine::data_dir().map(|d| d.join("models"));
@@ -484,9 +491,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let weak = Rc::downgrade(&me);
     host.async_action("dictation.call", move |asked: Value| {
         let weak = weak.clone();
+        let args = value_json(&asked);
+        let op = args["op"].as_str().unwrap_or("");
+        let allowed = check_dictation_op(op);
         async move {
+            allowed?;
             let me = weak.upgrade().ok_or("The window closed")?;
-            let args = value_json(&asked);
             let result = match args["op"].as_str() {
                 Some("inputs") => {
                     let inputs = off_thread(cielon_voice::input_devices)
@@ -1097,5 +1107,25 @@ mod tests {
         assert_eq!(text(&editor), "Hello there正在");
         editor.set_composition("正在", None, &[]);
         assert!(EditorLease::new(editor.clone()).is_none());
+    }
+
+    #[test]
+    fn dictation_refuses_mutating_ops_in_preview_but_allows_read_only_status() {
+        use crate::plugins::preview::{self, Preview};
+
+        preview::set(None);
+        for op in ["status", "inputs", "start", "download", "remove", "use", "keep", "clean", "stop", "cancel", "cancel_download"] {
+            assert_eq!(check_dictation_op(op), Ok(()), "outside preview: {op}");
+        }
+
+        preview::set(Some(Preview { id: "agent".into(), name: "Sleek".into() }));
+        for op in ["status", "inputs"] {
+            assert_eq!(check_dictation_op(op), Ok(()), "read-only op must work in preview: {op}");
+        }
+        for op in ["start", "download", "remove", "use", "keep", "clean", "stop", "cancel", "cancel_download", "install", ""] {
+            let err = check_dictation_op(op).expect_err(&format!("op must be refused in preview: {op}"));
+            assert!(preview::refused(&err), "{op}: unexpected error {err}");
+        }
+        preview::set(None);
     }
 }
