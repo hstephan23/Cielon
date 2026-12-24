@@ -19,7 +19,7 @@ pub(crate) fn start(inner: &Arc<ClientInner>) -> Option<ViewerPeers> {
         tokens: Arc::new(Bearer(Arc::downgrade(inner))),
     };
     match ViewerPeers::start(
-        &crate::runtime::handle(),
+        &inner.runtime,
         inner.config.device_id.clone(),
         inner.config.device_name.clone(),
         inner.config.data_dir.join("direct-peers.json"),

@@ -118,8 +118,17 @@ fn prune_corrupt(dir: &Path) {
 }
 
 pub(crate) fn salvage(from: &Path, into: &Connection) -> (usize, Vec<String>) {
-    let Ok(old) = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
-        return (0, vec!["(unreadable)".into()]);
+    // Open read-write first so SQLite can recover committed WAL frames from a
+    // quarantined `-wal` companion file; set query_only so salvage never mutates it.
+    let old = match Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_WRITE) {
+        Ok(conn) => {
+            let _ = conn.pragma_update(None, "query_only", true);
+            conn
+        }
+        Err(_) => match Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+            Ok(conn) => conn,
+            Err(_) => return (0, vec!["(unreadable)".into()]),
+        },
     };
     let tables: Vec<String> = match old
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
@@ -140,7 +149,13 @@ pub(crate) fn salvage(from: &Path, into: &Connection) -> (usize, Vec<String>) {
         }
         let list = columns.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(",");
         let marks = vec!["?"; columns.len()].join(",");
-        let insert = format!("INSERT OR IGNORE INTO main.\"{table}\" ({list}) VALUES ({marks})");
+        let conflict_policy = if table == "sync_job_clock" {
+            "OR REPLACE"
+        } else {
+            "OR IGNORE"
+        };
+        let insert =
+            format!("INSERT {conflict_policy} INTO main.\"{table}\" ({list}) VALUES ({marks})");
         let mut whole = true;
         for order in ["ASC", "DESC"] {
             let select = format!("SELECT {list} FROM \"{table}\" ORDER BY rowid {order}");
@@ -155,6 +170,14 @@ pub(crate) fn salvage(from: &Path, into: &Connection) -> (usize, Vec<String>) {
             damaged.push(table);
         }
     }
+    // Even if sync_job_clock itself was damaged, ensure version fencing never regresses
+    // below any salvaged chat_sync_jobs version.
+    let _ = into.execute(
+        "UPDATE sync_job_clock
+         SET value = MAX(value, COALESCE((SELECT MAX(version) FROM chat_sync_jobs), 0))
+         WHERE id = 1",
+        [],
+    );
     (copied, damaged)
 }
 

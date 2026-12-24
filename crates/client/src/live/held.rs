@@ -63,7 +63,7 @@ impl HeldSends {
         let chat = chat_id.to_owned();
         let cancel = inner.cancel.clone();
         let kick = self.kick.clone();
-        crate::runtime::shared().spawn(async move {
+        inner.runtime.spawn(async move {
             loop {
                 run(weak.clone(), &chat, &cancel, &kick).await;
                 let Some(inner) = weak.upgrade() else { return };
@@ -124,10 +124,11 @@ async fn run(weak: Weak<ClientInner>, chat: &str, cancel: &CancellationToken, ki
                 tracing::warn!(%chat, send = %send.id, %why, "attachment upload retrying");
             }
         }
+        let env = inner.sync_env.clone();
         drop(inner);
         let kicked = kick.notified();
         tokio::select! {
-            alive = super::wait_backoff(cancel, backoff) => {
+            alive = super::wait_backoff_with_env(cancel, backoff, &env) => {
                 if !alive {
                     return;
                 }
@@ -233,7 +234,7 @@ fn forget(inner: &Arc<ClientInner>, send: &HeldSend) {
     }
     let weak = Arc::downgrade(inner);
     let send = send.clone();
-    crate::runtime::shared().spawn(async move {
+    inner.runtime.spawn(async move {
         let Some(inner) = weak.upgrade() else { return };
         let Some(live) = inner.live() else { return };
         let edge = live.edge.clone();

@@ -121,7 +121,7 @@ impl Client {
         let (tx, rx) = oneshot::channel();
         let client = self.clone();
         let done_url = done_url.to_owned();
-        let task = crate::runtime::shared().spawn(async move {
+        let task = self.inner.runtime.spawn(async move {
             let outcome = tokio::time::timeout(LOGIN_WAIT, async {
                 let (code, mut browser) = await_callback(&listener, path, &state, provider).await;
                 drop(listener);

@@ -4070,6 +4070,7 @@ fn test_actor(
         checkpoint_gate: Arc::new(tokio::sync::Mutex::new(())),
         relay: None,
         resumed: false,
+        env: SyncEnv::production(),
     };
     (actor, shutdown_tx)
 }
@@ -4129,7 +4130,11 @@ async fn wait_backoff_preserves_ws_retry_after_across_wake_and_online() {
     let (wake_tx, mut wake_rx) = broadcast::channel(4);
     let (online_tx, mut online_rx) = broadcast::channel(4);
 
-    note_throttle(&actor.flags.ws_backoff, Some(Duration::from_secs(10)));
+    note_throttle(
+        &actor.flags.ws_backoff,
+        Some(Duration::from_secs(10)),
+        tokio::time::Instant::now(),
+    );
     let started = tokio::time::Instant::now();
     let online_signal = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -4151,7 +4156,11 @@ async fn wait_backoff_preserves_ws_retry_after_across_wake_and_online() {
     );
 
     clear_throttle(&actor.flags.ws_backoff);
-    note_throttle(&actor.flags.ws_backoff, Some(Duration::from_secs(8)));
+    note_throttle(
+        &actor.flags.ws_backoff,
+        Some(Duration::from_secs(8)),
+        tokio::time::Instant::now(),
+    );
     let started = tokio::time::Instant::now();
     let wake_signal = tokio::spawn({
         let wake_tx = wake_tx.clone();
@@ -4176,7 +4185,11 @@ async fn wait_backoff_preserves_ws_retry_after_across_wake_and_online() {
     );
 
     clear_throttle(&actor.flags.ws_backoff);
-    note_throttle(&actor.flags.ws_backoff, Some(Duration::from_secs(20)));
+    note_throttle(
+        &actor.flags.ws_backoff,
+        Some(Duration::from_secs(20)),
+        tokio::time::Instant::now(),
+    );
     let started = tokio::time::Instant::now();
     let stop_signal = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -6221,6 +6234,480 @@ async fn presence_clear_and_left_deliver_under_rapid_typing_burst_and_explicit_o
         }
     }
     assert!(saw_left, "Left frame must never be dropped by burst coalescing");
+
+    client.shutdown().await;
+}
+
+#[derive(Default)]
+struct RejectableSink {
+    pending: Mutex<Vec<(String, Vec<u8>)>>,
+    acked: Mutex<Vec<String>>,
+    rejected: Mutex<Vec<String>>,
+    rows: Mutex<Vec<(Vec<u8>, u64)>>,
+    checkpoints: Mutex<Vec<(Vec<u8>, u64)>>,
+    cursor_advances: Mutex<Vec<u64>>,
+}
+
+impl ChatDocSink for RejectableSink {
+    fn apply_row(&self, bytes: &[u8], cursor: u64) -> RowImportOutcome {
+        lock(&self.rows).push((bytes.to_vec(), cursor));
+        RowImportOutcome::Applied
+    }
+    fn apply_checkpoint(&self, bytes: &[u8], cursor: u64) -> Result<(), String> {
+        lock(&self.checkpoints).push((bytes.to_vec(), cursor));
+        Ok(())
+    }
+    fn contains_frontier(&self, _frontier: &[u8]) -> bool {
+        false
+    }
+    fn advance_cursor(&self, cursor: u64) {
+        lock(&self.cursor_advances).push(cursor);
+    }
+    fn pending_updates(&self) -> Result<Vec<(String, Vec<u8>)>, String> {
+        Ok(lock(&self.pending).clone())
+    }
+    fn acknowledge_update(&self, batch_id: &str) -> Result<(), String> {
+        lock(&self.acked).push(batch_id.to_string());
+        lock(&self.pending).retain(|(id, _)| id != batch_id);
+        Ok(())
+    }
+    fn reject_update(&self, batch_id: &str) -> Result<(), String> {
+        lock(&self.rejected).push(batch_id.to_string());
+        lock(&self.pending).retain(|(id, _)| id != batch_id);
+        Ok(())
+    }
+}
+
+struct PermanentRefuseTransport {
+    pushes: Arc<std::sync::atomic::AtomicUsize>,
+    refuse_body: String,
+    pull_body: Mutex<Vec<u8>>,
+    gate: Option<Arc<Notify>>,
+}
+
+impl ChatTransport for PermanentRefuseTransport {
+    fn fetch_rows(&self, _after: u64) -> BoxFuture<'static, Result<Vec<u8>, SyncError>> {
+        let body = lock(&self.pull_body).clone();
+        Box::pin(async move { Ok(body) })
+    }
+
+    fn push(
+        &self,
+        _batch_id: String,
+        _bytes: Vec<u8>,
+    ) -> BoxFuture<'static, Result<String, SyncError>> {
+        self.pushes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let body = self.refuse_body.clone();
+        let gate = self.gate.clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+            Err(SyncError::Refused(body))
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn http_only_permanent_rejection_rejects_and_unblocks_outbox() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let sink = Arc::new(RejectableSink::default());
+    lock(&sink.pending).push(("b-big".into(), vec![1, 2, 3]));
+    lock(&sink.pending).push(("b-after".into(), vec![4, 5, 6]));
+
+    let pushes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let gate = Arc::new(Notify::new());
+    let transport = Arc::new(PermanentRefuseTransport {
+        pushes: pushes.clone(),
+        refuse_body: r#"{"code":"too_large","message":"push exceeds max bytes"}"#.into(),
+        pull_body: Mutex::new(Vec::new()),
+        gate: Some(gate.clone()),
+    });
+    let (fetch, _) = fetcher(b"");
+    let env = SyncEnv::new(
+        Arc::new(crate::env::SystemClock),
+        Arc::new(crate::env::OsEntropy),
+        crate::env::NodeSignals::isolated(),
+    );
+    let client = ChatClient::connect_with_connector_and_env(
+        connector(Vec::new()),
+        sink.clone(),
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+        Some(transport),
+        None,
+        false,
+        env,
+    )
+    .await
+    .unwrap();
+    let mut events = client.events();
+    gate.notify_one();
+
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    assert_eq!(pushes.load(SeqCst), 1, "must not spin retrying a permanently rejected batch");
+    let rejected = lock(&sink.rejected).clone();
+    assert_eq!(rejected, vec!["b-big".to_string()]);
+    assert_eq!(
+        client.stats().pending_pushes,
+        0,
+        "rejected head and parked suffix must be cleared from active outbox to prevent HoL wedge"
+    );
+    let mut saw_push_rejected = false;
+    while let Ok(ev) = events.try_recv() {
+        if matches!(ev, ChatEvent::PushRejected) {
+            saw_push_rejected = true;
+        }
+    }
+    assert!(saw_push_rejected, "HTTP permanent rejection must emit ChatEvent::PushRejected");
+
+    client.shutdown().await;
+}
+
+#[test]
+fn decode_http_rows_body_errors_on_truncated_frames() {
+    let frame1 = encode(
+        frame_type::STATE,
+        &serde_json::json!({"headSeq": 1, "seqFloor": 0, "checkpointSeq": 0, "checkpointSize": 0}),
+        &[],
+    );
+    let frame2 = encode(
+        frame_type::ROW,
+        &serde_json::json!({"seq": 1, "device": "dev-b", "batchId": "b1"}),
+        &[1, 2, 3, 4],
+    );
+
+    // Valid stream decodes both frames cleanly (little-endian u32 length prefix).
+    let mut valid = Vec::new();
+    valid.extend_from_slice(&(frame1.len() as u32).to_le_bytes());
+    valid.extend_from_slice(&frame1);
+    valid.extend_from_slice(&(frame2.len() as u32).to_le_bytes());
+    valid.extend_from_slice(&frame2);
+    let decoded = decode_http_rows_body(&valid).expect("valid stream decodes");
+    assert_eq!(decoded.len(), 2);
+
+    // Truncated 4-byte length prefix must error.
+    let mut trunc_hdr = valid[..4 + frame1.len()].to_vec();
+    trunc_hdr.extend_from_slice(&[0x00, 0x00]);
+    assert!(decode_http_rows_body(&trunc_hdr).is_err());
+
+    // Truncated frame payload must error (not silently break).
+    let trunc_body = &valid[..valid.len() - 2];
+    assert!(decode_http_rows_body(trunc_body).is_err());
+
+    // Malformed inner frame bytes must error.
+    let mut bad_frame = Vec::new();
+    bad_frame.extend_from_slice(&2u32.to_le_bytes());
+    bad_frame.extend_from_slice(&[0xff, 0x00]);
+    assert!(decode_http_rows_body(&bad_frame).is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn offline_sync_does_not_apply_partial_rows_when_http_pull_body_is_truncated() {
+    let frame1 = encode(
+        frame_type::STATE,
+        &serde_json::json!({"headSeq": 2, "seqFloor": 0, "checkpointSeq": 0, "checkpointSize": 0}),
+        &[],
+    );
+    let frame2 = encode(
+        frame_type::ROW,
+        &serde_json::json!({"seq": 1, "device": "dev-b", "batchId": "b1"}),
+        &[0xaa, 0xbb],
+    );
+    let frame3 = encode(
+        frame_type::ROW,
+        &serde_json::json!({"seq": 2, "device": "dev-b", "batchId": "b2"}),
+        &[0xcc, 0xdd, 0xee, 0xff],
+    );
+    let mut truncated = Vec::new();
+    truncated.extend_from_slice(&(frame1.len() as u32).to_le_bytes());
+    truncated.extend_from_slice(&frame1);
+    truncated.extend_from_slice(&(frame2.len() as u32).to_le_bytes());
+    truncated.extend_from_slice(&frame2);
+    truncated.extend_from_slice(&(frame3.len() as u32).to_le_bytes());
+    truncated.extend_from_slice(&frame3[..frame3.len() - 3]);
+
+    let sink = Arc::new(RejectableSink::default());
+    let transport = Arc::new(PermanentRefuseTransport {
+        pushes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        refuse_body: String::new(),
+        pull_body: Mutex::new(truncated),
+        gate: None,
+    });
+    let (fetch, _) = fetcher(b"");
+    let env = SyncEnv::new(
+        Arc::new(crate::env::SystemClock),
+        Arc::new(crate::env::OsEntropy),
+        crate::env::NodeSignals::isolated(),
+    );
+    let client = ChatClient::connect_with_connector_and_env(
+        connector(Vec::new()),
+        sink.clone(),
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+        Some(transport),
+        None,
+        false,
+        env,
+    )
+    .await
+    .unwrap();
+
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        lock(&sink.rows).is_empty(),
+        "truncated HTTP fetch_rows must not apply partial rows"
+    );
+    assert_eq!(client.stats().cursor, 0, "cursor must not advance on truncated pull");
+
+    client.shutdown().await;
+}
+
+struct GatedCheckpointFetcher {
+    bytes: Vec<u8>,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+    calls: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl CheckpointFetcher for GatedCheckpointFetcher {
+    fn fetch(&self) -> BoxFuture<'static, Result<Vec<u8>, SyncError>> {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let bytes = self.bytes.clone();
+        let entered = self.entered.clone();
+        let release = self.release.clone();
+        Box::pin(async move {
+            entered.notify_one();
+            release.notified().await;
+            Ok(bytes)
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn checkpoint_live_frame_buffer_cap_triggers_clean_resync() {
+    let (p0, mut end0) = pipe_pair();
+    let (p1, mut end1) = pipe_pair();
+    let (p2, mut end2) = pipe_pair();
+    let sink = Arc::new(RecordingSink::default());
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let fetch = Arc::new(GatedCheckpointFetcher {
+        bytes: b"ckpt-5".to_vec(),
+        entered: entered.clone(),
+        release: release.clone(),
+        calls: calls.clone(),
+    });
+    let env = SyncEnv::new(
+        Arc::new(crate::env::SystemClock),
+        Arc::new(crate::env::OsEntropy),
+        crate::env::NodeSignals::isolated(),
+    );
+    let sink_srv = sink.clone();
+    let server = tokio::spawn(async move {
+        // Session 0: initial clean join at cursor 0, then disconnect to trigger reconnect catch-up.
+        serve_join(
+            &mut end0,
+            serde_json::json!({
+                "headSeq": 0,
+                "seqFloor": 0,
+                "checkpointSeq": 0,
+                "checkpointSize": 0
+            }),
+            &[],
+            Vec::new(),
+            false,
+        )
+        .await;
+        drop(end0);
+
+        // Session 1: reconnects behind a checkpoint; flood > MAX_CHECKPOINT_BUFFERED_BYTES while gated.
+        let _hello1 = expect_kind(&mut end1, frame_type::HELLO).await;
+        send(
+            &end1,
+            frame_type::STATE,
+            serde_json::json!({
+                "headSeq": 5,
+                "seqFloor": 5,
+                "checkpointSeq": 5,
+                "checkpointSize": 6
+            }),
+            b"frontier-5",
+        )
+        .await;
+        entered.notified().await;
+
+        // Flood > MAX_CHECKPOINT_BUFFERED_BYTES (16 MiB) of live frames while checkpoint fetch is gated.
+        let big_payload = vec![0xab; 2 * 1024 * 1024];
+        for seq in 6..16u64 {
+            send(
+                &end1,
+                frame_type::ROW,
+                serde_json::json!({"seq": seq, "device": "dev-b", "batchId": format!("live-{seq}")}),
+                &big_payload,
+            )
+            .await;
+        }
+        // Let the actor drain the live frames while fetch_once is still blocked so overflow trips.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // Release checkpoint fetch; client should apply checkpoint, advance cursor to 5,
+        // and reconnect cleanly to resync instead of applying a truncated live buffer.
+        sink_srv
+            .frontier_contained
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        release.notify_one();
+
+        let after2 = serve_join(
+            &mut end2,
+            serde_json::json!({
+                "headSeq": 6,
+                "seqFloor": 5,
+                "checkpointSeq": 5,
+                "checkpointSize": 6
+            }),
+            b"frontier-5",
+            vec![(6, "dev-b", vec![0xcd])],
+            true,
+        )
+        .await;
+        assert_eq!(after2, 5, "reconnect must backfill from checkpoint_seq after buffer overflow");
+        end2
+    });
+
+    let client = ChatClient::connect_with_connector_and_env(
+        connector(vec![p0, p1, p2]),
+        sink.clone(),
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+        None,
+        None,
+        false,
+        env,
+    )
+    .await
+    .unwrap();
+    let _end2 = server.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(lock(&sink.checkpoints).len(), 1);
+    assert_eq!(lock(&sink.checkpoints)[0].1, 5);
+    assert_eq!(client.stats().cursor, 6);
+    assert_eq!(lock(&sink.rows).len(), 1, "only resynced row@6 applied, not overflowed live burst");
+    client.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn push_head_marks_batch_in_flight_preventing_duplicate_push_on_nudge() {
+    let sink = Arc::new(RejectableSink::default());
+    lock(&sink.pending).push(("b2".into(), vec![2]));
+    lock(&sink.pending).push(("b3".into(), vec![3]));
+    let (actor, _shutdown_tx) = test_actor(sink, None);
+    let (mut pipe, mut end) = pipe_pair();
+    let mut in_flight = HashSet::new();
+
+    // push_head sends head batch b2 and must record it in in_flight.
+    assert!(actor.push_head(&mut pipe, &mut in_flight).await);
+    assert!(
+        in_flight.contains("b2"),
+        "push_head must insert pushed batch_id into in_flight"
+    );
+    let first = expect_kind(&mut end, frame_type::PUSH).await;
+    assert_eq!(first.header["batchId"], "b2");
+
+    // Subsequent push_pending (as triggered by nudge) must NOT re-send b2 — only b3!
+    assert!(actor.push_pending(&mut pipe, &mut in_flight).await);
+    let second = expect_kind(&mut end, frame_type::PUSH).await;
+    assert_eq!(
+        second.header["batchId"], "b3",
+        "push_pending must skip b2 already recorded in in_flight by push_head"
+    );
+    assert!(
+        end.rx.try_recv().is_err(),
+        "no duplicate push frames should be queued"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_in_flight_ack_for_parked_batch_does_not_acknowledge_update() {
+    let (p1, mut end1) = pipe_pair();
+    let sink = Arc::new(RejectableSink::default());
+    lock(&sink.pending).push(("b1".into(), vec![1]));
+    lock(&sink.pending).push(("b2".into(), vec![2]));
+    let (fetch, _) = fetcher(b"");
+    let env = SyncEnv::new(
+        Arc::new(crate::env::SystemClock),
+        Arc::new(crate::env::OsEntropy),
+        crate::env::NodeSignals::isolated(),
+    );
+
+    let join = tokio::spawn(ChatClient::connect_with_connector_and_env(
+        connector(vec![p1]),
+        sink.clone(),
+        fetch,
+        "dev-a",
+        0,
+        ChatTuning::default(),
+        None,
+        None,
+        false,
+        env,
+    ));
+    serve_join(
+        &mut end1,
+        serde_json::json!({"headSeq": 0, "seqFloor": 0, "checkpointSeq": 0, "checkpointSize": 0}),
+        &[],
+        Vec::new(),
+        false,
+    )
+    .await;
+    let client = join.await.unwrap().unwrap();
+
+    // Both b1 and b2 go in flight.
+    let f1 = expect_kind(&mut end1, frame_type::PUSH).await;
+    assert_eq!(f1.header["batchId"], "b1");
+    let f2 = expect_kind(&mut end1, frame_type::PUSH).await;
+    assert_eq!(f2.header["batchId"], "b2");
+
+    // Server permanently rejects b1 (which parks b2 behind the rejection barrier and clears active pending),
+    // then a late in-flight ACK(b2) arrives on the wire.
+    send(
+        &end1,
+        frame_type::ERROR,
+        serde_json::json!({"code": "too_large", "message": "too big", "batchId": "b1"}),
+        &[],
+    )
+    .await;
+    send(
+        &end1,
+        frame_type::ACK,
+        serde_json::json!({"batchId": "b2", "seq": 2}),
+        &[],
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    assert_eq!(
+        lock(&sink.rejected).clone(),
+        vec!["b1".to_string()]
+    );
+    assert!(
+        lock(&sink.acked).is_empty(),
+        "late ACK(b2) after b1 rejection must NOT call sink.acknowledge_update(\"b2\"): acked={:?}",
+        lock(&sink.acked)
+    );
+    assert_eq!(client.stats().cursor, 0, "late ACK(b2) must not advance cursor");
 
     client.shutdown().await;
 }

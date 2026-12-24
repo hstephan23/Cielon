@@ -1871,6 +1871,17 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
     }
 }
 
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    let mut hash = OFFSET_BASIS;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
+}
+
 fn salvage_entry(
     v: serde_json::Value,
     strict_err: serde_json::Error,
@@ -1878,12 +1889,7 @@ fn salvage_entry(
     let Some(obj) = v.as_object() else {
         return Err(DocError::Json(strict_err));
     };
-    let stable_hash = {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        v.to_string().hash(&mut hasher);
-        hasher.finish()
-    };
+    let stable_hash = fnv1a_64(v.to_string().as_bytes());
     let str_field = |key: &str| obj.get(key).and_then(|x| x.as_str()).map(str::to_owned);
     let id = str_field("id").unwrap_or_else(|| format!("recovered-{stable_hash:016x}"));
     let role = obj
@@ -2368,23 +2374,41 @@ impl<'a> SegmentWriter<'a> {
         Ok(())
     }
 
-    fn finish_inner(&mut self, folded: &[MessagePart], status: MessageStatus) -> Result<(), DocError> {
+    fn system_now_ms(&self) -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(self.created_at)
+    }
+
+    fn finish_inner(
+        &mut self,
+        folded: &[MessagePart],
+        status: MessageStatus,
+        now_ms: i64,
+    ) -> Result<(), DocError> {
         self.sync(folded)?;
         let map = self.entry_map()?;
         map.insert("status", status_str(status))?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(self.created_at);
         if self.duration_from > 0 {
-            map.insert("durationMs", (now - self.duration_from).max(0))?;
+            map.insert("durationMs", (now_ms - self.duration_from).max(0))?;
         }
         self.doc.commit();
         Ok(())
     }
 
-    pub fn finish(mut self, folded: &[MessagePart], status: MessageStatus) -> Result<(), DocError> {
-        self.finish_inner(folded, status)
+    pub fn finish(self, folded: &[MessagePart], status: MessageStatus) -> Result<(), DocError> {
+        let now = self.system_now_ms();
+        self.finish_at(folded, status, now)
+    }
+
+    pub fn finish_at(
+        mut self,
+        folded: &[MessagePart],
+        status: MessageStatus,
+        now_ms: i64,
+    ) -> Result<(), DocError> {
+        self.finish_inner(folded, status, now_ms)
     }
 
     pub fn finish_returning_state(
@@ -2392,7 +2416,8 @@ impl<'a> SegmentWriter<'a> {
         folded: &[MessagePart],
         status: MessageStatus,
     ) -> Result<(usize, Vec<MessagePart>), DocError> {
-        self.finish_inner(folded, status)?;
+        let now = self.system_now_ms();
+        self.finish_inner(folded, status, now)?;
         Ok(self.into_state())
     }
 
@@ -2401,7 +2426,8 @@ impl<'a> SegmentWriter<'a> {
         folded: &[MessagePart],
         status: MessageStatus,
     ) -> Result<(SegmentHandle, Vec<MessagePart>), DocError> {
-        self.finish_inner(folded, status)?;
+        let now = self.system_now_ms();
+        self.finish_inner(folded, status, now)?;
         Ok(self.into_handle_state())
     }
 }
@@ -4363,5 +4389,43 @@ mod multiplayer_doc_m3_tests {
         doc.commit();
         doc.clear_mission_board().unwrap();
         assert_eq!(doc.try_mission_board().unwrap(), None);
+    }
+
+    #[test]
+    fn salvage_entry_uses_deterministic_fnv1a_hash() {
+        let broken = serde_json::json!({
+            "role": "assistant",
+            "parts": [{"id": "p1", "kind": "text", "text": "hello"}],
+            "createdAt": 1234
+        });
+        let expected_hash = fnv1a_64(broken.to_string().as_bytes());
+        assert_ne!(expected_hash, 0);
+        assert_eq!(fnv1a_64(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a_64(b"foobar"), 0x8594_4171_f739_67e8);
+
+        let a = entry_from_json(broken.clone()).unwrap();
+        let b = entry_from_json(broken).unwrap();
+        assert_eq!(a.id, format!("recovered-{expected_hash:016x}"));
+        assert_eq!(a.id, b.id);
+    }
+
+    #[test]
+    fn segment_writer_finish_at_records_deterministic_duration() {
+        let doc = SessionDoc::init("chat-dur").unwrap();
+        let writer = SegmentWriter::begin(&doc, "msg-1", "dev-1", 10_000).unwrap();
+        writer
+            .finish_at(
+                &[MessagePart::Text {
+                    id: "t0".into(),
+                    text: "done".into(),
+                }],
+                MessageStatus::Complete,
+                14_250,
+            )
+            .unwrap();
+        let entries = doc.read_entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].duration_ms, Some(4_250));
+        assert_eq!(entries[0].status, Some(MessageStatus::Complete));
     }
 }

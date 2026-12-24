@@ -12,7 +12,8 @@ const MAX_ACTIVE: usize = 8;
 
 pub(crate) fn start(inner: &Arc<ClientInner>, wake: Arc<Notify>, cancel: CancellationToken) {
     let weak = Arc::downgrade(inner);
-    crate::runtime::shared().spawn(async move {
+    let sync_env = inner.sync_env.clone();
+    inner.runtime.spawn(async move {
         let mut tasks = tokio::task::JoinSet::new();
         let mut active = HashSet::new();
         let mut after = String::new();
@@ -25,7 +26,7 @@ pub(crate) fn start(inner: &Arc<ClientInner>, wake: Arc<Notify>, cancel: Cancell
             }
             tokio::select! {
                 _ = cancel.cancelled() => return,
-                _ = cielon_sync::wake::until_awake() => {}
+                _ = sync_env.signals.until_awake() => {}
             }
             let Some(inner) = weak.upgrade() else { return };
             let Some(live) = inner.live() else { return };
@@ -137,8 +138,9 @@ async fn deliver(weak: std::sync::Weak<ClientInner>, chat: &str) {
             tracing::debug!(%err, %chat, "host wake retrying");
         }
         let cancel = inner.cancel.clone();
+        let env = inner.sync_env.clone();
         drop(inner);
-        if !super::wait_backoff(&cancel, backoff).await {
+        if !super::wait_backoff_with_env(&cancel, backoff, &env).await {
             return;
         }
         backoff = (backoff * 2).min(super::JOIN_RETRY_CAP);

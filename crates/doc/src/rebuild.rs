@@ -42,8 +42,39 @@ pub fn rebuild_thin_doc(source: &SessionDoc) -> Result<ThinRebuild, DocError> {
     if let Some(summary) = source.fork_handoff_summary() {
         thin.set_fork_handoff_summary(&summary)?;
     }
+    if let Some(session_id) = source.fork_history_session() {
+        thin.set_fork_history_session(&session_id)?;
+    }
+    if source.was_shared() {
+        thin.mark_was_shared()?;
+    }
+    if source.provider_switched() {
+        thin.mark_provider_switched()?;
+    }
+    for (harness, mark) in source.provider_sessions() {
+        thin.set_provider_session(&harness, &mark)?;
+    }
+    let sent_by = source.sent_by();
+    if !sent_by.is_empty() {
+        thin.doc()
+            .get_map("meta")
+            .insert("sentBy", serde_json::to_string(&sent_by)?.as_str())?;
+    }
     if let Some(board) = source.mission_board() {
         thin.set_mission_board(&board)?;
+    }
+    for item in source.read_queue()? {
+        thin.push_queued(&item)?;
+    }
+    if let loro::LoroValue::Map(queued_meta) = source.doc().get_map("queuedMeta").get_value()
+        && !queued_meta.is_empty()
+    {
+        let dst = thin.doc().get_map("queuedMeta");
+        for (k, v) in queued_meta.iter() {
+            if let loro::LoroValue::String(s) = v {
+                dst.insert(k, s.as_str())?;
+            }
+        }
     }
     let mut sidecar = Vec::new();
     let entries = source.read_entries()?;
@@ -771,5 +802,47 @@ mod tests {
         assert!(grant_ref.is_none(), "preexisting output_ref must be cleared");
         assert!(!*grant_trunc);
         assert!(grant_lines.is_none());
+    }
+
+    #[test]
+    fn rebuild_thin_doc_preserves_queue_queued_meta_and_session_metadata() {
+        let source = SessionDoc::init("chat-meta").unwrap();
+        source.set_fork_history_session("hist-123").unwrap();
+        source.mark_was_shared().unwrap();
+        source.mark_provider_switched().unwrap();
+        let mark = crate::schema::ProviderSessionMark {
+            session_id: "sess-abc".into(),
+            cwd: "/repo".into(),
+            seen: Some("turn-9".into()),
+        };
+        source.set_provider_session("claude", &mark).unwrap();
+        source
+            .mark_sent_by("msg-1", serde_json::json!({ "device": "dev-a", "at": 1000 }))
+            .unwrap();
+        let mut q = crate::queue::QueuedMessage::new("q-1", "follow up", "dev-a");
+        q.issued_at = 2_000;
+        q.hold_for_turn_end = true;
+        q.attachments = vec!["img.png".into()];
+        source.push_queued(&q).unwrap();
+        source
+            .set_queued_meta("q-1", Some("user-42"), Some("cmd-99"))
+            .unwrap();
+        source.push_message(&fat_entry("m-1")).unwrap();
+
+        let rebuilt = rebuild_thin_doc(&source).unwrap();
+        let thin = &rebuilt.doc;
+        assert_eq!(thin.fork_history_session().as_deref(), Some("hist-123"));
+        assert!(thin.was_shared());
+        assert!(thin.provider_switched());
+        assert_eq!(thin.provider_session("claude"), Some(mark));
+        assert_eq!(
+            thin.sent_by().get("msg-1"),
+            Some(&serde_json::json!({ "device": "dev-a", "at": 1000 }))
+        );
+        assert_eq!(thin.read_queue().unwrap(), vec![q]);
+        assert_eq!(
+            thin.queued_meta("q-1"),
+            Some((Some("user-42".into()), Some("cmd-99".into())))
+        );
     }
 }

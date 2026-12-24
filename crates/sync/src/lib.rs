@@ -5,6 +5,7 @@ pub mod chat_export;
 pub mod chat_relay;
 pub mod chat_frames;
 pub mod dial;
+pub mod env;
 mod held_sends;
 pub mod net_path;
 pub mod org_client;
@@ -17,12 +18,17 @@ mod types;
 pub mod wake;
 
 pub use chat_client::{
-    ChatClient, ChatDocSink, ChatEvent, ChatStatsSnapshot, ChatTuning, CheckpointFetcher,
+    BinConnector, BinPipe, ChatClient, ChatDocSink, ChatEvent, ChatStatsSnapshot, ChatTuning,
+    CheckpointFetcher,
 };
-pub use org_client::{OrgClient, OrgRoomEvent, OrgTokenRefresher};
+pub use env::{Clock, Entropy, NodeSignals, OsEntropy, SyncEnv, SystemClock};
+pub use org_client::{OrgClient, OrgConnector, OrgPipe, OrgRoomEvent, OrgTokenRefresher};
 pub use registry::{
     ReconnectState, RegistryClient, RegistryEvent, RegistryTransport, RegistryTuning,
+    TextConnector, TextPipe,
 };
+#[cfg(any(test, feature = "mock-server"))]
+pub use store::{StoreFault, StoreFaultHook};
 pub use store::{DocsStore, PendingSidecarCorrection, StoreError};
 pub use store_recovery::{Recovery as StoreRecovery, corruption_seen, marker_path as store_check_marker, request_check as request_store_check};
 pub use types::{

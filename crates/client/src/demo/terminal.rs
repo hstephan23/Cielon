@@ -347,7 +347,7 @@ mod tests {
         let mut late = terminals.subscribe(&id, 1).unwrap();
         assert!(!text(&mut late).contains("Last login"));
         terminals.write(&id, b"\x1b[A").unwrap();
-        assert!(text(&mut rx).ends_with("cargo test -p zeron-veil"));
+        assert!(text(&mut rx).ends_with("cargo test -p cielon-veil"));
     }
 
     #[test]

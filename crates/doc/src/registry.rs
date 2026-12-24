@@ -32,6 +32,14 @@ pub fn encode_hlc(ms: i64, counter: u32, device: &str) -> String {
     format!("{ms:013}-{counter:06}-{device}")
 }
 
+fn parse_hlc(hlc: &str) -> Option<(i64, u32)> {
+    let (ms_str, rest) = hlc.split_once('-')?;
+    let (counter_str, _device) = rest.split_once('-')?;
+    let ms = ms_str.parse::<i64>().ok()?;
+    let counter = counter_str.parse::<u32>().ok()?;
+    Some((ms, counter))
+}
+
 fn hlc_newer(a: &str, b: Option<&str>) -> bool {
     match b {
         None => true,
@@ -46,14 +54,27 @@ pub struct HlcClock {
 }
 
 impl HlcClock {
+    pub fn observe(&mut self, remote: &str) {
+        let Some((remote_ms, remote_counter)) = parse_hlc(remote) else {
+            return;
+        };
+        let remote_counter = remote_counter.min(999_999);
+        if remote_ms > self.last_ms {
+            self.last_ms = remote_ms;
+            self.counter = remote_counter;
+        } else if remote_ms == self.last_ms && remote_counter > self.counter {
+            self.counter = remote_counter;
+        }
+    }
+
     fn next(&mut self, now_ms: i64, device: &str) -> String {
         if now_ms > self.last_ms {
             self.last_ms = now_ms;
             self.counter = 0;
         } else {
-            self.counter += 1;
+            self.counter = self.counter.saturating_add(1);
             if self.counter > 999_999 {
-                self.last_ms += 1;
+                self.last_ms = self.last_ms.saturating_add(1);
                 self.counter = 0;
             }
         }
@@ -195,6 +216,51 @@ pub fn apply_op(row: Option<&RegistryRow>, op: &RowOp) -> (Option<RegistryRow>, 
     if let Some(set) = &op.set {
         for (key, value) in set {
             let clock = op.clock_for(key);
+            if !hlc_newer(clock, base.del_hlc.as_deref()) {
+                continue;
+            }
+            if key == "lastSeenAt" {
+                let existing_ms = base.fields.get(key).and_then(Value::as_i64);
+                let incoming_ms = value.as_i64();
+                let clock_newer = hlc_newer(clock, base.clocks.get(key).map(String::as_str));
+                match (existing_ms, incoming_ms) {
+                    (Some(cur), Some(inc)) => {
+                        if inc > cur {
+                            base.fields.insert(key.clone(), json!(inc));
+                            changed = true;
+                        }
+                        if clock_newer {
+                            base.clocks.insert(key.clone(), clock.to_string());
+                            changed = true;
+                        }
+                    }
+                    (None, Some(inc)) => {
+                        base.fields.insert(key.clone(), json!(inc));
+                        if clock_newer {
+                            base.clocks.insert(key.clone(), clock.to_string());
+                        }
+                        changed = true;
+                    }
+                    (Some(_), None) => {
+                        if clock_newer {
+                            base.clocks.insert(key.clone(), clock.to_string());
+                            changed = true;
+                        }
+                    }
+                    (None, None) => {
+                        if clock_newer {
+                            if value.is_null() {
+                                base.fields.remove(key);
+                            } else {
+                                base.fields.insert(key.clone(), value.clone());
+                            }
+                            base.clocks.insert(key.clone(), clock.to_string());
+                            changed = true;
+                        }
+                    }
+                }
+                continue;
+            }
             if !hlc_newer(clock, base.clocks.get(key).map(String::as_str)) {
                 continue;
             }
@@ -266,6 +332,27 @@ pub fn coalesce_ops(a: &RowOp, b: &RowOp) -> Option<RowOp> {
     }
     for (key, value) in b.set.iter().flatten() {
         let clock = b.clock_for(key);
+        if key == "lastSeenAt" {
+            if let Some((prev_val, prev_clk)) = writes.get_mut(key) {
+                let best_val = match (prev_val.as_i64(), value.as_i64()) {
+                    (Some(p), Some(n)) => json!(p.max(n)),
+                    (Some(p), None) => json!(p),
+                    (None, Some(n)) => json!(n),
+                    (None, None) => {
+                        if hlc_newer(clock, Some(prev_clk)) {
+                            value.clone()
+                        } else {
+                            prev_val.clone()
+                        }
+                    }
+                };
+                *prev_val = best_val;
+                if hlc_newer(clock, Some(prev_clk)) {
+                    *prev_clk = clock.to_string();
+                }
+                continue;
+            }
+        }
         if writes
             .get(key)
             .is_none_or(|(_, prev)| hlc_newer(clock, Some(prev)))
@@ -390,6 +477,7 @@ pub struct RegistryDoc {
     server_seq: u64,
     gc_floor: u64,
     clock: HlcClock,
+    now_ms_fn: std::sync::Arc<dyn Fn() -> i64 + Send + Sync>,
     pending: Vec<PendingBatch>,
     local_only: bool,
     local_writes: bool,
@@ -401,12 +489,20 @@ pub struct RegistryDoc {
 
 impl RegistryDoc {
     pub fn new(device_id: impl Into<String>) -> Self {
+        Self::with_clock(device_id, std::sync::Arc::new(Self::now_ms))
+    }
+
+    pub fn with_clock(
+        device_id: impl Into<String>,
+        clock: std::sync::Arc<dyn Fn() -> i64 + Send + Sync>,
+    ) -> Self {
         Self {
             device_id: device_id.into(),
             authoritative: HashMap::new(),
             server_seq: 0,
             gc_floor: 0,
             clock: HlcClock::default(),
+            now_ms_fn: clock,
             pending: Vec::new(),
             local_only: false,
             local_writes: false,
@@ -415,6 +511,10 @@ impl RegistryDoc {
             unsaved: Some(HashSet::new()),
             rows_parsed: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    pub fn set_clock(&mut self, clock: std::sync::Arc<dyn Fn() -> i64 + Send + Sync>) {
+        self.now_ms_fn = clock;
     }
 
     fn cache_mut(&mut self) -> &mut row_cache::RowCache {
@@ -641,6 +741,7 @@ impl RegistryDoc {
         doc.local_writes = state.local_writes;
         doc.pending = state.pending;
         for row in state.rows {
+            doc.observe_row(&row);
             doc.authoritative
                 .entry(row.kind.clone())
                 .or_default()
@@ -802,16 +903,21 @@ impl RegistryDoc {
         }
         let mut incoming: HashMap<String, HashMap<String, RegistryRow>> = HashMap::new();
         for row in rows {
+            self.observe_row(&row);
             incoming
                 .entry(row.kind.clone())
                 .or_default()
                 .insert(row.id.clone(), row);
         }
         let mut seed: Vec<RowOp> = Vec::new();
-        for (kind, by_id) in &self.authoritative {
-            for (id, row) in by_id {
-                if !incoming.get(kind).is_some_and(|m| m.contains_key(id)) {
-                    seed.push(row_to_seed_op(row));
+        if self.server_seq == 0 {
+            for (kind, by_id) in &self.authoritative {
+                for (id, row) in by_id {
+                    if (self.local_writes || row.seq == 0)
+                        && !incoming.get(kind).is_some_and(|m| m.contains_key(id))
+                    {
+                        seed.push(row_to_seed_op(row));
+                    }
                 }
             }
         }
@@ -939,7 +1045,14 @@ impl RegistryDoc {
         self.pending.iter().any(|b| b.batch == batch && b.held)
     }
 
+    fn observe_row(&mut self, row: &RegistryRow) {
+        if let Some(hlc) = row.max_clock() {
+            self.clock.observe(hlc);
+        }
+    }
+
     fn put_authoritative(&mut self, row: RegistryRow) {
+        self.observe_row(&row);
         self.touch_row(&row.kind, &row.id);
         self.authoritative
             .entry(row.kind.clone())
@@ -952,8 +1065,9 @@ impl RegistryDoc {
     }
 
     fn next_hlc(&mut self) -> String {
+        let now = (self.now_ms_fn)();
         let device = self.device_id.clone();
-        self.clock.next(Self::now_ms(), &device)
+        self.clock.next(now, &device)
     }
 
     fn enqueue_ops(&mut self, ops: Vec<RowOp>) {
@@ -1125,6 +1239,23 @@ impl RegistryDoc {
     }
 
     fn delete_row_ops(&mut self, keys: &[(&str, &str)]) {
+        let max_clocks: Vec<String> = keys
+            .iter()
+            .flat_map(|&(kind, id)| {
+                let auth_max = self
+                    .authoritative
+                    .get(kind)
+                    .and_then(|m| m.get(id))
+                    .and_then(|r| r.max_clock().map(str::to_owned));
+                let overlay_max = self
+                    .overlay_row_or_tombstone(kind, id)
+                    .and_then(|r| r.max_clock().map(str::to_owned));
+                auth_max.into_iter().chain(overlay_max)
+            })
+            .collect();
+        for hlc in &max_clocks {
+            self.clock.observe(hlc);
+        }
         let hlc = self.next_hlc();
         let ops = keys
             .iter()

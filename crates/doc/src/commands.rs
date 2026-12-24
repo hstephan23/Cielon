@@ -138,8 +138,12 @@ pub fn evaluate_command(
         let has_newer_same_kind = cx.entries.iter().any(|other| {
             other.id != entry.id
                 && other.kind() == kind
-                && other.status == SessionCommandStatus::Pending
-                && other.issued_at > entry.issued_at
+                && matches!(
+                    other.status,
+                    SessionCommandStatus::Pending | SessionCommandStatus::Applied
+                )
+                && (other.issued_at > entry.issued_at
+                    || (other.issued_at == entry.issued_at && other.id > entry.id))
         });
         if has_newer_same_kind {
             return CommandDisposition::Superseded;
@@ -297,6 +301,36 @@ mod tests {
         assert_eq!(
             evaluate_command(&entries[1], &context),
             CommandDisposition::Execute
+        );
+    }
+
+    #[test]
+    fn concurrent_interrupts_with_equal_issued_at_break_ties_deterministically_by_id() {
+        let entries = vec![
+            entry("int-a", SessionCommandPayload::Interrupt {}, 1_000),
+            entry("int-b", SessionCommandPayload::Interrupt {}, 1_000),
+        ];
+        let context = cx(&entries, &NEVER, &NEVER, 2_000, None);
+        assert_eq!(
+            evaluate_command(&entries[0], &context),
+            CommandDisposition::Superseded
+        );
+        assert_eq!(
+            evaluate_command(&entries[1], &context),
+            CommandDisposition::Execute
+        );
+    }
+
+    #[test]
+    fn already_applied_newer_interrupt_supersedes_late_older_interrupt() {
+        let late_older = entry("i1", SessionCommandPayload::Interrupt {}, 1_000);
+        let mut applied_newer = entry("i2", SessionCommandPayload::Interrupt {}, 2_000);
+        applied_newer.status = SessionCommandStatus::Applied;
+        let entries = vec![late_older.clone(), applied_newer];
+        let context = cx(&entries, &NEVER, &NEVER, 3_000, None);
+        assert_eq!(
+            evaluate_command(&late_older, &context),
+            CommandDisposition::Superseded
         );
     }
 

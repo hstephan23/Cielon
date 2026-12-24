@@ -294,7 +294,7 @@ impl SessionCore {
             touched_ms: std::sync::atomic::AtomicI64::new(now_ms()),
         });
         let weak = Arc::downgrade(&core);
-        crate::runtime::shared().spawn(async move {
+        client.runtime.spawn(async move {
             loop {
                 tokio::select! {
                     _ = tasks.cancelled() => return,
@@ -394,6 +394,8 @@ impl SessionCore {
                 route: self.relay_route(client, &meta),
                 journaled: self.journaled.load(Ordering::Acquire),
                 path: client.path_gate(),
+                runtime: client.runtime.clone(),
+                sync_env: client.sync_env.clone(),
             },
         );
         let mut slot = lock(&self.room);
@@ -1453,7 +1455,12 @@ impl SessionHandle {
         let mut rx = self.subscribe();
         let cancel = tokio_util::sync::CancellationToken::new();
         let token = cancel.clone();
-        crate::runtime::shared().spawn(async move {
+        let runtime = self
+            .core
+            .client()
+            .map(|c| c.runtime.clone())
+            .unwrap_or_else(|_| crate::runtime::handle());
+        runtime.spawn(async move {
             let first = rx.borrow_and_update().clone();
             f(first);
             loop {

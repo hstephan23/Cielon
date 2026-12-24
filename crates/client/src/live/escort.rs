@@ -172,7 +172,7 @@ impl Escorts {
         let weak: Weak<ClientInner> = Arc::downgrade(inner);
         let upload_id = upload_id.to_owned();
         let cancel = inner.cancel.clone();
-        crate::runtime::shared().spawn(async move {
+        inner.runtime.spawn(async move {
             run(weak.clone(), &upload_id, cancel).await;
             if let Some(inner) = weak.upgrade()
                 && let Some(live) = inner.live()
@@ -233,8 +233,9 @@ async fn run(
                 tracing::warn!(upload = %upload_id, error = %err, "attachment escort failed; retrying");
             }
         }
+        let env = inner.sync_env.clone();
         drop(inner);
-        if !super::wait_backoff(&cancel, backoff).await {
+        if !super::wait_backoff_with_env(&cancel, backoff, &env).await {
             return;
         }
         backoff = (backoff * 2).min(BACKOFF_CAP);

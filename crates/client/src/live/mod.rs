@@ -31,12 +31,16 @@ const PRESENCE_INTERVAL: Duration = Duration::from_secs(15);
 const REGISTRY_SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
 const OFFLINE_PARK: Duration = Duration::from_secs(30);
 
-pub(crate) async fn wait_backoff(cancel: &CancellationToken, wait: Duration) -> bool {
-    let mut wake = cielon_sync::wake::subscribe();
-    let mut online = cielon_sync::wake::subscribe_online();
+pub(crate) async fn wait_backoff_with_env(
+    cancel: &CancellationToken,
+    wait: Duration,
+    env: &cielon_sync::SyncEnv,
+) -> bool {
+    let mut wake = env.signals.subscribe_wake();
+    let mut online = env.signals.subscribe_online();
     while online.try_recv().is_ok() {}
-    let jitter = Duration::from_millis((now_ms().unsigned_abs() % 250) + 1);
-    let wait = if cielon_sync::wake::path_is_offline() {
+    let jitter = Duration::from_millis((env.wall_ms().unsigned_abs() % 250) + 1);
+    let wait = if env.signals.path_is_offline() {
         wait.max(OFFLINE_PARK)
     } else {
         wait + jitter
@@ -49,7 +53,7 @@ pub(crate) async fn wait_backoff(cancel: &CancellationToken, wait: Duration) -> 
     }
     tokio::select! {
         _ = cancel.cancelled() => false,
-        _ = cielon_sync::wake::until_awake() => true,
+        _ = env.signals.until_awake() => true,
     }
 }
 
@@ -202,6 +206,8 @@ pub(crate) struct RegistryPosture {
 pub(crate) struct LiveBackend {
     pub(crate) edge: String,
     pub(crate) store: Arc<DocsStore>,
+    pub(crate) runtime: tokio::runtime::Handle,
+    pub(crate) sync_env: cielon_sync::SyncEnv,
     registry: Mutex<Option<RegistryClient>>,
     org: Mutex<Option<OrgClient>>,
     registry_retry_at: AtomicI64,
@@ -236,6 +242,15 @@ impl LiveBackend {
     }
 
     pub(crate) fn new(inner: &Arc<ClientInner>, store: DocsStore) -> Self {
+        Self::new_with_runtime(inner, store, inner.runtime.clone(), inner.sync_env.clone())
+    }
+
+    pub(crate) fn new_with_runtime(
+        inner: &Arc<ClientInner>,
+        store: DocsStore,
+        runtime: tokio::runtime::Handle,
+        sync_env: cielon_sync::SyncEnv,
+    ) -> Self {
         let bearer = Bearer(Arc::downgrade(inner));
         let edge = inner.config.edge_base().to_owned();
         let store = Arc::new(store);
@@ -247,6 +262,8 @@ impl LiveBackend {
             delivery_wake: Arc::new(Notify::new()),
             edge,
             store,
+            runtime,
+            sync_env,
             registry: Mutex::new(None),
             org: Mutex::new(None),
             registry_retry_at: AtomicI64::new(0),
@@ -267,7 +284,7 @@ impl LiveBackend {
         let path = inner.path_gate();
         let weak = Arc::downgrade(inner);
         let cancel = self.cancel.clone();
-        crate::runtime::shared().spawn(async move {
+        self.runtime.spawn(async move {
             tokio::select! {
                 _ = cancel.cancelled() => return,
                 _ = path.ready() => {}
@@ -295,10 +312,10 @@ impl LiveBackend {
         }
         self.cancel.cancel();
         if let Some(client) = lock(&self.registry).take() {
-            crate::runtime::shared().spawn(client.shutdown());
+            self.runtime.spawn(client.shutdown());
         }
         if let Some(org) = lock(&self.org).take() {
-            crate::runtime::shared().spawn(org.shutdown());
+            self.runtime.spawn(org.shutdown());
         }
         self.relay.shutdown();
         self.flush_registry_now_with(None);
@@ -346,7 +363,8 @@ impl LiveBackend {
 
     pub(crate) fn probe_health(&self) {
         let url = urls::health(&self.edge);
-        crate::runtime::shared().spawn(async move {
+        let signals = self.sync_env.signals.clone();
+        self.runtime.spawn(async move {
             let ok = crate::auth::http()
                 .get(url)
                 .timeout(Duration::from_secs(3))
@@ -354,7 +372,7 @@ impl LiveBackend {
                 .await
                 .is_ok_and(|r| r.status().is_success());
             if ok {
-                cielon_sync::wake::notify_online();
+                signals.notify_online();
             }
         });
     }
@@ -389,7 +407,7 @@ impl LiveBackend {
         if let Some(org) = lock(&self.org).as_ref() {
             org.redial();
         }
-        cielon_sync::wake::notify_online();
+        self.sync_env.signals.notify_online();
     }
 
     pub(crate) fn org_removed_share_version(&self, chat_id: &str) -> Option<u64> {
@@ -426,7 +444,7 @@ impl LiveBackend {
         let cancel = self.cancel.clone();
         let wake = self.registry_save.clone();
         let dirty = self.registry_dirty.clone();
-        crate::runtime::shared().spawn(async move {
+        self.runtime.spawn(async move {
             loop {
                 let wait = wake.notified();
                 if !dirty.load(Ordering::Acquire) {
@@ -476,19 +494,21 @@ impl LiveBackend {
         let doc = inner.workspace.doc().clone();
         let device_id = inner.config.device_id.clone();
         let path = inner.path_gate();
-        crate::runtime::shared().spawn(async move {
+        let sync_env = self.sync_env.clone();
+        self.runtime.spawn(async move {
             let mut backoff = JOIN_RETRY_BASE;
             let client = loop {
                 tokio::select! {
                     _ = cancel.cancelled() => return,
                     _ = path.ready() => {}
                 }
-                let attempt = RegistryClient::connect_via_transport(
+                let attempt = RegistryClient::connect_via_transport_with_env(
                     provider.clone(),
                     doc.clone(),
                     &device_id,
                     RegistryTuning::default(),
                     transport.clone(),
+                    sync_env.clone(),
                 );
                 let result = tokio::select! {
                     _ = cancel.cancelled() => return,
@@ -503,15 +523,15 @@ impl LiveBackend {
                 if let Some(live) = inner.live() {
                     *lock(&live.registry_failure) = Some(failure);
                     live.registry_retry_at
-                        .store(now_ms() + backoff.as_millis() as i64, Ordering::Release);
+                        .store(sync_env.wall_ms() + backoff.as_millis() as i64, Ordering::Release);
                 }
                 drop(inner);
-                if !wait_backoff(&cancel, backoff).await {
+                if !wait_backoff_with_env(&cancel, backoff, &sync_env).await {
                     return;
                 }
                 backoff = (backoff * 2).min(JOIN_RETRY_CAP);
             };
-            client.set_presence(now_ms());
+            client.set_presence(sync_env.wall_ms());
             let mut events = client.events();
             {
                 let Some(inner) = weak.upgrade() else { return };
@@ -584,14 +604,21 @@ impl LiveBackend {
         let weak = Arc::downgrade(inner);
         let cancel = self.cancel.clone();
         let path = inner.path_gate();
-        crate::runtime::shared().spawn(async move {
+        let runtime = self.runtime.clone();
+        let sync_env = self.sync_env.clone();
+        self.runtime.spawn(async move {
             tokio::select! {
                 _ = cancel.cancelled() => return,
                 _ = path.ready() => {}
             }
             let Some(inner) = weak.upgrade() else { return };
             let Some(live) = inner.live() else { return };
-            let org_client = OrgClient::spawn(provider, Some(token_changes), Some(refresher));
+            let org_client = OrgClient::spawn_with_env(
+                provider,
+                Some(token_changes),
+                Some(refresher),
+                sync_env,
+            );
             let mut events = org_client.events();
             if org_client.connected() {
                 inner.sync_org_from_client(&org_client);
@@ -599,7 +626,7 @@ impl LiveBackend {
             {
                 let mut slot = lock(&live.org);
                 if cancel.is_cancelled() {
-                    crate::runtime::shared().spawn(org_client.shutdown());
+                    runtime.spawn(org_client.shutdown());
                     return;
                 }
                 *slot = Some(org_client);

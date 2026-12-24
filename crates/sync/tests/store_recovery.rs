@@ -161,3 +161,52 @@ fn a_sleep_leaves_the_database_file_whole_and_the_wal_empty() {
     assert!(alone.recovery().is_none());
     assert_eq!(alone.load_snapshot("chat-49").unwrap(), Some(vec![1u8; 2000]));
 }
+
+#[test]
+fn salvage_preserves_sync_job_clock_and_recovers_wal_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    store_with_data(dir.path());
+    let path = dir.path().join("docs.sqlite3");
+
+    // Advance sync_job_clock to 5 and complete the job (so chat_sync_jobs is empty
+    // while sync_job_clock.value == 5), AND leave a brand-new snapshot uncheckpointed in WAL.
+    {
+        let store = DocsStore::open(dir.path()).unwrap();
+        for _ in 0..5 {
+            store.schedule_sync_job("chat-sync", "wake").unwrap();
+        }
+        assert_eq!(store.sync_job_version("chat-sync", "wake").unwrap(), Some(5));
+        store.complete_sync_job("chat-sync", "wake", 5).unwrap();
+        assert_eq!(store.sync_job_version("chat-sync", "wake").unwrap(), None);
+
+        store.save_snapshot("wal-only-chat", b"in-wal-before-crash").unwrap();
+        let wal = dir.path().join("docs.sqlite3-wal");
+        assert!(
+            std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0) > 0,
+            "wal-only-chat and sync_job_clock update must still be in WAL"
+        );
+        // Drop without flush_for_sleep, leaving WAL uncheckpointed alongside main DB.
+        drop(store);
+    }
+
+    // Corrupt a page in the main database file while leaving the -wal intact.
+    let n = pages(&path);
+    assert!(n > 20);
+    smash_page(&path, n - 5);
+
+    let store = DocsStore::open(dir.path()).unwrap();
+    assert!(store.recovery().is_some(), "damage must trigger salvage recovery");
+    assert_eq!(
+        store.load_snapshot("wal-only-chat").unwrap(),
+        Some(b"in-wal-before-crash".to_vec()),
+        "salvage must recover committed WAL frames from the quarantined database"
+    );
+
+    // Scheduling a new sync job must advance from the preserved clock (>= 6), NOT reset to 1!
+    store.schedule_sync_job("chat-sync", "wake").unwrap();
+    let next_version = store.sync_job_version("chat-sync", "wake").unwrap().unwrap();
+    assert!(
+        next_version >= 6,
+        "sync_job_clock must survive salvage recovery (got version {next_version}, expected >= 6)"
+    );
+}
