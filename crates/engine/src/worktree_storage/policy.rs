@@ -1039,19 +1039,38 @@ impl Storage {
                     _ = shutdown.cancelled() => break,
                     _ = tokio::time::sleep(delay) => (),
                     _ = s.0.changed.notified() => {
-                        let manager = s.clone();
-                        let pending =
-                            tokio::task::spawn_blocking(move || manager.has_pending_hibernate())
-                                .await
-                                .unwrap_or(false);
-                        let debounce = if pending {
-                            Duration::from_secs(5)
-                        } else {
-                            Duration::from_secs(60)
+                        let mut deadline = tokio::time::Instant::now() + {
+                            let manager = s.clone();
+                            let pending =
+                                tokio::task::spawn_blocking(move || manager.has_pending_hibernate())
+                                    .await
+                                    .unwrap_or(false);
+                            if pending {
+                                Duration::from_secs(5)
+                            } else {
+                                Duration::from_secs(60)
+                            }
                         };
-                        tokio::select! {
-                            _ = shutdown.cancelled() => break,
-                            _ = tokio::time::sleep(debounce) => ()
+                        loop {
+                            tokio::select! {
+                                _ = shutdown.cancelled() => return,
+                                _ = tokio::time::sleep_until(deadline) => break,
+                                _ = s.0.changed.notified() => {
+                                    let manager = s.clone();
+                                    let pending = tokio::task::spawn_blocking(move || {
+                                        manager.has_pending_hibernate()
+                                    })
+                                    .await
+                                    .unwrap_or(false);
+                                    if pending {
+                                        let short = tokio::time::Instant::now()
+                                            + Duration::from_secs(5);
+                                        if short < deadline {
+                                            deadline = short;
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
