@@ -8,6 +8,7 @@ local motion = require("@ds/motion")
 local route = require("@app/screens/shell/route")
 local view = require("@app/screens/shell/view")
 local boundary = require("@app/screens/shell/boundary")
+local keys = require("@app/screens/shell/keys")
 local sessions = require("@account/sessions")
 local navigator = require("@account/navigator")
 local NavIdentity = require("@app/screens/chat/navigator_identity")
@@ -222,7 +223,40 @@ local function customize()
 	design:set(true)
 end
 
+local HORIZON_KEYS: { keys.Key } = {
+	{ id = "horizon.mission_control", title = "Mission Control", key = "cmd+shift+h", group = "Horizon", menu = "View" },
+	{ id = "horizon.navigator", title = "New Navigator", key = "cmd+alt+n", group = "Horizon", menu = "File" },
+	{ id = "horizon.toggle_deck", title = "Toggle Fleet Observatory", key = "cmd+shift+d", group = "Horizon", menu = "View" },
+	{ id = "horizon.toggle_mission", title = "Toggle Mission Board", key = "cmd+shift+m", group = "Horizon", menu = "View" },
+	{ id = "horizon.conversations", title = "Recent conversations", key = "cmd+shift+o", group = "Horizon", menu = "Go" },
+	{ id = "horizon.projects", title = "Filter projects", key = "cmd+alt+p", group = "Horizon", menu = "Go" },
+	{ id = "horizon.all_navigators", title = "All Navigators", key = "cmd+shift+g", group = "Horizon", menu = "View" },
+	{ id = "horizon.active_agents", title = "Active agents", key = "cmd+alt+a", group = "Horizon", menu = "View" },
+	{ id = "horizon.design", title = "Design Mode", key = "cmd+shift+,", group = "Horizon", menu = "View" },
+	{ id = "horizon.toggle_dock", title = "Toggle floating dock", key = "cmd+alt+d", group = "Horizon", menu = "View" },
+	{ id = "horizon.cycle_sidebar", title = "Cycle sidebar mode", key = "cmd+alt+b", group = "Horizon", menu = "View" },
+	{ id = "horizon.toggle_home_mode", title = "Switch Chat / Navigator mode", key = "cmd+alt+m", group = "Horizon", menu = "File" },
+	{ id = "horizon.promote", title = "Promote chat to Navigator", key = "cmd+alt+shift+n", group = "Horizon", menu = "File" },
+}
+keys.register_extra(HORIZON_KEYS)
+
+local function tip_with_key(label: string, command_id: string?): Node | string
+	if not command_id then
+		return label
+	end
+	return ds.Tooltip {
+		function(): string
+			local combo = keys.combo(command_id)
+			if combo == "" then
+				return label
+			end
+			return `{label} ({ui.shortcut_text(combo)})`
+		end,
+	}
+end
+
 function M.register()
+	keys.register_extra(HORIZON_KEYS)
 	Travel.bind(function() return live:peek().cards end, Cards.remember)
 	-- Only decide once. A later feed update must never cover an active draft.
 	ui.effect(function()
@@ -230,18 +264,75 @@ function M.register()
 		local overview = #live:get().cards > 0 and not require("@app/screens/chat/shared").has_new_draft()
 		route.home_view:set(if overview then "overview" else "draft")
 	end)
-	ui.command { id = "horizon.mission_control", title = "Mission Control", menu = "View", run = home }
-	ui.command { id = "horizon.all_navigators", title = "All Navigators", menu = "View", run = function()
+	local function cmd(id: string, run: () -> ())
+		local k = keys.get(id)
+		assert(k ~= nil, `missing Horizon shortcut metadata for {id}`)
+		ui.command {
+			id = id,
+			title = keys.title(k),
+			menu = k.menu,
+			key = keys.key(id),
+			run = run,
+		}
+	end
+	cmd("horizon.mission_control", home)
+	cmd("horizon.navigator", function()
+		M.new_chat(true)
+		local shared: any = boundary.load("@app/screens/chat/shared")
+		if shared and shared.focus then
+			shared.focus:add(1)
+		end
+	end)
+	cmd("horizon.conversations", function()
+		if route.current:peek().name == "settings" then
+			route.leave_settings()
+		end
+		conversations:set(true)
+	end)
+	cmd("horizon.projects", function()
+		home()
+		choosing:set(true)
+	end)
+	cmd("horizon.all_navigators", function()
 		home()
 		gallery:set(true)
-	end }
-	ui.command { id = "horizon.active_agents", title = "Active agents", menu = "View", run = function()
+	end)
+	cmd("horizon.active_agents", function()
 		home()
 		agents:set(true)
-	end }
-	ui.command { id = "horizon.promote", title = "Promote chat to Navigator", menu = "File", run = promote }
-	ui.command { id = "horizon.design", title = "Design Mode", menu = "View", run = customize }
-	ui.command { id = "horizon.navigator", title = "New Navigator", menu = "File", run = function() M.new_chat(true) end }
+	end)
+	cmd("horizon.design", customize)
+	cmd("horizon.toggle_dock", function()
+		local next_on = not M.show_dock:peek()
+		M.show_dock:set(next_on)
+		if design:peek() then
+			draft_dock:set(next_on)
+		end
+	end)
+	cmd("horizon.cycle_sidebar", function()
+		local cur = constellation.mode:peek()
+		local next_mode: constellation.SidebarMode = if cur == "hidden" then "rail" elseif cur == "rail" then "pinned" else "hidden"
+		constellation.set_mode(next_mode)
+	end)
+	cmd("horizon.toggle_home_mode", function()
+		local next_kind: "standard" | "navigator" = if navigator.new_kind:peek() == "navigator" then "standard" else "navigator"
+		navigator.new_kind:set(next_kind)
+		local cur = route.current:peek()
+		local on_home_draft = cur.name == "home" and route.home_view:peek() == "draft"
+		if not on_home_draft then
+			local shared: any = boundary.load("@app/screens/chat/shared")
+			if shared and shared.has_new_draft and shared.has_new_draft() then
+				route.resume_draft()
+			else
+				local id = project:peek()
+				route.new_chat(if id == "" or not live:peek().filter then nil elseif id == "::no_project" then "none" else id)
+			end
+			if shared and shared.focus then
+				shared.focus:add(1)
+			end
+		end
+	end)
+	cmd("horizon.promote", promote)
 end
 
 function M.key(e: any): boolean
@@ -259,9 +350,9 @@ function M.key(e: any): boolean
 	return false
 end
 
-local function action(id: string, icon: any, title: string, run: () -> (), direction: number?): Node
+local function action(id: string, icon: any, title: string, run: () -> (), direction: number?, command_id: string?): Node
 	return ui.button {
-		id = id, label = title, tooltip = title, cursor = "pointer",
+		id = id, label = title, tooltip = tip_with_key(title, command_id), cursor = "pointer",
 		w = 32, h = 32, shrink = 0, rounded = "$radius.full", items = "center", justify = "center",
 		border = 1, border_color = "$border.subtle", color = "$text.secondary",
 		hover = { bg = "$hover", color = "$text.primary" }, active = { bg = "$pressed" }, focus = control.ring,
@@ -434,7 +525,7 @@ M.View = ui.component(function(): Node
 			w_full = true, grow = 1, min_h = 0, overscroll = "contain",
 			ui.column {
 				w = function() return ui.raw(w(), "centered Mission Control content") end,
-				self = "center", shrink = 0, pb = "$space.5",
+				self = "center", shrink = 0, pb = ui.raw(88, "clear the floating dock when scrolled to the bottom"),
 				pt = function() return ui.raw(if compact() then 14 else math.clamp(height:get() * .07, 28, 72), "header breathing room") end,
 				ui.row {
 					w_full = true, gap = "$space.2", items = "center", justify = "between",
@@ -468,7 +559,7 @@ M.View = ui.component(function(): Node
 					ui.show(function() return not agents:get() end, function()
 						return ui.row {
 							shrink = 0, gap = "$space.2", items = "center",
-							action("mission-gallery", "widget", "All Navigators", function() gallery:set(true) end),
+							action("mission-gallery", "widget", "All Navigators", function() gallery:set(true) end, nil, "horizon.all_navigators"),
 							ui.show(function() return #live:get().cards > Cards.columns(w()) end, function()
 								return ui.row {
 									gap = "$space.2",
@@ -508,7 +599,7 @@ local function lift_prompt(anchor: Ref)
 	anime.animate(shared.prompt_lift, { value = { 1, 0 }, duration = if level == 2 then 375 else 255, ease = "out(3)" })
 end
 
-local function dock_button(pointer: State<number>, id: string, label: string, icon: any, run: () -> ()): Node
+local function dock_button(pointer: State<number>, id: string, label: string, icon: any, run: () -> (), command_id: string?): Node
 	local anchor = ui.ref()
 	local hovered = ui.use_state(false)
 	local pressed = ui.use_state(false)
@@ -530,7 +621,7 @@ local function dock_button(pointer: State<number>, id: string, label: string, ic
 		return if dx then math.exp(-0.5 * (dx / (if motion.level() == 2 then 49 else 43.5)) ^ 2) else 0
 	end)
 	return ui.button {
-		id = "mission-dock-" .. id, label = label, tooltip = label, cursor = "pointer",
+		id = "mission-dock-" .. id, label = label, tooltip = tip_with_key(label, command_id), cursor = "pointer",
 		ref = anchor, relative = true, w = DOCK_SIZE, h = DOCK_SIZE, shrink = 0, rounded = ui.raw(14, "dock button"),
 		items = "center", justify = "center", focus = control.ring, p = 0, bg = "#00000000",
 		tooltip_delay = 420, tooltip_placement = { side = "top", align = "center", offset = 24 },
@@ -578,10 +669,10 @@ end
 
 M.Dock = ui.component(function(): Node
 	local pointer = ui.use_state(-1)
-	local function optional(id: string, label: string, icon: any, run: () -> ()): Node
+	local function optional(id: string, label: string, icon: any, run: () -> (), command_id: string?): Node
 		return ui.show(function(): boolean
 			return (if design:get() then draft_shortcuts:get() else shortcuts:get())[id] == true
-		end, function(): Node return dock_button(pointer, id, label, icon, run) end)
+		end, function(): Node return dock_button(pointer, id, label, icon, run, command_id) end)
 	end
 	return ui.row {
 		w_full = true, h = 68, shrink = 0, justify = "center", items = "center", pointer_events = "none",
@@ -591,14 +682,15 @@ M.Dock = ui.component(function(): Node
 			on_hover = function(inside: boolean) if not inside then pointer:set(-1) end end,
 			pointer_events = "auto", shrink = 0, items = "center", gap = "$space.2", p = "$space.2",
 			rounded = ui.raw(22, "floating dock corners"), bg = "$surface.raised", border = 1, border_color = "$border",
-			dock_button(pointer, "home", "Mission Control", "widget", home),
+			shadow = "$shadow.md",
+			dock_button(pointer, "home", "Mission Control", "widget", home, "horizon.mission_control"),
 			optional("projects", "Projects", "folder", function()
 				home()
 				choosing:set(true)
-			end),
-			dock_button(pointer, "new", "Quick prompt", "plus", function() M.new_chat(false) end),
-			optional("chats", "Conversations", "chat-round-line", function() conversations:set(true) end),
-			optional("settings", "Settings", "settings-minimalistic", function() route.settings() end),
+			end, "horizon.projects"),
+			dock_button(pointer, "new", "Quick prompt", "plus", function() M.new_chat(false) end, "shell.new_chat"),
+			optional("chats", "Conversations", "chat-round-line", function() conversations:set(true) end, "horizon.conversations"),
+			optional("settings", "Settings", "settings-minimalistic", function() route.settings() end, "shell.settings"),
 		},
 	}
 end)

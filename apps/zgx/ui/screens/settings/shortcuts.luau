@@ -9,17 +9,20 @@ local M = {}
 M.ID = "shortcuts"
 M.TITLE = "Shortcuts"
 
-export type Key = { id: string, title: string, key: string?, group: string?, menu: string? }
-
-local function keys(): { Key }
-	local ok, shell_keys = pcall(require, "@app/screens/shell/keys")
-	local list = if ok and type(shell_keys) == "table" then (shell_keys :: any).LIST else nil
-	return if type(list) == "table" then list :: { Key } else {}
-end
+export type Key = { id: string, title: string, key: string?, group: string?, menu: string?, fixed: boolean? }
 
 local function shell_keys(): any
 	local ok, k = pcall(require, "@app/screens/shell/keys")
 	return if ok and type(k) == "table" then k else nil
+end
+
+local function keys(): { Key }
+	local s = shell_keys()
+	if s and s.all then
+		return s.all() :: { Key }
+	end
+	local list = if s then s.LIST else nil
+	return if type(list) == "table" then list :: { Key } else {}
 end
 local function title_of(k: Key): string
 	local s = shell_keys()
@@ -42,13 +45,14 @@ local GROUP_KEYS: { [string]: string } = {
 	Panels = "shell.keys.group.panels",
 	Go = "shell.keys.group.go",
 	App = "shell.keys.group.app",
+	Horizon = "shell.keys.group.horizon",
 }
 local function group_message(group: string?): (string | Message)?
 	local key = if group then GROUP_KEYS[group] else nil
 	return if key then ui.t(key) else group
 end
 
-local ORDER = { "Sessions", "Panels", "Go", "App" }
+local ORDER = { "Sessions", "Panels", "Go", "App", "Horizon" }
 
 local function grouped(): { { name: string, keys: { Key } } }
 	local by: { [string]: { Key } } = {}
@@ -79,7 +83,7 @@ local function grouped(): { { name: string, keys: { Key } } }
 	return out
 end
 
-do
+ui.effect(function()
 	local rows = {}
 	for _, k in keys() do
 		if k.key then
@@ -93,7 +97,7 @@ do
 		terms = ui.t("settings.shortcuts.appshot.terms"),
 	})
 	search.index(M.ID, ui.t("settings.shortcuts.title"), ui.t("settings.shortcuts.terms"), rows)
-end
+end)
 
 local function appshot(): Node?
 	local ok, appshots = pcall(require, "@app/screens/chat/appshots")
@@ -140,7 +144,7 @@ end
 
 local function binding(k: Key): Node
 	local s = shell_keys()
-	if not (s and s.combo) then
+	if k.fixed or not (s and s.combo) then
 		return ds.Kbd { keys = k.key :: string }
 	end
 	local id = k.id
@@ -165,6 +169,7 @@ local function binding(k: Key): Node
 			value = function(): string
 				return s.combo(id)
 			end,
+			clearable = true,
 			label = function(): string
 				return title_of(k)
 			end :: any,
@@ -177,10 +182,12 @@ local function binding(k: Key): Node
 				end
 			end,
 			on_change = function(combo: string)
-				local owner = s.owner(combo, id)
-				if owner then
-					notice:set(ui.t("settings.shortcuts.taken", { keys = Shortcut.shown(combo), name = owner_name(owner) }):get())
-					return
+				if combo ~= "" then
+					local owner = s.owner(combo, id)
+					if owner then
+						notice:set(ui.t("settings.shortcuts.taken", { keys = Shortcut.shown(combo), name = owner_name(owner) }):get())
+						return
+					end
 				end
 				notice:set(nil)
 				s.bind(id, combo)
@@ -208,7 +215,7 @@ local function restore(): Node?
 	})
 end
 
-function M.view(): Node
+local function sections_view(): Node
 	local sections: { Node } = {}
 	for _, g in grouped() do
 		local rows: { Node } = {}
@@ -240,6 +247,22 @@ function M.view(): Node
 			size = "sm",
 		})
 	end
+	return ui.column {
+		w_full = true,
+		gap = "$space.6",
+		table.unpack(sections),
+	}
+end
+
+function M.view(): Node
+	local s = shell_keys()
+	local body: Node = if s and s.version
+		then ui.presence(function(): number
+			return s.version:get()
+		end, function(): Node
+			return sections_view()
+		end, { w_full = true })
+		else sections_view()
 	return ds.Settings.Page {
 		title = ui.t("settings.shortcuts.title") :: any,
 		description = function(): string
@@ -249,7 +272,7 @@ function M.view(): Node
 			return notice:get() or ui.t("settings.shortcuts.description"):get()
 		end :: any,
 		trail = restore(),
-		table.unpack(sections),
+		body,
 	}
 end
 

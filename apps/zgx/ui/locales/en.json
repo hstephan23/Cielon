@@ -3593,13 +3593,30 @@
         "shell_split_columns": "Split: Side-by-side columns",
         "shell_split_lens_chat": "Split pane: Chat",
         "shell_split_lens_files": "Split pane: Files",
-        "shell_split_lens_preview": "Split pane: Preview"
+        "shell_split_lens_preview": "Split pane: Preview",
+        "router_back": "Back",
+        "router_forward": "Forward",
+        "shell_shortcuts": "Keyboard shortcuts",
+        "horizon_mission_control": "Mission Control",
+        "horizon_navigator": "New Navigator",
+        "horizon_toggle_deck": "Toggle Fleet Observatory",
+        "horizon_toggle_mission": "Toggle Mission Board",
+        "horizon_conversations": "Recent conversations",
+        "horizon_projects": "Filter projects",
+        "horizon_all_navigators": "All Navigators",
+        "horizon_active_agents": "Active agents",
+        "horizon_design": "Design Mode",
+        "horizon_toggle_dock": "Toggle floating dock",
+        "horizon_cycle_sidebar": "Cycle sidebar mode",
+        "horizon_toggle_home_mode": "Switch Chat / Navigator mode",
+        "horizon_promote": "Promote chat to Navigator"
       },
       "group": {
         "sessions": "Sessions",
         "panels": "Panels",
         "go": "Go",
-        "app": "App"
+        "app": "App",
+        "horizon": "Horizon"
       }
     },
     "palette": {
