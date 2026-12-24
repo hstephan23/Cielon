@@ -113,7 +113,7 @@ impl TerminalReplies {
 }
 
 fn write(inner: &Arc<ClientInner>, relay: &Arc<dyn Relay>, info: &TerminalInfo, bytes: Vec<u8>) {
-    let _runtime = crate::runtime::handle().enter();
+    let _runtime = inner.runtime.enter();
     for chunk in bytes.chunks(MAX_WRITE).filter(|c| !c.is_empty()) {
         let _ = inner.remote_terminals.send(
             relay,
@@ -139,7 +139,7 @@ impl TerminalLink {
         let Some(inner) = self.inner.upgrade() else {
             return;
         };
-        let _runtime = crate::runtime::handle().enter();
+        let _runtime = inner.runtime.enter();
         let _ = inner.remote_terminals.send(
             &self.relay,
             &self.info.device_id,
@@ -153,7 +153,11 @@ impl TerminalLink {
 
     pub fn close(&self) {
         let (relay, info, weak) = (self.relay.clone(), self.info.clone(), self.inner.clone());
-        crate::runtime::shared().spawn(async move {
+        let runtime = weak
+            .upgrade()
+            .map(|inner| inner.runtime.clone())
+            .unwrap_or_else(crate::runtime::handle);
+        runtime.spawn(async move {
             let params = json!({ "terminalId": info.id });
             for attempt in 0..5u64 {
                 if attempt > 0 {
@@ -224,7 +228,7 @@ impl Client {
         if let Some(direct) = self.inner.live().and_then(|live| live.direct()) {
             direct.warm(&info.device_id);
         }
-        crate::runtime::shared().spawn(follow(
+        self.inner.runtime.spawn(follow(
             Arc::downgrade(&self.inner),
             relay.clone(),
             direct,

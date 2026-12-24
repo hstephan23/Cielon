@@ -77,9 +77,18 @@ impl EventPump {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn start(self: &Arc<Self>, cancel: CancellationToken) {
+        self.start_on(&crate::runtime::handle(), cancel);
+    }
+
+    pub(crate) fn start_on(
+        self: &Arc<Self>,
+        runtime: &tokio::runtime::Handle,
+        cancel: CancellationToken,
+    ) {
         let pump = self.clone();
-        crate::runtime::shared().spawn(async move {
+        runtime.spawn(async move {
             loop {
                 tokio::select! {
                     _ = cancel.cancelled() => return,

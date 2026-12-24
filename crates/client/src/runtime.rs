@@ -22,14 +22,22 @@ pub fn handle() -> Handle {
     shared().handle().clone()
 }
 
+pub async fn run_on<F, T>(handle: &Handle, fut: F) -> Result<T, ClientError>
+where
+    F: Future<Output = Result<T, ClientError>> + Send + 'static,
+    T: Send + 'static,
+{
+    match handle.spawn(fut).await {
+        Ok(result) => result,
+        Err(err) if err.is_cancelled() => Err(ClientError::Closed),
+        Err(err) => Err(ClientError::Internal(format!("task panicked: {err}"))),
+    }
+}
+
 pub async fn run<F, T>(fut: F) -> Result<T, ClientError>
 where
     F: Future<Output = Result<T, ClientError>> + Send + 'static,
     T: Send + 'static,
 {
-    match shared().spawn(fut).await {
-        Ok(result) => result,
-        Err(err) if err.is_cancelled() => Err(ClientError::Closed),
-        Err(err) => Err(ClientError::Internal(format!("task panicked: {err}"))),
-    }
+    run_on(shared().handle(), fut).await
 }

@@ -42,9 +42,9 @@ where
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CloseInfo {
-    pub(crate) code: u16,
-    pub(crate) reason: String,
+pub struct CloseInfo {
+    pub code: u16,
+    pub reason: String,
 }
 
 pub(crate) async fn pump<S, T>(

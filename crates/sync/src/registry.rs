@@ -1,5 +1,5 @@
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use cielon_doc::{PendingBatch, RegistryDoc, RegistryRow, StateOutcome};
 
+use crate::env::SyncEnv;
 use crate::types::{RoomStatsSnapshot, StaticUrl, SyncError, UrlProvider};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -107,12 +108,12 @@ enum ServerFrame {
     },
 }
 
-pub(crate) struct TextPipe {
-    pub(crate) tx: mpsc::Sender<String>,
-    pub(crate) rx: mpsc::Receiver<String>,
+pub struct TextPipe {
+    pub tx: mpsc::Sender<String>,
+    pub rx: mpsc::Receiver<String>,
 }
 
-pub(crate) trait TextConnector: Send + Sync + 'static {
+pub trait TextConnector: Send + Sync + 'static {
     fn connect(&self) -> BoxFuture<'static, Result<TextPipe, SyncError>>;
 }
 
@@ -192,15 +193,31 @@ impl Stats {
     }
 }
 
-fn epoch_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct HttpsSyncGuard {
+    doc: Arc<Mutex<RegistryDoc>>,
+    busy: Arc<std::sync::atomic::AtomicBool>,
+    released: bool,
+}
+
+impl HttpsSyncGuard {
+    fn release(&mut self) {
+        if !self.released {
+            self.released = true;
+            lock(&self.doc).release_https();
+        }
+    }
+}
+
+impl Drop for HttpsSyncGuard {
+    fn drop(&mut self) {
+        self.release();
+        self.busy
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 pub struct RegistryClient {
@@ -216,6 +233,8 @@ pub struct RegistryClient {
     last_asked: Arc<Mutex<Option<tokio::time::Instant>>>,
     stats: Arc<Stats>,
     task: Option<tokio::task::JoinHandle<()>>,
+    offline_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    env: SyncEnv,
 }
 
 impl RegistryClient {
@@ -242,7 +261,15 @@ impl RegistryClient {
         tuning: RegistryTuning,
     ) -> Result<Self, SyncError> {
         let connector = Arc::new(WsTextConnector { url: provider });
-        Self::connect_with_transport(connector, doc, device_id, tuning, None).await
+        Self::connect_with_connector_and_env(
+            connector,
+            doc,
+            device_id,
+            tuning,
+            None,
+            SyncEnv::production(),
+        )
+        .await
     }
 
     pub async fn connect_via_transport(
@@ -252,25 +279,81 @@ impl RegistryClient {
         tuning: RegistryTuning,
         transport: Arc<dyn RegistryTransport>,
     ) -> Result<Self, SyncError> {
-        let connector = Arc::new(WsTextConnector { url: provider });
-        Self::connect_with_transport(connector, doc, device_id, tuning, Some(transport)).await
+        Self::connect_via_transport_with_env(
+            provider,
+            doc,
+            device_id,
+            tuning,
+            transport,
+            SyncEnv::production(),
+        )
+        .await
     }
 
+    pub async fn connect_via_transport_with_env(
+        provider: Arc<dyn UrlProvider>,
+        doc: Arc<Mutex<RegistryDoc>>,
+        device_id: &str,
+        tuning: RegistryTuning,
+        transport: Arc<dyn RegistryTransport>,
+        env: SyncEnv,
+    ) -> Result<Self, SyncError> {
+        let connector = Arc::new(WsTextConnector { url: provider });
+        Self::connect_with_connector_and_env(
+            connector,
+            doc,
+            device_id,
+            tuning,
+            Some(transport),
+            env,
+        )
+        .await
+    }
+
+    #[allow(dead_code)]
     pub(crate) async fn connect_with_tuned(
         connector: Arc<dyn TextConnector>,
         doc: Arc<Mutex<RegistryDoc>>,
         device_id: &str,
         tuning: RegistryTuning,
     ) -> Result<Self, SyncError> {
-        Self::connect_with_transport(connector, doc, device_id, tuning, None).await
+        Self::connect_with_connector_and_env(
+            connector,
+            doc,
+            device_id,
+            tuning,
+            None,
+            SyncEnv::production(),
+        )
+        .await
     }
 
+    #[allow(dead_code)]
     pub(crate) async fn connect_with_transport(
         connector: Arc<dyn TextConnector>,
         doc: Arc<Mutex<RegistryDoc>>,
         device_id: &str,
         tuning: RegistryTuning,
         transport: Option<Arc<dyn RegistryTransport>>,
+    ) -> Result<Self, SyncError> {
+        Self::connect_with_connector_and_env(
+            connector,
+            doc,
+            device_id,
+            tuning,
+            transport,
+            SyncEnv::production(),
+        )
+        .await
+    }
+
+    pub async fn connect_with_connector_and_env(
+        connector: Arc<dyn TextConnector>,
+        doc: Arc<Mutex<RegistryDoc>>,
+        device_id: &str,
+        tuning: RegistryTuning,
+        transport: Option<Arc<dyn RegistryTransport>>,
+        env: SyncEnv,
     ) -> Result<Self, SyncError> {
         let (events, _) = broadcast::channel(256);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -283,6 +366,7 @@ impl RegistryClient {
         let own_beat = Arc::new(std::sync::atomic::AtomicI64::new(0));
         let last_asked = Arc::new(Mutex::new(None));
         let stats = Arc::new(Stats::default());
+        let offline_task = Arc::new(Mutex::new(None));
 
         let actor = Actor {
             doc: doc.clone(),
@@ -302,6 +386,9 @@ impl RegistryClient {
             stats: stats.clone(),
             transport,
             sync_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            offline_task: offline_task.clone(),
+            ws_in_flight: VecDeque::new(),
+            env: env.clone(),
         };
         let task = tokio::spawn(actor.run(ready_tx));
 
@@ -319,13 +406,21 @@ impl RegistryClient {
                 last_asked,
                 stats,
                 task: Some(task),
+                offline_task,
+                env,
             }),
             Ok(Err(err)) => {
                 task.abort();
+                if let Some(offline) = lock(&offline_task).take() {
+                    offline.abort();
+                }
                 Err(err)
             }
             Err(_) => {
                 task.abort();
+                if let Some(offline) = lock(&offline_task).take() {
+                    offline.abort();
+                }
                 Err(SyncError::Closed)
             }
         }
@@ -344,15 +439,15 @@ impl RegistryClient {
     }
 
     pub fn set_presence(&self, at: i64) {
-        *lock(&self.last_asked) = Some(tokio::time::Instant::now());
+        *lock(&self.last_asked) = Some(self.env.now());
         let _ = self.presence_out.try_send(at);
     }
 
     pub fn presence(&self) -> HashMap<String, i64> {
-        let now = tokio::time::Instant::now();
+        let now = self.env.now();
         lock(&self.presence)
             .iter()
-            .filter(|(_, (_, seen))| now.duration_since(*seen) < PRESENCE_TTL)
+            .filter(|(_, (_, seen))| now.saturating_duration_since(*seen) < PRESENCE_TTL)
             .map(|(device, (at, _))| (device.clone(), *at))
             .collect()
     }
@@ -388,6 +483,9 @@ impl RegistryClient {
 
     pub async fn shutdown(mut self) {
         let _ = self.shutdown.send(true);
+        if let Some(offline) = lock(&self.offline_task).take() {
+            offline.abort();
+        }
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
@@ -396,6 +494,10 @@ impl RegistryClient {
 
 impl Drop for RegistryClient {
     fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
+        if let Some(offline) = lock(&self.offline_task).take() {
+            offline.abort();
+        }
         if let Some(task) = &self.task {
             task.abort();
         }
@@ -422,6 +524,9 @@ struct Actor {
     stats: Arc<Stats>,
     transport: Option<Arc<dyn RegistryTransport>>,
     sync_busy: Arc<std::sync::atomic::AtomicBool>,
+    offline_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    ws_in_flight: VecDeque<String>,
+    env: SyncEnv,
 }
 
 enum SessionEnd {
@@ -445,16 +550,18 @@ impl Actor {
             }
             self.spawn_offline_sync();
         }
-        let mut wake = crate::wake::subscribe();
-        let mut online = crate::wake::subscribe_online();
+        let mut wake = self.env.signals.subscribe_wake();
+        let mut online = self.env.signals.subscribe_online();
         loop {
             if *self.shutdown.borrow() {
                 return;
             }
-            if crate::wake::is_resting() {
+            if self.env.signals.is_resting() {
+                let mut shutdown_rest = self.shutdown.clone();
                 tokio::select! {
-                    _ = crate::wake::until_awake() => {}
-                    _ = self.shutdown.changed() => {}
+                    biased;
+                    _ = shutdown_rest.wait_for(|stop| *stop) => return,
+                    _ = self.env.signals.until_awake() => {}
                 }
                 continue;
             }
@@ -463,7 +570,12 @@ impl Actor {
                 .dial_seq
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 + 1;
-            let dial = tokio::time::timeout(CONNECT_TIMEOUT, self.connector.connect()).await;
+            let mut shutdown_dial = self.shutdown.clone();
+            let dial = tokio::select! {
+                biased;
+                _ = shutdown_dial.wait_for(|stop| *stop) => return,
+                res = tokio::time::timeout(CONNECT_TIMEOUT, self.connector.connect()) => res,
+            };
             let pipe = match dial {
                 Ok(Ok(pipe)) => pipe,
                 Ok(Err(err)) => {
@@ -498,14 +610,19 @@ impl Actor {
                 }
             };
 
-            let session_started = tokio::time::Instant::now();
+            let session_started = self.env.now();
+            let mut shutdown_session = self.shutdown.clone();
+            let signals = self.env.signals.clone();
             let end = tokio::select! {
-                _ = crate::wake::until_resting() => SessionEnd::Reconnect,
+                biased;
+                _ = shutdown_session.wait_for(|stop| *stop) => SessionEnd::Stop,
+                _ = signals.until_resting() => SessionEnd::Reconnect,
                 end = self.run_session(pipe, &mut ready) => end,
             };
             match end {
                 SessionEnd::Stop => return,
                 SessionEnd::Reconnect => {
+                    self.ws_in_flight.clear();
                     lock(&self.doc).mark_disconnected();
                     let joined = self
                         .stats
@@ -523,7 +640,10 @@ impl Actor {
                         }
                         return;
                     }
-                    if joined && session_started.elapsed() >= STABLE_RESET {
+                    if joined
+                        && self.env.now().saturating_duration_since(session_started)
+                            >= STABLE_RESET
+                    {
                         backoff = BACKOFF_BASE;
                     }
                     self.spawn_offline_sync();
@@ -550,25 +670,22 @@ impl Actor {
         while wake.try_recv().is_ok() {}
         while online.try_recv().is_ok() {}
         use std::sync::atomic::Ordering::Relaxed;
-        let wait = if crate::wake::path_is_offline() {
+        let wait = if self.env.signals.path_is_offline() {
             wait.max(OFFLINE_PARK_RECHECK)
         } else {
             wait
         };
+        let jitter = self.env.jitter(wait / 4);
+        let total_wait = wait + jitter;
         self.stats
             .retry_at_ms
-            .store(epoch_ms() + wait.as_millis() as i64, Relaxed);
+            .store(self.env.wall_ms() + total_wait.as_millis() as i64, Relaxed);
         let waited = tokio::select! {
-            _ = tokio::time::sleep(wait) => Waited::Elapsed,
+            biased;
+            _ = self.shutdown.wait_for(|stop| *stop) => Waited::Shutdown,
+            _ = tokio::time::sleep(total_wait) => Waited::Elapsed,
             _ = wake.recv() => Waited::Woke,
             _ = online.recv() => Waited::Woke,
-            _ = self.shutdown.changed() => {
-                if *self.shutdown.borrow() {
-                    Waited::Shutdown
-                } else {
-                    Waited::Elapsed
-                }
-            }
         };
         self.stats.retry_at_ms.store(0, Relaxed);
         waited
@@ -598,22 +715,27 @@ impl Actor {
         if pipe.tx.send(hello).await.is_err() {
             return SessionEnd::Reconnect;
         }
-        let state = tokio::time::timeout(HELLO_DEADLINE, async {
-            loop {
-                match pipe.rx.recv().await {
-                    Some(text) => match serde_json::from_str::<ServerFrame>(&text) {
-                        Ok(frame @ ServerFrame::State { .. }) => return Some(frame),
-                        Ok(_) => continue,
-                        Err(err) => {
-                            tracing::warn!(error = %err, "registry: bad frame during handshake");
-                            return None;
-                        }
-                    },
-                    None => None?,
+        self.ws_in_flight.clear();
+        let mut shutdown_hello = self.shutdown.clone();
+        let state = tokio::select! {
+            biased;
+            _ = shutdown_hello.wait_for(|stop| *stop) => return SessionEnd::Stop,
+            res = tokio::time::timeout(HELLO_DEADLINE, async {
+                loop {
+                    match pipe.rx.recv().await {
+                        Some(text) => match serde_json::from_str::<ServerFrame>(&text) {
+                            Ok(frame @ ServerFrame::State { .. }) => return Some(frame),
+                            Ok(_) => continue,
+                            Err(err) => {
+                                tracing::warn!(error = %err, "registry: bad frame during handshake");
+                                return None;
+                            }
+                        },
+                        None => None?,
+                    }
                 }
-            }
-        })
-        .await;
+            }) => res,
+        };
         let Ok(Some(ServerFrame::State {
             seq,
             full,
@@ -642,7 +764,7 @@ impl Actor {
             }
         }
         {
-            let now = tokio::time::Instant::now();
+            let now = self.env.now();
             let mut map = lock(&self.presence);
             for (device, at) in presence {
                 map.insert(device, (at, now));
@@ -650,7 +772,7 @@ impl Actor {
         }
         self.stats.connected.store(true, Relaxed);
         self.stats.synced.store(true, Relaxed);
-        self.stats.last_pushed_ms.store(epoch_ms(), Relaxed);
+        self.stats.last_pushed_ms.store(self.env.wall_ms(), Relaxed);
         self.stats.retry_at_ms.store(0, Relaxed);
         *lock(&self.stats.last_failure) = None;
         if ready.is_none() {
@@ -666,27 +788,28 @@ impl Actor {
             return SessionEnd::Reconnect;
         }
         while self.presence_rx.try_recv().is_ok() {}
+        let now = self.env.now();
         let beating = lock(&self.last_asked)
-            .is_some_and(|at| at.elapsed() < self.tuning.rejoin_beat_window);
+            .is_some_and(|at| now.saturating_duration_since(at) < self.tuning.rejoin_beat_window);
         if beating {
-            if !self.send_beat(&mut pipe, epoch_ms()).await {
+            if !self.send_beat(&mut pipe, self.env.wall_ms()).await {
                 return SessionEnd::Reconnect;
             }
             let _ = self.events.send(RegistryEvent::Presence);
         }
 
-        let mut last_frame = tokio::time::Instant::now();
+        let mut last_frame = self.env.now();
         let mut probe_deadline: Option<tokio::time::Instant> = None;
         loop {
             let quiet_probe_at = last_frame + self.tuning.probe_quiet;
             let deadline_at = probe_deadline
-                .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86_400));
+                .unwrap_or_else(|| self.env.now() + Duration::from_secs(86_400));
             tokio::select! {
                 frame = pipe.rx.recv() => {
                     let Some(text) = frame else {
                         return SessionEnd::Reconnect;
                     };
-                    last_frame = tokio::time::Instant::now();
+                    last_frame = self.env.now();
                     probe_deadline = None;
                     if !self.handle_frame(&text) {
                         return SessionEnd::Reconnect;
@@ -717,7 +840,7 @@ impl Actor {
                     if !self.send_probe(&mut pipe, &mut probe_deadline).await {
                         return SessionEnd::Reconnect;
                     }
-                    last_frame = tokio::time::Instant::now();
+                    last_frame = self.env.now();
                 }
                 _ = tokio::time::sleep_until(deadline_at) => {
                     tracing::warn!("registry: probe unanswered past deadline; redialing");
@@ -755,14 +878,14 @@ impl Actor {
             return false;
         }
         if probe_deadline.is_none() {
-            *probe_deadline = Some(tokio::time::Instant::now() + PROBE_DEADLINE);
+            *probe_deadline = Some(self.env.now() + PROBE_DEADLINE);
         }
         true
     }
 
     fn spawn_offline_sync(&self) {
         use std::sync::atomic::Ordering::Relaxed;
-        if crate::wake::is_resting() {
+        if self.env.signals.is_resting() || *self.shutdown.borrow() {
             return;
         }
         let Some(transport) = self.transport.clone() else {
@@ -777,7 +900,13 @@ impl Actor {
         let stats = self.stats.clone();
         let busy = self.sync_busy.clone();
         let nudge = self.nudge_tx.clone();
-        tokio::spawn(async move {
+        let env = self.env.clone();
+        let handle = tokio::spawn(async move {
+            let mut guard = HttpsSyncGuard {
+                doc: doc.clone(),
+                busy,
+                released: false,
+            };
             let mut push_failed = false;
             // The rows of batches kept for a retry in this cycle: a later
             // batch it took writing one waits with them (the update to a row
@@ -823,7 +952,7 @@ impl Actor {
                                     freed |= d.is_held(&b);
                                     d.ack_batch(&b, seq);
                                     drop(d);
-                                    stats.last_ack_ms.store(epoch_ms(), Relaxed);
+                                    stats.last_ack_ms.store(env.wall_ms(), Relaxed);
                                     let _ = events.send(RegistryEvent::Applied);
                                 }
                                 None => {
@@ -877,7 +1006,7 @@ impl Actor {
             // marked in flight as the fallback's: a socket that joined
             // meanwhile stopped at it, so as not to overtake it), and the
             // socket, if up, pushes it now, in order.
-            lock(&doc).release_https();
+            guard.release();
             if push_failed {
                 tracing::debug!("registry: http push left batches for the next cycle");
             }
@@ -909,14 +1038,14 @@ impl Actor {
                             if !applied {
                                 tracing::debug!(seq = pull.seq, since, "registry: http pull older than the cursor now; dropped");
                             }
-                            let now = tokio::time::Instant::now();
+                            let now = env.now();
                             let mut map = lock(&presence);
                             for (device, at) in pull.presence {
                                 map.insert(device, (at, now));
                             }
                             drop(map);
                             stats.synced.store(true, Relaxed);
-                            stats.last_pushed_ms.store(epoch_ms(), Relaxed);
+                            stats.last_pushed_ms.store(env.wall_ms(), Relaxed);
                             let _ = events.send(RegistryEvent::Applied);
                         }
                         Err(err) => {
@@ -928,11 +1057,11 @@ impl Actor {
                     tracing::warn!(error = %err, "registry: http pull failed; will retry");
                 }
             }
-            busy.store(false, Relaxed);
         });
+        *lock(&self.offline_task) = Some(handle);
     }
 
-    async fn push_pending(&self, pipe: &mut TextPipe) -> bool {
+    async fn push_pending(&mut self, pipe: &mut TextPipe) -> bool {
         let batches: Vec<PendingBatch> = lock(&self.doc).take_pushable();
         for batch in batches {
             let frame = serde_json::to_string(&ClientFrame::Push {
@@ -943,11 +1072,12 @@ impl Actor {
             if pipe.tx.send(frame).await.is_err() {
                 return false;
             }
+            self.ws_in_flight.push_back(batch.batch);
         }
         true
     }
 
-    fn handle_frame(&self, text: &str) -> bool {
+    fn handle_frame(&mut self, text: &str) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
         let frame = match serde_json::from_str::<ServerFrame>(text) {
             Ok(frame) => frame,
@@ -959,7 +1089,7 @@ impl Actor {
         match frame {
             ServerFrame::Rows { seq, rows } => {
                 let contiguous = lock(&self.doc).apply_rows(seq, rows);
-                self.stats.last_pushed_ms.store(epoch_ms(), Relaxed);
+                self.stats.last_pushed_ms.store(self.env.wall_ms(), Relaxed);
                 let _ = self.events.send(RegistryEvent::Applied);
                 if !contiguous {
                     tracing::warn!(seq, "registry: broadcast seq gap; resyncing");
@@ -967,6 +1097,7 @@ impl Actor {
                 }
             }
             ServerFrame::Ack { batch, seq, .. } => {
+                self.ws_in_flight.retain(|id| id != &batch);
                 let mut doc = lock(&self.doc);
                 let freed = doc.is_held(&batch);
                 doc.ack_batch(&batch, seq);
@@ -975,15 +1106,15 @@ impl Actor {
                     // What waited on that batch is pushable now.
                     let _ = self.nudge_tx.try_send(());
                 }
-                self.stats.last_ack_ms.store(epoch_ms(), Relaxed);
+                self.stats.last_ack_ms.store(self.env.wall_ms(), Relaxed);
                 let _ = self.events.send(RegistryEvent::Applied);
             }
             ServerFrame::Presence { device, at } => {
-                lock(&self.presence).insert(device, (at, tokio::time::Instant::now()));
+                lock(&self.presence).insert(device, (at, self.env.now()));
                 let _ = self.events.send(RegistryEvent::Presence);
             }
             ServerFrame::ProbeOk { .. } => {
-                self.stats.last_pushed_ms.store(epoch_ms(), Relaxed);
+                self.stats.last_pushed_ms.store(self.env.wall_ms(), Relaxed);
             }
             ServerFrame::State {
                 seq,
@@ -996,7 +1127,7 @@ impl Actor {
                 let mut doc = lock(&self.doc);
                 doc.apply_state(seq, full, gc_floor, rows);
                 drop(doc);
-                let now = tokio::time::Instant::now();
+                let now = self.env.now();
                 let mut map = lock(&self.presence);
                 for (device, at) in presence {
                     map.insert(device, (at, now));
@@ -1013,10 +1144,22 @@ impl Actor {
                 tracing::warn!(code, message, batch = ?batch, permanent, "registry: server rejected a frame");
                 // A batch the server can never accept would otherwise stay
                 // queued for good and be re-sent on every reconnect.
-                if let Some(batch) = batch.filter(|_| permanent) {
-                    if lock(&self.doc).reject_batch(&batch, &message) {
-                        let _ = self.events.send(RegistryEvent::Applied);
+                // A non-permanent refusal holds the batch (matching HTTPS
+                // refusal) so later updates to its rows cannot overtake it.
+                if let Some(batch) = batch {
+                    self.ws_in_flight.retain(|id| id != &batch);
+                    if permanent {
+                        if lock(&self.doc).reject_batch(&batch, &message) {
+                            let _ = self.events.send(RegistryEvent::Applied);
+                        }
+                    } else {
+                        lock(&self.doc).hold_batch(&batch);
                     }
+                } else if !permanent
+                    && code != "bad_frame"
+                    && let Some(batch) = self.ws_in_flight.pop_front()
+                {
+                    lock(&self.doc).hold_batch(&batch);
                 }
             }
         }

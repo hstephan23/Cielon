@@ -141,10 +141,14 @@ impl Persister {
         self.journaled.fetch_max(ordinal, Ordering::AcqRel);
     }
 
-    pub(crate) fn start(self: &Arc<Self>, cancel: CancellationToken) {
+    pub(crate) fn start_on(
+        self: &Arc<Self>,
+        runtime: &tokio::runtime::Handle,
+        cancel: CancellationToken,
+    ) {
         let weak = Arc::downgrade(self);
         let wake = self.wake.clone();
-        crate::runtime::shared().spawn(async move {
+        runtime.spawn(async move {
             loop {
                 let notified = wake.notified();
                 tokio::select! {
@@ -191,14 +195,14 @@ impl Persister {
         self.wake.notify_one();
     }
 
-    pub(crate) fn flush(&self) {
+    pub(crate) fn flush(&self) -> crate::error::Result<()> {
         let _serial = lock(&self.write);
         let generation = self.generation.load(Ordering::Acquire);
         if generation == self.saved.load(Ordering::Acquire) {
-            return;
+            return Ok(());
         }
         let Some(doc) = self.doc.upgrade() else {
-            return;
+            return Err(crate::error::ClientError::Closed);
         };
         let cursor = self.cursor();
         let journaled = self.journaled.load(Ordering::Acquire);
@@ -206,7 +210,7 @@ impl Persister {
             Ok(bytes) => bytes,
             Err(err) => {
                 tracing::warn!(chat = %self.chat_id, error = %err, "chat snapshot export failed");
-                return;
+                return Err(crate::error::ClientError::Storage(err.to_string()));
             }
         };
         match self.store.save_verified_snapshot_with_cursor(
@@ -225,9 +229,11 @@ impl Persister {
                         }
                     }
                 }
+                Ok(())
             }
             Err(err) => {
-                tracing::warn!(chat = %self.chat_id, error = %err, "chat snapshot save failed")
+                tracing::warn!(chat = %self.chat_id, error = %err, "chat snapshot save failed");
+                Err(crate::error::ClientError::Storage(err.to_string()))
             }
         }
     }
@@ -355,6 +361,7 @@ pub(crate) struct ViewerSink {
     pub(crate) relay: bool,
     pub(crate) relayed: Arc<AtomicBool>,
     pub(crate) defer_checkpoint: Arc<AtomicBool>,
+    pub(crate) runtime: tokio::runtime::Handle,
     slot: Arc<Mutex<Slot>>,
     barrier: Arc<BarrierState>,
 }
@@ -928,7 +935,7 @@ impl ViewerSink {
             *pending = combined;
         }
         if let Some(client) = client {
-            crate::runtime::shared().spawn(client.shutdown());
+            self.runtime.spawn(client.shutdown());
         }
         let _ = flush_pending_to_store_locked(
             &self.store,
@@ -994,12 +1001,20 @@ impl ChatDocSink for ViewerSink {
             let mut retiring = lock(&barrier.retiring);
             *retiring.counts.entry(batch_id.clone()).or_insert(0) += 1;
         }
-        crate::runtime::shared().spawn_blocking(move || {
+        self.runtime.spawn_blocking(move || {
             let _guard = RetiringGuard {
                 barrier,
                 batch_id: batch_id.clone(),
             };
-            persister.flush();
+            if let Err(err) = persister.flush() {
+                tracing::warn!(
+                    chat = %chat_id,
+                    batch_id = %batch_id,
+                    error = %err,
+                    "skipping outbox retirement because snapshot flush failed"
+                );
+                return;
+            }
             if let Err(err) = store.acknowledge_chat_update(&chat_id, &batch_id) {
                 tracing::warn!(chat = %chat_id, error = %err, "outbox retirement failed");
             }
@@ -1207,6 +1222,18 @@ fn http_err(err: reqwest::Error) -> SyncError {
     SyncError::WebSocket(err.to_string())
 }
 
+const CHECKPOINT_RESUME_RETRY_BASE: Duration = Duration::from_millis(100);
+const CHECKPOINT_RESUME_RETRY_CAP: Duration = Duration::from_secs(1);
+
+fn content_range_start(header: &str) -> Option<u64> {
+    let rest = header.trim().strip_prefix("bytes ")?;
+    let range_part = rest.split('/').next()?.trim();
+    let (start_str, end_str) = range_part.split_once('-')?;
+    let start = start_str.trim().parse::<u64>().ok()?;
+    let end = end_str.trim().parse::<u64>().ok()?;
+    (end >= start).then_some(start)
+}
+
 async fn fetch_checkpoint_with_resume<F, Fut>(
     url: &str,
     mut get_token: F,
@@ -1218,7 +1245,13 @@ where
     let mut got: Vec<u8> = Vec::new();
     let mut seen_etag: Option<String> = None;
     let mut last_failure = None;
-    for _attempt in 0..4 {
+    for attempt in 0..4u32 {
+        if attempt > 0 {
+            let delay = CHECKPOINT_RESUME_RETRY_BASE
+                .saturating_mul(1u32 << (attempt - 1).min(4))
+                .min(CHECKPOINT_RESUME_RETRY_CAP);
+            tokio::time::sleep(delay).await;
+        }
         let _permit = cielon_sync::budget::shared()
             .http(cielon_sync::budget::Priority::Interactive)
             .await?;
@@ -1254,9 +1287,23 @@ where
                 seen_etag = etag;
             }
             206 => {
-                if seen_etag.is_none() || etag != seen_etag {
+                let range_start = response
+                    .headers()
+                    .get("content-range")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(content_range_start);
+                if seen_etag.is_none()
+                    || etag != seen_etag
+                    || range_start != Some(got.len() as u64)
+                {
+                    tracing::warn!(
+                        expected_offset = got.len(),
+                        range_start = ?range_start,
+                        "checkpoint 206 resume had mismatched etag or Content-Range; restarting from 0"
+                    );
                     got.clear();
                     seen_etag = None;
+                    last_failure = Some("checkpoint 206 Content-Range mismatch".into());
                     continue;
                 }
             }
@@ -1344,10 +1391,19 @@ where
         .send()
         .await
         .map_err(http_err)?;
-    if !response.status().is_success() {
+    let status = response.status();
+    if matches!(status.as_u16(), 400 | 413) {
+        let body = response.text().await.unwrap_or_default();
+        return Err(SyncError::Refused(if body.is_empty() {
+            format!("chat push http {status}")
+        } else {
+            body
+        }));
+    }
+    if !status.is_success() {
         return Err(cielon_sync::http_status_error(
             "chat push",
-            response.status(),
+            status,
             response.headers(),
         ));
     }
@@ -1654,6 +1710,8 @@ pub(crate) struct RoomDeps {
     pub route: RelayRoute,
     pub journaled: i64,
     pub path: super::path_gate::PathGate,
+    pub runtime: tokio::runtime::Handle,
+    pub sync_env: cielon_sync::SyncEnv,
 }
 
 impl Room {
@@ -1665,7 +1723,7 @@ impl Room {
     ) -> Arc<Self> {
         let persister = Persister::new(doc, deps.store.clone(), chat_id, cursor);
         let cancel = deps.cancel.child_token();
-        persister.start(cancel.clone());
+        persister.start_on(&deps.runtime, cancel.clone());
         if deps.journaled > 0 {
             persister.note_journaled(deps.journaled);
             persister.dirty(false);
@@ -1690,12 +1748,18 @@ impl Room {
             relay: deps.relay_layer,
             relayed: relayed.clone(),
             defer_checkpoint: Arc::new(AtomicBool::new(false)),
+            runtime: deps.runtime.clone(),
             slot: slot.clone(),
             barrier: barrier.clone(),
         });
         let relay = deps.relay_layer.then(|| {
-            let _runtime = crate::runtime::handle().enter();
-            let handle = RelayHandle::spawn(&deps.device_id, sink.clone(), RelayPolicy::default());
+            let _runtime = deps.runtime.enter();
+            let handle = RelayHandle::spawn_with_env(
+                &deps.device_id,
+                sink.clone(),
+                RelayPolicy::default(),
+                deps.sync_env.clone(),
+            );
             handle.set_serve_host_only(true);
             let host = Arc::new(Mutex::new(deps.route.host.clone()));
             Arc::new(RoomRelay {
@@ -1812,7 +1876,9 @@ impl Room {
         let on_applied = deps.on_applied.clone();
         let on_multiplayer = deps.on_multiplayer.clone();
         let path = deps.path.clone();
-        crate::runtime::shared().spawn(async move {
+        let runtime = deps.runtime.clone();
+        let sync_env = deps.sync_env.clone();
+        deps.runtime.spawn(async move {
             let mut backoff = JOIN_RETRY_BASE;
             let client = loop {
                 tokio::select! {
@@ -1823,7 +1889,7 @@ impl Room {
                 let cursor = room.persister.cursor();
                 let status = room.status.clone();
                 drop(room);
-                let attempt = ChatClient::connect_via_relay(
+                let attempt = ChatClient::connect_via_relay_with_env(
                     url.clone(),
                     sink.clone(),
                     http.clone(),
@@ -1831,6 +1897,8 @@ impl Room {
                     cursor,
                     http.clone(),
                     relay.clone(),
+                    false,
+                    sync_env.clone(),
                 );
                 let result = tokio::select! {
                     _ = cancel.cancelled() => return,
@@ -1853,11 +1921,11 @@ impl Room {
                     Err(_) => *lock(&status.last_failure) = Some("join timed out".into()),
                 }
                 status.retry_at_ms.store(
-                    crate::now_ms() + backoff.as_millis() as i64,
+                    sync_env.wall_ms() + backoff.as_millis() as i64,
                     Ordering::Release,
                 );
                 on_status();
-                if !super::wait_backoff(&cancel, backoff).await {
+                if !super::wait_backoff_with_env(&cancel, backoff, &sync_env).await {
                     return;
                 }
                 backoff = (backoff * 2).min(JOIN_RETRY_CAP);
@@ -1868,7 +1936,7 @@ impl Room {
                 let Some(room) = weak.upgrade() else { return };
                 let mut slot = lock(&room.slot);
                 if slot.tearing_down {
-                    crate::runtime::shared().spawn(client.shutdown());
+                    runtime.spawn(client.shutdown());
                     return;
                 }
                 let after_seq = client.comments_reconciled_seq();
@@ -1946,7 +2014,7 @@ impl Room {
     }
 
     pub(crate) fn flush(&self) {
-        self.persister.flush();
+        let _ = self.persister.flush();
     }
 
     pub(crate) fn presence_snapshot(&self) -> Vec<cielon_proto::PresenceMember> {
@@ -2011,7 +2079,7 @@ impl Drop for Room {
         self.local_updates.take();
         self.cancel.cancel();
         self.sink.teardown_flush();
-        self.persister.flush();
+        let _ = self.persister.flush();
     }
 }
 
@@ -2354,6 +2422,8 @@ mod tests {
             relay: true,
             relayed: Arc::new(AtomicBool::new(true)),
             defer_checkpoint: Arc::new(AtomicBool::new(false)),
+            runtime: tokio::runtime::Handle::try_current()
+                .unwrap_or_else(|_| crate::runtime::handle()),
             slot: Arc::new(Mutex::new(Slot::default())),
             barrier: Arc::new(BarrierState::new(
                 store.has_rejected_chat_updates(chat).unwrap_or(false),
@@ -2381,7 +2451,7 @@ mod tests {
         assert_eq!(store.pending_chat_inbox("chat").unwrap().0.len(), 1, "one row, however often it comes");
         assert!(sink.relay_durable());
 
-        sink.persister.flush();
+        sink.persister.flush().unwrap();
         assert!(store.pending_chat_inbox("chat").unwrap().0.is_empty(), "the save holds it");
 
         let (_, second) = update("second");
@@ -2467,7 +2537,7 @@ mod tests {
         sink.relay_import(&first, false);
         let (_, second) = update("second");
         let row = store.journal_chat_inbox("chat", &second).unwrap();
-        sink.persister.flush();
+        sink.persister.flush().unwrap();
         let kept = store.pending_chat_inbox("chat").unwrap();
         assert_eq!(kept.0.len(), 1, "the later row stays");
         assert_eq!(kept.1, row);
@@ -4237,5 +4307,231 @@ mod tests {
         ));
 
         server.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn viewer_checkpoint_resume_restarts_from_zero_on_bad_or_missing_content_range() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let payload: Vec<u8> = (0..64u8).collect();
+
+        // Case 1: HTTP 206 with mismatched Content-Range start (bytes 0-63/64 instead of bytes 24-63/64)
+        // must discard the partial prefix and restart cleanly from offset 0.
+        {
+            let payload_srv = payload.clone();
+            let seen_ranges = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+            let seen_ranges_srv = seen_ranges.clone();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                for attempt in 0..3 {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut buf = vec![0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap();
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let range = req.lines().find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("range:")
+                            .map(|_| line.split_once(':').map(|(_, v)| v.trim().to_owned()).unwrap())
+                    });
+                    seen_ranges_srv.lock().unwrap().push(range);
+                    match attempt {
+                        0 => {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\netag: \"v1\"\r\nconnection: close\r\n\r\n",
+                                payload_srv.len()
+                            );
+                            let _ = stream.write_all(head.as_bytes()).await;
+                            let _ = stream.write_all(&payload_srv[..24]).await;
+                        }
+                        1 => {
+                            // Misbehaving server ignores Range start and sends bytes 0-63/64 on 206.
+                            let head = format!(
+                                "HTTP/1.1 206 Partial Content\r\ncontent-length: {}\r\netag: \"v1\"\r\ncontent-range: bytes 0-63/64\r\nconnection: close\r\n\r\n",
+                                payload_srv.len()
+                            );
+                            let _ = stream.write_all(head.as_bytes()).await;
+                            let _ = stream.write_all(&payload_srv).await;
+                        }
+                        _ => {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\netag: \"v1\"\r\nconnection: close\r\n\r\n",
+                                payload_srv.len()
+                            );
+                            let _ = stream.write_all(head.as_bytes()).await;
+                            let _ = stream.write_all(&payload_srv).await;
+                        }
+                    }
+                    let _ = stream.shutdown().await;
+                }
+            });
+            let url = format!("http://{addr}/chat2/bad-content-range/checkpoint");
+            let fetched = fetch_checkpoint_with_resume(&url, || async { Ok("token".to_owned()) })
+                .await
+                .unwrap();
+            server.await.unwrap();
+            assert_eq!(fetched, payload);
+            assert_eq!(
+                seen_ranges.lock().unwrap().as_slice(),
+                &[None, Some("bytes=24-".into()), None]
+            );
+        }
+
+        // Case 2: HTTP 206 omitting Content-Range entirely must restart cleanly from offset 0.
+        {
+            let payload_srv = payload.clone();
+            let seen_ranges = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+            let seen_ranges_srv = seen_ranges.clone();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                for attempt in 0..3 {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut buf = vec![0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap();
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let range = req.lines().find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("range:")
+                            .map(|_| line.split_once(':').map(|(_, v)| v.trim().to_owned()).unwrap())
+                    });
+                    seen_ranges_srv.lock().unwrap().push(range);
+                    match attempt {
+                        0 => {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\netag: \"v2\"\r\nconnection: close\r\n\r\n",
+                                payload_srv.len()
+                            );
+                            let _ = stream.write_all(head.as_bytes()).await;
+                            let _ = stream.write_all(&payload_srv[..24]).await;
+                        }
+                        1 => {
+                            let head = format!(
+                                "HTTP/1.1 206 Partial Content\r\ncontent-length: {}\r\netag: \"v2\"\r\nconnection: close\r\n\r\n",
+                                payload_srv.len() - 24
+                            );
+                            let _ = stream.write_all(head.as_bytes()).await;
+                            let _ = stream.write_all(&payload_srv[24..]).await;
+                        }
+                        _ => {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\netag: \"v2\"\r\nconnection: close\r\n\r\n",
+                                payload_srv.len()
+                            );
+                            let _ = stream.write_all(head.as_bytes()).await;
+                            let _ = stream.write_all(&payload_srv).await;
+                        }
+                    }
+                    let _ = stream.shutdown().await;
+                }
+            });
+            let url = format!("http://{addr}/chat2/missing-content-range/checkpoint");
+            let fetched = fetch_checkpoint_with_resume(&url, || async { Ok("token".to_owned()) })
+                .await
+                .unwrap();
+            server.await.unwrap();
+            assert_eq!(fetched, payload);
+            assert_eq!(
+                seen_ranges.lock().unwrap().as_slice(),
+                &[None, Some("bytes=24-".into()), None]
+            );
+        }
+
+        // Case 3: HTTP 206 with valid matching Content-Range: bytes 24-63/64 resumes in 2 requests.
+        {
+            let payload_srv = payload.clone();
+            let seen_ranges = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+            let seen_ranges_srv = seen_ranges.clone();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                for attempt in 0..2 {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut buf = vec![0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap();
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let range = req.lines().find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("range:")
+                            .map(|_| line.split_once(':').map(|(_, v)| v.trim().to_owned()).unwrap())
+                    });
+                    seen_ranges_srv.lock().unwrap().push(range);
+                    if attempt == 0 {
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\netag: \"v3\"\r\nconnection: close\r\n\r\n",
+                            payload_srv.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes()).await;
+                        let _ = stream.write_all(&payload_srv[..24]).await;
+                    } else {
+                        let head = format!(
+                            "HTTP/1.1 206 Partial Content\r\ncontent-length: {}\r\netag: \"v3\"\r\ncontent-range: bytes 24-63/64\r\nconnection: close\r\n\r\n",
+                            payload_srv.len() - 24
+                        );
+                        let _ = stream.write_all(head.as_bytes()).await;
+                        let _ = stream.write_all(&payload_srv[24..]).await;
+                    }
+                    let _ = stream.shutdown().await;
+                }
+            });
+            let url = format!("http://{addr}/chat2/valid-content-range/checkpoint");
+            let fetched = fetch_checkpoint_with_resume(&url, || async { Ok("token".to_owned()) })
+                .await
+                .unwrap();
+            server.await.unwrap();
+            assert_eq!(fetched, payload);
+            assert_eq!(
+                seen_ranges.lock().unwrap().as_slice(),
+                &[None, Some("bytes=24-".into())]
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn viewer_sink_acknowledge_update_preserves_outbox_when_snapshot_flush_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let doc = Arc::new(SessionDoc::from_doc(loro::LoroDoc::new()));
+        let sink = sink(store.clone(), &doc, "chat-flush-err");
+
+        doc.doc().get_text("t").insert(0, "unsaved local edit").unwrap();
+        doc.doc().commit();
+        store
+            .enqueue_chat_update("chat-flush-err", "b-persist", &[1, 2, 3])
+            .unwrap();
+        sink.persister.dirty(false);
+
+        // Inject SQLITE_FULL on save_snapshot so Persister::flush returns Err.
+        store.set_fault_hook(Some(Arc::new(|op| {
+            matches!(op, "save_snapshot" | "save_base_snapshot" | "append_snapshot_delta")
+                .then_some(cielon_sync::StoreFault::Full)
+        })));
+        assert!(
+            sink.persister.flush().is_err(),
+            "Persister::flush must surface snapshot persistence failure"
+        );
+
+        // acknowledge_update schedules background flush -> since flush fails,
+        // store.acknowledge_chat_update must NOT be called and the outbox batch stays intact!
+        sink.persister.dirty(false);
+        sink.acknowledge_update("b-persist").unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            store.pending_chat_updates("chat-flush-err").unwrap().len(),
+            1,
+            "outbox row must NOT be acknowledged when snapshot persistence fails"
+        );
+
+        // Once disk recovers, acknowledge_update flushes cleanly and retires the outbox row.
+        store.set_fault_hook(None);
+        sink.acknowledge_update("b-persist").unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !store.pending_chat_updates("chat-flush-err").unwrap().is_empty() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "outbox row should retire once snapshot flush succeeds"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }

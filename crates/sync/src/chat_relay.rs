@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
@@ -9,6 +9,7 @@ use tokio::time::Instant;
 
 use crate::chat_client::{ChatDocSink, MAX_PUSH_BYTES};
 use crate::chat_frames::{self as wire, WireFrame, frame_type};
+use crate::env::SyncEnv;
 
 const SYNC_FRAGMENT: usize = 64 * 1024;
 const SYNC_WINDOW: usize = 512 * 1024;
@@ -23,6 +24,7 @@ const DELIVERED_POLL: Duration = Duration::from_millis(500);
 const MAX_FRUITLESS_ROUNDS: u32 = 3;
 const MAX_STALLS: u32 = 3;
 const MAX_DELIVERED_IDS: usize = 100;
+const MAX_UNCONFIRMED_IDS: usize = 4096;
 pub const PATH_QUEUE: usize = 256;
 const HELD_MAX: usize = 1024;
 const HELD_RETRY: Duration = Duration::from_millis(100);
@@ -74,7 +76,7 @@ struct Counters {
     relaying: AtomicBool,
     queue_pushes: AtomicBool,
     serve_host_only: AtomicBool,
-    started: Option<std::time::Instant>,
+    started: Option<tokio::time::Instant>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -91,14 +93,24 @@ pub struct RelayHandle {
     events: broadcast::Sender<RelayEvent>,
     counters: Arc<Counters>,
     device: Arc<str>,
+    env: SyncEnv,
 }
 
 impl RelayHandle {
     pub fn spawn(device: &str, sink: Arc<dyn ChatDocSink>, policy: RelayPolicy) -> Self {
+        Self::spawn_with_env(device, sink, policy, SyncEnv::production())
+    }
+
+    pub fn spawn_with_env(
+        device: &str,
+        sink: Arc<dyn ChatDocSink>,
+        policy: RelayPolicy,
+        env: SyncEnv,
+    ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let (events, _) = broadcast::channel(64);
         let counters = Arc::new(Counters {
-            started: Some(std::time::Instant::now()),
+            started: Some(env.now()),
             ..Counters::default()
         });
         let driver = Driver {
@@ -106,7 +118,7 @@ impl RelayHandle {
             policy,
             host: None,
             room: None,
-            held: std::collections::VecDeque::new(),
+            held: VecDeque::new(),
             peers: HashMap::new(),
             want: None,
             round: None,
@@ -117,12 +129,13 @@ impl RelayHandle {
             announce_soon: None,
             announce_settle: None,
             exports: HashMap::new(),
-            unconfirmed: Vec::new(),
+            unconfirmed: VecDeque::new(),
             parked_queue: false,
             queue_req_owed: false,
             events: events.clone(),
             counters: counters.clone(),
             input: tx.downgrade(),
+            env: env.clone(),
         };
         tokio::spawn(driver.run(rx));
         Self {
@@ -130,6 +143,7 @@ impl RelayHandle {
             events,
             counters,
             device: device.into(),
+            env,
         }
     }
 
@@ -176,7 +190,10 @@ impl RelayHandle {
     pub fn room_up(&self, tx: mpsc::Sender<Vec<u8>>) {
         let done = self.counters.queue_reads_done.load(Relaxed);
         self.counters.queue_reads_asked.store(done + 1, Relaxed);
-        let since_start = self.counters.started.map_or(0, |at| at.elapsed().as_millis() as u64);
+        let since_start = self
+            .counters
+            .started
+            .map_or(0, |at| self.env.now().saturating_duration_since(at).as_millis() as u64);
         self.counters.last_room_up_ms.store(since_start.max(1), Relaxed);
         let _ = self.tx.send(Input::RoomUp(tx));
     }
@@ -191,7 +208,10 @@ impl RelayHandle {
             .last_inbound_ms
             .load(Relaxed)
             .max(self.counters.last_room_up_ms.load(Relaxed));
-        let now = self.counters.started.map_or(0, |at| at.elapsed().as_millis() as u64);
+        let now = self
+            .counters
+            .started
+            .map_or(0, |at| self.env.now().saturating_duration_since(at).as_millis() as u64);
         last > 0 && now.saturating_sub(last) < window.as_millis() as u64
     }
 
@@ -241,6 +261,7 @@ struct Round {
     last_progress: Instant,
     xfer: String,
     total: usize,
+    next_req_at: usize,
     buf: Vec<u8>,
     version: Vec<u8>,
     host_ask: u64,
@@ -251,7 +272,7 @@ struct Driver {
     policy: RelayPolicy,
     host: Option<String>,
     room: Option<mpsc::Sender<Vec<u8>>>,
-    held: std::collections::VecDeque<Vec<u8>>,
+    held: VecDeque<Vec<u8>>,
     peers: HashMap<String, Vec<u8>>,
     want: Option<(String, Instant)>,
     round: Option<Round>,
@@ -262,12 +283,13 @@ struct Driver {
     announce_soon: Option<Instant>,
     announce_settle: Option<Instant>,
     exports: HashMap<String, (Vec<u8>, Instant)>,
-    unconfirmed: Vec<String>,
+    unconfirmed: VecDeque<String>,
     parked_queue: bool,
     queue_req_owed: bool,
     events: broadcast::Sender<RelayEvent>,
     counters: Arc<Counters>,
     input: mpsc::WeakUnboundedSender<Input>,
+    env: SyncEnv,
 }
 
 impl Driver {
@@ -281,24 +303,25 @@ impl Driver {
                 },
                 _ = sleep_until_opt(deadline) => None,
             };
-            let now = Instant::now();
+            let now = self.env.now();
             if let Some(input) = input {
                 self.handle(input, now);
             }
-            self.tick(Instant::now());
+            self.tick(self.env.now());
         }
     }
 
     fn next_deadline(&self) -> Option<Instant> {
+        let now = self.env.now();
         [
             self.want.as_ref().filter(|_| self.round.is_none()).map(|(_, at)| *at),
             self.round.as_ref().map(|r| r.last_progress + SYNC_STALL),
-            (!self.held.is_empty()).then(|| Instant::now() + HELD_RETRY),
+            (!self.held.is_empty()).then(|| now + HELD_RETRY),
             self.announce_soon,
             self.announce_settle,
             (!self.unconfirmed.is_empty() && self.room_open())
-                .then(|| Instant::now() + DELIVERED_POLL),
-            (self.queue_req_owed && self.room_open()).then(|| Instant::now() + QUEUE_REQ_RETRY),
+                .then(|| now + DELIVERED_POLL),
+            (self.queue_req_owed && self.room_open()).then(|| now + QUEUE_REQ_RETRY),
             self.exports.values().map(|(_, at)| *at + EXPORT_TTL).min(),
         ]
         .into_iter()
@@ -434,7 +457,10 @@ impl Driver {
         if frame.kind != frame_type::RELAY {
             tracing::debug!(kind = frame.kind, from = %from, round = ?self.round.as_ref().map(|r| &r.peer), "chat relay: frame in");
         }
-        let since_start = self.counters.started.map_or(0, |at| at.elapsed().as_millis() as u64);
+        let since_start = self
+            .counters
+            .started
+            .map_or(0, |at| now.saturating_duration_since(at).as_millis() as u64);
         self.counters.last_inbound_ms.store(since_start.max(1), Relaxed);
         match frame.kind {
             frame_type::RELAY => self.relayed(from, frame, now),
@@ -452,7 +478,10 @@ impl Driver {
         match outcome {
             RelayImport::Applied => {
                 if queued && self.policy.confirm_queue && !batch_id.is_empty() {
-                    self.unconfirmed.push(batch_id);
+                    if self.unconfirmed.len() >= MAX_UNCONFIRMED_IDS {
+                        self.unconfirmed.pop_front();
+                    }
+                    self.unconfirmed.push_back(batch_id);
                 }
                 let _ = self.events.send(RelayEvent::Applied);
             }
@@ -475,6 +504,7 @@ impl Driver {
             } else {
                 round.last_progress = now;
                 let (xfer, offset) = (round.xfer.clone(), round.buf.len());
+                round.next_req_at = offset.saturating_add(SYNC_WINDOW);
                 self.direct(&from, frame_type::SYNC_REQ, json!({ "xfer": xfer, "offset": offset }), &[]);
             }
         }
@@ -513,6 +543,7 @@ impl Driver {
             last_progress: now,
             xfer: String::new(),
             total: 0,
+            next_req_at: SYNC_WINDOW,
             buf: Vec::new(),
             version: version.clone(),
             host_ask,
@@ -560,21 +591,22 @@ impl Driver {
             self.direct(&to, frame_type::SYNC_DATA, json!({ "xfer": "", "offset": 0, "total": total }), &bytes);
             return;
         }
-        let xfer = uuid::Uuid::new_v4().to_string();
+        let xfer = self.env.entropy.uuid_v4();
         if self.exports.len() >= EXPORT_CAP
             && let Some(oldest) = self.exports.iter().min_by_key(|(_, (_, at))| *at).map(|(id, _)| id.clone())
         {
             self.exports.remove(&oldest);
         }
-        self.exports.insert(xfer.clone(), (bytes, Instant::now()));
+        self.exports.insert(xfer.clone(), (bytes, self.env.now()));
         self.send_window(&to, &xfer, 0);
     }
 
     fn send_window(&mut self, to: &str, xfer: &str, offset: usize) {
+        let now = self.env.now();
         let Some((bytes, kept)) = self.exports.get_mut(xfer) else {
             return;
         };
-        *kept = Instant::now();
+        *kept = now;
         let total = bytes.len();
         if offset >= total {
             self.direct(
@@ -675,6 +707,7 @@ impl Driver {
         if offset == 0 && round.xfer.is_empty() {
             round.xfer = xfer.clone();
             round.total = total;
+            round.next_req_at = SYNC_WINDOW;
             round.buf.reserve(total.min(SYNC_WINDOW));
         }
         if round.xfer != xfer
@@ -696,7 +729,8 @@ impl Driver {
             self.sink.relay_import(&blob, true);
             let _ = self.events.send(RelayEvent::Applied);
             self.round_finished(now);
-        } else if received % SYNC_WINDOW == 0 {
+        } else if received >= round.next_req_at {
+            round.next_req_at = received.saturating_add(SYNC_WINDOW);
             self.direct(&from, frame_type::SYNC_REQ, json!({ "xfer": xfer, "offset": received }), &[]);
         }
     }
@@ -705,6 +739,14 @@ impl Driver {
         let Some(round) = self.round.take() else {
             return;
         };
+        if self.want.as_ref().is_some_and(|(peer, _)| peer == &round.peer)
+            && self
+                .peers
+                .get(&round.peer)
+                .is_some_and(|vv| !self.sink.relay_lacks(vv))
+        {
+            self.want = None;
+        }
         if round.host_ask > 0 {
             self.counters.host_answered.fetch_max(round.host_ask, Relaxed);
         }
@@ -748,7 +790,8 @@ impl Driver {
         if self.unconfirmed.is_empty() || !self.room_open() || !self.sink.relay_durable() {
             return;
         }
-        for ids in std::mem::take(&mut self.unconfirmed).chunks(MAX_DELIVERED_IDS) {
+        let drained: Vec<String> = std::mem::take(&mut self.unconfirmed).into_iter().collect();
+        for ids in drained.chunks(MAX_DELIVERED_IDS) {
             self.to_room(wire::encode(frame_type::DELIVERED, &json!({ "batchIds": ids }), &[]));
         }
     }
@@ -830,7 +873,8 @@ impl Driver {
         let kind = frame.first().copied().unwrap_or_default();
         tracing::info!(kind, why, "chat relay: a frame didn't reach the room");
         if kind == frame_type::SYNC_REQ {
-            self.restart_lost_round(Instant::now());
+            let now = self.env.now();
+            self.restart_lost_round(now);
         }
     }
 

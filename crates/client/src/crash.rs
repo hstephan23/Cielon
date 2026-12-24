@@ -83,7 +83,8 @@ pub(crate) fn install_panic_hook(data_dir: &Path, device_id: &str) {
     }));
 }
 
-pub(crate) fn maybe_spawn_startup_upload(
+pub(crate) fn maybe_spawn_startup_upload_on(
+    runtime: &tokio::runtime::Handle,
     data_dir: PathBuf,
     edge_base: String,
     bearer: Option<String>,
@@ -95,7 +96,7 @@ pub(crate) fn maybe_spawn_startup_upload(
     if !has_spooled_json(&crash_dir) {
         return;
     }
-    crate::runtime::shared().spawn(async move {
+    runtime.spawn(async move {
         tokio::time::sleep(Duration::from_secs(2)).await;
         if !reporting_enabled_for(&data_dir) {
             return;

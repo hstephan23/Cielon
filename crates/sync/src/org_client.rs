@@ -13,6 +13,8 @@ use cielon_proto::{
     OrgNotification, OrgPolicies, OrgSigningKey, ShareSummary, SubscriptionState,
 };
 
+use crate::env::SyncEnv;
+use crate::socket::CloseInfo;
 use crate::types::{StaticUrl, SyncError, UrlProvider};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -177,6 +179,144 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub struct OrgPipe {
+    pub tx: mpsc::Sender<String>,
+    pub rx: mpsc::Receiver<String>,
+    pub close_rx: Option<oneshot::Receiver<CloseInfo>>,
+}
+
+impl OrgPipe {
+    fn take_session_end(&mut self) -> SessionEnd {
+        if let Some(mut rx) = self.close_rx.take()
+            && let Ok(info) = rx.try_recv()
+        {
+            if info.code == 4401 || info.reason.eq_ignore_ascii_case("unauthorized") {
+                return SessionEnd::RefreshAuth;
+            }
+            if info.code == 4403
+                || info.reason == "membership_revoked"
+                || info.reason == "org_deleted"
+            {
+                let detail = if info.reason.is_empty() {
+                    format!("ws close {}", info.code)
+                } else {
+                    format!("ws close {}: {}", info.code, info.reason)
+                };
+                return SessionEnd::Forbidden(detail);
+            }
+            let detail = if info.reason.is_empty() {
+                format!("ws close {}", info.code)
+            } else {
+                format!("ws close {}: {}", info.code, info.reason)
+            };
+            return SessionEnd::Reconnect(detail);
+        }
+        SessionEnd::Reconnect("disconnected".into())
+    }
+}
+
+pub trait OrgConnector: Send + Sync + 'static {
+    fn connect(&self) -> BoxFuture<'static, Result<OrgPipe, SyncError>>;
+}
+
+struct WsOrgConnector {
+    provider: Arc<dyn UrlProvider>,
+    env: SyncEnv,
+}
+
+impl OrgConnector for WsOrgConnector {
+    fn connect(&self) -> BoxFuture<'static, Result<OrgPipe, SyncError>> {
+        let provider = self.provider.clone();
+        let env = self.env.clone();
+        Box::pin(async move {
+            let ws = match dial_org(&provider).await {
+                DialOutcome::Connected(ws) => ws,
+                DialOutcome::Unauthorized(err) => return Err(err),
+                DialOutcome::Forbidden(err) => return Err(SyncError::JoinRefused(err.to_string())),
+                DialOutcome::Retryable(err) => return Err(err),
+            };
+            let (out_tx, mut out_rx) = mpsc::channel::<String>(32);
+            let (in_tx, in_rx) = mpsc::channel::<String>(64);
+            let (close_tx, close_rx) = oneshot::channel();
+            tokio::spawn(async move {
+                let progress = ws.progress;
+                let (mut sink, mut stream) = ws.socket.split();
+                let mut ping = env.beat_interval(PING_INTERVAL);
+                let mut close_tx = Some(close_tx);
+                loop {
+                    let next_msg = tokio::select! {
+                        biased;
+                        out = out_rx.recv() => match out {
+                            Some(text) => {
+                                let _writing = progress.writing();
+                                if !matches!(
+                                    progress
+                                        .while_progressing(SILENCE_LEASE, true, sink.send(WsMessage::Text(text)))
+                                        .await,
+                                    Ok(Ok(()))
+                                ) {
+                                    return;
+                                }
+                                continue;
+                            }
+                            None => {
+                                let _ = sink.close().await;
+                                return;
+                            }
+                        },
+                        _ = ping.tick() => {
+                            let _writing = progress.writing();
+                            if !matches!(
+                                progress
+                                    .while_progressing(SILENCE_LEASE, true, sink.send(WsMessage::Text("ping".into())))
+                                    .await,
+                                Ok(Ok(()))
+                            ) {
+                                return;
+                            }
+                            continue;
+                        }
+                        msg = progress.while_progressing(SILENCE_LEASE, false, stream.next()) => msg,
+                    };
+                    match next_msg {
+                        Ok(Some(Ok(WsMessage::Text(text)))) => {
+                            if text == "pong" {
+                                continue;
+                            }
+                            if in_tx.send(text).await.is_err() {
+                                let _ = sink.close().await;
+                                return;
+                            }
+                        }
+                        Ok(Some(Ok(WsMessage::Ping(payload)))) => {
+                            let _writing = progress.writing();
+                            let _ = sink.send(WsMessage::Pong(payload)).await;
+                        }
+                        Ok(Some(Ok(WsMessage::Close(frame)))) => {
+                            if let Some(tx) = close_tx.take()
+                                && let Some(cf) = frame
+                            {
+                                let _ = tx.send(CloseInfo {
+                                    code: cf.code.into(),
+                                    reason: cf.reason.to_string(),
+                                });
+                            }
+                            return;
+                        }
+                        Ok(Some(Ok(_))) => {}
+                        Ok(None) | Ok(Some(Err(_))) | Err(_) => return,
+                    }
+                }
+            });
+            Ok(OrgPipe {
+                tx: out_tx,
+                rx: in_rx,
+                close_rx: Some(close_rx),
+            })
+        })
+    }
+}
+
 enum DialOutcome {
     Connected(crate::dial::WsStream),
     Unauthorized(SyncError),
@@ -213,7 +353,42 @@ impl OrgClient {
         token_changes: Option<watch::Receiver<u64>>,
         refresher: Option<OrgTokenRefresher>,
     ) -> Self {
-        Self::spawn_internal(provider, token_changes, refresher, None)
+        Self::spawn_with_env(provider, token_changes, refresher, SyncEnv::production())
+    }
+
+    pub fn spawn_with_env(
+        provider: Arc<dyn UrlProvider>,
+        token_changes: Option<watch::Receiver<u64>>,
+        refresher: Option<OrgTokenRefresher>,
+        env: SyncEnv,
+    ) -> Self {
+        let connector = Arc::new(WsOrgConnector {
+            provider,
+            env: env.clone(),
+        });
+        Self::spawn_with_connector_and_env(connector, token_changes, refresher, env)
+    }
+
+    pub fn spawn_with_connector(
+        connector: Arc<dyn OrgConnector>,
+        token_changes: Option<watch::Receiver<u64>>,
+        refresher: Option<OrgTokenRefresher>,
+    ) -> Self {
+        Self::spawn_with_connector_and_env(
+            connector,
+            token_changes,
+            refresher,
+            SyncEnv::production(),
+        )
+    }
+
+    pub fn spawn_with_connector_and_env(
+        connector: Arc<dyn OrgConnector>,
+        token_changes: Option<watch::Receiver<u64>>,
+        refresher: Option<OrgTokenRefresher>,
+        env: SyncEnv,
+    ) -> Self {
+        Self::spawn_internal(connector, token_changes, refresher, None, env)
     }
 
     pub async fn connect(url: &str) -> Result<Self, SyncError> {
@@ -229,8 +404,13 @@ impl OrgClient {
         token_changes: Option<watch::Receiver<u64>>,
         refresher: Option<OrgTokenRefresher>,
     ) -> Result<Self, SyncError> {
+        let env = SyncEnv::production();
+        let connector = Arc::new(WsOrgConnector {
+            provider,
+            env: env.clone(),
+        });
         let (ready_tx, ready_rx) = oneshot::channel();
-        let client = Self::spawn_internal(provider, token_changes, refresher, Some(ready_tx));
+        let client = Self::spawn_internal(connector, token_changes, refresher, Some(ready_tx), env);
         match ready_rx.await {
             Ok(Ok(())) => Ok(client),
             Ok(Err(err)) => {
@@ -242,10 +422,11 @@ impl OrgClient {
     }
 
     fn spawn_internal(
-        provider: Arc<dyn UrlProvider>,
+        connector: Arc<dyn OrgConnector>,
         token_changes: Option<watch::Receiver<u64>>,
         refresher: Option<OrgTokenRefresher>,
         ready: Option<oneshot::Sender<Result<(), SyncError>>>,
+        env: SyncEnv,
     ) -> Self {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (events, _) = broadcast::channel(256);
@@ -253,13 +434,14 @@ impl OrgClient {
         let (redial_tx, redial_rx) = mpsc::channel(4);
 
         let actor = Actor {
-            provider,
+            connector,
             shared: shared.clone(),
             events: events.clone(),
             shutdown: shutdown_rx,
             redial_rx,
             token_changes,
             refresher,
+            env,
         };
         let task = tokio::spawn(actor.run(ready));
 
@@ -359,13 +541,14 @@ impl Drop for OrgClient {
 }
 
 struct Actor {
-    provider: Arc<dyn UrlProvider>,
+    connector: Arc<dyn OrgConnector>,
     shared: Arc<Mutex<Shared>>,
     events: broadcast::Sender<OrgRoomEvent>,
     shutdown: watch::Receiver<bool>,
     redial_rx: mpsc::Receiver<()>,
     token_changes: Option<watch::Receiver<u64>>,
     refresher: Option<OrgTokenRefresher>,
+    env: SyncEnv,
 }
 
 impl Actor {
@@ -388,8 +571,8 @@ impl Actor {
     }
 
     async fn run(mut self, mut ready: Option<oneshot::Sender<Result<(), SyncError>>>) {
-        let mut wake = crate::wake::subscribe();
-        let mut online = crate::wake::subscribe_online();
+        let mut wake = self.env.signals.subscribe_wake();
+        let mut online = self.env.signals.subscribe_online();
         let mut backoff = BACKOFF_BASE;
         let mut refreshed_for_401 = false;
 
@@ -397,10 +580,12 @@ impl Actor {
             if *self.shutdown.borrow() {
                 return;
             }
-            if crate::wake::is_resting() {
+            if self.env.signals.is_resting() {
+                let mut shutdown_rest = self.shutdown.clone();
                 tokio::select! {
-                    _ = crate::wake::until_awake() => {}
-                    _ = self.shutdown.changed() => {}
+                    biased;
+                    _ = shutdown_rest.wait_for(|stop| *stop) => return,
+                    _ = self.env.signals.until_awake() => {}
                 }
                 continue;
             }
@@ -408,24 +593,21 @@ impl Actor {
 
             let mut shutdown_dial = self.shutdown.clone();
             let dial = tokio::select! {
-                res = tokio::time::timeout(CONNECT_TIMEOUT, dial_org(&self.provider)) => match res {
-                    Ok(outcome) => outcome,
-                    Err(_) => DialOutcome::Retryable(SyncError::WebSocket("org room connect timeout".into())),
+                biased;
+                _ = shutdown_dial.wait_for(|stop| *stop) => return,
+                res = tokio::time::timeout(CONNECT_TIMEOUT, self.connector.connect()) => match res {
+                    Ok(Ok(pipe)) => Ok(pipe),
+                    Ok(Err(err)) => Err(err),
+                    Err(_) => Err(SyncError::WebSocket("org room connect timeout".into())),
                 },
-                _ = shutdown_dial.changed() => {
-                    if *shutdown_dial.borrow() {
-                        return;
-                    }
-                    continue;
-                }
             };
 
-            let ws = match dial {
-                DialOutcome::Connected(ws) => {
+            let pipe = match dial {
+                Ok(pipe) => {
                     refreshed_for_401 = false;
-                    ws
+                    pipe
                 }
-                DialOutcome::Unauthorized(err) => {
+                Err(err @ SyncError::Auth(_)) => {
                     if !refreshed_for_401 && let Some(refresher) = &self.refresher {
                         refreshed_for_401 = true;
                         match refresher().await {
@@ -454,7 +636,8 @@ impl Actor {
                     }
                     continue;
                 }
-                DialOutcome::Forbidden(err) => {
+                Err(SyncError::JoinRefused(detail)) => {
+                    let err = SyncError::Auth(detail);
                     lock(&self.shared).revoked = true;
                     self.set_state(SubscriptionState::Failed, Some(err.to_string()));
                     let _ = self.events.send(OrgRoomEvent::AuthRejected);
@@ -470,7 +653,7 @@ impl Actor {
                     }
                     continue;
                 }
-                DialOutcome::Retryable(err) => {
+                Err(err) => {
                     tracing::debug!(error = %err, backoff_ms = backoff.as_millis() as u64, "org room dial failed; retrying");
                     self.set_state(SubscriptionState::Disconnected, Some(err.to_string()));
                     if let Some(ready) = ready.take() {
@@ -486,8 +669,8 @@ impl Actor {
                 }
             };
 
-            let session_started = tokio::time::Instant::now();
-            let end = self.run_session(ws, &mut ready).await;
+            let session_started = self.env.now();
+            let end = self.run_session(pipe, &mut ready).await;
             let was_connected = {
                 let mut shared = lock(&self.shared);
                 std::mem::replace(&mut shared.connected, false)
@@ -559,7 +742,9 @@ impl Actor {
                         let _ = ready.send(Err(SyncError::WebSocket(reason)));
                         return;
                     }
-                    if was_connected && session_started.elapsed() >= STABLE_RESET {
+                    if was_connected
+                        && self.env.now().saturating_duration_since(session_started) >= STABLE_RESET
+                    {
                         backoff = BACKOFF_BASE;
                     }
                     match self.wait_backoff(&mut wake, &mut online, backoff).await {
@@ -574,91 +759,41 @@ impl Actor {
 
     async fn run_session(
         &mut self,
-        ws: crate::dial::WsStream,
+        mut pipe: OrgPipe,
         ready: &mut Option<oneshot::Sender<Result<(), SyncError>>>,
     ) -> SessionEnd {
-        let progress = ws.progress;
-        let (mut sink, mut stream) = ws.socket.split();
-        let mut ping = crate::wake::beat_interval(PING_INTERVAL);
-
+        let signals = self.env.signals.clone();
         loop {
             let next_msg = tokio::select! {
                 biased;
-                _ = self.shutdown.changed() => {
-                    if *self.shutdown.borrow() {
-                        let _ = sink.close().await;
-                        return SessionEnd::Stop;
-                    }
-                    continue;
+                _ = self.shutdown.wait_for(|stop| *stop) => {
+                    drop(pipe);
+                    return SessionEnd::Stop;
                 }
-                _ = crate::wake::until_resting() => {
-                    let _ = sink.close().await;
+                _ = signals.until_resting() => {
+                    drop(pipe);
                     return SessionEnd::Reconnect("resting".into());
                 }
                 _ = self.redial_rx.recv() => {
-                    let _ = sink.close().await;
+                    drop(pipe);
                     return SessionEnd::Reconnect("redial requested".into());
                 }
                 _ = wait_token_change(&mut self.token_changes) => {
-                    let _ = sink.close().await;
+                    drop(pipe);
                     return SessionEnd::Reconnect("token changed".into());
                 }
-                _ = ping.tick() => {
-                    let _writing = progress.writing();
-                    if !matches!(
-                        progress
-                            .while_progressing(SILENCE_LEASE, true, sink.send(WsMessage::Text("ping".into())))
-                            .await,
-                        Ok(Ok(()))
-                    ) {
-                        return SessionEnd::Reconnect("ping failed".into());
-                    }
-                    continue;
-                }
-                msg = progress.while_progressing(SILENCE_LEASE, false, stream.next()) => msg,
+                msg = pipe.rx.recv() => msg,
             };
 
             match next_msg {
-                Ok(Some(Ok(WsMessage::Text(text)))) => {
+                Some(text) => {
                     if text == "pong" {
                         continue;
                     }
                     self.handle_text(&text, ready);
                 }
-                Ok(Some(Ok(WsMessage::Ping(payload)))) => {
-                    let _writing = progress.writing();
-                    let _ = sink.send(WsMessage::Pong(payload)).await;
-                }
-                Ok(Some(Ok(WsMessage::Close(frame)))) => {
-                    if let Some(cf) = frame {
-                        let code: u16 = cf.code.into();
-                        let reason = cf.reason.as_ref();
-                        if code == 4401 || reason.eq_ignore_ascii_case("unauthorized") {
-                            return SessionEnd::RefreshAuth;
-                        }
-                        if code == 4403
-                            || reason == "membership_revoked"
-                            || reason == "org_deleted"
-                        {
-                            let detail = if reason.is_empty() {
-                                format!("ws close {code}")
-                            } else {
-                                format!("ws close {code}: {reason}")
-                            };
-                            return SessionEnd::Forbidden(detail);
-                        }
-                        let detail = if reason.is_empty() {
-                            format!("ws close {code}")
-                        } else {
-                            format!("ws close {code}: {reason}")
-                        };
-                        return SessionEnd::Reconnect(detail);
-                    }
-                    return SessionEnd::Reconnect("ws closed".into());
-                }
-                Ok(Some(Ok(_))) => {}
-                Ok(None) | Ok(Some(Err(_))) | Err(_) => {
-                    return SessionEnd::Reconnect("disconnected".into());
+                None => {
+                    return pipe.take_session_end();
                 }
             }
         }
@@ -913,24 +1048,19 @@ impl Actor {
     ) -> Waited {
         while wake.try_recv().is_ok() {}
         while online.try_recv().is_ok() {}
-        let wait = if crate::wake::path_is_offline() {
+        let wait = if self.env.signals.path_is_offline() {
             wait.max(OFFLINE_PARK_RECHECK)
         } else {
             wait
         };
         tokio::select! {
+            biased;
+            _ = self.shutdown.wait_for(|stop| *stop) => Waited::Shutdown,
             _ = tokio::time::sleep(wait) => Waited::Elapsed,
             _ = wake.recv() => Waited::Woke,
             _ = online.recv() => Waited::Woke,
             _ = self.redial_rx.recv() => Waited::Woke,
             _ = wait_token_change(&mut self.token_changes) => Waited::Woke,
-            _ = self.shutdown.changed() => {
-                if *self.shutdown.borrow() {
-                    Waited::Shutdown
-                } else {
-                    Waited::Elapsed
-                }
-            }
         }
     }
 }

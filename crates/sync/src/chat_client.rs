@@ -7,6 +7,7 @@ use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::chat_frames::{self as wire, frame_type};
+use crate::env::SyncEnv;
 use crate::types::{StaticUrl, SyncError, UrlProvider};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -24,6 +25,8 @@ const QUOTA_RETRY: Duration = Duration::from_secs(5);
 const HTTP_THROTTLE_BASE: Duration = Duration::from_secs(5);
 const HTTP_THROTTLE_MIN: Duration = Duration::from_secs(1);
 const HTTP_THROTTLE_CAP: Duration = Duration::from_secs(60);
+const MAX_CHECKPOINT_BUFFERED_FRAMES: usize = 4_096;
+const MAX_CHECKPOINT_BUFFERED_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PUSH_BYTES: usize = 1024 * 1024 - 4096;
 
 #[derive(Clone, Copy, Debug)]
@@ -209,10 +212,10 @@ pub fn plan_catch_up(
     }
 }
 
-pub(crate) struct BinPipe {
-    pub(crate) tx: mpsc::Sender<Vec<u8>>,
-    pub(crate) rx: mpsc::Receiver<Vec<u8>>,
-    pub(crate) close_rx: Option<oneshot::Receiver<crate::socket::CloseInfo>>,
+pub struct BinPipe {
+    pub tx: mpsc::Sender<Vec<u8>>,
+    pub rx: mpsc::Receiver<Vec<u8>>,
+    pub close_rx: Option<oneshot::Receiver<crate::socket::CloseInfo>>,
 }
 
 impl BinPipe {
@@ -245,27 +248,29 @@ impl BinPipe {
     }
 }
 
-pub(crate) trait BinConnector: Send + Sync + 'static {
+pub trait BinConnector: Send + Sync + 'static {
     fn connect(&self) -> BoxFuture<'static, Result<BinPipe, SyncError>>;
 }
 
 struct WsBinConnector {
     url: Arc<dyn UrlProvider>,
+    env: SyncEnv,
 }
 
 impl BinConnector for WsBinConnector {
     fn connect(&self) -> BoxFuture<'static, Result<BinPipe, SyncError>> {
         let provider = self.url.clone();
+        let budget = self.env.signals.budget().clone();
         Box::pin(async move {
-            let budget = crate::budget::shared().stats();
-            tracing::debug!(sockets = budget.sockets, socket_limit = budget.socket_limit, socket_waiting = budget.socket_waiting, "chat2 dial: waiting for a socket slot");
-            let socket_permit = crate::budget::shared().socket().await?;
-            let dial_permit = crate::budget::shared().dial().await?;
+            let stats = budget.stats();
+            tracing::debug!(sockets = stats.sockets, socket_limit = stats.socket_limit, socket_waiting = stats.socket_waiting, "chat2 dial: waiting for a socket slot");
+            let socket_permit = budget.socket().await?;
+            let dial_permit = budget.dial().await?;
             tracing::debug!("chat2 dial: slots held; getting the token");
             let url = provider.url().await?;
             tracing::debug!("chat2 dial: connecting");
             let ws = crate::dial::connect_ws(&url).await.map_err(|e| {
-                crate::budget::shared().observe_error(&e);
+                budget.observe_error(&e);
                 if let tokio_tungstenite::tungstenite::Error::Http(resp) = &e {
                     let code = resp.status().as_u16();
                     if code == 401 {
@@ -849,9 +854,132 @@ pub struct ChatStatsSnapshot {
     pub server_resets: u64,
 }
 
-fn retry_jitter(max: Duration) -> Duration {
-    let random = u64::from_le_bytes(uuid::Uuid::new_v4().as_bytes()[..8].try_into().unwrap());
-    Duration::from_millis(random % (max.as_millis() as u64 + 1))
+fn permanent_http_rejection_code(err: &SyncError) -> Option<&'static str> {
+    match err {
+        SyncError::Refused(body) => {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+                match v["error"].as_str().or_else(|| v["code"].as_str()) {
+                    Some("too_large") => return Some("too_large"),
+                    Some("empty") => return Some("empty"),
+                    Some("bad_push") => return Some("bad_push"),
+                    _ => {}
+                }
+            }
+            if body == "too_large" || body.contains("too_large") || body.contains(" 413") {
+                Some("too_large")
+            } else if body == "empty" || body.contains("\"empty\"") {
+                Some("empty")
+            } else if body == "bad_push" || body.contains("bad_push") {
+                Some("bad_push")
+            } else {
+                None
+            }
+        }
+        SyncError::Protocol(msg) => {
+            if msg.contains(" 413") || msg.contains("too_large") {
+                Some("too_large")
+            } else if msg.contains("bad_push") {
+                Some("bad_push")
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reject_permanent_batch(
+    shared: &Mutex<Shared>,
+    rejection_done: &Condvar,
+    sink: &dyn ChatDocSink,
+    flags: &Flags,
+    events: &broadcast::Sender<ChatEvent>,
+    env: &SyncEnv,
+    code: &str,
+    batch_id: &str,
+    count_rejected: bool,
+) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if count_rejected {
+        flags.rejected.fetch_add(1, Relaxed);
+    }
+    let Some(scope) = RejectionScope::enter(shared, rejection_done, sink) else {
+        return false;
+    };
+    if let Err(err) = sink.reject_update(batch_id) {
+        tracing::error!(%err, "chat2: cannot persist checkpoint obligation");
+        return false;
+    }
+    let (dropped, parked_undurable) = {
+        let mut sh = lock(shared);
+        sh.rejection_epoch = sh.rejection_epoch.wrapping_add(1);
+        let result = if let Some(pos) = sh.pending.iter().position(|p| p.batch_id == batch_id) {
+            sh.pending.remove(pos);
+            let mut parked = Vec::new();
+            while pos < sh.pending.len() {
+                if let Some(item) = sh.pending.remove(pos)
+                    && !item.durable
+                {
+                    parked.push((item.batch_id, item.bytes));
+                }
+            }
+            (true, parked)
+        } else {
+            (false, Vec::new())
+        };
+        if sh.quota_blocked {
+            if sh.pending.is_empty() {
+                sh.quota_blocked = false;
+            } else {
+                sh.retry_at = Some(env.now());
+            }
+        }
+        result
+    };
+    if !parked_undurable.is_empty() {
+        sink.park_undurable_updates(parked_undurable);
+    }
+    scope.finish(true);
+    if dropped {
+        tracing::error!(
+            code,
+            batch_id,
+            "chat2: batch permanently rejected — retired from the replay queue"
+        );
+        let _ = events.send(ChatEvent::PushRejected);
+    }
+    true
+}
+
+pub(crate) fn decode_http_rows_body(body: &[u8]) -> Result<Vec<wire::WireFrame>, SyncError> {
+    let mut frames: Vec<wire::WireFrame> = Vec::new();
+    let mut off = 0usize;
+    while off < body.len() {
+        if off + 4 > body.len() {
+            return Err(SyncError::Protocol(format!(
+                "truncated http rows frame header at offset {off} of {} bytes",
+                body.len()
+            )));
+        }
+        let len = u32::from_le_bytes([body[off], body[off + 1], body[off + 2], body[off + 3]])
+            as usize;
+        off += 4;
+        if off.checked_add(len).is_none_or(|end| end > body.len()) {
+            return Err(SyncError::Protocol(format!(
+                "truncated http rows frame body: declared {len} bytes at offset {off} of {} bytes",
+                body.len()
+            )));
+        }
+        let frame = wire::decode(&body[off..off + len]).ok_or_else(|| {
+            SyncError::Protocol(format!(
+                "unparseable http rows frame of {len} bytes at offset {off}"
+            ))
+        })?;
+        frames.push(frame);
+        off += len;
+    }
+    Ok(frames)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -873,6 +1001,7 @@ pub struct ChatClient {
     task: Option<tokio::task::JoinHandle<()>>,
     offline_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     relay: Option<crate::chat_relay::RelayHandle>,
+    env: SyncEnv,
 }
 
 #[derive(Default)]
@@ -930,7 +1059,11 @@ fn flags_read_only(flags: &Flags) -> bool {
     flags.explicit_read_only.load(Acquire) || flags.server_read_only.load(Acquire)
 }
 
-fn note_throttle(backoff: &Mutex<ThrottleBackoff>, retry_after: Option<Duration>) -> Duration {
+fn note_throttle(
+    backoff: &Mutex<ThrottleBackoff>,
+    retry_after: Option<Duration>,
+    now: tokio::time::Instant,
+) -> Duration {
     let mut state = lock(backoff);
     let base = retry_after
         .map(|d| d.clamp(HTTP_THROTTLE_MIN, HTTP_THROTTLE_CAP))
@@ -941,7 +1074,7 @@ fn note_throttle(backoff: &Mutex<ThrottleBackoff>, retry_after: Option<Duration>
         .unwrap_or(HTTP_THROTTLE_CAP)
         .min(HTTP_THROTTLE_CAP);
     state.streak = state.streak.saturating_add(1);
-    state.until = Some(tokio::time::Instant::now() + wait);
+    state.until = Some(now + wait);
     wait
 }
 
@@ -951,23 +1084,24 @@ fn clear_throttle(backoff: &Mutex<ThrottleBackoff>) {
     state.until = None;
 }
 
-fn throttle_remaining(backoff: &Mutex<ThrottleBackoff>) -> Duration {
+fn throttle_remaining(backoff: &Mutex<ThrottleBackoff>, now: tokio::time::Instant) -> Duration {
     lock(backoff)
         .until
-        .map(|until| until.saturating_duration_since(tokio::time::Instant::now()))
+        .map(|until| until.saturating_duration_since(now))
         .unwrap_or(Duration::ZERO)
 }
 
 fn try_claim_offline_sync(
     sync_busy: &Arc<std::sync::atomic::AtomicBool>,
     flags: &Flags,
+    now: tokio::time::Instant,
 ) -> Option<SyncBusyGuard> {
     use std::sync::atomic::Ordering::AcqRel;
     if sync_busy.swap(true, AcqRel) {
         return None;
     }
     let guard = SyncBusyGuard(sync_busy.clone());
-    if throttle_remaining(&flags.http_backoff) > Duration::ZERO {
+    if throttle_remaining(&flags.http_backoff, now) > Duration::ZERO {
         return None;
     }
     Some(guard)
@@ -1010,14 +1144,22 @@ impl ChatClient {
         device_id: &str,
         initial_cursor: u64,
     ) -> Result<Self, SyncError> {
-        let connector = Arc::new(WsBinConnector { url: provider });
-        Self::connect_with_tuned(
+        let env = SyncEnv::production();
+        let connector = Arc::new(WsBinConnector {
+            url: provider,
+            env: env.clone(),
+        });
+        Self::connect_with_connector_and_env(
             connector,
             sink,
             fetcher,
             device_id,
             initial_cursor,
             ChatTuning::default(),
+            None,
+            None,
+            false,
+            env,
         )
         .await
     }
@@ -1066,8 +1208,37 @@ impl ChatClient {
         relay: Option<crate::chat_relay::RelayHandle>,
         read_only: bool,
     ) -> Result<Self, SyncError> {
-        let connector = Arc::new(WsBinConnector { url: provider });
-        Self::connect_full_with_read_only(
+        Self::connect_via_relay_with_env(
+            provider,
+            sink,
+            fetcher,
+            device_id,
+            initial_cursor,
+            transport,
+            relay,
+            read_only,
+            SyncEnv::production(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn connect_via_relay_with_env(
+        provider: Arc<dyn UrlProvider>,
+        sink: Arc<dyn ChatDocSink>,
+        fetcher: Arc<dyn CheckpointFetcher>,
+        device_id: &str,
+        initial_cursor: u64,
+        transport: Arc<dyn ChatTransport>,
+        relay: Option<crate::chat_relay::RelayHandle>,
+        read_only: bool,
+        env: SyncEnv,
+    ) -> Result<Self, SyncError> {
+        let connector = Arc::new(WsBinConnector {
+            url: provider,
+            env: env.clone(),
+        });
+        Self::connect_with_connector_and_env(
             connector,
             sink,
             fetcher,
@@ -1077,10 +1248,12 @@ impl ChatClient {
             Some(transport),
             relay,
             read_only,
+            env,
         )
         .await
     }
 
+    #[allow(dead_code)]
     pub(crate) async fn connect_with_tuned(
         connector: Arc<dyn BinConnector>,
         sink: Arc<dyn ChatDocSink>,
@@ -1089,7 +1262,7 @@ impl ChatClient {
         initial_cursor: u64,
         tuning: ChatTuning,
     ) -> Result<Self, SyncError> {
-        Self::connect_with_transport(
+        Self::connect_with_connector_and_env(
             connector,
             sink,
             fetcher,
@@ -1097,10 +1270,14 @@ impl ChatClient {
             initial_cursor,
             tuning,
             None,
+            None,
+            false,
+            SyncEnv::production(),
         )
         .await
     }
 
+    #[allow(dead_code)]
     pub(crate) async fn connect_with_transport(
         connector: Arc<dyn BinConnector>,
         sink: Arc<dyn ChatDocSink>,
@@ -1110,10 +1287,22 @@ impl ChatClient {
         tuning: ChatTuning,
         transport: Option<Arc<dyn ChatTransport>>,
     ) -> Result<Self, SyncError> {
-        Self::connect_full(connector, sink, fetcher, device_id, initial_cursor, tuning, transport, None).await
+        Self::connect_with_connector_and_env(
+            connector,
+            sink,
+            fetcher,
+            device_id,
+            initial_cursor,
+            tuning,
+            transport,
+            None,
+            false,
+            SyncEnv::production(),
+        )
+        .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, dead_code)]
     pub(crate) async fn connect_full(
         connector: Arc<dyn BinConnector>,
         sink: Arc<dyn ChatDocSink>,
@@ -1124,7 +1313,7 @@ impl ChatClient {
         transport: Option<Arc<dyn ChatTransport>>,
         relay: Option<crate::chat_relay::RelayHandle>,
     ) -> Result<Self, SyncError> {
-        Self::connect_full_with_read_only(
+        Self::connect_with_connector_and_env(
             connector,
             sink,
             fetcher,
@@ -1134,11 +1323,12 @@ impl ChatClient {
             transport,
             relay,
             false,
+            SyncEnv::production(),
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, dead_code)]
     pub(crate) async fn connect_full_with_read_only(
         connector: Arc<dyn BinConnector>,
         sink: Arc<dyn ChatDocSink>,
@@ -1149,6 +1339,34 @@ impl ChatClient {
         transport: Option<Arc<dyn ChatTransport>>,
         relay: Option<crate::chat_relay::RelayHandle>,
         initial_read_only: bool,
+    ) -> Result<Self, SyncError> {
+        Self::connect_with_connector_and_env(
+            connector,
+            sink,
+            fetcher,
+            device_id,
+            initial_cursor,
+            tuning,
+            transport,
+            relay,
+            initial_read_only,
+            SyncEnv::production(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn connect_with_connector_and_env(
+        connector: Arc<dyn BinConnector>,
+        sink: Arc<dyn ChatDocSink>,
+        fetcher: Arc<dyn CheckpointFetcher>,
+        device_id: &str,
+        initial_cursor: u64,
+        tuning: ChatTuning,
+        transport: Option<Arc<dyn ChatTransport>>,
+        relay: Option<crate::chat_relay::RelayHandle>,
+        initial_read_only: bool,
+        env: SyncEnv,
     ) -> Result<Self, SyncError> {
         let (events, _) = broadcast::channel(256);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -1203,6 +1421,7 @@ impl ChatClient {
             sync_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             checkpoint_gate: Arc::new(tokio::sync::Mutex::new(())),
             relay: relay.clone(),
+            env: env.clone(),
         };
         let task = tokio::spawn(actor.run(ready_tx));
 
@@ -1221,6 +1440,7 @@ impl ChatClient {
             task: Some(task),
             offline_task,
             relay,
+            env,
         };
         match ready_rx.await {
             Ok(Ok(())) => Ok(client),
@@ -1288,7 +1508,7 @@ impl ChatClient {
     }
 
     pub fn enqueue_update(&self, bytes: Vec<u8>) {
-        self.enqueue_batch(uuid::Uuid::new_v4().to_string(), bytes);
+        self.enqueue_batch(self.env.entropy.uuid_v4(), bytes);
     }
 
     pub fn enqueue_batch(&self, batch_id: String, bytes: Vec<u8>) {
@@ -1564,7 +1784,7 @@ impl ChatClient {
                 (next_vp, next_door)
             }
         };
-        let at = now_unix_ms();
+        let at = self.env.wall_ms();
         let payload = if state == cielon_proto::PresenceState::Left {
             Vec::new()
         } else {
@@ -1596,7 +1816,7 @@ impl ChatClient {
     }
 
     pub fn presence_snapshot(&self) -> Vec<cielon_proto::PresenceMember> {
-        let now = now_unix_ms();
+        let now = self.env.wall_ms();
         let shared = lock(&self.shared);
         let mut members: Vec<_> = shared
             .presence
@@ -1623,7 +1843,7 @@ impl ChatClient {
         reply_to_message_id: Option<String>,
         mentions: Vec<String>,
     ) -> Result<(), SyncError> {
-        let client_id = uuid::Uuid::new_v4().to_string();
+        let client_id = self.env.entropy.uuid_v4();
         let payload = serde_json::to_vec(&wire::CommentPostPayload {
             body: body.into(),
             reply_to_message_id,
@@ -2234,6 +2454,7 @@ struct Actor {
     checkpoint_gate: Arc<tokio::sync::Mutex<()>>,
     relay: Option<crate::chat_relay::RelayHandle>,
     resumed: bool,
+    env: SyncEnv,
 }
 
 enum SessionEnd {
@@ -2278,16 +2499,18 @@ impl Actor {
             }
             self.spawn_offline_sync();
         }
-        let mut wake = crate::wake::subscribe();
-        let mut online = crate::wake::subscribe_online();
+        let mut wake = self.env.signals.subscribe_wake();
+        let mut online = self.env.signals.subscribe_online();
         loop {
             if *self.shutdown.borrow() {
                 return;
             }
-            if crate::wake::is_resting() {
+            if self.env.signals.is_resting() {
+                let mut shutdown_rest = self.shutdown.clone();
                 tokio::select! {
-                    _ = crate::wake::until_awake() => {}
-                    _ = self.shutdown.changed() => {}
+                    biased;
+                    _ = shutdown_rest.wait_for(|stop| *stop) => return,
+                    _ = self.env.signals.until_awake() => {}
                 }
                 continue;
             }
@@ -2334,7 +2557,7 @@ impl Actor {
                         return;
                     }
                     if let SyncError::Throttled { retry_after, .. } = &err {
-                        let wait = note_throttle(&self.flags.ws_backoff, *retry_after);
+                        let wait = note_throttle(&self.flags.ws_backoff, *retry_after, self.env.now());
                         tracing::warn!(
                             error = %err,
                             wait_ms = wait.as_millis() as u64,
@@ -2375,12 +2598,13 @@ impl Actor {
             };
 
             tracing::info!(attempt, "chat2 dialed; joining");
-            let session_started = tokio::time::Instant::now();
+            let session_started = self.env.now();
             let mut shutdown = self.shutdown.clone();
+            let signals = self.env.signals.clone();
             let end = tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stop| *stop) => SessionEnd::Stop,
-                _ = crate::wake::until_resting() => SessionEnd::Reconnect("resting".into()),
+                _ = signals.until_resting() => SessionEnd::Reconnect("resting".into()),
                 end = self.run_session(pipe, &mut ready) => end,
             };
             match end {
@@ -2435,7 +2659,9 @@ impl Actor {
                         }
                         return;
                     }
-                    if joined && session_started.elapsed() >= STABLE_RESET {
+                    if joined
+                        && self.env.now().saturating_duration_since(session_started) >= STABLE_RESET
+                    {
                         backoff = BACKOFF_BASE;
                     }
                     tracing::info!(joined, backoff_ms = backoff.as_millis() as u64, "chat2 session ended; reconnecting");
@@ -2451,8 +2677,8 @@ impl Actor {
     }
 
     async fn wait_after_wake(&mut self) -> Waited {
-        let remaining = throttle_remaining(&self.flags.ws_backoff);
-        let delay = remaining.max(retry_jitter(BACKOFF_BASE));
+        let remaining = throttle_remaining(&self.flags.ws_backoff, self.env.now());
+        let delay = remaining.max(self.env.jitter(BACKOFF_BASE));
         tokio::select! {
             biased;
             _ = self.shutdown.wait_for(|stop| *stop) => Waited::Shutdown,
@@ -2468,16 +2694,17 @@ impl Actor {
     ) -> Waited {
         while wake.try_recv().is_ok() {}
         while online.try_recv().is_ok() {}
-        let wait = wait.max(throttle_remaining(&self.flags.ws_backoff));
-        let offline = crate::wake::path_is_offline();
+        let wait = wait.max(throttle_remaining(&self.flags.ws_backoff, self.env.now()));
+        let offline = self.env.signals.path_is_offline();
         let wait = if offline {
             wait.max(OFFLINE_PARK_RECHECK)
         } else {
             wait
         };
         tracing::debug!(wait_ms = wait.as_millis() as u64, offline, "chat2 backing off");
+        let jitter = self.env.jitter(wait / 4);
         let waited = tokio::select! {
-            _ = tokio::time::sleep(wait + retry_jitter(wait / 4)) => Waited::Elapsed,
+            _ = tokio::time::sleep(wait + jitter) => Waited::Elapsed,
             _ = wake.recv() => Waited::Woke,
             _ = online.recv() => Waited::Woke,
             _ = self.redial_rx.recv() => Waited::Woke,
@@ -2688,7 +2915,7 @@ impl Actor {
             shared.desired_presence.clone()
         };
         if let Some(desired) = desired_presence {
-            let at = now_unix_ms();
+            let at = self.env.wall_ms();
             // Reconnect re-announces non-transient state + viewport + explicit openDoor, NEVER stale pointers or typing drafts.
             let announce_state = if desired.state == cielon_proto::PresenceState::Typing {
                 cielon_proto::PresenceState::Viewing
@@ -2718,6 +2945,8 @@ impl Actor {
             return pipe.take_session_end();
         }
         let mut buffered: Vec<wire::WireFrame> = Vec::new();
+        let mut buffered_bytes: usize = 0;
+        let mut buffered_overflowed = false;
         if let CatchUpPlan::CheckpointThenRows { .. } = plan {
             tracing::info!(
                 checkpoint_seq = state.checkpoint_seq,
@@ -2759,7 +2988,27 @@ impl Actor {
                     },
                     inbound = pipe.rx.recv() => match inbound {
                         Some(raw) => match wire::decode(&raw) {
-                            Some(frame) => buffered.push(frame),
+                            Some(frame) => {
+                                if !buffered_overflowed {
+                                    let frame_bytes = frame.payload.len();
+                                    if buffered.len() >= MAX_CHECKPOINT_BUFFERED_FRAMES
+                                        || buffered_bytes.saturating_add(frame_bytes)
+                                            > MAX_CHECKPOINT_BUFFERED_BYTES
+                                    {
+                                        tracing::warn!(
+                                            frames = buffered.len(),
+                                            bytes = buffered_bytes,
+                                            "chat2: live frames during checkpoint fetch exceeded buffer cap; will resync after checkpoint apply"
+                                        );
+                                        buffered.clear();
+                                        buffered_bytes = 0;
+                                        buffered_overflowed = true;
+                                    } else {
+                                        buffered_bytes = buffered_bytes.saturating_add(frame_bytes);
+                                        buffered.push(frame);
+                                    }
+                                }
+                            }
                             None => {
                                 tracing::warn!("chat2: unparseable frame during checkpoint fetch");
                                 return SessionEnd::Reconnect("unparseable frame".into());
@@ -2783,6 +3032,11 @@ impl Actor {
             }
             drop(shared);
             let _ = self.events.send(ChatEvent::Applied);
+            if buffered_overflowed {
+                return SessionEnd::Reconnect(
+                    "checkpoint live buffer cap exceeded; resyncing".into(),
+                );
+            }
         }
         {
             let mut shared = lock(&self.shared);
@@ -3046,7 +3300,7 @@ impl Actor {
                             .filter(|d| d.state != cielon_proto::PresenceState::Left)
                     };
                     if let Some(desired) = desired {
-                        let at = now_unix_ms();
+                        let at = self.env.wall_ms();
                         // Heartbeat refreshes non-transient state + viewport + explicit openDoor, NEVER re-emitting transient pointers or drafts.
                         let announce_state = if desired.state == cielon_proto::PresenceState::Typing {
                             cielon_proto::PresenceState::Viewing
@@ -3094,7 +3348,7 @@ impl Actor {
                 }
                 _ = tokio::time::sleep_until(retry_at) => {
                     lock(&self.shared).retry_at = None;
-                    if !self.push_head(&mut pipe).await {
+                    if !self.push_head(&mut pipe, &mut in_flight).await {
                         return pipe.take_session_end();
                     }
                 }
@@ -3133,7 +3387,7 @@ impl Actor {
         true
     }
 
-    async fn push_head(&self, pipe: &mut BinPipe) -> bool {
+    async fn push_head(&self, pipe: &mut BinPipe, in_flight: &mut HashSet<String>) -> bool {
         if flags_read_only(&self.flags) {
             return true;
         }
@@ -3157,7 +3411,11 @@ impl Actor {
             },
             &push.bytes,
         );
-        pipe.tx.send(frame).await.is_ok()
+        if pipe.tx.send(frame).await.is_err() {
+            return false;
+        }
+        in_flight.insert(push.batch_id);
+        true
     }
 
     fn push_kind(&self) -> u8 {
@@ -3172,21 +3430,24 @@ impl Actor {
 
     fn spawn_offline_sync(&self) {
         use std::sync::atomic::Ordering::Relaxed;
-        if crate::wake::is_resting() {
+        if self.env.signals.is_resting() {
             return;
         }
         let Some(transport) = self.transport.clone() else {
             return;
         };
-        let Some(busy_guard) = try_claim_offline_sync(&self.sync_busy, &self.flags) else {
+        let now = self.env.now();
+        let Some(busy_guard) = try_claim_offline_sync(&self.sync_busy, &self.flags, now) else {
             return;
         };
         let shared = self.shared.clone();
+        let rejection_done = self.rejection_done.clone();
         let sink = self.sink.clone();
         let fetcher = self.fetcher.clone();
         let checkpoint_gate = self.checkpoint_gate.clone();
         let relay_client = self.relay.is_some();
         let events = self.events.clone();
+        let env = self.env.clone();
         let amnesty = self.cursor_amnesty_done.clone();
         let failed_dials = self.flags.failed_dials.load(Relaxed);
         let failing_for = {
@@ -3194,9 +3455,9 @@ impl Actor {
             if failed_dials == 0 {
                 *since = None;
             } else {
-                since.get_or_insert_with(tokio::time::Instant::now);
+                since.get_or_insert(now);
             }
-            since.map_or(Duration::ZERO, |at| at.elapsed())
+            since.map_or(Duration::ZERO, |at| now.saturating_duration_since(at))
         };
         let dials_failing = self.relay.is_some()
             && failed_dials >= FALLBACK_AFTER_FAILED_DIALS
@@ -3227,6 +3488,7 @@ impl Actor {
                     DurablePush::Ready => {}
                     DurablePush::Skip | DurablePush::Failed => break,
                 }
+                let batch_id = push.batch_id.clone();
                 match transport.push(push.batch_id, push.bytes).await {
                     Ok(ack) => {
                         clear_throttle(&flags.http_backoff);
@@ -3234,16 +3496,20 @@ impl Actor {
                             if let (Some(b), Some(seq)) = (v["batchId"].as_str(), v["seq"].as_u64())
                             {
                                 let mut sh = lock(&shared);
-                                if sink.acknowledge_update(b).is_ok() {
-                                    sh.pending.retain(|p| p.batch_id != b);
+                                let still_pending = sh.rejecting == 0
+                                    && sh.pending.iter().any(|p| p.batch_id == b);
+                                if still_pending {
+                                    if sink.acknowledge_update(b).is_ok() {
+                                        sh.pending.retain(|p| p.batch_id != b);
+                                    }
+                                    if seq <= sh.cursor + 1 {
+                                        sh.cursor = sh.cursor.max(seq);
+                                    }
+                                    let cursor = sh.cursor;
+                                    drop(sh);
+                                    sink.advance_cursor(cursor);
+                                    let _ = events.send(ChatEvent::Applied);
                                 }
-                                if seq <= sh.cursor + 1 {
-                                    sh.cursor = sh.cursor.max(seq);
-                                }
-                                let cursor = sh.cursor;
-                                drop(sh);
-                                sink.advance_cursor(cursor);
-                                let _ = events.send(ChatEvent::Applied);
                             }
                         }
                     }
@@ -3251,7 +3517,7 @@ impl Actor {
                         message,
                         retry_after,
                     }) => {
-                        let wait = note_throttle(&flags.http_backoff, retry_after);
+                        let wait = note_throttle(&flags.http_backoff, retry_after, env.now());
                         tracing::warn!(
                             error = %message,
                             wait_ms = wait.as_millis() as u64,
@@ -3260,6 +3526,21 @@ impl Actor {
                         return;
                     }
                     Err(err) => {
+                        if let Some(code) = permanent_http_rejection_code(&err) {
+                            clear_throttle(&flags.http_backoff);
+                            reject_permanent_batch(
+                                &shared,
+                                &rejection_done,
+                                sink.as_ref(),
+                                &flags,
+                                &events,
+                                &env,
+                                code,
+                                &batch_id,
+                                true,
+                            );
+                            break;
+                        }
                         tracing::warn!(error = %err, "chat2: http push failed; will retry");
                         break;
                     }
@@ -3296,7 +3577,7 @@ impl Actor {
                     message,
                     retry_after,
                 }) => {
-                    let wait = note_throttle(&flags.http_backoff, retry_after);
+                    let wait = note_throttle(&flags.http_backoff, retry_after, env.now());
                     tracing::warn!(
                         error = %message,
                         wait_ms = wait.as_millis() as u64,
@@ -3313,21 +3594,15 @@ impl Actor {
                     return;
                 }
             };
-            let mut frames: Vec<wire::WireFrame> = Vec::new();
-            let mut off = 0usize;
-            while off + 4 <= body.len() {
-                let len =
-                    u32::from_le_bytes([body[off], body[off + 1], body[off + 2], body[off + 3]])
-                        as usize;
-                off += 4;
-                if off + len > body.len() {
-                    break;
+            let frames = match decode_http_rows_body(&body) {
+                Ok(frames) => frames,
+                Err(err) => {
+                    tracing::warn!(error = %err, "chat2: http pull body truncated or malformed; will retry");
+                    let mut sh = lock(&shared);
+                    sh.http_replay_epoch = sh.http_replay_epoch.wrapping_add(1);
+                    return;
                 }
-                if let Some(frame) = wire::decode(&body[off..off + len]) {
-                    frames.push(frame);
-                }
-                off += len;
-            }
+            };
             let mut iter = frames.into_iter();
             let Some(state_frame) = iter.next() else {
                 return;
@@ -3623,10 +3898,20 @@ impl Actor {
                     return false;
                 };
                 let mut shared = lock(&self.shared);
+                let still_pending = shared.rejecting == 0
+                    && shared.pending.iter().any(|p| p.batch_id == ack.batch_id);
+                if !still_pending {
+                    tracing::debug!(
+                        batch_id = %ack.batch_id,
+                        seq = ack.seq,
+                        "chat2: ignoring late ack for batch no longer in active pending queue"
+                    );
+                    return true;
+                }
                 if self.sink.acknowledge_update(&ack.batch_id).is_ok() {
                     shared.pending.retain(|p| p.batch_id != ack.batch_id);
                 } else {
-                    shared.retry_at = Some(tokio::time::Instant::now() + QUOTA_RETRY);
+                    shared.retry_at = Some(self.env.now() + QUOTA_RETRY);
                 }
                 if ack.seq > shared.cursor + 1 && shared.relay_parked {
                 } else if ack.seq > shared.cursor + 1 {
@@ -3645,7 +3930,7 @@ impl Actor {
                     if shared.pending.is_empty() {
                         shared.quota_blocked = false;
                     } else {
-                        shared.retry_at = Some(tokio::time::Instant::now());
+                        shared.retry_at = Some(self.env.now());
                     }
                 }
                 drop(shared);
@@ -3657,16 +3942,25 @@ impl Actor {
                     return false;
                 };
                 let mut shared = lock(&self.shared);
+                let still_pending = shared.rejecting == 0
+                    && shared.pending.iter().any(|p| p.batch_id == batch_id);
+                if !still_pending {
+                    tracing::debug!(
+                        batch_id,
+                        "chat2: ignoring late queued ack for batch no longer in active pending queue"
+                    );
+                    return true;
+                }
                 if self.sink.acknowledge_update(batch_id).is_ok() {
                     shared.pending.retain(|p| p.batch_id != batch_id);
                 } else {
-                    shared.retry_at = Some(tokio::time::Instant::now() + QUOTA_RETRY);
+                    shared.retry_at = Some(self.env.now() + QUOTA_RETRY);
                 }
                 if shared.quota_blocked {
                     if shared.pending.is_empty() {
                         shared.quota_blocked = false;
                     } else {
-                        shared.retry_at = Some(tokio::time::Instant::now());
+                        shared.retry_at = Some(self.env.now());
                     }
                 }
                 drop(shared);
@@ -4152,65 +4446,24 @@ impl Actor {
                 let batch_id = frame.header["batchId"].as_str().unwrap_or("");
                 match code.as_str() {
                     "too_large" | "empty" | "bad_push" if !batch_id.is_empty() => {
-                        let Some(scope) = RejectionScope::enter(
+                        if !reject_permanent_batch(
                             &self.shared,
                             &self.rejection_done,
                             self.sink.as_ref(),
-                        ) else {
+                            &self.flags,
+                            &self.events,
+                            &self.env,
+                            &code,
+                            batch_id,
+                            false,
+                        ) {
                             return false;
-                        };
-                        if let Err(err) = self.sink.reject_update(batch_id) {
-                            tracing::error!(%err, "chat2: cannot persist checkpoint obligation");
-                            return false;
-                        }
-                        let (dropped, parked_undurable) = {
-                            let mut shared = lock(&self.shared);
-                            shared.rejection_epoch = shared.rejection_epoch.wrapping_add(1);
-                            let result = if let Some(pos) = shared
-                                .pending
-                                .iter()
-                                .position(|p| p.batch_id == batch_id)
-                            {
-                                shared.pending.remove(pos);
-                                let mut parked = Vec::new();
-                                while pos < shared.pending.len() {
-                                    if let Some(item) = shared.pending.remove(pos)
-                                        && !item.durable
-                                    {
-                                        parked.push((item.batch_id, item.bytes));
-                                    }
-                                }
-                                (true, parked)
-                            } else {
-                                (false, Vec::new())
-                            };
-                            if shared.quota_blocked {
-                                if shared.pending.is_empty() {
-                                    shared.quota_blocked = false;
-                                } else {
-                                    shared.retry_at = Some(tokio::time::Instant::now());
-                                }
-                            }
-                            result
-                        };
-                        if !parked_undurable.is_empty() {
-                            self.sink.park_undurable_updates(parked_undurable);
-                        }
-                        scope.finish(true);
-                        if dropped {
-                            tracing::error!(
-                                code,
-                                batch_id,
-                                "chat2: batch permanently rejected — retired \
-                                 from the replay queue"
-                            );
-                            let _ = self.events.send(ChatEvent::PushRejected);
                         }
                     }
                     "quota" => {
                         let mut shared = lock(&self.shared);
                         shared.quota_blocked = true;
-                        shared.retry_at = Some(tokio::time::Instant::now() + QUOTA_RETRY);
+                        shared.retry_at = Some(self.env.now() + QUOTA_RETRY);
                     }
                     "read_only" => {
                         self.flags

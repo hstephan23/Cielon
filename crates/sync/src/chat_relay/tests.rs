@@ -811,7 +811,7 @@ async fn joining_the_room_counts_as_recent_activity() {
     let (tx, _rx) = mpsc::channel(super::PATH_QUEUE);
     relay.room_up(tx);
     assert!(relay.recently_active(Duration::from_secs(15)), "it has just joined");
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    tokio::time::advance(Duration::from_millis(20)).await;
     assert!(!relay.recently_active(Duration::from_millis(5)), "the join is a while ago");
 }
 
@@ -973,4 +973,280 @@ async fn malformed_sync_frames_are_rejected_cleanly() {
         }
     }
     assert!(saw_gone, "overflow/unknown offset SYNC_REQ should respond with gone: true");
+}
+
+#[tokio::test(start_paused = true)]
+async fn reconnect_resume_from_non_aligned_offset_does_not_emit_overlapping_sync_req() {
+    let host_doc = LoroDoc::new();
+    let mut big = String::new();
+    for i in 0..450_000u64 {
+        big.push_str(&format!("{:x}", i.wrapping_mul(0x9E3779B97F4A7C15)));
+    }
+    host_doc.get_text("body").insert(0, &big).unwrap();
+    host_doc.commit();
+    let payload = host_doc.export(ExportMode::all_updates()).unwrap();
+    assert!(
+        payload.len() > super::SYNC_WINDOW * 2 + super::SYNC_FRAGMENT * 2,
+        "payload ({} bytes) must span > 2 windows",
+        payload.len()
+    );
+    let host_vv = host_doc.oplog_vv().encode();
+
+    let viewer_doc = LoroDoc::new();
+    let viewer = RelayHandle::spawn(
+        "viewer",
+        DocSink::new(viewer_doc.clone()),
+        RelayPolicy::default(),
+    );
+    let (tx, mut rx) = mpsc::channel(super::PATH_QUEUE);
+    viewer.room_up(tx);
+    viewer.set_host(Some("host".into()));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    while rx.try_recv().is_ok() {}
+
+    async fn next_sync_req(rx: &mut mpsc::Receiver<Vec<u8>>) -> wire::WireFrame {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(bytes) = rx.recv().await {
+                if let Some(frame) = wire::decode(&bytes)
+                    && frame.kind == frame_type::SYNC_REQ
+                {
+                    return frame;
+                }
+            }
+            panic!("room channel closed before SYNC_REQ");
+        })
+        .await
+        .expect("timed out waiting for SYNC_REQ")
+    }
+
+    // Host announces; viewer starts round with initial SYNC_REQ (carrying version vector, no offset/xfer yet).
+    viewer.room_frame(wire::WireFrame {
+        kind: frame_type::ANNOUNCE,
+        header: json!({ "device": "host" }),
+        payload: host_vv.clone(),
+    });
+    let req0 = next_sync_req(&mut rx).await;
+    assert!(req0.header.get("offset").is_none(), "initial SYNC_REQ carries version vector, not offset");
+    let xfer = "xfer-non-aligned-1";
+
+    // Deliver 2 fragments (128 KiB — intentionally not aligned to 512 KiB SYNC_WINDOW).
+    let total = payload.len();
+    let mut offset = 0usize;
+    for _ in 0..2 {
+        let end = (offset + super::SYNC_FRAGMENT).min(total);
+        viewer.room_frame(wire::WireFrame {
+            kind: frame_type::SYNC_DATA,
+            header: json!({ "device": "host", "xfer": xfer, "offset": offset, "total": total }),
+            payload: payload[offset..end].to_vec(),
+        });
+        offset = end;
+    }
+    let resume_offset = offset;
+    assert_eq!(resume_offset, super::SYNC_FRAGMENT * 2);
+    assert_ne!(resume_offset % super::SYNC_WINDOW, 0);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    // Host reconnects (`hello: true`) -> viewer must resume from `resume_offset` (128 KiB).
+    viewer.room_frame(wire::WireFrame {
+        kind: frame_type::ANNOUNCE,
+        header: json!({ "device": "host", "hello": true }),
+        payload: host_vv.clone(),
+    });
+    let req_resume = next_sync_req(&mut rx).await;
+    assert_eq!(req_resume.header["offset"].as_u64(), Some(resume_offset as u64));
+
+    // Stream the full window starting at `resume_offset` (from 128 KiB to 640 KiB),
+    // crossing the 512 KiB SYNC_WINDOW multiple mid-window without triggering a premature SYNC_REQ!
+    let expected_next_window = resume_offset + super::SYNC_WINDOW;
+    while offset < expected_next_window {
+        let end = (offset + super::SYNC_FRAGMENT).min(total);
+        viewer.room_frame(wire::WireFrame {
+            kind: frame_type::SYNC_DATA,
+            header: json!({ "device": "host", "xfer": xfer, "offset": offset, "total": total }),
+            payload: payload[offset..end].to_vec(),
+        });
+        offset = end;
+        if offset == super::SYNC_WINDOW {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            while let Ok(bytes) = rx.try_recv() {
+                let frame = wire::decode(&bytes).unwrap();
+                assert_ne!(
+                    frame.kind,
+                    frame_type::SYNC_REQ,
+                    "crossing 512 KiB boundary mid-resumed-window must NOT emit overlapping SYNC_REQ (header={})",
+                    frame.header
+                );
+            }
+        }
+    }
+
+    // Only once a full SYNC_WINDOW has arrived after `resume_offset` (at 640 KiB) must the next SYNC_REQ fire.
+    let req_next = next_sync_req(&mut rx).await;
+    assert_eq!(
+        req_next.header["offset"].as_u64(),
+        Some(expected_next_window as u64)
+    );
+
+    // Finish the remaining fragments cleanly.
+    while offset < total {
+        let end = (offset + super::SYNC_FRAGMENT).min(total);
+        viewer.room_frame(wire::WireFrame {
+            kind: frame_type::SYNC_DATA,
+            header: json!({ "device": "host", "xfer": xfer, "offset": offset, "total": total }),
+            payload: payload[offset..end].to_vec(),
+        });
+        offset = end;
+        if offset < total && (offset - resume_offset) % super::SYNC_WINDOW == 0 {
+            let req = next_sync_req(&mut rx).await;
+            assert_eq!(req.header["offset"].as_u64(), Some(offset as u64));
+        }
+    }
+
+    until("resumed transfer to import completely", || {
+        viewer_doc.get_text("body").to_string().len() == big.len()
+    })
+    .await;
+    assert_eq!(viewer.stats().sync_rounds, 1, "completed cleanly in a single sync round");
+}
+
+#[tokio::test(start_paused = true)]
+async fn unconfirmed_batch_ids_are_capped_when_not_durable() {
+    let sink = DocSink::new(LoroDoc::new());
+    sink.durable.store(false, Ordering::SeqCst);
+    let host = RelayHandle::spawn(
+        "host",
+        sink.clone(),
+        RelayPolicy { confirm_queue: true },
+    );
+    let (tx, mut rx) = mpsc::channel(super::PATH_QUEUE);
+    host.room_up(tx);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    while rx.try_recv().is_ok() {}
+
+    let extra = 200usize;
+    let total = super::MAX_UNCONFIRMED_IDS + extra;
+    let author = LoroDoc::new();
+    author.get_text("t").insert(0, "x").unwrap();
+    author.commit();
+    let bytes = author.export(ExportMode::all_updates()).unwrap();
+
+    for i in 0..total {
+        host.room_frame(wire::WireFrame {
+            kind: frame_type::RELAY,
+            header: json!({
+                "device": "phone",
+                "queued": true,
+                "batchId": format!("b-{i}"),
+            }),
+            payload: bytes.clone(),
+        });
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    while let Ok(raw) = rx.try_recv() {
+        let frame = wire::decode(&raw).unwrap();
+        assert_ne!(frame.kind, frame_type::DELIVERED, "must not confirm while not durable");
+    }
+
+    // Now mark durable and trigger flush via a new durable check cycle.
+    sink.durable.store(true, Ordering::SeqCst);
+    host.room_frame(wire::WireFrame {
+        kind: frame_type::QUEUE_DONE,
+        header: json!({ "count": 0 }),
+        payload: Vec::new(),
+    });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let mut delivered = Vec::new();
+    while let Ok(raw) = rx.try_recv() {
+        let frame = wire::decode(&raw).unwrap();
+        if frame.kind == frame_type::DELIVERED
+            && let Some(ids) = frame.header["batchIds"].as_array()
+        {
+            delivered.extend(ids.iter().filter_map(|v| v.as_str().map(str::to_string)));
+        }
+    }
+    assert_eq!(
+        delivered.len(),
+        super::MAX_UNCONFIRMED_IDS,
+        "unconfirmed queue must be capped at MAX_UNCONFIRMED_IDS"
+    );
+    assert_eq!(delivered.first().map(String::as_str), Some("b-200"));
+    assert_eq!(
+        delivered.last().map(String::as_str),
+        Some(format!("b-{}", total - 1).as_str())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn spawn_with_env_uses_injected_clock_and_entropy() {
+    use crate::env::{Clock, Entropy, NodeSignals, SyncEnv};
+
+    struct FixedEntropy;
+    impl Entropy for FixedEntropy {
+        fn u64(&self) -> u64 {
+            42
+        }
+        fn uuid_v4(&self) -> String {
+            "deterministic-xfer-001".to_string()
+        }
+    }
+
+    struct TokioClock;
+    impl Clock for TokioClock {
+        fn wall_ms(&self) -> i64 {
+            1_700_000_000_000
+        }
+        fn now(&self) -> tokio::time::Instant {
+            tokio::time::Instant::now()
+        }
+    }
+
+    let host_doc = LoroDoc::new();
+    let mut big = String::new();
+    for i in 0..40_000u64 {
+        big.push_str(&format!("{:x}", i.wrapping_mul(0x9E3779B97F4A7C15)));
+    }
+    host_doc.get_text("body").insert(0, &big).unwrap();
+    host_doc.commit();
+    assert!(
+        host_doc.export(ExportMode::all_updates()).unwrap().len() > super::SYNC_FRAGMENT,
+        "must exceed SYNC_FRAGMENT so exported() mints an xfer id via Entropy::uuid_v4"
+    );
+
+    let env = SyncEnv::new(
+        Arc::new(TokioClock),
+        Arc::new(FixedEntropy),
+        NodeSignals::isolated(),
+    );
+    let host = RelayHandle::spawn_with_env(
+        "host",
+        DocSink::new(host_doc),
+        RelayPolicy::default(),
+        env,
+    );
+    let (tx, mut rx) = mpsc::channel(super::PATH_QUEUE);
+    host.room_up(tx);
+    assert!(host.recently_active(Duration::from_secs(1)));
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(!host.recently_active(Duration::from_secs(1)));
+
+    let empty_vv = LoroDoc::new().oplog_vv().encode();
+    host.room_frame(wire::WireFrame {
+        kind: frame_type::SYNC_REQ,
+        header: json!({ "device": "viewer" }),
+        payload: empty_vv,
+    });
+    let frame = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(raw) = rx.recv().await {
+            if let Some(frame) = wire::decode(&raw)
+                && frame.kind == frame_type::SYNC_DATA
+            {
+                return frame;
+            }
+        }
+        panic!("closed before SYNC_DATA");
+    })
+    .await
+    .unwrap();
+    assert_eq!(frame.header["xfer"].as_str(), Some("deterministic-xfer-001"));
 }

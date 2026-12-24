@@ -948,13 +948,12 @@ fn state_frames_delta_replace_and_reseed() {
     assert_eq!(doc.cursor(), seq + 1);
 
     let outcome = doc.apply_state(seq + 2, true, 0, vec![remote]);
-    assert_eq!(outcome, StateOutcome::Reseeded);
-    assert!(doc.pending_len() > 0);
-    let seeded = doc
-        .chat("chat-1")
-        .unwrap()
-        .expect("kept via reseed overlay");
-    assert_eq!(seeded.device_id, "dev-a");
+    assert_eq!(outcome, StateOutcome::Replaced);
+    assert_eq!(doc.pending_len(), 0);
+    assert!(
+        doc.chat("chat-1").unwrap().is_none(),
+        "full resync at seq >= server_seq must not resurrect rows omitted by the server"
+    );
 
     let mut fresh = RegistryDoc::new("dev-a");
     fresh.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
@@ -3636,4 +3635,251 @@ fn a_cloud_agent_choice_made_elsewhere_keeps_the_others() {
     let choices = doc.cloud_agent_choices("claude-code");
     assert_eq!(choices.zeron_mcp_only, Some(true));
     assert_eq!(choices.code_mode, Some(false));
+}
+
+#[test]
+fn hlc_clock_observes_remote_skew_so_lagging_device_writes_are_not_dropped() {
+    use std::sync::Arc;
+    // Fast peer is 60 seconds ahead of slow peer.
+    let mut fast = RegistryDoc::with_clock("dev-fast", Arc::new(|| 1_700_000_060_000));
+    let mut slow = RegistryDoc::with_clock("dev-slow", Arc::new(|| 1_700_000_000_000));
+
+    let mut server = HashMap::new();
+    let mut seq = 0u64;
+
+    fast.upsert_chat(&chat("chat-skew", "dev-fast")).unwrap();
+    fast.rename_chat("chat-skew", "From Fast").unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut fast, &mut slow]);
+    assert_eq!(
+        slow.chat("chat-skew").unwrap().unwrap().title.as_deref(),
+        Some("From Fast")
+    );
+
+    // Slow device writes AFTER observing fast's row: HLC must advance past fast's clock.
+    assert!(slow.rename_chat("chat-skew", "From Slow").unwrap());
+    server_round(&mut server, &mut seq, &mut [&mut fast, &mut slow]);
+
+    assert_eq!(
+        fast.chat("chat-skew").unwrap().unwrap().title.as_deref(),
+        Some("From Slow"),
+        "lagging device write must not be silently dropped by fast peer"
+    );
+    assert_eq!(
+        slow.chat("chat-skew").unwrap().unwrap().title.as_deref(),
+        Some("From Slow")
+    );
+}
+
+#[test]
+fn gc_floor_full_resync_does_not_resurrect_deleted_rows_but_keeps_pending_and_local_only() {
+    let mut a = RegistryDoc::new("dev-a");
+    let mut b = RegistryDoc::new("dev-b");
+    let mut server = HashMap::new();
+    let mut seq = 0u64;
+
+    a.upsert_chat(&chat("chat-keep", "dev-a")).unwrap();
+    a.upsert_chat(&chat("chat-gc", "dev-a")).unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    assert_eq!(a.read_chats().unwrap().len(), 2);
+
+    // Device B deletes chat-gc, and the server later GCs its tombstone past gcFloor.
+    b.delete_chat("chat-gc").unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut b]);
+    server.retain(|_, row| !row.deleted);
+    let gc_floor = seq;
+
+    // Meanwhile Device A makes an unpushed local write for a brand-new chat.
+    a.upsert_chat(&chat("chat-local-pending", "dev-a")).unwrap();
+    assert_eq!(a.pending_len(), 1);
+
+    // Device A reconnects behind gcFloor and receives a full state without chat-gc.
+    let incoming: Vec<RegistryRow> = server.values().cloned().collect();
+    let outcome = a.apply_state(seq, true, gc_floor, incoming);
+    assert_eq!(outcome, StateOutcome::Replaced);
+
+    // chat-gc MUST NOT be resurrected into pending or read_chats!
+    assert!(a.chat("chat-gc").unwrap().is_none());
+    assert!(a.chat("chat-keep").unwrap().is_some());
+    assert!(a.chat("chat-local-pending").unwrap().is_some());
+    assert_eq!(a.pending_len(), 1, "only the genuinely unpushed local batch stays pending");
+
+    // Local-only rows on an unsynced replica (server_seq == 0) ARE re-seeded on first full sync.
+    let mut unsynced = RegistryDoc::new("dev-new");
+    unsynced.set_local_only(true);
+    unsynced.upsert_chat(&chat("chat-offline-only", "dev-new")).unwrap();
+    unsynced.local_only = false;
+    assert_eq!(unsynced.cursor(), 0);
+    assert_eq!(unsynced.pending_len(), 0);
+    let outcome = unsynced.apply_state(seq, true, gc_floor, server.values().cloned().collect());
+    assert_eq!(outcome, StateOutcome::Reseeded);
+    assert!(unsynced.chat("chat-offline-only").unwrap().is_some());
+    assert!(unsynced.pending_len() > 0);
+}
+
+#[test]
+fn last_seen_at_wire_merge_is_monotonic_and_order_independent() {
+    let base = applied(
+        None,
+        &RowOp {
+            kind: KIND_CHATS.into(),
+            id: "chat-seen".into(),
+            op: OpKind::Upsert,
+            set: Some(fields([
+                ("id", json!("chat-seen")),
+                ("deviceId", json!("dev-a")),
+                ("createdAt", json!(1_000)),
+                ("lastSeenAt", json!(2_000)),
+            ])),
+            hlc: hlc_by(2_000, "dev-a"),
+            clocks: None,
+        },
+    );
+
+    // Peer with a faster HLC writes an older lastSeenAt (1_500) — must NOT rewind!
+    let fast_older = RowOp {
+        kind: KIND_CHATS.into(),
+        id: "chat-seen".into(),
+        op: OpKind::Update,
+        set: Some(fields([("lastSeenAt", json!(1_500))])),
+        hlc: hlc_by(9_000, "dev-fast"),
+        clocks: None,
+    };
+    let slow_newer = RowOp {
+        kind: KIND_CHATS.into(),
+        id: "chat-seen".into(),
+        op: OpKind::Update,
+        set: Some(fields([("lastSeenAt", json!(5_000))])),
+        hlc: hlc_by(3_000, "dev-slow"),
+        clocks: None,
+    };
+    let null_upsert = RowOp {
+        kind: KIND_CHATS.into(),
+        id: "chat-seen".into(),
+        op: OpKind::Update,
+        set: Some(fields([("lastSeenAt", Value::Null)])),
+        hlc: hlc_by(10_000, "dev-fast"),
+        clocks: None,
+    };
+
+    let after_fast = apply_op(Some(&base), &fast_older).0.unwrap();
+    assert_eq!(after_fast.fields["lastSeenAt"], json!(2_000));
+
+    // Order independence: (fast_older then slow_newer) == (slow_newer then fast_older).
+    let ab = apply_op(Some(&after_fast), &slow_newer).0.unwrap();
+    let ba = apply_op(
+        apply_op(Some(&base), &slow_newer).0.as_ref(),
+        &fast_older,
+    )
+    .0
+    .unwrap();
+    assert_eq!(ab.fields["lastSeenAt"], json!(5_000));
+    assert_eq!(ba.fields["lastSeenAt"], json!(5_000));
+    assert_eq!(ab.clocks["lastSeenAt"], ba.clocks["lastSeenAt"]);
+
+    // Null lastSeenAt at newer HLC must never erase an existing monotonic value.
+    let after_null = apply_op(Some(&ab), &null_upsert).0.unwrap();
+    assert_eq!(after_null.fields["lastSeenAt"], json!(5_000));
+}
+
+#[test]
+fn delete_space_advances_shared_hlc_past_hot_child_chat_and_session() {
+    use std::sync::Arc;
+    // Phone clock lags behind the host's session heartbeat by 5 minutes.
+    let mut phone = RegistryDoc::with_clock("dev-phone", Arc::new(|| 1_700_000_000_000));
+    let mut host = RegistryDoc::with_clock("dev-host", Arc::new(|| 1_700_000_300_000));
+    let mut server = HashMap::new();
+    let mut seq = 0u64;
+
+    host.upsert_space(&space("sp-hot", "dev-host", "/tmp/hot")).unwrap();
+    let mut c = chat("chat-hot", "dev-host");
+    c.space_id = Some("sp-hot".into());
+    host.upsert_chat(&c).unwrap();
+    host.upsert_session(&session("chat-hot", "dev-host", SessionStatus::Working))
+        .unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut phone]);
+
+    // Simulate a hot child session row with an even newer clock already present in authoritative.
+    let mut hot_session = server[&(KIND_SESSIONS.to_string(), "chat-hot".to_string())].clone();
+    let hot_hlc = encode_hlc(1_700_000_999_000, 7, "zzz-host");
+    hot_session.clocks.insert("updatedAt".into(), hot_hlc.clone());
+    server.insert(
+        (KIND_SESSIONS.to_string(), "chat-hot".to_string()),
+        hot_session.clone(),
+    );
+    // Inject directly into authoritative without touching clock to verify delete_row_ops inspects rows.
+    phone
+        .authoritative
+        .entry(KIND_SESSIONS.to_string())
+        .or_default()
+        .insert("chat-hot".into(), hot_session);
+
+    let deleted = phone.delete_space("sp-hot").unwrap();
+    assert!(deleted.existed);
+    assert_eq!(deleted.chat_ids, vec!["chat-hot".to_string()]);
+    let ops: Vec<RowOp> = phone.pending_ops().cloned().collect();
+    assert_eq!(ops.len(), 3);
+    assert!(ops.iter().all(|op| op.op == OpKind::Delete));
+    assert!(ops.iter().all(|op| op.hlc == ops[0].hlc), "all deletes share one HLC");
+    assert!(
+        ops[0].hlc > hot_hlc,
+        "delete HLC {} must be strictly greater than hot child HLC {}",
+        ops[0].hlc,
+        hot_hlc
+    );
+
+    server_round(&mut server, &mut seq, &mut [&mut phone, &mut host]);
+    assert!(host.read_spaces().unwrap().is_empty());
+    assert!(host.read_chats().unwrap().is_empty());
+    assert!(host.read_sessions().unwrap().is_empty());
+}
+
+#[test]
+fn revive_and_post_revive_updates_ignore_per_field_clocks_older_than_del_hlc() {
+    let alive = applied(
+        None,
+        &upsert(&[("title", json!("v1")), ("branch", json!("old-branch"))], 1_000),
+    );
+    let gone = applied(Some(&alive), &delete(2_000));
+    assert!(gone.deleted);
+    assert_eq!(gone.del_hlc.as_deref(), Some(hlc(2_000).as_str()));
+
+    // Revive upsert at 4_000 carrying a stale per-field clock (1_500 < del_hlc 2_000) for `branch`.
+    let revive = RowOp {
+        kind: KIND_CHATS.into(),
+        id: "chat-1".into(),
+        op: OpKind::Upsert,
+        set: Some(fields([
+            ("title", json!("revived")),
+            ("branch", json!("stale-pre-delete")),
+        ])),
+        hlc: hlc(4_000),
+        clocks: Some(
+            [
+                ("title".to_string(), hlc(4_000)),
+                ("branch".to_string(), hlc(1_500)),
+            ]
+            .into(),
+        ),
+    };
+    let (revived, changed) = apply_op(Some(&gone), &revive);
+    assert!(changed);
+    let revived = revived.unwrap();
+    assert!(!revived.deleted);
+    assert_eq!(revived.fields.get("title"), Some(&json!("revived")));
+    assert!(
+        !revived.fields.contains_key("branch"),
+        "stale per-field clock older than del_hlc must not apply on revive"
+    );
+
+    // A late-arriving Update with clock <= del_hlc on a previously-absent field must also be ignored.
+    let stale_update = update(&[("cwd", json!("/stale"))], hlc(1_800));
+    let (after_stale, stale_changed) = apply_op(Some(&revived), &stale_update);
+    assert!(!stale_changed);
+    assert!(!after_stale.unwrap().fields.contains_key("cwd"));
+
+    // A genuinely newer Update (> del_hlc) still applies normally.
+    let fresh_update = update(&[("cwd", json!("/fresh"))], hlc(5_000));
+    let (after_fresh, fresh_changed) = apply_op(Some(&revived), &fresh_update);
+    assert!(fresh_changed);
+    assert_eq!(after_fresh.unwrap().fields.get("cwd"), Some(&json!("/fresh")));
 }

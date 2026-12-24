@@ -1079,3 +1079,337 @@ async fn a_rename_waits_across_the_handover_for_a_create_the_room_may_yet_take()
     assert_eq!(server.pushes("dev-a"), 2);
     client.shutdown().await;
 }
+
+struct ChanTextConnector {
+    pipes: Mutex<std::collections::VecDeque<cielon_sync::TextPipe>>,
+}
+
+impl cielon_sync::TextConnector for ChanTextConnector {
+    fn connect(&self) -> futures::future::BoxFuture<'static, Result<cielon_sync::TextPipe, cielon_sync::SyncError>> {
+        let pipe = self.pipes.lock().unwrap().pop_front();
+        Box::pin(async move { pipe.ok_or(cielon_sync::SyncError::Closed) })
+    }
+}
+
+fn text_pipe_pair() -> (
+    cielon_sync::TextPipe,
+    tokio::sync::mpsc::Sender<String>,
+    tokio::sync::mpsc::Receiver<String>,
+) {
+    let (c2s_tx, c2s_rx) = tokio::sync::mpsc::channel(64);
+    let (s2c_tx, s2c_rx) = tokio::sync::mpsc::channel(64);
+    (
+        cielon_sync::TextPipe {
+            tx: c2s_tx,
+            rx: s2c_rx,
+        },
+        s2c_tx,
+        c2s_rx,
+    )
+}
+
+async fn ws_non_permanent_error_holds_batch_case(named: bool) {
+    let doc = new_doc("dev-a");
+    {
+        let mut d = doc.lock().unwrap();
+        d.upsert_chat(&chat("poison", "dev-a")).unwrap();
+        let _ = d.take_pushable();
+        assert!(d.rename_chat("poison", "Renamed").unwrap());
+        d.upsert_chat(&chat("ok-chat", "dev-a")).unwrap();
+        d.mark_disconnected();
+        assert_eq!(d.pending_len(), 3);
+    }
+
+    let (p1, s2c1, mut c2s1) = text_pipe_pair();
+    let (p2, s2c2, mut c2s2) = text_pipe_pair();
+    let conn = Arc::new(ChanTextConnector {
+        pipes: Mutex::new([p1, p2].into_iter().collect()),
+    });
+    let env = cielon_sync::SyncEnv::new(
+        Arc::new(cielon_sync::SystemClock),
+        Arc::new(cielon_sync::OsEntropy),
+        cielon_sync::NodeSignals::isolated(),
+    );
+    let join = tokio::spawn(RegistryClient::connect_with_connector_and_env(
+        conn,
+        doc.clone(),
+        "dev-a",
+        cielon_sync::RegistryTuning::default(),
+        None,
+        env,
+    ));
+
+    // Session 1: receive hello, send empty state, receive pushes.
+    let hello = c2s1.recv().await.unwrap();
+    assert!(hello.contains(r#""t":"hello""#), "unexpected hello: {hello}");
+    s2c1.send(r#"{"t":"state","seq":0,"full":false,"gcFloor":0,"rows":[],"presence":{}}"#.into())
+        .await
+        .unwrap();
+    let client = join.await.unwrap().unwrap();
+
+    let push1: serde_json::Value = serde_json::from_str(&c2s1.recv().await.unwrap()).unwrap();
+    let b1 = push1["batch"].as_str().unwrap().to_string();
+    assert_eq!(push1["ops"][0]["id"], "poison");
+    assert_eq!(push1["ops"][0]["op"], "upsert");
+
+    // Non-permanent WS ServerFrame::Error on b1 (either named or unnamed).
+    let err_frame = if named {
+        serde_json::json!({
+            "t": "error",
+            "code": "invalid_op",
+            "message": "temporary schema mismatch",
+            "batch": b1,
+            "permanent": false
+        })
+    } else {
+        serde_json::json!({
+            "t": "error",
+            "code": "invalid_op",
+            "message": "temporary schema mismatch"
+        })
+    };
+    s2c1.send(err_frame.to_string()).await.unwrap();
+    wait_until(|| client.stats().rejected >= 1).await;
+
+    // Drop session 1 and verify session 2: `b1` is held, so its follow-up rename (`update poison`)
+    // MUST NOT overtake it — while `b1` itself is retried and unrelated `ok-chat` can proceed!
+    drop(s2c1);
+    drop(c2s1);
+
+    let hello2 = c2s2.recv().await.unwrap();
+    assert!(hello2.contains(r#""t":"hello""#), "unexpected hello2: {hello2}");
+    s2c2.send(r#"{"t":"state","seq":0,"full":false,"gcFloor":0,"rows":[],"presence":{}}"#.into())
+        .await
+        .unwrap();
+
+    // Collect every push sent on session 2 before b1 is acked.
+    let mut seen_before_ack = Vec::new();
+    while let Ok(Some(raw)) =
+        tokio::time::timeout(Duration::from_millis(150), c2s2.recv()).await
+    {
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        if v["t"] == "push" {
+            seen_before_ack.push(v);
+        }
+    }
+    assert!(
+        seen_before_ack.iter().any(|v| v["batch"] == b1),
+        "held create b1 should be retried on reconnect: {seen_before_ack:?}"
+    );
+    assert!(
+        seen_before_ack
+            .iter()
+            .any(|v| v["ops"][0]["id"] == "ok-chat"),
+        "unrelated ok-chat must not be blocked by held poison create: {seen_before_ack:?}"
+    );
+    assert!(
+        !seen_before_ack
+            .iter()
+            .any(|v| v["ops"][0]["id"] == "poison" && v["ops"][0]["op"] == "update"),
+        "rename of poison MUST be held behind failed create b1 (named={named}): {seen_before_ack:?}"
+    );
+
+    // Ack b1 -> now the waiting rename MUST be nudged and sent!
+    s2c2.send(serde_json::json!({"t": "ack", "batch": b1, "seq": 1, "applied": 1}).to_string())
+        .await
+        .unwrap();
+    let mut saw_rename = false;
+    while let Ok(Some(raw)) =
+        tokio::time::timeout(Duration::from_millis(500), c2s2.recv()).await
+    {
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        if v["t"] == "push"
+            && v["ops"][0]["id"] == "poison"
+            && v["ops"][0]["op"] == "update"
+        {
+            saw_rename = true;
+            break;
+        }
+    }
+    assert!(saw_rename, "rename must be sent once held create b1 is acked");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn ws_non_permanent_error_holds_batch_so_followup_update_does_not_overtake_failed_create() {
+    ws_non_permanent_error_holds_batch_case(true).await;
+    ws_non_permanent_error_holds_batch_case(false).await;
+}
+
+struct PendingConnector;
+impl cielon_sync::TextConnector for PendingConnector {
+    fn connect(&self) -> futures::future::BoxFuture<'static, Result<cielon_sync::TextPipe, cielon_sync::SyncError>> {
+        Box::pin(futures::future::pending())
+    }
+}
+
+struct HangingPushTransport {
+    entered: Arc<tokio::sync::Notify>,
+}
+
+impl cielon_sync::registry::RegistryTransport for HangingPushTransport {
+    fn fetch(&self, _since: u64) -> futures::future::BoxFuture<'static, Result<String, cielon_sync::SyncError>> {
+        Box::pin(futures::future::pending())
+    }
+    fn push(&self, _body: String) -> futures::future::BoxFuture<'static, Result<String, cielon_sync::SyncError>> {
+        let entered = self.entered.clone();
+        Box::pin(async move {
+            entered.notify_one();
+            futures::future::pending().await
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_cancels_connect_and_hello_deadlines_and_aborts_offline_sync() {
+    let isolated_env = || {
+        cielon_sync::SyncEnv::new(
+            Arc::new(cielon_sync::SystemClock),
+            Arc::new(cielon_sync::OsEntropy),
+            cielon_sync::NodeSignals::isolated(),
+        )
+    };
+
+    // 1. Shutdown during CONNECT_TIMEOUT (20s) completes immediately.
+    let doc1 = new_doc("dev-a");
+    let entered = Arc::new(tokio::sync::Notify::new());
+    doc1.lock().unwrap().upsert_chat(&chat("c1", "dev-a")).unwrap();
+    let client1 = RegistryClient::connect_with_connector_and_env(
+        Arc::new(PendingConnector),
+        doc1.clone(),
+        "dev-a",
+        cielon_sync::RegistryTuning::default(),
+        Some(Arc::new(HangingPushTransport {
+            entered: entered.clone(),
+        })),
+        isolated_env(),
+    )
+    .await
+    .unwrap();
+    // Let connect() stall and also wait for offline_sync push to enter.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Wait a moment if offline sync hasn't been triggered yet (it triggers on first connect failure,
+    // so let's also test aborting an active offline_sync below).
+    let start = tokio::time::Instant::now();
+    client1.shutdown().await;
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "shutdown during CONNECT_TIMEOUT must cancel promptly, took {:?}",
+        start.elapsed()
+    );
+
+    // 2. Shutdown during HELLO_DEADLINE (15s) completes immediately.
+    let (p_stall, _s2c_stall, mut c2s_stall) = text_pipe_pair();
+    let doc2 = new_doc("dev-a");
+    let client2 = RegistryClient::connect_with_connector_and_env(
+        Arc::new(ChanTextConnector {
+            pipes: Mutex::new([p_stall].into_iter().collect()),
+        }),
+        doc2,
+        "dev-a",
+        cielon_sync::RegistryTuning::default(),
+        Some(Arc::new(HangingPushTransport {
+            entered: Arc::new(tokio::sync::Notify::new()),
+        })),
+        isolated_env(),
+    )
+    .await
+    .unwrap();
+    let _hello = c2s_stall.recv().await.unwrap();
+    let start = tokio::time::Instant::now();
+    client2.shutdown().await;
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "shutdown during HELLO_DEADLINE must cancel promptly, took {:?}",
+        start.elapsed()
+    );
+
+    // 3. Shutdown aborts active spawn_offline_sync task and releases over_https batches cleanly.
+    let doc3 = new_doc("dev-a");
+    doc3.lock().unwrap().upsert_chat(&chat("c3", "dev-a")).unwrap();
+    let entered3 = Arc::new(tokio::sync::Notify::new());
+    let client3 = RegistryClient::connect_with_connector_and_env(
+        Arc::new(ChanTextConnector {
+            pipes: Mutex::new(std::collections::VecDeque::new()),
+        }),
+        doc3.clone(),
+        "dev-a",
+        cielon_sync::RegistryTuning::default(),
+        Some(Arc::new(HangingPushTransport {
+            entered: entered3.clone(),
+        })),
+        isolated_env(),
+    )
+    .await
+    .unwrap();
+    entered3.notified().await;
+    // While offline_sync holds c3 over_https, take_pushable() returns empty.
+    assert!(doc3.lock().unwrap().take_pushable().is_empty());
+
+    let start = tokio::time::Instant::now();
+    client3.shutdown().await;
+    tokio::task::yield_now().await;
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "shutdown with hanging offline_sync must abort promptly"
+    );
+    assert_eq!(
+        doc3.lock().unwrap().take_pushable().len(),
+        1,
+        "aborted offline_sync must release over_https batches via HttpsSyncGuard"
+    );
+}
+
+struct ChanOrgConnector {
+    pipes: Mutex<std::collections::VecDeque<cielon_sync::OrgPipe>>,
+}
+
+impl cielon_sync::OrgConnector for ChanOrgConnector {
+    fn connect(&self) -> futures::future::BoxFuture<'static, Result<cielon_sync::OrgPipe, cielon_sync::SyncError>> {
+        let pipe = self.pipes.lock().unwrap().pop_front();
+        Box::pin(async move { pipe.ok_or(cielon_sync::SyncError::Closed) })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn org_client_spawn_with_connector_and_isolated_env_receives_hello() {
+    let (c2s_tx, _c2s_rx) = tokio::sync::mpsc::channel(16);
+    let (s2c_tx, s2c_rx) = tokio::sync::mpsc::channel(16);
+    let pipe = cielon_sync::OrgPipe {
+        tx: c2s_tx,
+        rx: s2c_rx,
+        close_rx: None,
+    };
+    let env = cielon_sync::SyncEnv::new(
+        Arc::new(cielon_sync::SystemClock),
+        Arc::new(cielon_sync::OsEntropy),
+        cielon_sync::NodeSignals::isolated(),
+    );
+    let client = cielon_sync::OrgClient::spawn_with_connector_and_env(
+        Arc::new(ChanOrgConnector {
+            pipes: Mutex::new([pipe].into_iter().collect()),
+        }),
+        None,
+        None,
+        env,
+    );
+    let mut events = client.events();
+    s2c_tx
+        .send(r#"{"type":"hello","orgId":"org-sim","revocationEpoch":7,"shares":[]}"#.into())
+        .await
+        .unwrap();
+
+    let mut saw_hello = false;
+    for _ in 0..8 {
+        if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_secs(1), events.recv()).await
+            && matches!(ev, cielon_sync::OrgRoomEvent::Hello { ref org_id, revocation_epoch: 7, .. } if org_id == "org-sim")
+        {
+            saw_hello = true;
+            break;
+        }
+    }
+    assert!(saw_hello, "OrgClient must connect over injected OrgConnector and emit Hello");
+    assert!(client.connected());
+    assert_eq!(client.revocation_epoch(), 7);
+    client.shutdown().await;
+}

@@ -488,6 +488,8 @@ impl TeardownTracker {
 pub(crate) struct ClientInner {
     pub(crate) config: ClientConfig,
     pub(crate) credentials: Credentials,
+    pub(crate) runtime: tokio::runtime::Handle,
+    pub(crate) sync_env: cielon_sync::SyncEnv,
     pub(crate) events: Arc<EventPump>,
     pub(crate) workspace: WorkspaceStore,
     pub(crate) tokens: TokenProvider,
@@ -1297,7 +1299,7 @@ impl ClientInner {
                 .collect()
         };
         if !evicted.is_empty() {
-            crate::runtime::shared().spawn_blocking(move || {
+            self.runtime.spawn_blocking(move || {
                 for (core, guard) in evicted {
                     drop(core);
                     drop(guard);
@@ -1388,7 +1390,7 @@ impl ClientInner {
         let client = Client {
             inner: self.clone(),
         };
-        crate::runtime::shared().spawn(async move {
+        self.runtime.spawn(async move {
             let read = client.cloud_sessions().await;
             lock(&client.inner.cloud_stages).read_done(None);
             if let Err(err) = read {
@@ -1425,7 +1427,7 @@ impl ClientInner {
         let client = Client {
             inner: self.clone(),
         };
-        crate::runtime::shared().spawn(async move {
+        self.runtime.spawn(async move {
             let read = client.cloud_sessions().await;
             lock(&client.inner.cloud_stages).read_done(None);
             if let Err(err) = read {
@@ -1483,18 +1485,42 @@ impl Client {
         credentials: Credentials,
         listener: Arc<dyn ClientListener>,
     ) -> Result<Self> {
+        Self::new_with_runtime(
+            config,
+            credentials,
+            listener,
+            crate::runtime::handle(),
+            cielon_sync::SyncEnv::production(),
+        )
+    }
+
+    pub fn new_with_runtime(
+        config: ClientConfig,
+        credentials: Credentials,
+        listener: Arc<dyn ClientListener>,
+        runtime: tokio::runtime::Handle,
+        sync_env: cielon_sync::SyncEnv,
+    ) -> Result<Self> {
         if config.device_id.trim().is_empty() {
             return Err(ClientError::InvalidArgument("device_id is required".into()));
         }
         let events = EventPump::new(listener);
         let tokens = TokenProvider::new(&credentials, config.edge_base(), events.clone());
-        let (registry, store) = if credentials.is_demo() {
+        let (mut registry, store) = if credentials.is_demo() {
             let mut registry = RegistryDoc::new(config.device_id.clone());
             registry.set_local_only(true);
             (registry, None)
         } else {
             let (store, registry) = LiveBackend::open(&config.data_dir, &config.device_id)?;
             (registry, Some(store))
+        };
+        {
+            let env = sync_env.clone();
+            registry.set_clock(Arc::new(move || env.wall_ms()));
+        }
+        let started_at = {
+            let _guard = runtime.enter();
+            sync_env.now()
         };
         let inner = Arc::new(ClientInner {
             workspace: WorkspaceStore::new(registry),
@@ -1516,7 +1542,7 @@ impl Client {
             }),
             path_online: AtomicBool::new(true),
             path_report: tokio::sync::watch::Sender::new(None),
-            started_at: tokio::time::Instant::now(),
+            started_at,
             foreground: AtomicBool::new(true),
             synced: AtomicBool::new(false),
             harness_catalogs: Mutex::new(HashMap::new()),
@@ -1528,6 +1554,8 @@ impl Client {
             multiplayer: RwLock::new(MultiplayerState::new(&credentials)),
             credentials: credentials.clone(),
             config,
+            runtime,
+            sync_env,
         });
         let backend = match &credentials {
             Credentials::Demo(options) => {
@@ -1548,7 +1576,8 @@ impl Client {
                     }),
                     Credentials::Demo(_) => None,
                 };
-                crate::crash::maybe_spawn_startup_upload(
+                crate::crash::maybe_spawn_startup_upload_on(
+                    &inner.runtime,
                     inner.config.data_dir.clone(),
                     inner.config.edge_base().to_owned(),
                     initial_bearer,
@@ -1562,7 +1591,7 @@ impl Client {
             })),
         };
         let _ = inner.backend.set(backend);
-        events.start(inner.cancel.clone());
+        events.start_on(&inner.runtime, inner.cancel.clone());
         inner.recompute_workspace();
         match inner.backend() {
             Backend::Demo(demo) => demo.start(&inner, inner.cancel.clone()),
@@ -1572,11 +1601,11 @@ impl Client {
             }
         }
         if !inner.is_demo() {
-            cielon_sync::wake::set_resting(false);
+            inner.sync_env.signals.set_resting(false);
         }
         let ticker = Arc::downgrade(&inner);
         let cancel = inner.cancel.clone();
-        crate::runtime::shared().spawn(async move {
+        inner.runtime.spawn(async move {
             let mut interval = tokio::time::interval(TICK);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
@@ -1593,6 +1622,14 @@ impl Client {
             }
         });
         Ok(Self { inner })
+    }
+
+    pub fn runtime(&self) -> &tokio::runtime::Handle {
+        &self.inner.runtime
+    }
+
+    pub fn sync_env(&self) -> &cielon_sync::SyncEnv {
+        &self.inner.sync_env
     }
 
     pub fn config(&self) -> &ClientConfig {
@@ -1948,7 +1985,7 @@ impl Client {
         let url = crate::live::urls::org_share(&live.edge, &org_id, chat_id);
         let client = self.clone();
         let chat_id = chat_id.to_owned();
-        crate::runtime::handle().spawn(async move {
+        self.inner.runtime.spawn(async move {
             let Ok(token) = client.inner.tokens.bearer().await else {
                 return;
             };
@@ -2013,7 +2050,7 @@ impl Client {
         }
         let edge = live.edge.clone();
         let client = self.clone();
-        crate::runtime::handle().spawn(async move {
+        self.inner.runtime.spawn(async move {
             let Ok(token) = client.inner.tokens.bearer().await else {
                 return;
             };
@@ -2193,7 +2230,7 @@ impl Client {
         };
         let store = self.inner.live().map(|live| live.store.clone());
         let chat_id = chat_id.to_owned();
-        crate::runtime::shared().spawn_blocking(move || {
+        self.inner.runtime.spawn_blocking(move || {
             if let Some(core) = core {
                 core.close_room();
                 drop(core);
@@ -3992,5 +4029,107 @@ mod tests {
             teammate_share: true,
         };
         assert!(meta.is_read_only());
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn client_new_with_runtime_runs_on_single_thread_paused_runtime_with_isolated_env() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        struct FixedClock(AtomicI64);
+        impl cielon_sync::Clock for FixedClock {
+            fn wall_ms(&self) -> i64 {
+                self.0.load(Ordering::SeqCst)
+            }
+            fn now(&self) -> tokio::time::Instant {
+                tokio::time::Instant::now()
+            }
+        }
+
+        struct NoopListener;
+        impl ClientListener for NoopListener {
+            fn on_event(&self, _event: ClientEvent) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(FixedClock(AtomicI64::new(1_700_000_123_456)));
+        let signals = cielon_sync::NodeSignals::isolated();
+        let env = cielon_sync::SyncEnv::new(
+            clock.clone(),
+            Arc::new(cielon_sync::OsEntropy),
+            signals.clone(),
+        );
+        let config = ClientConfig {
+            device_id: "sim-device-1".into(),
+            device_name: "Sim Phone".into(),
+            platform: "test".into(),
+            app_version: "0.0.0-test".into(),
+            data_dir: dir.path().to_path_buf(),
+            edge_url: "http://127.0.0.1:1".into(),
+            relay_layer: true,
+        };
+        let handle = tokio::runtime::Handle::current();
+        let client = Client::new_with_runtime(
+            config,
+            Credentials::Dev {
+                user_id: "user-sim".into(),
+                org_id: "org-sim".into(),
+            },
+            Arc::new(NoopListener),
+            handle.clone(),
+            env,
+        )
+        .unwrap();
+
+        assert_eq!(client.runtime().id(), handle.id());
+        assert_eq!(client.sync_env().wall_ms(), 1_700_000_123_456);
+        assert!(!signals.is_resting());
+
+        // RegistryDoc inside Client::new_with_runtime uses the injected SyncEnv clock.
+        let hlc = client.inner.workspace.mutate(|doc| {
+            doc.upsert_chat(&cielon_proto::Chat {
+                id: "sim-chat".into(),
+                device_id: "sim-device-1".into(),
+                title: Some("Simulated".into()),
+                archived: false,
+                cwd: None,
+                branch: None,
+                checkout_id: None,
+                source_context: None,
+                config: None,
+                last_message_preview: None,
+                last_message_at: None,
+                created_at: Utc::now(),
+                harness_session_id: None,
+                harness_session_cwd: None,
+                harness_session_harness: None,
+                space_id: None,
+                last_seen_at: None,
+                room_gen: Some(2),
+                parent_chat_id: None,
+                child_kind: None,
+                sleep: None,
+                api_usage: None,
+                kind: Default::default(),
+                navigator: None,
+            })
+            .unwrap();
+            let hlc = doc
+                .take_pushable()
+                .first()
+                .and_then(|b| b.ops.first())
+                .map(|o| o.hlc.clone())
+                .unwrap();
+            doc.mark_disconnected();
+            hlc
+        });
+        assert!(
+            hlc.starts_with("1700000123456-"),
+            "expected HLC rooted at injected clock wall_ms, got {hlc}"
+        );
+
+        // Advance virtual time on the single-thread paused runtime without hanging or blocking.
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::task::yield_now().await;
+        client.shutdown();
     }
 }

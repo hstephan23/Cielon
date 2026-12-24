@@ -192,7 +192,7 @@ impl Client {
             return;
         }
         let client = self.clone();
-        crate::runtime::handle().spawn(async move {
+        self.inner.runtime.spawn(async move {
             for (chat_id, scope) in chats {
                 if let Err(err) = client.cloud_delete_session_for_scope(&chat_id, scope).await {
                     tracing::warn!(chat = %chat_id, ?scope, error = %err, "Cloud machine not deleted");

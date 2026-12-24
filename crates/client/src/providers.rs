@@ -114,7 +114,7 @@ impl Client {
         }
         let client = self.clone();
         let (device_id, login_id) = (device_id.to_owned(), login_id.to_owned());
-        crate::runtime::shared().spawn(async move {
+        self.inner.runtime.spawn(async move {
             if let Backend::Live(live) = client.inner.backend() {
                 let _ = live
                     .relay
@@ -152,7 +152,7 @@ impl Client {
             login_id.to_owned(),
             done_url.to_owned(),
         );
-        let task = crate::runtime::shared().spawn(async move {
+        let task = self.inner.runtime.spawn(async move {
             let serve = async {
                 loop {
                     let Ok((mut socket, _)) = listener.accept().await else {
