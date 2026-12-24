@@ -77,36 +77,61 @@ pub(crate) fn install_host(host: &ScriptHost) {
         WATCH.with(|w| *w.borrow_mut() = Some(watch));
         publish();
     });
-    host.async_action("themes.import", move |arg| async move {
-        let dir = data_dir().ok_or("Themes aren't available right now")?;
-        let path = PathBuf::from(text(&arg));
-        if path.as_os_str().is_empty() {
-            return Err("Choose a theme file or an extension's folder.".into());
+    host.async_action("themes.import", move |arg| {
+        let allowed = crate::plugins::preview::refuse("themes.import");
+        async move {
+            allowed?;
+            let dir = data_dir().ok_or("Themes aren't available right now")?;
+            let path = PathBuf::from(text(&arg));
+            if path.as_os_str().is_empty() {
+                return Err("Choose a theme file or an extension's folder.".into());
+            }
+            let imported = off_thread(move || catalog::import(&dir, &path).map_err(said)).await.ok_or("The import stopped")??;
+            publish();
+            Ok(json_value(&json!({ "entry": imported.entry, "variants": imported.variants, "skipped": imported.skipped })))
         }
-        let imported = off_thread(move || catalog::import(&dir, &path).map_err(said)).await.ok_or("The import stopped")??;
-        publish();
-        Ok(json_value(&json!({ "entry": imported.entry, "variants": imported.variants, "skipped": imported.skipped })))
     });
     host.action("themes.remove", move |arg| {
+        if crate::plugins::preview::refuse_aloud("themes.remove") {
+            return;
+        }
         let Some(dir) = data_dir() else { return };
         if let Err(error) = catalog::remove(&dir, &text(&arg)) {
             eprintln!("zeron-zgx: themes: {error}");
         }
         publish();
     });
-    host.async_action("themes.rename", move |arg| async move {
-        let dir = data_dir().ok_or("Themes aren't available right now")?;
-        let id = arg.field("id").map(text).unwrap_or_default();
-        let name = arg.field("name").map(text).unwrap_or_default();
-        catalog::rename(&dir, &id, &name).map_err(said)?;
-        publish();
-        Ok(Value::Nil)
+    host.async_action("themes.remove", move |arg| {
+        let allowed = crate::plugins::preview::refuse("themes.remove");
+        async move {
+            allowed?;
+            let dir = data_dir().ok_or("Themes aren't available right now")?;
+            catalog::remove(&dir, &text(&arg)).map_err(said)?;
+            publish();
+            Ok(Value::Nil)
+        }
     });
-    host.async_action("themes.choose", move |arg| async move {
-        let dir = data_dir().ok_or("Themes aren't available right now")?;
-        catalog::choose(&dir, &crate::plugins::value_json(&arg)).map_err(said)?;
-        publish();
-        Ok(Value::Nil)
+    host.async_action("themes.rename", move |arg| {
+        let allowed = crate::plugins::preview::refuse("themes.rename");
+        async move {
+            allowed?;
+            let dir = data_dir().ok_or("Themes aren't available right now")?;
+            let id = arg.field("id").map(text).unwrap_or_default();
+            let name = arg.field("name").map(text).unwrap_or_default();
+            catalog::rename(&dir, &id, &name).map_err(said)?;
+            publish();
+            Ok(Value::Nil)
+        }
+    });
+    host.async_action("themes.choose", move |arg| {
+        let allowed = crate::plugins::preview::refuse("themes.choose");
+        async move {
+            allowed?;
+            let dir = data_dir().ok_or("Themes aren't available right now")?;
+            catalog::choose(&dir, &crate::plugins::value_json(&arg)).map_err(said)?;
+            publish();
+            Ok(Value::Nil)
+        }
     });
 }
 

@@ -1895,13 +1895,19 @@ pub fn builtin_dir() -> PathBuf {
     crate::ui_dir().parent().map(|p| p.join("plugins-builtin")).unwrap_or_default()
 }
 
+fn read_dev_plugin_manifest(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("cielon-plugin.json"))
+        .or_else(|_| std::fs::read_to_string(dir.join("zeron-plugin.json")))
+        .ok()
+}
+
 pub fn dev_plugins(host: &ScriptHost) {
     let Some(dirs) = crate::dev::switch("ZERON_ZGX_DEV_PLUGINS") else { return };
     serve_surface(host);
     let mut plugins = Vec::new();
     for dir in std::env::split_paths(&dirs) {
-        let Ok(text) = std::fs::read_to_string(dir.join("zeron-plugin.json")) else {
-            eprintln!("zeron-zgx: dev plugin {}: no zeron-plugin.json", dir.display());
+        let Some(text) = read_dev_plugin_manifest(&dir) else {
+            eprintln!("zeron-zgx: dev plugin {}: no cielon-plugin.json or zeron-plugin.json", dir.display());
             continue;
         };
         let Ok(manifest) = serde_json::from_str::<Json>(&text) else { continue };
@@ -5716,6 +5722,30 @@ mod tests {
             PreparedLive { entry: templates.join(live::LIVE).join("app.luau"), uses_live: true }
         );
         assert!(templates.join(live::LIVE).join("ds/themes/zeron-light.json").is_file());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dev_plugin_manifest_accepts_cielon_and_legacy_zeron_names() {
+        let root = std::env::temp_dir().join(format!("zgx-dev-plugin-manifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cielon_dir = root.join("cielon");
+        let zeron_dir = root.join("zeron");
+        let both_dir = root.join("both");
+        let none_dir = root.join("none");
+        for dir in [&cielon_dir, &zeron_dir, &both_dir, &none_dir] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(cielon_dir.join("cielon-plugin.json"), r#"{"id":"cielon-dev"}"#).unwrap();
+        std::fs::write(zeron_dir.join("zeron-plugin.json"), r#"{"id":"zeron-dev"}"#).unwrap();
+        std::fs::write(both_dir.join("cielon-plugin.json"), r#"{"id":"prefers-cielon"}"#).unwrap();
+        std::fs::write(both_dir.join("zeron-plugin.json"), r#"{"id":"legacy-zeron"}"#).unwrap();
+
+        assert_eq!(read_dev_plugin_manifest(&cielon_dir).as_deref(), Some(r#"{"id":"cielon-dev"}"#));
+        assert_eq!(read_dev_plugin_manifest(&zeron_dir).as_deref(), Some(r#"{"id":"zeron-dev"}"#));
+        assert_eq!(read_dev_plugin_manifest(&both_dir).as_deref(), Some(r#"{"id":"prefers-cielon"}"#));
+        assert_eq!(read_dev_plugin_manifest(&none_dir), None);
 
         let _ = std::fs::remove_dir_all(&root);
     }

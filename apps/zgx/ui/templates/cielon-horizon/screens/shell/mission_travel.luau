@@ -74,19 +74,23 @@ M.Overlay = ui.component(function(): Node
 			local t = ui.use_state(0)
 			local function tween(axis: "x" | "y" | "scale"): number
 				local n = t:get()
-				local el = box:peek()
+				local el = if box then box:peek() else nil
 				local size = if el and el.width and el.width > 0 then el.width else from.side
 				if axis == "scale" then return 1 + (size / from.side - 1) * n end
 				local start = if axis == "x" then from.x else from.y
 				local pos = if el then (if axis == "x" then el.x else el.y) else nil
-				local offset = if axis == "x" then page.x else page.y
+				local pe = page:peek()
+				local offset = if pe then (if axis == "x" then pe.x else pe.y) else 0
 				return start - (offset or 0) - from.side / 2 + (if pos then pos + size / 2 - start else 0) * n
 			end
 			local function current(): Origin
+				local pe = page:peek()
+				local ox = if pe then (pe.x or 0) else 0
+				local oy = if pe then (pe.y or 0) else 0
 				return {
 					id = from.id, src = from.src, palette = from.palette, time = ui.now(),
-					x = tween("x") + (page.x or 0) + from.side / 2,
-					y = tween("y") + (page.y or 0) + from.side / 2,
+					x = tween("x") + ox + from.side / 2,
+					y = tween("y") + oy + from.side / 2,
 					side = tween("scale") * from.side,
 				}
 			end

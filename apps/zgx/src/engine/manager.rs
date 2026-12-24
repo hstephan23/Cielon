@@ -10,7 +10,12 @@ fn production_dirs(var: &impl Fn(&str) -> Option<String>, home: &Path) -> Vec<Pa
     if cfg!(windows) {
         let local = var("LOCALAPPDATA").map(PathBuf::from).or_else(|| var("USERPROFILE").map(|p| Path::new(&p).join("AppData").join("Local")));
         if let Some(local) = local {
-            dirs.extend([local.join("Cielon"), local.join("Cielon Community"), local.join("Zeron")]);
+            dirs.extend([
+                local.join("Cielon"),
+                local.join("Cielon Community"),
+                local.join("Cielon Selfhost"),
+                local.join("Zeron"),
+            ]);
         }
     }
     dirs
@@ -151,9 +156,7 @@ impl Config {
         let production = crate::auth::production();
         let is_native_custom = !cfg!(feature = "selfhost")
             && auth_mode.as_deref() == Some("native")
-            && (edge.starts_with("https://")
-                || edge.starts_with("http://127.0.0.1")
-                || edge.starts_with("http://localhost"));
+            && cielon_cli::validate_remote_url(edge).is_ok();
         if !is_native_custom
             && (edge, client, callback_port)
                 != (production.edge.as_str(), production.client.as_str(), production.port)
@@ -172,7 +175,7 @@ impl Config {
             (
                 &[27654, 27655, 27674, 27684],
                 &[".cielon-app", ".cielon-community", ".zeron", ".comet-native"],
-                &["Cielon Community", "Zeron"],
+                &["Cielon", "Cielon Community", "Zeron"],
             )
         } else if cfg!(feature = "community") {
             (
@@ -184,7 +187,7 @@ impl Config {
             (
                 &[27654, 27655, 27664, 27674],
                 &[".cielon", ".cielon-community", ".zeron", ".comet-native"],
-                &["Cielon Community", "Zeron"],
+                &["Cielon Community", "Cielon Selfhost", "Zeron"],
             )
         };
         if reserved_ports.contains(&port) {
@@ -417,14 +420,7 @@ pub fn team_edge_url(data_dir: &Path, org_id: &str) -> Option<String> {
             return None;
         }
         let url = entry.get("edgeUrl").and_then(|v| v.as_str())?.trim().trim_end_matches('/');
-        if url.starts_with("https://")
-            || url.starts_with("http://127.0.0.1")
-            || url.starts_with("http://localhost")
-        {
-            Some(url.to_string())
-        } else {
-            None
-        }
+        cielon_cli::validate_remote_url(url).ok()
     })
 }
 
@@ -510,17 +506,30 @@ fn dev_engine_command(
         None => command.env_remove("CIELON_ORG_ID"),
     };
     match idle_exit_secs {
-        Some(secs) => command.env("ZERON_IDLE_EXIT_SECS", secs.to_string()),
-        None => command.env_remove("ZERON_IDLE_EXIT_SECS"),
-    };
+        Some(secs) => {
+            let secs = secs.to_string();
+            command
+                .env("CIELON_IDLE_EXIT_SECS", &secs)
+                .env("ZERON_IDLE_EXIT_SECS", &secs);
+        }
+        None => {
+            command
+                .env_remove("CIELON_IDLE_EXIT_SECS")
+                .env_remove("ZERON_IDLE_EXIT_SECS");
+        }
+    }
     // Unpackaged non-beta checkout builds (both debug and `--release`) opt the
     // spawned development engine into checkout built-in plugin registration so
     // `SetBuiltinPlugins { dev: true }` works across build profiles while
     // packaged beta builds stay strictly verified-only.
     if !BETA && crate::is_dev_builtin_root() {
-        command.env("ZERON_DEV_BUILTIN_PLUGINS", "1");
+        command
+            .env("CIELON_DEV_BUILTIN_PLUGINS", "1")
+            .env("ZERON_DEV_BUILTIN_PLUGINS", "1");
     } else {
-        command.env_remove("ZERON_DEV_BUILTIN_PLUGINS");
+        command
+            .env_remove("CIELON_DEV_BUILTIN_PLUGINS")
+            .env_remove("ZERON_DEV_BUILTIN_PLUGINS");
     }
     command
         .stdin(std::process::Stdio::null())
@@ -730,7 +739,7 @@ mod tests {
             assert!(config_of(&[("CIELON_DATA_DIR", home.join(".zeron").to_str().unwrap())], home, Some(&exe), &prod.edge).is_err());
             assert!(config_of(&[("CIELON_IPC_PORT", "27654")], home, Some(&exe), &prod.edge).is_err());
             let data = if cfg!(windows) {
-                home.join("AppData").join("Local").join("Cielon")
+                home.join("AppData").join("Local").join("Cielon Selfhost")
             } else {
                 home.join(".cielon")
             };
@@ -867,8 +876,22 @@ mod tests {
             .collect();
         assert_eq!(envs.get("CIELON_IPC_PORT").and_then(|v| v.as_deref()), Some("0"));
         assert_eq!(envs.get("CIELON_ORG_ID").and_then(|v| v.as_deref()), Some("org_01B"));
+        assert_eq!(envs.get("CIELON_IDLE_EXIT_SECS").and_then(|v| v.as_deref()), Some("900"));
         assert_eq!(envs.get("ZERON_IDLE_EXIT_SECS").and_then(|v| v.as_deref()), Some("900"));
+        assert_eq!(
+            envs.get("CIELON_DEV_BUILTIN_PLUGINS"),
+            envs.get("ZERON_DEV_BUILTIN_PLUGINS"),
+            "CIELON_ and ZERON_ dev builtin plugin flags must match"
+        );
         assert_eq!(envs.get("CIELON_DATA_DIR").and_then(|v| v.as_deref()), Some(config.data_dir.to_string_lossy().as_ref()));
+
+        let local_cmd = dev_engine_command(&config, &bin, 27881, None, None).unwrap();
+        let local_envs: std::collections::HashMap<_, _> = local_cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v.and_then(|s| s.to_str()).map(str::to_string))))
+            .collect();
+        assert_eq!(local_envs.get("CIELON_IDLE_EXIT_SECS").and_then(|v| v.as_deref()), None);
+        assert_eq!(local_envs.get("ZERON_IDLE_EXIT_SECS").and_then(|v| v.as_deref()), None);
     }
 
     #[test]
@@ -961,5 +984,74 @@ mod tests {
         // Cooldown prevents repeated spawn attempts within SPAWN_SPACING.
         assert!(spawner.org_last.contains_key("org_a"));
         assert!(!spawner.start_org_if_due(&config, "org_a", &profile_root, SECONDARY_IDLE_EXIT_SECS));
+    }
+
+    #[test]
+    fn team_edge_url_and_cielon_app_reject_loopback_prefix_bypasses() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+
+        for (org, url) in [
+            ("org_https", "https://edge.acme.internal/"),
+            ("org_v4", "http://127.0.0.1:27640/"),
+            ("org_local", "http://localhost:27640"),
+            ("org_v6", "http://[::1]:27640/"),
+        ] {
+            std::fs::write(
+                data_dir.join("teams.json"),
+                serde_json::json!({ "teams": [{ "orgId": org, "edgeUrl": url }] }).to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                team_edge_url(data_dir, org).as_deref(),
+                Some(url.trim_end_matches('/')),
+                "expected valid team edge URL {url} to be accepted"
+            );
+        }
+
+        for (org, bad) in [
+            ("org_bad1", "http://localhost.evil.example"),
+            ("org_bad2", "http://127.0.0.1.evil.example"),
+            ("org_bad3", "http://127.0.0.10"),
+            ("org_bad4", "http://localhost@evil.example"),
+        ] {
+            std::fs::write(
+                data_dir.join("teams.json"),
+                serde_json::json!({ "teams": [{ "orgId": org, "edgeUrl": bad }] }).to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                team_edge_url(data_dir, org),
+                None,
+                "expected spoofed team edge URL {bad} to be rejected"
+            );
+        }
+
+        if !cfg!(feature = "selfhost") {
+            let home = Path::new(if cfg!(windows) { r"C:\Users\someone" } else { "/Users/someone" });
+            let prod = crate::auth::production();
+            for good in [
+                "https://edge.acme.internal",
+                "http://127.0.0.1:27640",
+                "http://localhost:27640",
+                "http://[::1]:27640",
+            ] {
+                assert!(
+                    Config::cielon_app(|_| None, home, None, good, "", Some("native".into()), prod.port).is_ok(),
+                    "expected valid native custom edge {good} to be accepted"
+                );
+            }
+            for bad in [
+                "http://localhost.evil.example",
+                "http://127.0.0.1.evil.example",
+                "http://127.0.0.10",
+                "http://localhost@evil.example",
+            ] {
+                assert!(
+                    Config::cielon_app(|_| None, home, None, bad, "", Some("native".into()), prod.port).is_err(),
+                    "expected spoofed native custom edge {bad} to be rejected"
+                );
+            }
+        }
     }
 }

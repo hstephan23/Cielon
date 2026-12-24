@@ -86,6 +86,23 @@ impl Drop for PreparedOrgSwitch {
     }
 }
 
+#[must_use = "commit_local_switch must be called to apply a prepared local switch"]
+pub struct PreparedLocalSwitch {
+    switch_id: u64,
+    rpc: Option<Rpc>,
+    reused_active: bool,
+}
+
+impl Drop for PreparedLocalSwitch {
+    fn drop(&mut self) {
+        if !self.reused_active
+            && let Some(rpc) = self.rpc.take()
+        {
+            rpc.close();
+        }
+    }
+}
+
 struct CandidateRpc(Option<Rpc>);
 
 impl CandidateRpc {
@@ -694,9 +711,9 @@ impl Engine {
         self.commit_org_switch(prepared)
     }
 
-    /// Connect to or spawn the primary Personal (Local) daemon without stopping running
-    /// per-team daemons, retargeting all ZGX subscriptions back to Local.
-    pub async fn switch_local(self: &Rc<Self>) -> Result<(), String> {
+    /// Connect to or spawn the primary Personal (Local) daemon without mutating engine
+    /// state or notifying listeners until `commit_local_switch` is called.
+    pub async fn prepare_local_switch(self: &Rc<Self>) -> Result<PreparedLocalSwitch, String> {
         let config = self.config.as_ref().map_err(|_| "offline".to_string())?.clone();
         let local_root = descriptor::local_profile_root(&config.data_dir);
 
@@ -704,7 +721,11 @@ impl Engine {
             && self.scope.borrow().as_deref() == Some("local")
             && self.rpc.borrow().as_ref().is_some_and(|r| !r.is_closed())
         {
-            return Ok(());
+            return Ok(PreparedLocalSwitch {
+                switch_id: self.target_gen.get(),
+                rpc: None,
+                reused_active: true,
+            });
         }
 
         let switch_id = self.target_gen.get().wrapping_add(1);
@@ -741,15 +762,39 @@ impl Engine {
             }
         };
 
+        let mut candidate = CandidateRpc(Some(rpc));
+
         if self.target_gen.get() != switch_id {
-            rpc.close();
             return Err("cancelled".into());
         }
 
+        Ok(PreparedLocalSwitch {
+            switch_id,
+            rpc: candidate.take(),
+            reused_active: false,
+        })
+    }
+
+    /// Atomically commit a previously prepared local switch and attach its RPC connection.
+    pub fn commit_local_switch(self: &Rc<Self>, mut prepared: PreparedLocalSwitch) -> Result<(), String> {
+        if prepared.switch_id != self.target_gen.get() {
+            return Err("cancelled".into());
+        }
+        let rpc = prepared.rpc.take();
         *self.target.borrow_mut() = None;
         *self.observed_org.borrow_mut() = None;
-        self.attach_rpc(rpc);
+        self.signed_in.set(false);
+        if let Some(rpc) = rpc {
+            self.attach_rpc(rpc);
+        }
         Ok(())
+    }
+
+    /// Connect to or spawn the primary Personal (Local) daemon without stopping running
+    /// per-team daemons, retargeting all ZGX subscriptions back to Local.
+    pub async fn switch_local(self: &Rc<Self>) -> Result<(), String> {
+        let prepared = self.prepare_local_switch().await?;
+        self.commit_local_switch(prepared)
     }
 
     async fn connect_or_spawn_org(
@@ -1630,5 +1675,91 @@ mod tests {
         }
         assert!(engine.current().is_some(), "supervise must immediately reconnect to new target after stale error");
         assert!(!unreachable_fired.get(), "stale target error must not trigger unreachable listeners");
+    }
+
+    #[test]
+    fn two_phase_local_switch_defers_attach_until_commit_and_clears_org_state() {
+        use std::fs::File;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let stop_local = Arc::new(AtomicBool::new(false));
+        let stop_org = Arc::new(AtomicBool::new(false));
+        let port_local = mock_ws_daemon("tok-local".into(), stop_local);
+        let port_org = mock_ws_daemon("tok-org".into(), stop_org);
+
+        std::fs::write(data_dir.join("ipc-token"), "tok-local").unwrap();
+
+        let root_org = descriptor::synced_profile_root(&data_dir, "org_a", "user_1");
+        std::fs::create_dir_all(&root_org).unwrap();
+        let lock_org = File::options().create(true).read(true).write(true).open(root_org.join("engine.lock")).unwrap();
+        lock_org.try_lock().unwrap();
+        let token_org = root_org.join("ipc-token");
+        std::fs::write(&token_org, "tok-org").unwrap();
+        let desc_org = descriptor::EngineDescriptor {
+            pid: 5001,
+            port: port_org,
+            build_id: None,
+            org_id: Some("org_a".into()),
+            user_id: Some("user_1".into()),
+            scope: "synced".into(),
+            ipc_token_file: token_org,
+            started_at_ms: 1_700_000_000_000,
+        };
+        std::fs::write(descriptor::descriptor_path(&root_org), serde_json::to_string(&desc_org).unwrap()).unwrap();
+
+        let config = Config::test_config(port_local, &data_dir);
+        let engine = Rc::new(Engine::test_engine(config));
+        engine.signed_in.set(true);
+
+        let connected = Rc::new(Cell::new(0usize));
+        let observed_at_connect = Rc::new(RefCell::new(Vec::<(Option<String>, bool)>::new()));
+        let seen = connected.clone();
+        let obs = observed_at_connect.clone();
+        let eng_ref = engine.clone();
+        engine.on_connect(move |_| {
+            seen.set(seen.get() + 1);
+            obs.borrow_mut().push((eng_ref.active_org(), eng_ref.signed_in.get()));
+        });
+
+        run(engine.switch_org("org_a", "user_1")).expect("switch to org_a");
+        assert_eq!(connected.get(), 1);
+        assert_eq!(engine.active_org().as_deref(), Some("org_a"));
+        let org_rpc = engine.current().expect("org rpc");
+
+        // Phase 1: prepare_local_switch connects to local without mutating target,
+        // observed_org, signed_in, or firing on_connect.
+        let prepared_dropped = run(engine.prepare_local_switch()).expect("prepare local");
+        assert_eq!(connected.get(), 1, "prepare must not fire on_connect");
+        assert_eq!(engine.active_org().as_deref(), Some("org_a"));
+        assert!(engine.has_target());
+        assert!(engine.signed_in.get());
+        assert!(engine.current().is_some_and(|r| r.same(&org_rpc)));
+
+        // Dropping an uncommitted PreparedLocalSwitch closes its candidate RPC cleanly.
+        drop(prepared_dropped);
+        assert!(!org_rpc.is_closed());
+        assert_eq!(engine.active_org().as_deref(), Some("org_a"));
+
+        // Concurrent target_gen bump invalidates a prepared local switch on commit.
+        let stale_prepared = run(engine.prepare_local_switch()).expect("prepare local");
+        engine.target_gen.set(engine.target_gen.get().wrapping_add(1));
+        assert_eq!(engine.commit_local_switch(stale_prepared), Err("cancelled".into()));
+        assert_eq!(connected.get(), 1);
+        assert_eq!(engine.active_org().as_deref(), Some("org_a"));
+
+        // Phase 2: committing a valid PreparedLocalSwitch atomically clears org state &
+        // signed_in BEFORE firing on_connect listeners.
+        let prepared = run(engine.prepare_local_switch()).expect("prepare local");
+        engine.commit_local_switch(prepared).expect("commit local");
+        assert_eq!(connected.get(), 2);
+        assert!(engine.active_org().is_none());
+        assert!(!engine.has_target());
+        assert!(!engine.signed_in.get());
+        assert_eq!(observed_at_connect.borrow().last(), Some(&(None, false)));
     }
 }
