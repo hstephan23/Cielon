@@ -636,18 +636,17 @@ describe("Multiplayer owner-driven shares & control-grant reservation release", 
       // Existing permanent driver MUST be preserved!
       expect(toggledShare.members.find((m) => m.userId === permDriverId)?.role).toBe("driver");
 
-      // Temporary peer DeviceRoom socket MUST be closed with 4403!
+      // Both temporary and permanent driver DeviceRoom sockets MUST be closed with 4403 policy_denied
+      // while ownerDrivenReason is active (permanent driver membership is preserved for when cleared)!
       await expect.poll(() => tempPeer.getClosed(), { timeout: 2000 }).toEqual({
         code: 4403,
         reason: "policy_denied"
       });
-
-      // Permanent driver DeviceRoom socket MUST remain open (not erased)!
-      permPeer.ws!.send(encodeDeviceFrame({ s: "perm-survives-toggle", k: "echo" }, enc.encode("ok")));
-      await expect
-        .poll(() => host.frames.some((f) => f.header.s === "perm-survives-toggle"), { timeout: 1500 })
-        .toBe(true);
-      expect(permPeer.getClosed()).toBeUndefined();
+      await expect.poll(() => permPeer.getClosed(), { timeout: 2000 }).toEqual({
+        code: 4403,
+        reason: "policy_denied"
+      });
+      expect(host.getClosed()).toBeUndefined();
 
       // ChatRoom WS receives control-grant expiry sync for the expired temporary grants.
       const expiredFrame = await tempChatWs.waitFor(
@@ -714,7 +713,8 @@ describe("Multiplayer owner-driven shares & control-grant reservation release", 
       expect(metaShare.ownerDrivenReason).toBe("antigravity_consumer_oauth");
       expect(metaShare.members.find((m) => m.userId === permDriverId)?.role).toBe("driver");
 
-      // Owner can clear ownerDrivenReason back to null (switching back to Codex) with permanent driver preserved.
+      // Owner can clear ownerDrivenReason back to null (switching back to Codex) with permanent driver preserved
+      // and permanent driver can reconnect DeviceRoom cleanly.
       const toggleOff = await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
         ownerDrivenReason: null
       });
@@ -723,23 +723,37 @@ describe("Multiplayer owner-driven shares & control-grant reservation release", 
       expect(restoredShare.ownerDrivenReason).toBeNull();
       expect(restoredShare.members.find((m) => m.userId === permDriverId)?.role).toBe("driver");
 
-      // Toggle back on, then verify owner can cleanly demote permanent driver -> viewer.
-      expect(
-        (
-          await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
-            ownerDrivenReason: "antigravity_consumer_oauth"
-          })
-        ).status
-      ).toBe(200);
-      const demote = await api("POST", `/org/${orgId}/shares/${chatId}/members`, ownerTok, {
-        userId: permDriverId,
-        role: "viewer"
-      });
-      expect(demote.status).toBe(200);
-      expect(
-        (await demote.json<{ share: ShareRecord }>()).share.members.find((m) => m.userId === permDriverId)?.role
-      ).toBe("viewer");
-      await expect.poll(() => permPeer.getClosed()?.code, { timeout: 2000 }).toBe(4403);
+      const permPeerRestored = await dialDevice(`${wsBase}client&chatId=${chatId}`, driverTok);
+      expect(permPeerRestored.status).toBe(101);
+      try {
+        permPeerRestored.ws!.send(encodeDeviceFrame({ s: "perm-restored-after-clear", k: "echo" }, enc.encode("ok")));
+        await expect
+          .poll(() => host.frames.some((f) => f.header.s === "perm-restored-after-clear"), { timeout: 1500 })
+          .toBe(true);
+
+        // Toggle back on drops the reconnected permanent driver again, and owner can cleanly demote permanent driver -> viewer.
+        expect(
+          (
+            await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+              ownerDrivenReason: "antigravity_consumer_oauth"
+            })
+          ).status
+        ).toBe(200);
+        await expect.poll(() => permPeerRestored.getClosed(), { timeout: 2000 }).toEqual({
+          code: 4403,
+          reason: "policy_denied"
+        });
+        const demote = await api("POST", `/org/${orgId}/shares/${chatId}/members`, ownerTok, {
+          userId: permDriverId,
+          role: "viewer"
+        });
+        expect(demote.status).toBe(200);
+        expect(
+          (await demote.json<{ share: ShareRecord }>()).share.members.find((m) => m.userId === permDriverId)?.role
+        ).toBe("viewer");
+      } finally {
+        permPeerRestored.ws?.close();
+      }
     } finally {
       tempChatWs.close();
       tempPeer.ws?.close();
@@ -1237,8 +1251,10 @@ describe("Multiplayer owner-driven shares & control-grant reservation release", 
       const wsBase = `/org/${orgId}/device/${cloudDevice}/ws?role=`;
       const host = await dialDevice(`${wsBase}host`, ownerTok);
       const tempPeer = await dialDevice(`${wsBase}client&chatId=${cloudChat}`, viewerTok);
+      const permPeer = await dialDevice(`${wsBase}client&chatId=${cloudChat}`, driverTok);
       expect(host.status).toBe(101);
       expect(tempPeer.status).toBe(101);
+      expect(permPeer.status).toBe(101);
 
       try {
         const toggleOn = await api("PUT", `/org/${orgId}/shares/${cloudChat}`, ownerTok, {
@@ -1253,6 +1269,11 @@ describe("Multiplayer owner-driven shares & control-grant reservation release", 
           code: 4403,
           reason: "policy_denied"
         });
+        await expect.poll(() => permPeer.getClosed(), { timeout: 2000 }).toEqual({
+          code: 4403,
+          reason: "policy_denied"
+        });
+        expect(host.getClosed()).toBeUndefined();
 
         // Viewer command-authors & authorize-command both return provider-specific message.
         const viewerReserve = await api("POST", `/chat2/${cloudChat}/command-authors`, viewerTok, {
@@ -1379,6 +1400,7 @@ describe("Multiplayer owner-driven shares & control-grant reservation release", 
       } finally {
         driverChatWs.close();
         tempPeer.ws?.close();
+        permPeer.ws?.close();
         host.ws?.close();
       }
     }

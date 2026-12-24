@@ -3001,8 +3001,30 @@ export const handleUserDirectoryRoute = async (
       if (!org) return jsonError(400, "bad_request", "Event data must be a WorkOS organization.");
       return apply(async () => {
         if (event.event === "organization.deleted") {
+          const memberUserIds = await directory.orgMemberIds(org.id);
           await directory.removeOrganization(org, deletedAt);
           await orgRoomStub(env, org.id)?.purgeOrg();
+          if (env.ORG_PURGE) {
+            const workflowId = `orgdel_wh_${org.id}`;
+            try {
+              await env.ORG_PURGE.create({
+                id: workflowId,
+                params: {
+                  orgId: org.id,
+                  memberUserIds,
+                  requestedBy: "workos:organization.deleted"
+                }
+              });
+            } catch (e: unknown) {
+              const msg = e instanceof Error ? e.message : String(e);
+              const alreadyExists =
+                /already[\s_-]*exists|already[\s_-]*used|duplicate/i.test(msg) ||
+                (await env.ORG_PURGE.get(workflowId)
+                  .then((inst) => inst.status())
+                  .then(() => true, () => false));
+              if (!alreadyExists) throw e;
+            }
+          }
           return;
         }
         return directory.upsertOrganization(org);

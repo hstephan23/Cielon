@@ -554,6 +554,15 @@ export class OrgRoom extends DurableObject<Env> {
     ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS share_children_root ON share_children (root_chat_id)");
     ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS share_children_parent ON share_children (parent_chat_id)");
     ctx.storage.sql.exec(
+      `CREATE TABLE IF NOT EXISTS share_subagents (
+        root_chat_id TEXT NOT NULL,
+        child_chat_id TEXT NOT NULL,
+        seen_at INTEGER NOT NULL,
+        PRIMARY KEY (root_chat_id, child_chat_id)
+      )`
+    );
+    ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS share_subagents_child ON share_subagents (child_chat_id)");
+    ctx.storage.sql.exec(
       `CREATE TABLE IF NOT EXISTS org_notifications (
         id TEXT PRIMARY KEY,
         recipient_user_id TEXT NOT NULL,
@@ -942,7 +951,7 @@ export class OrgRoom extends DurableObject<Env> {
     members: readonly ShareMemberRecord[]
   ): Set<string> {
     const affectedUsers = new Set<string>();
-    const targetChats = [rootChatId, ...this.listChildIdsForRoot(rootChatId)];
+    const targetChats = [rootChatId, ...this.listFanoutChildIdsForRoot(rootChatId)];
     for (const cid of targetChats) {
       const noteRows = this.ctx.storage.sql
         .exec("SELECT * FROM org_notifications WHERE chat_id = ?", cid)
@@ -1387,7 +1396,8 @@ export class OrgRoom extends DurableObject<Env> {
     chatId: string,
     orgId: string,
     ownerUserId: string,
-    grants: readonly ControlGrant[]
+    grants: readonly ControlGrant[],
+    extraTargets: readonly string[] = []
   ): Promise<void> {
     if (!this.env.CHAT_ROOMS || grants.length === 0) return;
     const now = Date.now();
@@ -1395,7 +1405,7 @@ export class OrgRoom extends DurableObject<Env> {
     for (const g of grants) {
       activeByUser[g.requesterUserId] = this.readActiveControlGrantForUser(chatId, g.requesterUserId, now);
     }
-    const targets = [...new Set([chatId, ...this.listChildIdsForRoot(chatId)])];
+    const targets = [...new Set([chatId, ...this.listFanoutChildIdsForRoot(chatId), ...extraTargets])];
     await Promise.allSettled(
       targets.map(async (targetChatId) => {
         const stub = this.env.CHAT_ROOMS.get(this.env.CHAT_ROOMS.idFromName(`chat2/${targetChatId}`));
@@ -1602,6 +1612,55 @@ export class OrgRoom extends DurableObject<Env> {
       .exec("SELECT child_chat_id FROM share_children WHERE root_chat_id = ?", rootChatId)
       .toArray()
       .map((r) => r.child_chat_id as string);
+  }
+
+  private listSubagentIdsForRoot(rootChatId: string): string[] {
+    return this.ctx.storage.sql
+      .exec("SELECT child_chat_id FROM share_subagents WHERE root_chat_id = ?", rootChatId)
+      .toArray()
+      .map((r) => r.child_chat_id as string);
+  }
+
+  private listSubagentIdsForRoots(rootChatIds: readonly string[]): string[] {
+    const out = new Set<string>();
+    for (const rootId of new Set(rootChatIds)) {
+      for (const sid of this.listSubagentIdsForRoot(rootId)) {
+        out.add(sid);
+      }
+    }
+    return [...out];
+  }
+
+  private listSubagentIdsForParents(
+    rootChatIds: readonly string[],
+    parentChatIds: readonly string[]
+  ): string[] {
+    const parentSet = new Set(parentChatIds);
+    if (parentSet.size === 0) return [];
+    const out = new Set<string>();
+    for (const rootId of new Set(rootChatIds)) {
+      for (const sid of this.listSubagentIdsForRoot(rootId)) {
+        const parent = sid.split("--sub--", 1)[0] || sid;
+        if (parentSet.has(parent)) out.add(sid);
+      }
+    }
+    return [...out];
+  }
+
+  private listFanoutChildIdsForRoot(rootChatId: string): string[] {
+    return [...new Set([...this.listChildIdsForRoot(rootChatId), ...this.listSubagentIdsForRoot(rootChatId)])];
+  }
+
+  private recordShareSubagent(rootChatId: string, subChatId: string, now: number): void {
+    if (!rootChatId || !subChatId || subChatId === rootChatId || !ID_RE.test(subChatId)) return;
+    this.ctx.storage.sql.exec(
+      `INSERT INTO share_subagents (root_chat_id, child_chat_id, seen_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT (root_chat_id, child_chat_id) DO UPDATE SET seen_at = excluded.seen_at`,
+      rootChatId,
+      subChatId,
+      now
+    );
   }
 
   private snapshotSocketRoles(
@@ -2002,6 +2061,12 @@ export class OrgRoom extends DurableObject<Env> {
       if (denied) {
         if (role === "driver") return { shareExists: true, revoked: false, access: null };
         activeControlGrant = null;
+      }
+    }
+    if (gated !== chatId && chatId !== share.chat_id) {
+      const liveShare = this.readShareRow(share.chat_id);
+      if (liveShare && liveShare.deleted_at === null) {
+        this.recordShareSubagent(share.chat_id, chatId, now);
       }
     }
     const effectiveOrgRole: OrgShareRole = policies.allowWholeOrgShare ? share.org_role : "none";
@@ -3640,7 +3705,7 @@ export class OrgRoom extends DurableObject<Env> {
   }
 
   isDeviceBlockedForUser(deviceId: string, userId: string): boolean {
-    if (this.checkPurged()) return false;
+    if (this.checkPurged()) return true;
     if (this.isRevoked(userId)) return true;
     const rows = this.ctx.storage.sql
       .exec("SELECT owner_user_id FROM shares WHERE host_device_id = ? AND deleted_at IS NULL", deviceId)
@@ -4148,6 +4213,7 @@ export class OrgRoom extends DurableObject<Env> {
     type PurgedShareSnapshot = {
       readonly share: ShareRow;
       readonly childIds: string[];
+      readonly subagentIds: string[];
       readonly beforeRoles: Map<string, ShareRole | null>;
       readonly childSnapshots: Array<{
         readonly share: ShareRow;
@@ -4164,6 +4230,7 @@ export class OrgRoom extends DurableObject<Env> {
         .toArray() as unknown as ShareRow[];
       for (const ownedShare of ownedLocalRows) {
         const childIds = this.collectCascadeChildIds(ownedShare.chat_id);
+        const subagentIds = this.listSubagentIdsForRoots([ownedShare.chat_id, ...childIds]);
         const members = this.readShareMembers(ownedShare.chat_id);
         const beforeRoles = this.snapshotSocketRoles(ownedShare, members);
         const childSnapshots: Array<{ share: ShareRow; beforeRoles: Map<string, ShareRole | null> }> = [];
@@ -4176,7 +4243,7 @@ export class OrgRoom extends DurableObject<Env> {
             });
           }
         }
-        purgedSnapshots.push({ share: ownedShare, childIds, beforeRoles, childSnapshots });
+        purgedSnapshots.push({ share: ownedShare, childIds, subagentIds, beforeRoles, childSnapshots });
       }
     }
 
@@ -4247,13 +4314,20 @@ export class OrgRoom extends DurableObject<Env> {
           if (owned.host_kind !== "local" && owned.host_kind !== "personal_cloud") continue;
           const liveRow = this.readShareRow(owned.chat_id);
           if (!liveRow || liveRow.deleted_at !== null) continue;
-          const snap = snapshotByChat.get(owned.chat_id) ?? {
-            share: liveRow,
-            childIds: this.collectCascadeChildIds(owned.chat_id),
-            beforeRoles: new Map<string, ShareRole | null>(),
-            childSnapshots: []
-          };
+          const snap =
+            snapshotByChat.get(owned.chat_id) ??
+            (() => {
+              const fallbackChildIds = this.collectCascadeChildIds(owned.chat_id);
+              return {
+                share: liveRow,
+                childIds: fallbackChildIds,
+                subagentIds: this.listSubagentIdsForRoots([owned.chat_id, ...fallbackChildIds]),
+                beforeRoles: new Map<string, ShareRole | null>(),
+                childSnapshots: []
+              };
+            })();
           const allTargets = [owned.chat_id, ...snap.childIds];
+          const allRoomTargets = [...new Set([...allTargets, ...snap.subagentIds])];
           const rootAclVersion = this.nextAclVersionFor(owned.chat_id, liveRow);
           this.recordMaxAclVersion(owned.chat_id, rootAclVersion);
           this.ctx.storage.sql.exec(
@@ -4281,7 +4355,7 @@ export class OrgRoom extends DurableObject<Env> {
               deletedRootIds.add(cid);
             }
           }
-          const { purgedUsers, deletedGrantsByChat } = this.purgeChatStateInTx(allTargets, now);
+          const { purgedUsers, deletedGrantsByChat } = this.purgeChatStateInTx(allRoomTargets, now);
           for (const [gChatId, grants] of deletedGrantsByChat) {
             pushGrantUpdate(gChatId, userId, grants);
           }
@@ -4292,6 +4366,10 @@ export class OrgRoom extends DurableObject<Env> {
               cid,
               cid
             );
+            this.ctx.storage.sql.exec("DELETE FROM share_subagents WHERE root_chat_id = ?", cid);
+          }
+          for (const sid of snap.subagentIds) {
+            this.ctx.storage.sql.exec("DELETE FROM share_subagents WHERE child_chat_id = ?", sid);
           }
           deletedRootIds.add(owned.chat_id);
           purgedShareResults.push({
@@ -4436,11 +4514,19 @@ export class OrgRoom extends DurableObject<Env> {
     }> = [];
     const chatPurgeTargets: Array<{ readonly chatId: string; readonly ownerUserId: string }> = [];
 
+    const purgedGrantExtraTargets = new Map<string, string[]>();
     for (const purged of purgedShareResults) {
       const { snapshot, updatedRoot, updatedChildren, purgedUsers } = purged;
       const rootChatId = updatedRoot.chat_id;
       const childIds = snapshot.childIds;
       const allTargets = [rootChatId, ...childIds];
+      purgedGrantExtraTargets.set(rootChatId, [...childIds, ...snapshot.subagentIds]);
+      for (const cid of childIds) {
+        purgedGrantExtraTargets.set(
+          cid,
+          snapshot.subagentIds.filter((sid) => (sid.split("--sub--", 1)[0] || sid) === cid)
+        );
+      }
       for (const cid of allTargets) this.isolated.delete(cid);
 
       this.broadcastShareDelta(rootChatId, orgId, snapshot.beforeRoles, updatedRoot, [], {
@@ -4469,7 +4555,11 @@ export class OrgRoom extends DurableObject<Env> {
         }
       }
 
-      const rootSyncTargets = [rootChatId, ...childIds.filter((cid) => !updatedChildren.has(cid))];
+      const rootSyncTargets = [
+        rootChatId,
+        ...childIds.filter((cid) => !updatedChildren.has(cid)),
+        ...snapshot.subagentIds
+      ];
       syncTasks.push(
         this.pushChatAclSync(
           rootSyncTargets,
@@ -4486,7 +4576,7 @@ export class OrgRoom extends DurableObject<Env> {
       peerRevocations.push({
         ...(updatedRoot.host_device_id ? { deviceId: updatedRoot.host_device_id } : {}),
         chatId: rootChatId,
-        childChatIds: childIds,
+        childChatIds: [...childIds, ...snapshot.subagentIds],
         ownerUserId: updatedRoot.owner_user_id,
         body: { chatId: updatedRoot.root_chat_id, reason: "chat_deleted" }
       });
@@ -4500,8 +4590,10 @@ export class OrgRoom extends DurableObject<Env> {
         }
       }
 
-      for (const cid of allTargets) {
-        const childShare = updatedChildren.get(cid);
+      const allRoomTargets = [...new Set([...allTargets, ...snapshot.subagentIds])];
+      for (const cid of allRoomTargets) {
+        const parentCid = cid.split("--sub--", 1)[0] || cid;
+        const childShare = updatedChildren.get(cid) ?? updatedChildren.get(parentCid);
         chatPurgeTargets.push({
           chatId: cid,
           ownerUserId: childShare?.owner_user_id ?? updatedRoot.owner_user_id
@@ -4585,7 +4677,7 @@ export class OrgRoom extends DurableObject<Env> {
       const share = this.readShareRow(chatId);
       if (!share || share.deleted_at !== null) continue;
       const members = this.readShareMembers(chatId);
-      const childIds = this.listChildIdsForRoot(chatId);
+      const childIds = this.listFanoutChildIdsForRoot(chatId);
       const targets = [chatId, ...childIds];
       syncTasks.push(this.pushChatAclSync(targets, orgId, this.syncPayloadForShare(share, members, userId)));
       const frozenByDeparture =
@@ -4603,7 +4695,15 @@ export class OrgRoom extends DurableObject<Env> {
     }
     for (const [grantChatId, entry] of grantSyncsByChat) {
       if (!this.hasDirectDrivers(grantChatId)) this.isolated.delete(grantChatId);
-      syncTasks.push(this.pushControlGrantSync(grantChatId, orgId, entry.ownerUserId, entry.grants));
+      syncTasks.push(
+        this.pushControlGrantSync(
+          grantChatId,
+          orgId,
+          entry.ownerUserId,
+          entry.grants,
+          purgedGrantExtraTargets.get(grantChatId) ?? []
+        )
+      );
     }
     syncTasks.push(this.revokePeerSockets(peerRevocations, orgId));
     await Promise.allSettled(syncTasks);
@@ -4621,6 +4721,26 @@ export class OrgRoom extends DurableObject<Env> {
 
   async purgeOrg(): Promise<void> {
     if (this.checkPurged()) return;
+    const orgId = this.getMeta(ORG_ID_META_KEY) ?? "";
+    const activeShares = this.ctx.storage.sql
+      .exec("SELECT * FROM shares WHERE deleted_at IS NULL")
+      .toArray() as unknown as ShareRow[];
+    if (activeShares.length > 0) {
+      const now = Date.now();
+      const syncTasks: Promise<void>[] = [];
+      for (const share of activeShares) {
+        const targets = [share.chat_id, ...this.listFanoutChildIdsForRoot(share.chat_id)];
+        const deletedShare: ShareRow = {
+          ...share,
+          deleted_at: now,
+          acl_version: this.nextAclVersionFor(share.chat_id, share)
+        };
+        syncTasks.push(
+          this.pushChatAclSync(targets, orgId, this.syncPayloadForShare(deletedShare, [], undefined, "org_deleted"))
+        );
+      }
+      await Promise.allSettled(syncTasks);
+    }
     await wipeRoom(this.ctx, "org_deleted", 4403);
     this.purged = true;
   }
@@ -4755,7 +4875,7 @@ export class OrgRoom extends DurableObject<Env> {
               });
             }
             this.broadcastShareDelta(s.chat_id, orgId, before, saved, updated);
-            syncs.push(this.pushChatAclSync([s.chat_id, ...this.listChildIdsForRoot(s.chat_id)], orgId, this.syncPayloadForShare(saved, updated)));
+            syncs.push(this.pushChatAclSync([s.chat_id, ...this.listFanoutChildIdsForRoot(s.chat_id)], orgId, this.syncPayloadForShare(saved, updated)));
           }
           if (!s.host_device_id) continue;
           revocations.push({
@@ -4816,7 +4936,7 @@ export class OrgRoom extends DurableObject<Env> {
           }
           if (!this.hasDirectDrivers(s.chat_id)) this.isolated.delete(s.chat_id);
           this.broadcastShareDelta(s.chat_id, orgId, before, saved, updated);
-          const childIds = this.listChildIdsForRoot(s.chat_id);
+          const childIds = this.listFanoutChildIdsForRoot(s.chat_id);
           orgPolicySyncs.push(
             this.pushChatAclSync([s.chat_id, ...childIds], orgId, this.syncPayloadForShare(saved, updated))
           );
@@ -5883,7 +6003,7 @@ export class OrgRoom extends DurableObject<Env> {
     }
     this.dispatchSharePushNotifications(orgId, createdNotifications);
 
-    const childIds = this.listChildIdsForRoot(chatId);
+    const childIds = this.listFanoutChildIdsForRoot(chatId);
     const targets = [chatId, ...childIds];
     await this.pushChatAclSync(targets, orgId, this.syncPayloadForShare(saved, savedMembers));
     if (grantUpdates.length > 0) {
@@ -5938,8 +6058,18 @@ export class OrgRoom extends DurableObject<Env> {
             body: { chatId: saved.root_chat_id, reason: "host_changed" }
           });
         }
-        if (
-          (hostChanged || (saved.supports_control_grants ?? 0) === 0 || savedOwnerDrivenReason !== null) &&
+        if (savedOwnerDrivenReason !== null && saved.host_device_id) {
+          revocations.push({
+            deviceId: saved.host_device_id,
+            ownerUserId: saved.owner_user_id,
+            body: {
+              chatId: saved.root_chat_id,
+              excludeUserIds: [saved.owner_user_id],
+              reason: "policy_denied"
+            }
+          });
+        } else if (
+          (hostChanged || (saved.supports_control_grants ?? 0) === 0) &&
           saved.host_device_id
         ) {
           revocations.push({
@@ -5948,11 +6078,7 @@ export class OrgRoom extends DurableObject<Env> {
             body: {
               chatId: saved.root_chat_id,
               onlyTemporary: true,
-              reason: hostChanged
-                ? "host_changed"
-                : savedOwnerDrivenReason !== null
-                  ? "policy_denied"
-                  : "incompatible_host"
+              reason: hostChanged ? "host_changed" : "incompatible_host"
             }
           });
         }
@@ -6075,6 +6201,8 @@ export class OrgRoom extends DurableObject<Env> {
     const beforeRoles = this.snapshotSocketRoles(share, existingMembers);
     const childIds = this.collectCascadeChildIds(chatId);
     const allTargets = [chatId, ...childIds];
+    const subagentIds = this.listSubagentIdsForRoots(allTargets);
+    const allRoomTargets = [...new Set([...allTargets, ...subagentIds])];
 
     const childSnapshots: Array<{
       readonly share: ShareRow;
@@ -6119,7 +6247,7 @@ export class OrgRoom extends DurableObject<Env> {
           if (freshChild) updatedChildren.set(cid, freshChild);
         }
       }
-      const { purgedUsers, deletedGrantsByChat } = this.purgeChatStateInTx(allTargets, now);
+      const { purgedUsers, deletedGrantsByChat } = this.purgeChatStateInTx(allRoomTargets, now);
       for (const cid of allTargets) {
         this.ctx.storage.sql.exec(
           "DELETE FROM share_children WHERE root_chat_id = ? OR parent_chat_id = ? OR child_chat_id = ?",
@@ -6127,6 +6255,10 @@ export class OrgRoom extends DurableObject<Env> {
           cid,
           cid
         );
+        this.ctx.storage.sql.exec("DELETE FROM share_subagents WHERE root_chat_id = ?", cid);
+      }
+      for (const sid of subagentIds) {
+        this.ctx.storage.sql.exec("DELETE FROM share_subagents WHERE child_chat_id = ?", sid);
       }
       return { purgedUsers, deletedGrantsByChat, updatedChildren };
     });
@@ -6162,7 +6294,11 @@ export class OrgRoom extends DurableObject<Env> {
       }
     }
 
-    const rootSyncTargets = [chatId, ...childIds.filter((cid) => !deleteOutcome.updatedChildren.has(cid))];
+    const rootSyncTargets = [
+      chatId,
+      ...childIds.filter((cid) => !deleteOutcome.updatedChildren.has(cid)),
+      ...subagentIds
+    ];
     await this.pushChatAclSync(
       rootSyncTargets,
       orgId,
@@ -6179,7 +6315,11 @@ export class OrgRoom extends DurableObject<Env> {
     for (const [gChatId, grants] of deleteOutcome.deletedGrantsByChat) {
       const ownerForGrant =
         deleteOutcome.updatedChildren.get(gChatId)?.owner_user_id ?? updated.owner_user_id;
-      await this.pushControlGrantSync(gChatId, orgId, ownerForGrant, grants);
+      const extraTargets =
+        gChatId === chatId
+          ? [...childIds, ...subagentIds]
+          : subagentIds.filter((sid) => (sid.split("--sub--", 1)[0] || sid) === gChatId);
+      await this.pushControlGrantSync(gChatId, orgId, ownerForGrant, grants, extraTargets);
     }
 
     const peerReason = opts.reason === "chat_deleted" ? "chat_deleted" : "peer_access_revoked";
@@ -6193,7 +6333,7 @@ export class OrgRoom extends DurableObject<Env> {
       {
         ...(updated.host_device_id ? { deviceId: updated.host_device_id } : {}),
         chatId,
-        childChatIds: childIds,
+        childChatIds: [...childIds, ...subagentIds],
         ownerUserId: updated.owner_user_id,
         body: { chatId: updated.root_chat_id, reason: peerReason }
       }
@@ -6211,10 +6351,16 @@ export class OrgRoom extends DurableObject<Env> {
 
     if (opts.reason === "chat_deleted" || opts.purgeRoom) {
       await this.purgeChatRooms(
-        allTargets.map((cid) => ({
-          chatId: cid,
-          ownerUserId: deleteOutcome.updatedChildren.get(cid)?.owner_user_id ?? updated.owner_user_id
-        })),
+        allRoomTargets.map((cid) => {
+          const parentCid = cid.split("--sub--", 1)[0] || cid;
+          return {
+            chatId: cid,
+            ownerUserId:
+              deleteOutcome.updatedChildren.get(cid)?.owner_user_id ??
+              deleteOutcome.updatedChildren.get(parentCid)?.owner_user_id ??
+              updated.owner_user_id
+          };
+        }),
         orgId,
         "chat_deleted"
       );
@@ -6275,6 +6421,11 @@ export class OrgRoom extends DurableObject<Env> {
 
     const descendants = this.collectChildDescendants(childChatId);
     const targets = [childChatId, ...descendants];
+    const subagentIds = this.listSubagentIdsForParents(
+      liveRootShare ? [liveRootShare.chat_id, ...targets] : targets,
+      targets
+    );
+    const allRoomTargets = [...new Set([...targets, ...subagentIds])];
 
     const rootBeforeRoles = liveRootShare
       ? this.snapshotSocketRoles(liveRootShare, this.readShareMembers(liveRootShare.chat_id))
@@ -6316,13 +6467,17 @@ export class OrgRoom extends DurableObject<Env> {
           if (fresh) updatedDirect.set(cid, fresh);
         }
       }
-      const { purgedUsers, deletedGrantsByChat } = this.purgeChatStateInTx(targets, now);
+      const { purgedUsers, deletedGrantsByChat } = this.purgeChatStateInTx(allRoomTargets, now);
       for (const cid of targets) {
         this.ctx.storage.sql.exec(
           "DELETE FROM share_children WHERE child_chat_id = ? OR parent_chat_id = ?",
           cid,
           cid
         );
+        this.ctx.storage.sql.exec("DELETE FROM share_subagents WHERE root_chat_id = ?", cid);
+      }
+      for (const sid of subagentIds) {
+        this.ctx.storage.sql.exec("DELETE FROM share_subagents WHERE child_chat_id = ?", sid);
       }
       return { purgedUsers, deletedGrantsByChat, updatedDirect, aclVersionByChat };
     });
@@ -6354,7 +6509,8 @@ export class OrgRoom extends DurableObject<Env> {
     const hostDeviceId = liveRootShare?.host_device_id ?? liveDirectShare!.host_device_id;
     const rootChatIdForSync = liveRootShare?.root_chat_id ?? liveDirectShare!.root_chat_id;
 
-    for (const cid of targets) {
+    for (const cid of allRoomTargets) {
+      const parentCid = cid.split("--sub--", 1)[0] || cid;
       const updatedDirect = outcome.updatedDirect.get(cid);
       const aclPayload = updatedDirect
         ? this.syncPayloadForShare(updatedDirect, [], undefined, opts.reason)
@@ -6365,7 +6521,8 @@ export class OrgRoom extends DurableObject<Env> {
             orgRole: "none" as const,
             frozen: false,
             archived: false,
-            aclVersion: outcome.aclVersionByChat.get(cid) ?? minAclVersion,
+            aclVersion:
+              outcome.aclVersionByChat.get(cid) ?? outcome.aclVersionByChat.get(parentCid) ?? minAclVersion,
             deleted: true,
             deleteReason: opts.reason,
             members: [],
@@ -6377,7 +6534,11 @@ export class OrgRoom extends DurableObject<Env> {
     }
 
     for (const [gChatId, grants] of outcome.deletedGrantsByChat) {
-      await this.pushControlGrantSync(gChatId, orgId, ownerUserId, grants);
+      const extraTargets =
+        gChatId === childChatId
+          ? [...descendants, ...subagentIds]
+          : subagentIds.filter((sid) => (sid.split("--sub--", 1)[0] || sid) === gChatId);
+      await this.pushControlGrantSync(gChatId, orgId, ownerUserId, grants, extraTargets);
     }
 
     const peerReason = opts.reason === "chat_deleted" ? "chat_deleted" : "peer_access_revoked";
@@ -6388,8 +6549,11 @@ export class OrgRoom extends DurableObject<Env> {
       readonly ownerUserId: string;
       readonly body: { readonly chatId?: string; readonly reason?: string };
     }> = [];
-    for (const cid of targets) {
-      const directDevice = outcome.updatedDirect.get(cid)?.host_device_id;
+    for (const cid of allRoomTargets) {
+      const parentCid = cid.split("--sub--", 1)[0] || cid;
+      const directDevice =
+        outcome.updatedDirect.get(cid)?.host_device_id ??
+        outcome.updatedDirect.get(parentCid)?.host_device_id;
       const devId = directDevice || hostDeviceId;
       peerRevocations.push({
         ...(devId ? { deviceId: devId } : {}),
@@ -6402,10 +6566,16 @@ export class OrgRoom extends DurableObject<Env> {
 
     if (opts.reason === "chat_deleted" || opts.purgeRoom) {
       await this.purgeChatRooms(
-        targets.map((cid) => ({
-          chatId: cid,
-          ownerUserId: outcome.updatedDirect.get(cid)?.owner_user_id ?? ownerUserId
-        })),
+        allRoomTargets.map((cid) => {
+          const parentCid = cid.split("--sub--", 1)[0] || cid;
+          return {
+            chatId: cid,
+            ownerUserId:
+              outcome.updatedDirect.get(cid)?.owner_user_id ??
+              outcome.updatedDirect.get(parentCid)?.owner_user_id ??
+              ownerUserId
+          };
+        }),
         orgId,
         "chat_deleted"
       );
@@ -6476,7 +6646,7 @@ export class OrgRoom extends DurableObject<Env> {
       });
     }
 
-    const childIds = this.listChildIdsForRoot(chatId);
+    const childIds = this.listFanoutChildIdsForRoot(chatId);
     const targets = [chatId, ...childIds];
     await this.pushChatAclSync(targets, orgId, this.syncPayloadForShare(saved, savedMembers));
     if (grantUpdates.length > 0) {
@@ -6761,7 +6931,7 @@ export class OrgRoom extends DurableObject<Env> {
       this.dispatchSharePushNotifications(orgId, [notification]);
     }
 
-    const targets = [chatId, ...this.listChildIdsForRoot(chatId)];
+    const targets = [chatId, ...this.listFanoutChildIdsForRoot(chatId)];
     await this.pushChatAclSync(targets, orgId, this.syncPayloadForShare(saved, savedMembers));
     for (const uid of saveGrantCleared) {
       this.sendNotificationsSyncToUser(uid, {
@@ -6845,7 +7015,7 @@ export class OrgRoom extends DurableObject<Env> {
       });
     }
 
-    const childIds = this.listChildIdsForRoot(chatId);
+    const childIds = this.listFanoutChildIdsForRoot(chatId);
     const targets = [chatId, ...childIds];
     await this.pushChatAclSync(targets, orgId, this.syncPayloadForShare(saved, savedMembers));
     if (removeOutcome.revokedGrants.length > 0) {
@@ -6961,6 +7131,7 @@ export class OrgRoom extends DurableObject<Env> {
     }
 
     const now = Date.now();
+    const reparentedSubagents: string[] = [];
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
         `INSERT INTO share_children (child_chat_id, parent_chat_id, root_chat_id, created_at)
@@ -6978,9 +7149,30 @@ export class OrgRoom extends DurableObject<Env> {
         resolvedRoot,
         childChatId
       );
+      const oldSubs = this.ctx.storage.sql
+        .exec("SELECT child_chat_id, seen_at FROM share_subagents WHERE root_chat_id = ?", childChatId)
+        .toArray() as Array<{ child_chat_id: string; seen_at: number }>;
+      for (const sub of oldSubs) {
+        reparentedSubagents.push(sub.child_chat_id);
+        this.ctx.storage.sql.exec(
+          `INSERT INTO share_subagents (root_chat_id, child_chat_id, seen_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT (root_chat_id, child_chat_id) DO UPDATE SET seen_at = MAX(share_subagents.seen_at, excluded.seen_at)`,
+          resolvedRoot,
+          sub.child_chat_id,
+          sub.seen_at
+        );
+      }
+      if (oldSubs.length > 0) {
+        this.ctx.storage.sql.exec("DELETE FROM share_subagents WHERE root_chat_id = ?", childChatId);
+      }
     });
 
-    await this.pushChatAclSync([childChatId], orgId, this.syncPayloadForShare(rootShare, members));
+    await this.pushChatAclSync(
+      [childChatId, ...reparentedSubagents],
+      orgId,
+      this.syncPayloadForShare(rootShare, members)
+    );
 
     return json({ childChatId, parentChatId, rootChatId: resolvedRoot });
   }

@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { EnrollDeviceRequest, VaultDeviceView, VaultProviderId, VaultResult, VaultScope } from "./api";
-import { fromBase64Url, utf8 } from "./encoding";
+import { fromBase64Url, toBase64Url, utf8 } from "./encoding";
 import type { Env } from "./env";
 import { isPurged, purgedFailure, wipe } from "./purge";
 import { fail, ok, type VaultFailure } from "./result";
@@ -162,8 +162,12 @@ export class VaultDevices extends DurableObject<Env> {
       return fail("bad_request", "publicKey must be base64url");
     }
     if (raw.length !== 32) return fail("bad_request", "publicKey must be a raw 32-byte Ed25519 key");
+    const canonicalKey = toBase64Url(raw);
+    if (canonicalKey !== request.publicKey) {
+      return fail("bad_request", "publicKey must be canonical base64url");
+    }
     try {
-      this.keys.set(request.publicKey, await importDeviceKey(raw));
+      this.keys.set(canonicalKey, await importDeviceKey(raw));
     } catch {
       return fail("bad_request", "publicKey is not a valid Ed25519 key");
     }
@@ -188,14 +192,14 @@ export class VaultDevices extends DurableObject<Env> {
         return fail("forbidden", "device belongs to another user");
       }
       if (existing.owner_user_id === null && !isAdmin) {
-        if (ownerUserId !== null || existing.kind !== request.kind || existing.public_key !== request.publicKey) {
+        if (ownerUserId !== null || existing.kind !== request.kind || existing.public_key !== canonicalKey) {
           return fail("forbidden", "cannot modify or claim an unowned device");
         }
       }
     }
-    const sameKey = existing?.public_key === request.publicKey;
+    const sameKey = existing?.public_key === canonicalKey;
     const revokedKey = this.sql
-      .exec("SELECT 1 FROM devices WHERE public_key = ? AND revoked_at IS NOT NULL LIMIT 1", request.publicKey)
+      .exec("SELECT 1 FROM devices WHERE public_key = ? AND revoked_at IS NOT NULL LIMIT 1", canonicalKey)
       .toArray()[0];
     if (revokedKey) return fail("device_revoked", "this device key was revoked; enroll a new key");
     this.sql.exec(
@@ -211,7 +215,7 @@ export class VaultDevices extends DurableObject<Env> {
          owner_user_id = COALESCE(devices.owner_user_id, excluded.owner_user_id)`,
       request.deviceId,
       request.kind,
-      request.publicKey,
+      canonicalKey,
       now,
       parentId,
       ownerUserId,
