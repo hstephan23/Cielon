@@ -236,6 +236,13 @@ fn edit_text<'a>(args: &'a Value, side: &str, omp: bool) -> Option<&'a str> {
         .as_str()
         .or_else(|| args[omp_key].as_str().filter(|_| omp))
 }
+fn strip_builtin_mcp_prefix(name: &str) -> Option<&str> {
+    ["cielon__", "zeron__", "cielon_", "zeron_"]
+        .into_iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .filter(|tool| !tool.is_empty())
+}
+
 fn tool(name: &str, args: &Value, omp: bool) -> ToolCall {
     match name {
         "bash" => ToolCall::Exec {
@@ -263,14 +270,16 @@ fn tool(name: &str, args: &Value, omp: bool) -> ToolCall {
         "glob" if omp => ToolCall::Glob {
             pattern: string(args, "pattern").into(),
         },
-        name if name.starts_with("cielon_") || name.starts_with("zeron_") => ToolCall::Mcp {
-            server: "zeron".into(),
-            tool: name[6..].into(),
-            input: Some(args.clone()),
-        },
-        _ => ToolCall::Unknown {
-            name: name.into(),
-            input: Some(args.clone()),
+        name => match strip_builtin_mcp_prefix(name) {
+            Some(tool) => ToolCall::Mcp {
+                server: "cielon".into(),
+                tool: tool.into(),
+                input: Some(args.clone()),
+            },
+            None => ToolCall::Unknown {
+                name: name.into(),
+                input: Some(args.clone()),
+            },
         },
     }
 }
@@ -367,5 +376,52 @@ mod tests {
             n.map(&json!({"type":"auto_compaction_end","result":{"estimatedTokensAfter":9}}))
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn builtin_mcp_prefixes_strip_cleanly_without_corrupting_tool_names() {
+        let args = json!({"chat": "c1", "text": "hi"});
+        for (raw, expected_tool) in [
+            ("cielon_send_message", "send_message"),
+            ("cielon__create_chat", "create_chat"),
+            ("zeron_send_message", "send_message"),
+            ("zeron__create_chat", "create_chat"),
+        ] {
+            assert_eq!(
+                tool(raw, &args, false),
+                ToolCall::Mcp {
+                    server: "cielon".into(),
+                    tool: expected_tool.into(),
+                    input: Some(args.clone()),
+                },
+                "{raw}"
+            );
+            assert_eq!(
+                tool(raw, &args, true),
+                ToolCall::Mcp {
+                    server: "cielon".into(),
+                    tool: expected_tool.into(),
+                    input: Some(args.clone()),
+                },
+                "omp {raw}"
+            );
+        }
+        assert_eq!(
+            tool("other__tool", &args, false),
+            ToolCall::Unknown {
+                name: "other__tool".into(),
+                input: Some(args.clone()),
+            }
+        );
+        for bare in ["cielon_", "cielon__", "zeron_", "zeron__"] {
+            assert_eq!(
+                tool(bare, &args, false),
+                ToolCall::Unknown {
+                    name: bare.into(),
+                    input: Some(args.clone()),
+                },
+                "{bare}"
+            );
+        }
     }
 }

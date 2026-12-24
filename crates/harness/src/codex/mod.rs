@@ -752,6 +752,9 @@ impl Harness for CodexHarness {
             && live.zeron_mcp_only == next.zeron_mcp_only
             && live.system_instructions == next.system_instructions
             && live.disable_native_subagents == next.disable_native_subagents
+            && live.mcp == next.mcp
+            && live.extra_mcp == next.extra_mcp
+            && live.env == next.env
     }
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
         let same_transport = (live.effective_access() == cielon_proto::AccessMode::FullAccess)
@@ -762,6 +765,10 @@ impl Harness for CodexHarness {
             && live.system_instructions == next.system_instructions
             && live.code_mode == next.code_mode
             && live.zeron_mcp_only == next.zeron_mcp_only
+            && live.disable_native_subagents == next.disable_native_subagents
+            && live.mcp == next.mcp
+            && live.extra_mcp == next.extra_mcp
+            && live.env == next.env
             && (next.model.is_some() || live.model.is_none())
             && (to_effort(next.reasoning).is_some() || to_effort(live.reasoning).is_none())
             && (service_tier(next).is_some() || service_tier(live).is_none())
@@ -3415,6 +3422,54 @@ mod tests {
         assert_eq!(effective_permissions(&live, false).1, SandboxLevel::DangerFullAccess);
         assert_eq!(harness.access_modes(), &AccessMode::WITH_AUTO);
         assert!(harness.supports_plan());
+    }
+
+    #[test]
+    fn spawn_time_policy_changes_require_a_fresh_codex_runtime() {
+        let harness = CodexHarness::new();
+        let base = run_request(AccessMode::FullAccess, false);
+
+        // Truly in-place reconfigurations (model, reasoning, plan) still succeed.
+        let mut model_and_effort = base.clone();
+        model_and_effort.model = Some("gpt-6-astra".into());
+        model_and_effort.reasoning = Some(ReasoningLevel::High);
+        model_and_effort.plan = true;
+        assert!(harness.reconfigures_in_place(&base, &model_and_effort));
+
+        let mcp_server = |name: &str| cielon_proto::McpServer {
+            name: name.into(),
+            command: "/opt/cielon/cielon".into(),
+            args: vec!["mcp".into()],
+            env: Default::default(),
+            http: None,
+        };
+
+        let mut cases: Vec<(&str, RunRequest)> = Vec::new();
+        let mut no_subagents = base.clone();
+        no_subagents.disable_native_subagents = true;
+        cases.push(("disable_native_subagents", no_subagents));
+
+        let mut with_mcp = base.clone();
+        with_mcp.mcp = Some(mcp_server("cielon"));
+        cases.push(("mcp", with_mcp));
+
+        let mut with_extra_mcp = base.clone();
+        with_extra_mcp.extra_mcp = vec![mcp_server("plugin")];
+        cases.push(("extra_mcp", with_extra_mcp));
+
+        let mut with_instructions = base.clone();
+        with_instructions.system_instructions = Some("custom".into());
+        cases.push(("system_instructions", with_instructions));
+
+        let mut with_env = base.clone();
+        with_env.env.insert("OPENAI_API_KEY".into(), "k".into());
+        cases.push(("env", with_env));
+
+        for (label, changed) in cases {
+            assert!(!harness.same_runtime(&base, &changed), "same_runtime {label}");
+            assert!(!harness.reconfigures_in_place(&base, &changed), "reconfigures_in_place {label}");
+            assert!(!harness.reconfigures_in_place(&changed, &base), "reverse reconfigures_in_place {label}");
+        }
     }
 
     #[test]

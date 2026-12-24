@@ -30,8 +30,15 @@ enum Pending {
     Prompt {
         turn: String,
         instructions_attached: bool,
+        is_steer: bool,
     },
     Other(&'static str),
+}
+
+struct PendingDelivery {
+    request_id: u64,
+    command_id: String,
+    turn_id: Option<String>,
 }
 
 pub(super) struct Runner {
@@ -45,12 +52,13 @@ pub(super) struct Runner {
     assistant: String,
     norm: Normalizer,
     active: Option<String>,
+    queued: VecDeque<String>,
     joined: HashSet<String>,
     first: bool,
     interrupting: bool,
     pub error: Option<String>,
     pending: HashMap<u64, Pending>,
-    deliveries: VecDeque<()>,
+    deliveries: VecDeque<PendingDelivery>,
     initial_message: bool,
     seen_messages: HashSet<String>,
     cumulative_usage: Option<(u64, u64)>,
@@ -91,6 +99,7 @@ impl Runner {
             assistant: uuid::Uuid::new_v4().to_string(),
             norm: Normalizer::default(),
             active: None,
+            queued: VecDeque::new(),
             joined: HashSet::new(),
             first: true,
             interrupting: false,
@@ -136,6 +145,9 @@ impl Runner {
             return Ok(());
         }
         self.active = None;
+        self.queued.clear();
+        self.joined.clear();
+        self.deliveries.clear();
         self.first = false;
         self.dialogs.abort_all();
         let status = if self.error.is_some() {
@@ -296,8 +308,8 @@ impl Runner {
             )
         };
         let attachments = self.request.attachments.clone();
-        let turn = self
-            .submit(&prompt, &attachments, "queue", instructions_attached)
+        let (_, turn) = self
+            .submit(&prompt, &attachments, "queue", instructions_attached, false)
             .await?;
         self.active = Some(turn);
         for frame in backlog {
@@ -334,7 +346,8 @@ impl Runner {
         attachments: &[String],
         if_busy: &str,
         instructions_attached: bool,
-    ) -> Result<String, HarnessError> {
+        is_steer: bool,
+    ) -> Result<(u64, String), HarnessError> {
         let turn = command_id();
         let mut input = Vec::new();
         if !prompt.is_empty() {
@@ -363,9 +376,10 @@ impl Runner {
             Pending::Prompt {
                 turn: turn.clone(),
                 instructions_attached,
+                is_steer,
             },
         );
-        Ok(turn)
+        Ok((id, turn))
     }
 
     async fn steer(&mut self, steer: SteerMessage) -> Result<(), HarnessError> {
@@ -387,10 +401,20 @@ impl Runner {
                 crate::starts_with_slash_command(&steer.prompt),
             )
         };
-        let turn = self
-            .submit(&delivered, &steer.attachments, "steer", instructions_attached)
+        let (request_id, turn) = self
+            .submit(
+                &delivered,
+                &steer.attachments,
+                "steer",
+                instructions_attached,
+                true,
+            )
             .await?;
-        self.deliveries.push_back(());
+        self.deliveries.push_back(PendingDelivery {
+            request_id,
+            command_id: turn.clone(),
+            turn_id: None,
+        });
         if self.active.is_none() {
             self.begin(turn);
         }
@@ -399,6 +423,7 @@ impl Runner {
 
     fn begin(&mut self, turn: String) {
         self.active = Some(turn);
+        self.queued.clear();
         self.joined.clear();
         self.interrupting = false;
         self.error = None;
@@ -410,6 +435,9 @@ impl Runner {
             return;
         };
         self.interrupting = true;
+        for queued in self.queued.iter().cloned().collect::<Vec<_>>() {
+            let _ = self.interrupt_turn(&queued);
+        }
         for joined in self.joined.iter().cloned().collect::<Vec<_>>() {
             let _ = self.interrupt_turn(&joined);
         }
@@ -457,17 +485,76 @@ impl Runner {
     }
 
     fn owns(&self, turn: &str) -> bool {
-        self.active.as_deref() == Some(turn) || self.joined.contains(turn)
+        self.active.as_deref() == Some(turn)
+            || self.joined.contains(turn)
+            || self.queued.iter().any(|queued| queued == turn)
     }
 
-    async fn confirm_delivery(&mut self) -> Result<(), HarnessError> {
-        if self.deliveries.pop_front().is_some() {
-            let old = std::mem::replace(&mut self.assistant, uuid::Uuid::new_v4().to_string());
-            self.emit(AgentEvent::Steered {
-                assistant_message_id: Some(old),
-                next_assistant_message_id: Some(self.assistant.clone()),
-            })
-            .await?;
+    fn remove_delivery(&mut self, request_id: u64) {
+        if let Some(pos) = self
+            .deliveries
+            .iter()
+            .position(|delivery| delivery.request_id == request_id)
+        {
+            self.deliveries.remove(pos);
+        }
+    }
+
+    async fn emit_steered(&mut self) -> Result<(), HarnessError> {
+        let old = std::mem::replace(&mut self.assistant, uuid::Uuid::new_v4().to_string());
+        self.emit(AgentEvent::Steered {
+            assistant_message_id: Some(old),
+            next_assistant_message_id: Some(self.assistant.clone()),
+        })
+        .await
+    }
+
+    async fn confirm_delivery(
+        &mut self,
+        command_id: Option<&str>,
+        turn_id: Option<&str>,
+    ) -> Result<(), HarnessError> {
+        let pos = command_id
+            .filter(|id| !id.is_empty())
+            .and_then(|id| self.deliveries.iter().position(|d| d.command_id == id))
+            .or_else(|| {
+                turn_id.filter(|id| !id.is_empty()).and_then(|id| {
+                    self.deliveries
+                        .iter()
+                        .position(|d| d.turn_id.as_deref() == Some(id))
+                })
+            });
+        let removed = match pos {
+            Some(pos) => self.deliveries.remove(pos),
+            None => self.deliveries.pop_front(),
+        };
+        if removed.is_some() {
+            self.emit_steered().await?;
+        }
+        Ok(())
+    }
+
+    async fn confirm_deliveries_for_turn(&mut self, turn: &str) -> Result<(), HarnessError> {
+        while let Some(pos) = self
+            .deliveries
+            .iter()
+            .position(|d| d.turn_id.as_deref() == Some(turn))
+        {
+            self.deliveries.remove(pos);
+            self.emit_steered().await?;
+        }
+        Ok(())
+    }
+
+    async fn confirm_acknowledged_deliveries(&mut self) -> Result<(), HarnessError> {
+        let mut idx = 0;
+        while idx < self.deliveries.len() {
+            if self.pending.contains_key(&self.deliveries[idx].request_id) {
+                idx += 1;
+            } else {
+                self.deliveries.remove(idx);
+                self.emit_steered().await?;
+            }
         }
         Ok(())
     }
@@ -493,29 +580,67 @@ impl Runner {
                 Pending::Prompt {
                     turn,
                     instructions_attached,
+                    is_steer,
                 },
                 Ok(ack),
             ) => {
                 self.prompt_instructions
                     .acknowledge_sent(instructions_attached);
                 let absorbed = string(&ack, "turnId").to_owned();
-                if absorbed.is_empty() || self.owns(&absorbed) {
-                    return Ok(());
+                let is_queued = string(&ack, "disposition") == "queued";
+                let target = if absorbed.is_empty() {
+                    turn.clone()
+                } else {
+                    absorbed.clone()
+                };
+                if is_steer
+                    && !target.is_empty()
+                    && let Some(delivery) =
+                        self.deliveries.iter_mut().find(|d| d.request_id == id)
+                {
+                    delivery.turn_id = Some(target.clone());
                 }
                 if self.active.is_none() {
-                    self.begin(absorbed);
-                } else if string(&ack, "disposition") != "queued"
-                    && self.active.as_deref() == Some(&turn)
-                {
-                    self.active = Some(absorbed);
-                } else {
+                    if !target.is_empty() {
+                        self.begin(target);
+                    }
+                } else if self.active.as_deref() == Some(turn.as_str()) {
+                    if !absorbed.is_empty() && absorbed != turn {
+                        self.joined.remove(&absorbed);
+                        self.queued.retain(|queued| queued != &absorbed);
+                        self.active = Some(absorbed);
+                    }
+                } else if is_queued {
+                    if !target.is_empty() && self.active.as_deref() != Some(target.as_str()) {
+                        self.joined.remove(&target);
+                        if !self.queued.iter().any(|queued| queued == &target) {
+                            self.queued.push_back(target);
+                        }
+                    }
+                } else if !absorbed.is_empty() && !self.owns(&absorbed) {
                     self.joined.insert(absorbed);
                 }
             }
-            (Pending::Prompt { turn, .. }, Err(failure)) => {
+            (
+                Pending::Prompt {
+                    turn,
+                    is_steer,
+                    ..
+                },
+                Err(failure),
+            ) => {
                 let message = format!("Muse could not take the message: {}", failure.message);
-                self.deliveries.pop_front();
+                if is_steer {
+                    self.remove_delivery(id);
+                } else {
+                    self.initial_message = false;
+                }
                 if self.active.as_deref() == Some(&turn) {
+                    if let Some(next) = self.queued.pop_front() {
+                        self.active = Some(next);
+                        self.emit(AgentEvent::Error { message }).await?;
+                        return Ok(());
+                    }
                     self.error = Some(message);
                     return self.end(DoneStatus::Errored).await;
                 }
@@ -596,10 +721,15 @@ impl Runner {
                 }
                 if kind == "userMessage" {
                     if self.seen_messages.insert(string(item, "itemId").to_owned()) {
-                        if self.initial_message {
+                        let cmd = item["commandId"].as_str();
+                        let is_pending_steer = cmd
+                            .filter(|id| !id.is_empty())
+                            .is_some_and(|id| self.deliveries.iter().any(|d| d.command_id == id));
+                        if self.initial_message && !is_pending_steer {
                             self.initial_message = false;
                         } else {
-                            self.confirm_delivery().await?;
+                            self.initial_message = false;
+                            self.confirm_delivery(cmd, turn.as_deref()).await?;
                         }
                     }
                     return Ok(());
@@ -620,13 +750,32 @@ impl Runner {
                 let Some(turn) = turn else { return Ok(()) };
                 if self.active.as_deref() == Some(&turn) {
                     let (status, error) = terminal(&params, self.interrupting);
-                    self.error = error;
-                    while !self.deliveries.is_empty() && status == DoneStatus::Completed {
-                        self.confirm_delivery().await?;
+                    if status == DoneStatus::Completed {
+                        self.confirm_deliveries_for_turn(&turn).await?;
+                        if let Some(next) = self.queued.pop_front() {
+                            self.active = Some(next);
+                            return Ok(());
+                        }
+                        self.confirm_acknowledged_deliveries().await?;
                     }
+                    self.error = error;
                     self.end(status).await?;
                 } else {
                     self.joined.remove(&turn);
+                    if self.queued.iter().any(|queued| queued == &turn) {
+                        self.queued.retain(|queued| queued != &turn);
+                        let (status, error) = terminal(&params, self.interrupting);
+                        if status == DoneStatus::Completed {
+                            self.confirm_deliveries_for_turn(&turn).await?;
+                        } else {
+                            self.deliveries.retain(|delivery| {
+                                delivery.turn_id.as_deref() != Some(turn.as_str())
+                            });
+                            if let Some(message) = error {
+                                self.emit(AgentEvent::Error { message }).await?;
+                            }
+                        }
+                    }
                 }
             }
             "session/tokenUsage" if self.active.is_some() => {
@@ -678,9 +827,12 @@ impl Runner {
     async fn end(&mut self, status: DoneStatus) -> Result<(), HarnessError> {
         self.active = None;
         self.first = false;
+        self.initial_message = false;
+        self.queued.clear();
         self.joined.clear();
         self.interrupting = false;
-        self.deliveries.clear();
+        self.deliveries
+            .retain(|delivery| self.pending.contains_key(&delivery.request_id));
         let mut error = self.error.take();
         if let (Some(said), Some(exe)) = (error.as_deref(), self.exe.as_deref())
             && super::account::says_signed_out(said)
@@ -1306,5 +1458,430 @@ mod session_mcp_tests {
         let parts = load_images(&paths).await;
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0]["mediaType"], "image/png");
+    }
+
+    #[cfg(unix)]
+    async fn test_runner() -> (
+        tempfile::TempDir,
+        Runner,
+        mpsc::Receiver<Result<AgentEvent, HarnessError>>,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-muse");
+        std::fs::write(&exe, "#!/bin/sh\nexec cat >/dev/null\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let host = Host::spawn(
+            &exe,
+            dir.path(),
+            super::super::host::Mode::Session {
+                sandbox: false,
+                code_mode: false,
+            },
+            &Default::default(),
+        )
+        .unwrap();
+        let (tx, rx) = mpsc::channel(64);
+        let request = RunRequest {
+            prompt: "initial".into(),
+            harness: Some(HarnessId::Muse),
+            model: Some("muse-spark".into()),
+            reasoning: None,
+            model_options: Default::default(),
+            cwd: dir.path().display().to_string(),
+            sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
+            auto_approve: true,
+            access: cielon_proto::AccessMode::FullAccess,
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            resume: None,
+            attachments: Vec::new(),
+            worktree: None,
+            mcp: None,
+            extra_mcp: Vec::new(),
+            env: Default::default(),
+            system_instructions: None,
+            disable_native_subagents: false,
+        };
+        let mut runner = Runner::new(host, tx, request, false);
+        runner.session = "ses-1".into();
+        (dir, runner, rx)
+    }
+
+    #[cfg(unix)]
+    fn drain_events(rx: &mut mpsc::Receiver<Result<AgentEvent, HarnessError>>) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        while let Ok(item) = rx.try_recv() {
+            events.push(item.unwrap());
+        }
+        events
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn queued_steer_keeps_streaming_past_initial_turn_completion_until_queued_turn_finishes() {
+        let (_dir, mut runner, mut rx) = test_runner().await;
+
+        let (init_id, init_turn) = runner
+            .submit("initial", &[], "queue", false, false)
+            .await
+            .unwrap();
+        runner.active = Some(init_turn.clone());
+        runner
+            .frame(Inbound::Response {
+                id: init_id,
+                result: Ok(json!({
+                    "commandId": init_turn,
+                    "turnId": init_turn,
+                    "disposition": "started"
+                })),
+            })
+            .await
+            .unwrap();
+        // Initial userMessage + assistant text.
+        runner
+            .frame(Inbound::Notification {
+                method: "item/completed".into(),
+                params: json!({
+                    "sessionId": "ses-1",
+                    "item": {
+                        "itemId": "u1",
+                        "kind": "userMessage",
+                        "turnId": init_turn,
+                        "commandId": init_turn,
+                        "revision": 1,
+                        "status": "completed",
+                        "text": "initial"
+                    }
+                }),
+            })
+            .await
+            .unwrap();
+        runner
+            .frame(Inbound::Notification {
+                method: "item/completed".into(),
+                params: json!({
+                    "sessionId": "ses-1",
+                    "item": {
+                        "itemId": "m1",
+                        "kind": "agentMessage",
+                        "turnId": init_turn,
+                        "revision": 1,
+                        "status": "completed",
+                        "text": "first reply"
+                    }
+                }),
+            })
+            .await
+            .unwrap();
+
+        // Steer arrives while initial turn is active and Muse queues it as a follow-up turn.
+        runner.steer(SteerMessage::text("follow-up")).await.unwrap();
+        let steer_id = runner.deliveries.back().unwrap().request_id;
+        let steer_cmd = runner.deliveries.back().unwrap().command_id.clone();
+        runner
+            .frame(Inbound::Response {
+                id: steer_id,
+                result: Ok(json!({
+                    "commandId": steer_cmd,
+                    "turnId": "turn-queued-2",
+                    "disposition": "queued"
+                })),
+            })
+            .await
+            .unwrap();
+
+        // Early item for the queued turn arriving before turn 1 completes is still recognized.
+        runner
+            .frame(Inbound::Notification {
+                method: "item/started".into(),
+                params: json!({
+                    "sessionId": "ses-1",
+                    "item": {
+                        "itemId": "m2",
+                        "kind": "agentMessage",
+                        "turnId": "turn-queued-2",
+                        "revision": 1,
+                        "status": "inProgress",
+                        "text": ""
+                    }
+                }),
+            })
+            .await
+            .unwrap();
+
+        // Initial turn completes: queued follow-up turn is promoted; NO Done or premature Steered yet.
+        runner
+            .frame(Inbound::Notification {
+                method: "turn/completed".into(),
+                params: json!({
+                    "sessionId": "ses-1",
+                    "turnId": init_turn,
+                    "terminal": "completed"
+                }),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(runner.active.as_deref(), Some("turn-queued-2"));
+        assert!(runner.queued.is_empty());
+        let before_followup = drain_events(&mut rx);
+        assert!(
+            !before_followup
+                .iter()
+                .any(|ev| matches!(ev, AgentEvent::Done { .. } | AgentEvent::Steered { .. })),
+            "must not emit Done or Steered before queued turn runs: {before_followup:?}"
+        );
+
+        // Queued turn now delivers its userMessage, streams text, and completes.
+        runner
+            .frame(Inbound::Notification {
+                method: "item/completed".into(),
+                params: json!({
+                    "sessionId": "ses-1",
+                    "item": {
+                        "itemId": "u2",
+                        "kind": "userMessage",
+                        "turnId": "turn-queued-2",
+                        "commandId": steer_cmd,
+                        "revision": 1,
+                        "status": "completed",
+                        "text": "follow-up"
+                    }
+                }),
+            })
+            .await
+            .unwrap();
+        runner
+            .frame(Inbound::Notification {
+                method: "item/delta".into(),
+                params: json!({
+                    "sessionId": "ses-1",
+                    "itemId": "m2",
+                    "field": "text",
+                    "delta": "second reply"
+                }),
+            })
+            .await
+            .unwrap();
+        runner
+            .frame(Inbound::Notification {
+                method: "turn/completed".into(),
+                params: json!({
+                    "sessionId": "ses-1",
+                    "turnId": "turn-queued-2",
+                    "terminal": "completed"
+                }),
+            })
+            .await
+            .unwrap();
+
+        let after_followup = drain_events(&mut rx);
+        assert!(
+            after_followup
+                .iter()
+                .any(|ev| matches!(ev, AgentEvent::Steered { .. })),
+            "queued steer must confirm delivery: {after_followup:?}"
+        );
+        assert!(
+            after_followup
+                .iter()
+                .any(|ev| matches!(ev, AgentEvent::TextDelta { text } if text.contains("second reply"))),
+            "queued turn text must stream: {after_followup:?}"
+        );
+        assert!(matches!(
+            after_followup.last(),
+            Some(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                ..
+            })
+        ));
+        assert_eq!(runner.active, None);
+        runner.host.shutdown(Duration::from_millis(100)).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn interrupted_turn_does_not_promote_queued_follow_up() {
+        let (_dir, mut runner, mut rx) = test_runner().await;
+
+        let (init_id, init_turn) = runner
+            .submit("initial", &[], "queue", false, false)
+            .await
+            .unwrap();
+        runner.active = Some(init_turn.clone());
+        runner
+            .frame(Inbound::Response {
+                id: init_id,
+                result: Ok(json!({ "turnId": init_turn, "disposition": "started" })),
+            })
+            .await
+            .unwrap();
+
+        runner.steer(SteerMessage::text("queued")).await.unwrap();
+        let steer_id = runner.deliveries.back().unwrap().request_id;
+        runner
+            .frame(Inbound::Response {
+                id: steer_id,
+                result: Ok(json!({ "turnId": "turn-queued-2", "disposition": "queued" })),
+            })
+            .await
+            .unwrap();
+
+        runner.stop();
+        runner
+            .frame(Inbound::Notification {
+                method: "turn/completed".into(),
+                params: json!({
+                    "sessionId": "ses-1",
+                    "turnId": init_turn,
+                    "terminal": "cancelled"
+                }),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(runner.active, None);
+        assert!(runner.queued.is_empty());
+        let events = drain_events(&mut rx);
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                status: DoneStatus::Interrupted,
+                ..
+            })
+        ));
+        runner.host.shutdown(Duration::from_millis(100)).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_initial_prompt_and_out_of_order_failing_steer_do_not_mis_pop_other_steers() {
+        let (_dir, mut runner, mut rx) = test_runner().await;
+
+        // 1) Initial prompt is in flight when a steer is sent; initial prompt fails after the steer
+        //    has already been accepted as a queued follow-up turn. The failed initial prompt must
+        //    NEVER pop the steer's delivery entry.
+        let (init_id, init_turn) = runner
+            .submit("initial", &[], "queue", false, false)
+            .await
+            .unwrap();
+        runner.active = Some(init_turn.clone());
+
+        runner.steer(SteerMessage::text("steer-1")).await.unwrap();
+        let steer1_id = runner.deliveries.back().unwrap().request_id;
+        let steer1_cmd = runner.deliveries.back().unwrap().command_id.clone();
+        runner
+            .frame(Inbound::Response {
+                id: steer1_id,
+                result: Ok(json!({
+                    "commandId": steer1_cmd,
+                    "turnId": "turn-steer-1",
+                    "disposition": "queued"
+                })),
+            })
+            .await
+            .unwrap();
+
+        runner
+            .frame(Inbound::Response {
+                id: init_id,
+                result: Err(super::super::rpc::Failure {
+                    kind: "rejected".into(),
+                    message: "initial rejected".into(),
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(runner.deliveries.len(), 1);
+        assert_eq!(runner.deliveries[0].request_id, steer1_id);
+        assert_eq!(runner.active.as_deref(), Some("turn-steer-1"));
+
+        // 2) Two more steers are sent; the newer steer fails out of order before the older steer's
+        //    response arrives. Only the failing steer's delivery entry is removed.
+        runner.steer(SteerMessage::text("steer-2")).await.unwrap();
+        let steer2_id = runner.deliveries.back().unwrap().request_id;
+        let steer2_cmd = runner.deliveries.back().unwrap().command_id.clone();
+
+        runner.steer(SteerMessage::text("steer-3-fails")).await.unwrap();
+        let steer3_id = runner.deliveries.back().unwrap().request_id;
+        assert_eq!(runner.deliveries.len(), 3);
+
+        // Steer 3 fails out of order.
+        runner
+            .frame(Inbound::Response {
+                id: steer3_id,
+                result: Err(super::super::rpc::Failure {
+                    kind: "invalid".into(),
+                    message: "bad steer 3".into(),
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            runner
+                .deliveries
+                .iter()
+                .map(|d| d.request_id)
+                .collect::<Vec<_>>(),
+            vec![steer1_id, steer2_id],
+            "failing steer 3 must remove only its own delivery entry"
+        );
+
+        // Steer 2 succeeds into the active turn.
+        runner
+            .frame(Inbound::Response {
+                id: steer2_id,
+                result: Ok(json!({
+                    "commandId": steer2_cmd,
+                    "turnId": "turn-steer-1",
+                    "disposition": "steered"
+                })),
+            })
+            .await
+            .unwrap();
+
+        // Both surviving steers confirm cleanly via userMessage.
+        for (item_id, cmd) in [("u-s1", &steer1_cmd), ("u-s2", &steer2_cmd)] {
+            runner
+                .frame(Inbound::Notification {
+                    method: "item/completed".into(),
+                    params: json!({
+                        "sessionId": "ses-1",
+                        "item": {
+                            "itemId": item_id,
+                            "kind": "userMessage",
+                            "turnId": "turn-steer-1",
+                            "commandId": cmd,
+                            "revision": 1,
+                            "status": "completed",
+                            "text": "ok"
+                        }
+                    }),
+                })
+                .await
+                .unwrap();
+        }
+
+        let events = drain_events(&mut rx);
+        let steered_count = events
+            .iter()
+            .filter(|ev| matches!(ev, AgentEvent::Steered { .. }))
+            .count();
+        assert_eq!(
+            steered_count, 2,
+            "both non-failing steers must emit Steered: {events:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|ev| matches!(ev, AgentEvent::Error { .. }))
+                .count(),
+            2,
+            "both failures must surface Error events: {events:?}"
+        );
+        assert!(runner.deliveries.is_empty());
+        runner.host.shutdown(Duration::from_millis(100)).await;
     }
 }

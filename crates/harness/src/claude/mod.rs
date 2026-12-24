@@ -974,12 +974,21 @@ impl Harness for ClaudeHarness {
             && live.sandbox == next.sandbox
             && live.system_instructions == next.system_instructions
             && live.disable_native_subagents == next.disable_native_subagents
+            && live.zeron_mcp_only == next.zeron_mcp_only
+            && live.mcp == next.mcp
+            && live.extra_mcp == next.extra_mcp
+            && live.env == next.env
     }
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
         live.cwd == next.cwd
             && live.auto_approve == next.auto_approve
             && live.sandbox == next.sandbox
             && live.system_instructions == next.system_instructions
+            && live.disable_native_subagents == next.disable_native_subagents
+            && live.zeron_mcp_only == next.zeron_mcp_only
+            && live.mcp == next.mcp
+            && live.extra_mcp == next.extra_mcp
+            && live.env == next.env
             && caps_context_at_200k(live) == caps_context_at_200k(next)
             && strictness(permission_mode(next)) <= strictness(permission_mode(live))
     }
@@ -2744,6 +2753,57 @@ mod access_tests {
         assert!(!harness.reconfigures_in_place(&full, &read_only));
         assert_eq!(harness.access_modes(), &AccessMode::WITH_AUTO);
         assert!(harness.supports_plan());
+    }
+
+    #[test]
+    fn spawn_time_policy_changes_require_a_fresh_claude_runtime() {
+        let harness = ClaudeHarness::new();
+        let base = request(AccessMode::FullAccess, false, false);
+
+        // Truly in-place reconfigurations still succeed.
+        let mut model_and_effort = base.clone();
+        model_and_effort.model = Some("claude-haiku-4-5".into());
+        model_and_effort.reasoning = Some(ReasoningLevel::High);
+        assert!(harness.reconfigures_in_place(&base, &model_and_effort));
+
+        let mcp_server = |name: &str| McpServer {
+            name: name.into(),
+            command: "/opt/cielon/cielon".into(),
+            args: vec!["mcp".into()],
+            env: Default::default(),
+            http: None,
+        };
+
+        let mut cases: Vec<(&str, RunRequest)> = Vec::new();
+        let mut no_subagents = base.clone();
+        no_subagents.disable_native_subagents = true;
+        cases.push(("disable_native_subagents", no_subagents));
+
+        let mut zeron_only = base.clone();
+        zeron_only.zeron_mcp_only = true;
+        cases.push(("zeron_mcp_only", zeron_only));
+
+        let mut with_mcp = base.clone();
+        with_mcp.mcp = Some(mcp_server("cielon"));
+        cases.push(("mcp", with_mcp));
+
+        let mut with_extra_mcp = base.clone();
+        with_extra_mcp.extra_mcp = vec![mcp_server("plugin")];
+        cases.push(("extra_mcp", with_extra_mcp));
+
+        let mut with_instructions = base.clone();
+        with_instructions.system_instructions = Some("stay read-only".into());
+        cases.push(("system_instructions", with_instructions));
+
+        let mut with_env = base.clone();
+        with_env.env.insert("ANTHROPIC_BASE_URL".into(), "https://example.test".into());
+        cases.push(("env", with_env));
+
+        for (label, changed) in cases {
+            assert!(!harness.same_runtime(&base, &changed), "same_runtime {label}");
+            assert!(!harness.reconfigures_in_place(&base, &changed), "reconfigures_in_place {label}");
+            assert!(!harness.reconfigures_in_place(&changed, &base), "reverse reconfigures_in_place {label}");
+        }
     }
 
     fn with_options(model: &str, options: Value) -> RunRequest {
