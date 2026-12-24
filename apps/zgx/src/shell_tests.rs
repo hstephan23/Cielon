@@ -1010,6 +1010,28 @@ fn sidebar_time_ago_and_shared_activity_luau_suites_pass() {
 }
 
 #[test]
+fn shared_split_button_is_inset_from_the_row_corner() {
+    let mut app = mount();
+    assert!(app.host.run_command("settings_stub.sign_in"));
+    app.frames(20);
+    assert!(app.host.run_command("multiplayer_stub.seed_default"));
+    app.frames(20);
+    app.click("#shell-sidebar >> role:button \"Fix the build\"");
+    app.frames(20);
+    app.hover("#shared-row-sh_direct_viewer");
+    app.frames(10);
+    let row = app.bounds("#shared-row-sh_direct_viewer");
+    let button = app.bounds("#shared-split-sh_direct_viewer");
+    let top = button.y - row.y;
+    let right = row.x + row.width - button.x - button.width;
+    assert!(
+        (top - 4.).abs() <= 0.5 && (right - 4.).abs() <= 0.5,
+        "shared split button {button:?} in {row:?} has top={top}, right={right}"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn sidebar_navigators_and_views_luau_suites_pass() {
     let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
     for filter in [
@@ -1113,6 +1135,49 @@ fn assert_captain_stage(app: &mut TestApp) -> Rect {
         "Captain {logo:?} must be centered and anchored {gap}px above {headline:?} in {pane:?}"
     );
     logo
+}
+
+#[test]
+fn home_kind_thumb_is_concentric_and_matches_the_checked_radio() {
+    use zgx::layout::Length;
+
+    for theme in ["light", "dark"] {
+        let mut app = mount();
+        assert!(app.host.run_command(&format!("theme_{theme}")));
+        // Auto positioning can land on the same content origin even if zgx dropped the insets.
+        let node = app.target("#home-kind-segmented-thumb").unwrap();
+        let style = app.ui.scene.borrow().style(node);
+        let inset = style.layout_options.expect("explicit thumb insets").inset;
+        assert_eq!([inset.left, inset.top], [Some(Length::Px(2.)); 2]);
+
+        for (kind, label, index) in [("standard", "Chat", 1), ("navigator", "Navigator", 2)] {
+            if kind == "navigator" {
+                app.click("#home-kind-segmented >> \"Navigator\"");
+            }
+            app.frames(20);
+            assert_eq!(state_json(&app, "navigator_new_kind"), kind);
+            let track = app.bounds("#home-kind-segmented");
+            let thumb = app.bounds("#home-kind-segmented-thumb");
+            let radio = app.target(&format!("#home-kind-segmented >> role:radio[{index}]")).unwrap();
+            assert_eq!(app.ui.semantics.borrow().get(radio).unwrap().checked, Some(true));
+            let segment = app.ui.scene.borrow().bounds(radio);
+            let top = thumb.y - track.y;
+            let bottom = track.y + track.height - thumb.y - thumb.height;
+            let outer = if kind == "standard" {
+                thumb.x - track.x
+            } else {
+                track.x + track.width - thumb.x - thumb.width
+            };
+            assert_eq!((track.width, track.height), (214., 32.));
+            assert_eq!((thumb.width, thumb.height), (104., 26.));
+            assert!(
+                (top - bottom).abs() <= 0.5 && (top - outer).abs() <= 0.5 && (outer - 3.).abs() <= 0.5,
+                "{theme} {label} thumb {thumb:?} in {track:?} has top={top}, bottom={bottom}, outer={outer}"
+            );
+            assert_eq!(thumb, segment, "{theme} {label} thumb must cover its checked radio");
+            assert_navigator_clean(&app);
+        }
+    }
 }
 
 #[test]
