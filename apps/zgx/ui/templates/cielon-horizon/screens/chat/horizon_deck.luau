@@ -8,6 +8,11 @@ local toast = require("@ds/toast")
 local control = require("@ds/control")
 local field = require("@ds/field")
 local motion = require("@ds/motion")
+local Quote = require("@ds/quote")
+local redact = require("@ds/redact")
+local status = require("@ds/status")
+local lanes = require("@app/screens/chat/lanes")
+local keys = require("@app/screens/shell/keys")
 local Travel = require("@app/screens/shell/mission_travel")
 local NavIdentity = require("@app/screens/chat/navigator_identity")
 local streamer = require("@app/screens/shell/streamer")
@@ -145,7 +150,12 @@ type StationVM = {
 	title: string,
 	role: string,
 	branch: string?,
-	snippet: string,
+	model: string?,
+	since: number?,
+	updated: number?,
+	added: number?,
+	removed: number?,
+	snippet: string?,
 	mark: string?,
 	state: "approval" | "working" | "failed" | "planned" | "done" | "cancelled",
 	sublabel: string,
@@ -163,6 +173,17 @@ type ApprovalVM = {
 	req_id: string,
 	prompt: string,
 }
+
+local function words(value: any): string?
+	return if type(value) == "string" and string.find(value, "%S") then value else nil
+end
+
+local function request_text(ask: any): string?
+	if type(ask) ~= "table" then return nil end
+	local approval = if type(ask.approval) == "table" then ask.approval else ask
+	local question = if type(ask.question) == "table" then ask.question.text else ask.question
+	return words(approval.command) or words(approval.detail) or words(question) or words(approval.title)
+end
 
 -- Resolve which Navigator owns the current session / split view (if any).
 local resolved_nav = ui.computed(function(): string?
@@ -332,11 +353,7 @@ local nav_snapshot = ui.computed(function(): any
 			local t = if ch and type(ch.title) == "string" and ch.title ~= "" then ch.title else (fallback_title or "Worker")
 			local det = details[cid]
 			local req_id = if type(det) == "table" and type(det.request) == "string" then det.request else ""
-			local prompt = if type(det) == "table" and type(det.command) == "string" and det.command ~= ""
-				then det.command
-				elseif type(det) == "table" and type(det.detail) == "string" and det.detail ~= ""
-				then det.detail
-				else t
+			local prompt = request_text(det) or t
 			table.insert(approvals, {
 				child_id = cid,
 				title = t,
@@ -369,7 +386,6 @@ local nav_snapshot = ui.computed(function(): any
 
 		local ch = if cid then child_by_id[cid] else nil
 		local ask = if cid then asks[cid] else nil
-		local det = if cid then details[cid] else nil
 		local harness = if type(tk.harness) == "string" and tk.harness ~= ""
 			then tk.harness
 			elseif ch and type(ch.harness_name) == "string" and ch.harness_name ~= ""
@@ -397,14 +413,6 @@ local nav_snapshot = ui.computed(function(): any
 			st, prio, sub = "cancelled", 6, "Discarded"
 		end
 
-		if type(tk.diffAdded) == "number" or type(tk.diffRemoved) == "number" then
-			local add = if type(tk.diffAdded) == "number" then tk.diffAdded else 0
-			local rem = if type(tk.diffRemoved) == "number" then tk.diffRemoved else 0
-			if add > 0 or rem > 0 then
-				sub = if tk.status == "reviewing" then `+{add} −{rem} · Ready` else `+{add} −{rem}`
-			end
-		end
-
 		local status_landable = tk.status == "reviewing" or tk.status == "fixRequested" or tk.status == "awaitingInput"
 		local has_target = tk.isolation == "worktree" or tk.isolation == "cloud" or tk.isolation == "remote"
 			or (type(tk.branch) == "string" and tk.branch ~= "")
@@ -415,27 +423,17 @@ local nav_snapshot = ui.computed(function(): any
 			prio = 1.5
 		end
 
-		local branch = if type(tk.branch) == "string" and tk.branch ~= "" then tk.branch else nil
-		local snippet = if type(det) == "table" and type(det.command) == "string" and det.command ~= ""
-			then `Awaiting approval: {det.command}`
-			elseif type(tk.summary) == "string" and tk.summary ~= ""
-			then tk.summary
-			elseif type(tk.description) == "string" and tk.description ~= ""
-			then tk.description
-			elseif can_land
-			then "Verified locally and staged to merge into main."
-			elseif st == "working"
-			then "Running in isolated worktree…"
-			elseif st == "failed"
-			then "Worker exited with an error — open chat to inspect."
-			else "Queued for next dispatch wave."
-
 		table.insert(stations, {
 			id = tid,
 			title = tk_title,
 			role = if type(tk.roleName) == "string" and tk.roleName ~= "" then tk.roleName elseif type(tk.role) == "string" and tk.role ~= "" then tk.role else "Worker",
-			branch = branch,
-			snippet = snippet,
+			branch = words(tk.branch) or (ch and words(ch.branch)),
+			model = (ch and words(ch.model)) or words(tk.model),
+			since = ch and ch.since,
+			updated = ch and ch.updated,
+			added = if type(tk.diffAdded) == "number" then tk.diffAdded else nil,
+			removed = if type(tk.diffRemoved) == "number" then tk.diffRemoved else nil,
+			snippet = words(tk.summary) or words(tk.description) or (if st == "planned" then "Queued for the next dispatch wave." else nil),
 			mark = harness_to_mark(harness),
 			state = st,
 			sublabel = sub,
@@ -452,7 +450,6 @@ local nav_snapshot = ui.computed(function(): any
 			add_crew(ch.id)
 			consider_approval(ch.id, ch.title)
 			local ask = asks[ch.id]
-			local det = details[ch.id]
 			local st: "approval" | "working" | "failed" | "planned" | "done" | "cancelled" = "done"
 			local prio = 5
 			local sub = "Done"
@@ -467,17 +464,13 @@ local nav_snapshot = ui.computed(function(): any
 			else
 				done_count += 1
 			end
-			local snippet = if type(det) == "table" and type(det.command) == "string" and det.command ~= ""
-				then `Awaiting approval: {det.command}`
-				elseif st == "working"
-				then "Active worker session — click to inspect stream."
-				else "Completed worker session."
 			table.insert(stations, {
 				id = `child-{ch.id}`,
 				title = if type(ch.title) == "string" and ch.title ~= "" then ch.title else "Worker",
 				role = if ch.child_kind == "subagent" then "Subagent" else "Worker",
 				branch = if type(ch.branch) == "string" and ch.branch ~= "" then ch.branch else nil,
-				snippet = snippet,
+				model = words(ch.model), since = ch.since, updated = ch.updated,
+				snippet = if ch.status == "waiting" then "Waiting for a response" else nil,
 				mark = harness_to_mark(ch.harness_name or ch.harness or ch.agent),
 				state = st,
 				sublabel = sub,
@@ -697,6 +690,17 @@ local function return_to_observatory()
 	M.open_observatory(nil, false)
 end
 
+local function shortcut_tip(label: string, id: string, fallback: string): Node
+	return ui.text {
+		function(): string
+			local combo = if keys.combo then keys.combo(id) else nil
+			if combo == "" and keys.customized and keys.customized(id) then return label end
+			return `{label} ({ui.shortcut_text(words(combo) or fallback)})`
+		end,
+		literal = true,
+	}
+end
+
 M.TitleActions = ui.component(function(): Node
 	local size = ds.island.metrics().control
 	return ui.show(function(): boolean
@@ -772,7 +776,7 @@ M.TitleActions = ui.component(function(): Node
 			-- Tabs replace the breadcrumb, so keep this route back in the actions.
 			ui.button {
 				id = "horizon-open-observatory", label = "Observatory",
-				tooltip = `Return to Fleet Observatory ({ui.shortcut_text("cmd+shift+d")})`,
+				tooltip = shortcut_tip("Return to Fleet Observatory", "horizon.toggle_deck", "cmd+shift+d"),
 				tooltip_placement = { side = "bottom", align = "center", offset = 6 },
 				h = size, px = "$space.2", gap = "$space.1", shrink = 0, items = "center",
 				cursor = "pointer", rounded = "$radius.full", focus = control.ring,
@@ -807,7 +811,7 @@ M.TitleActions = ui.component(function(): Node
 				active = { bg = "$pressed" },
 				focus = control.ring,
 				label = "Mission Board",
-				tooltip = `Toggle Mission Board ({ui.shortcut_text("cmd+shift+m")})`,
+				tooltip = shortcut_tip("Toggle Mission Board", "horizon.toggle_mission", "cmd+shift+m"),
 				tooltip_placement = { side = "bottom", align = "center", offset = 6 },
 				on_click = function()
 					local panel: any = boundary.load("@app/screens/panel")
@@ -833,9 +837,300 @@ end)
 -- Full-Page Live 3D Fleet Observatory
 -- =============================================================================
 
+-- Read only the tail of the current turn. The host publishes token deltas
+-- through draft, and marks the last tool *group* live, not each tool.
+local HOVER_SLOT = "horizon-hover"
+local TOOL_LABELS: { [string]: string } = {
+	exec = "Shell", read = "Read", edit = "Edit", write = "Write", search = "Search",
+	glob = "Files", web = "Web", todo = "Plan", agent = "Agent", cloud = "Cloud", git = "Git",
+}
+
+local function excerpt(text: string): string
+	-- Bound Markdown cleanup even for long pasted code or streaming replies.
+	local cut = utf8.offset(text, 513)
+	if cut then text = string.sub(text, 1, cut - 1) end
+	local s = string.gsub(text, "```[%w_+%.%-]*[ \t]*\r?\n", " ")
+	s = string.gsub(s, "`+", "")
+	s = string.gsub(s, "%*%*", "")
+	s = string.gsub(s, "^%s*#+%s+", "")
+	s = string.gsub(s, "%[([^%]]+)%]%([^%)]+%)", "%1")
+	return Quote.excerpt(redact.text(s), 210)
+end
+
+local function latest_reply(messages: any): any
+	for i = messages:len(), 1, -1 do
+		local m = messages:at(i)
+		if m.role == "assistant" then return m end
+		-- Don't present a previous turn's work as the current assignment.
+		if m.role == "user" and not m.human_only then break end
+	end
+	return nil
+end
+
+local function latest_activity(m: any): (string?, any, boolean)
+	local text: string? = nil
+	local step, live = nil :: any, false
+	local function tools(list: { any }, active: boolean)
+		for i = #list, 1, -1 do
+			local tool = list[i]
+			if tool.kind == "thought" then
+				text = text or words(tool.call)
+			elseif not step then
+				step, live = tool, active and i == #list
+			end
+			if text and step then break end
+		end
+	end
+	local function scan(blocks: { any })
+		for i = #blocks, 1, -1 do
+			local b = blocks[i]
+			if b.kind == "text" then text = text or words(b.text) end
+			if b.blocks then scan(b.blocks) end
+			if b.tools then tools(b.tools, b.live == true) end
+			if text and step then break end
+		end
+	end
+	if m.blocks then
+		scan(m.blocks)
+	elseif m.runs and #m.runs > 0 then
+		-- Long finished replies keep their blocks in the host. Read only the last run.
+		local ok, tail = pcall(ui.call_sync, "chat.reply_run", { id = m.id, key = m.runs[#m.runs].key })
+		if ok and type(tail) == "table" then scan(tail) end
+	end
+	if not step and m.tools then tools(m.tools, m.streaming == true) end
+	return text or words(m.text), step, live
+end
+
+local function tool_step(tool: any, live: boolean): (string, string, string)
+	local state = tool.status or (tool.subagent and tool.subagent.status)
+	local failed = tool.failed or state == "failed" or (tool.exit_code and tool.exit_code ~= 0)
+	local running = state == "running" or tool.live or (live and state == nil and tool.exit_code == nil)
+	local name = words(tool.name) or (if tool.verb == "Used" then "Tool" else TOOL_LABELS[tool.kind])
+		or words(tool.verb) or words(tool.title) or "Tool"
+	local target = words(tool.target) or words(tool.command) or words(tool.path) or words(tool.summary)
+		or (tool.subagent and words(tool.subagent.title)) or words(tool.call)
+	local detail = if target then `{name} · {target}` else name
+	return Quote.excerpt(redact.text(detail), 120),
+		if failed then "Failed" elseif running then "Running" else "Done",
+		if failed then "$danger" elseif running then "$zeron.status.working" else "$success"
+end
+
+local function activity(vm: StationVM): any
+	local lane = lanes.view(HOVER_SLOT)
+	local session = lane.session:get()
+	local cid = vm.chat_id
+	local visible = not cid or streamer.chat_visible(cid)
+	-- Lane replacement and a station reorder can coincide. Never show a
+	-- different worker's data, even for a frame while the new lane connects.
+	if not visible or not cid or not session or session.id ~= cid or session.state == "loading"
+		or session.state == "missing" or session.state == "deleted" or session.state == "revoked" then
+		session = nil
+	end
+	local m = if session then latest_reply(lane.messages) else nil
+	local ask = if session then session.ask else nil
+	local prompt = request_text(ask)
+	if vm.state == "approval" and cid then
+		prompt = prompt or request_text(child_ask_details:get()[cid]) or vm.sublabel
+	end
+	local snippet, tool, live = nil :: string?, nil :: any, false
+	if m then snippet, tool, live = latest_activity(m) end
+	local step, result, color = "", "", ""
+	if tool then
+		step, result, color = tool_step(tool, live and not prompt and session.running ~= false)
+	end
+	local model = (session and words(session.model_label)) or (m and words(m.model))
+	if not model then
+		local raw = (session and words(session.model)) or vm.model
+		if raw then model = string.gsub(raw, "^[^/]+/", "") end
+	end
+	local label = if ask then (if ask.kind == "approval" then "Approval pending" else "Input needed") else vm.sublabel
+	local since = if vm.state == "working" and (not session or session.running ~= false)
+		then vm.since or (if m and m.streaming then m.started else nil) else nil
+	local updated = vm.updated or (if m and m.started then m.started + (m.worked or 0) else nil)
+	local summary = excerpt(snippet or vm.snippet or "")
+	if summary == "" and not prompt and not tool then
+		summary = if session and session.state == "offline" then "Chat offline" else label
+	end
+	return {
+		title = if visible then vm.title else "Worker",
+		mark = (session and harness_to_mark(session.harness)) or vm.mark,
+		identity = if visible and model then `{vm.role} · {model}` else vm.role,
+		label = label, color = station_text_color(if prompt then "approval" else vm.state),
+		branch = if visible then redact.text(vm.branch or (session and session.branch) or "") else "",
+		added = vm.added or 0, removed = vm.removed or 0,
+		at = since or updated, elapsed = since ~= nil,
+		step = step, result = result, step_color = color,
+		prompt = if prompt and visible then Quote.excerpt(redact.text(prompt), 160) else "",
+		snippet = if visible then summary else "Hidden in Streamer Mode",
+		streaming = if m and m.streaming then m.id else nil,
+	}
+end
+
+-- Keep one layout for the Inspector and hover preview. On a short map,
+-- keep the live step or question visible ahead of secondary details.
+local function activity_block(current: () -> StationVM?, room: (() -> number)?): Node
+	local first = current()
+	if not first then return ui.div {} end
+	local info = ui.computed(function() return activity(current() or first) end)
+	-- Draft tokens update only this line, without rereading tools or the message.
+	local latest = ui.computed(function(): string
+		local a = info:get()
+		if a.streaming then
+			local draft = lanes.view(HOVER_SLOT).draft:get()
+			if draft and draft.id == a.streaming then
+				local text = words(draft.thought_text) or words(draft.part_text) or words(draft.text)
+				if text then return words(excerpt(text)) or a.snippet end
+			end
+		end
+		return a.snippet
+	end)
+	local function space(): number return if room then room() else math.huge end
+	local function has_prompt(): boolean return info:get().prompt ~= "" end
+	local function has_step(): boolean return not has_prompt() and info:get().step ~= "" end
+	local function snippet(text: () -> string, lines: () -> number, color: string, mono: boolean?): Node
+		local box = ui.ref()
+		-- An ellipsis belongs at a whole word on the last visible line. The
+		-- source is already bounded, including for very long streaming text.
+		local function fitted(): string
+			local s, width, height = text(), box.width or 0, 17 * lines()
+			if width <= 0 or s == "" then return s end
+			local style = {
+				size = ui.theme.get(if mono then "font.size.xs" else "font.size.sm"),
+				font = if mono then ui.theme.get("font.mono") else nil, line_height = 17, max_w = width,
+			}
+			if ui.measure_text(s, style).h <= height then return s end
+			local lo, hi = 1, utf8.len(s) or 1
+			while lo < hi do
+				local mid = math.ceil((lo + hi) / 2)
+				if ui.measure_text(Quote.excerpt(s, mid), style).h <= height then lo = mid else hi = mid - 1 end
+			end
+			return Quote.excerpt(s, lo)
+		end
+		return ui.div {
+			ref = box, w_full = true, overflow = "hidden",
+			max_h = function(): number return ui.raw(17 * lines(), "whole lines of worker activity") end,
+			ui.text {
+				fitted, literal = true, wrap = true, w_full = true, shrink = 0,
+				font = if mono then "$font.mono" else nil, text_size = if mono then "$font.size.xs" else "$font.size.sm",
+				line_height = ui.raw(17, "worker preview leading"), color = color,
+			},
+		}
+	end
+	return ui.column {
+		w_full = true, min_w = 0, gap = ui.raw(6, "worker activity rows"),
+		ui.show(function() return space() >= 108 end, function(): Node
+			return ui.row {
+				w_full = true, min_w = 0, items = "center", gap = "$space.2",
+				ui.div {
+					w = 28, h = 28, shrink = 0, bg = "$hover", rounded = "$radius.md", items = "center", justify = "center",
+					ui.presence(function(): string return info:get().mark or "" end, function(mark: string): Node
+						if mark == "" then return ds.Icon { name = "chat-round-line", size = 15, color = "$text.secondary" } end
+						return ds.Mark { name = mark :: any, size = 16, bare = true }
+					end),
+				},
+				ui.column {
+					grow = 1, min_w = 0,
+					ds.FadeText {
+						function() return info:get().title end, w_full = true,
+						text_size = "$font.size.sm", weight = "$font.weight.semibold", color = "$text.primary",
+					},
+					ds.FadeText {
+						function() return info:get().identity end, w_full = true,
+						text_size = "$font.size.xs", color = "$text.secondary",
+					},
+				},
+				if room then ui.row {
+					shrink = 0, items = "center", gap = "$space.1",
+					ui.div { w = 6, h = 6, rounded = "$radius.full", bg = function() return info:get().color end },
+					ui.text {
+						function() return info:get().label end, literal = true, truncate = true,
+						max_w = ui.raw(108, "reserve room for the title"),
+						text_size = "$font.size.xs", color = function() return info:get().color end,
+					},
+				} else nil,
+			}
+		end),
+		ui.show(has_prompt, function(): Node
+			return ui.div {
+				w_full = true, px = "$space.2", py = "$space.1",
+				rounded = "$radius.md", bg = "$zeron.tone.warning.wash",
+				snippet(function() return info:get().prompt end, function()
+					return if space() >= 120 then 2 else 1
+				end, "$zeron.status.approval"),
+			}
+		end),
+		ui.show(has_step, function(): Node
+			return ui.row {
+				w_full = true, min_w = 0, items = "center", gap = "$space.2",
+				ui.div {
+					shrink = 0, px = "$space.2", py = "$space.1", rounded = "$radius.full", bg = "$hover",
+					ui.text {
+						function() return info:get().result end, literal = true, text_size = "$font.size.xs",
+						weight = "$font.weight.medium", color = function() return info:get().step_color end,
+					},
+				},
+				ui.div {
+					grow = 1, min_w = 0, basis = 0,
+					snippet(function() return info:get().step end, function()
+						return if space() >= 120 then 2 else 1
+					end, "$text.primary", true),
+				},
+			}
+		end),
+		ui.show(function()
+			return latest:get() ~= "" and ((not has_prompt() and not has_step()) or space() >= 150)
+		end, function(): Node
+			return snippet(function() return latest:get() end, function()
+				return if space() >= 216 then 3 elseif space() >= 72 then 2 else 1
+			end, "$text.primary")
+		end),
+		ui.show(function()
+			local a = info:get()
+			return space() >= 180 and (a.branch ~= "" or a.added > 0 or a.removed > 0 or a.at ~= nil)
+		end, function(): Node
+			return ui.row {
+				w_full = true, min_w = 0, items = "center", gap = "$space.1",
+				ui.show(function() return info:get().branch ~= "" end,
+					ds.Icon { name = "git-branch", size = 12, color = "$text.tertiary" }),
+				ds.FadeText {
+					function() return info:get().branch end, min_w = 0, grow = 1,
+					text_size = "$font.size.xs", color = "$text.secondary",
+				},
+				ui.show(function() return info:get().added > 0 or info:get().removed > 0 end, function(): Node
+					return ui.row {
+						items = "center", shrink = 0, gap = "$space.1",
+						ui.text { function() return `+{info:get().added}` end, literal = true, tabular = true, text_size = "$font.size.xs", color = "$success" },
+						ui.text { function() return `−{info:get().removed}` end, literal = true, tabular = true, text_size = "$font.size.xs", color = "$danger" },
+					}
+				end),
+				ui.text {
+					function()
+						local a = info:get()
+						if not a.at or a.at <= 0 then return "" end
+						local age = status.since(a.at)
+						if not a.elapsed then return if age < 60 then "Just now" else `{status.ago(age)} ago` end
+						return if age < 60 then "<1m elapsed" else `{status.ago(age)} elapsed`
+					end,
+					shrink = 0, literal = true, text_size = "$font.size.xs", tabular = true, color = "$text.tertiary",
+				},
+			}
+		end),
+		if room then ui.show(function() return space() >= 200 end, function(): Node
+			return ui.text {
+				function(): string
+					if has_prompt() then return "Click to review" end
+					return if (current() or first).chat_id then "Click to inspect · Double-click to open" else "Click to inspect"
+				end,
+				w_full = true, truncate = true, literal = true, text_size = "$font.size.xs", color = "$text.tertiary",
+			}
+		end) else nil,
+	}
+end
+
 local WorkerCard = ui.component(function(props: {
 	height: (() -> number)?,
 	port: number?,
+	hover: ((string, boolean) -> ())?,
 	picked: State<string>,
 	inspect: (string) -> (),
 	enter: () -> boolean,
@@ -898,11 +1193,11 @@ local WorkerCard = ui.component(function(props: {
 			local vm = cur()
 			return if vm then station_text_color(vm.state) else "$text.tertiary"
 		end
-		local function detail(): string
-			local vm = cur()
-			return if vm then `{vm.title} · {vm.role}\n{vm.snippet}` else ""
-		end
 		local function compact(): Node
+			local function hover(inside: boolean)
+				if props.hover then props.hover(tid, inside) end
+			end
+			ui.on_cleanup(function() hover(false) end)
 			return ui.row {
 				id = if (props.port or 0) <= 4 then `horizon-station-{tid}` else `horizon-orbit-extra-{tid}`,
 				w_full = true, h = props.height, min_w = 0, items = "center",
@@ -914,7 +1209,7 @@ local WorkerCard = ui.component(function(props: {
 					return if vm and vm.state == "approval" then "$zeron.tone.warning.edge" else "$border"
 				end,
 				hover = { bg = "$surface.raised", border_color = "$accent" },
-				tooltip = ui.text { detail, literal = true, wrap = true, max_w = ui.raw(248, "brief chat preview"), text_size = "$font.size.xs" }, tooltip_placement = { side = "top", align = "center", offset = 6 },
+				on_hover = hover,
 				focus = control.ring, focusable = true, label = function(): string
 					local vm = cur()
 					return if vm then `{vm.title} · {vm.sublabel}` else ""
@@ -962,6 +1257,10 @@ local WorkerCard = ui.component(function(props: {
 						ds.FadeText {
 							function(): string
 								local vm = cur()
+								if vm and vm.state ~= "approval" and ((vm.added or 0) > 0 or (vm.removed or 0) > 0) then
+									local diff = `+{vm.added or 0} −{vm.removed or 0}`
+									return if vm.can_land then `{diff} · Ready` else diff
+								end
 								return if vm then vm.sublabel else ""
 							end,
 							min_w = 0, grow = 1, text_size = ui.raw(11, "orbit chat status"), color = status,
@@ -1011,93 +1310,7 @@ local WorkerCard = ui.component(function(props: {
 					M.open_chat(vm.chat_id, nid)
 				end
 			end,
-			-- Header: harness mark + live status dot + title + branch/role
-			ui.row {
-				w_full = true,
-				items = "center",
-				gap = "$space.2",
-				ui.div {
-					w = ui.raw(26, "worker harness badge"),
-					h = ui.raw(26, "worker harness badge"),
-					shrink = 0,
-					relative = true,
-					rounded = "$radius.md",
-					bg = "$surface.raised",
-					border = 1,
-					border_color = "$border.subtle",
-					items = "center",
-					justify = "center",
-					ui.presence(function(): string
-						local vm = cur()
-						return if vm and vm.mark then vm.mark else ""
-					end, function(mark_name: string): Node
-						if mark_name == "" then
-							return ds.Icon { name = "bolt", size = 13, color = "$text.secondary" }
-						end
-						return ds.Mark { name = mark_name :: any, size = 14, bare = true }
-					end),
-					ui.div {
-						absolute = true,
-						right = -2,
-						bottom = -2,
-						w = ui.raw(8, "worker status dot"),
-						h = ui.raw(8, "worker status dot"),
-						rounded = "$radius.full",
-						border = 1.5,
-						border_color = "$surface.overlay",
-						bg = function(): string
-							local vm = cur()
-							return if vm then station_text_color(vm.state) else "$text.tertiary"
-						end,
-					},
-				},
-				ui.column {
-					grow = 1,
-					min_w = 0,
-					ds.FadeText {
-						function(): string
-							local vm = cur()
-							return if vm then vm.title else ""
-						end,
-						w_full = true,
-						text_size = "$font.size.xs",
-						weight = "$font.weight.semibold",
-						color = "$text.primary",
-					},
-					ui.text {
-						function(): string
-							local vm = cur()
-							if not vm then
-								return ""
-							end
-							return if vm.branch then `{vm.branch} · {vm.role}` else vm.role
-						end,
-						literal = true,
-						w_full = true,
-						truncate = true,
-						font = "$font.mono",
-						text_size = ui.raw(10, "worker card sub-meta font size"),
-						color = "$text.tertiary",
-					},
-				},
-			},
-			-- Snippet (clamped cleanly to 2 lines)
-			ui.div {
-				w_full = true,
-				max_h = ui.raw(34, "two-line snippet clamp"),
-				overflow = "hidden",
-				ui.text {
-					function(): string
-						local vm = cur()
-						return if vm then vm.snippet else ""
-					end,
-					literal = true,
-					w_full = true,
-					wrap = true,
-					text_size = "$font.size.xs",
-					color = "$text.secondary",
-				},
-			},
+			activity_block(cur, nil),
 			-- Footer: status + 1-click Approve / Land actions
 			ui.row {
 				w_full = true,
@@ -1595,6 +1808,92 @@ M.Observatory = ui.component(function(): Node
 
 	local poses = {}
 	for i = 1, 8 do poses[i] = axis.pose(i) end
+
+	local hovered_tid = ui.use_state("")
+	local hovered_port = ui.use_state(0)
+	local preview_port = ui.use_state(0)
+	local function hover(port: number, tid: string, inside: boolean)
+		if not inside and (hovered_port:peek() ~= port or hovered_tid:peek() ~= tid) then return end
+		ui.batch(function()
+			hovered_port:set(if inside then port else 0)
+			hovered_tid:set(if inside then tid else "")
+		end)
+	end
+	local function hovered(): StationVM?
+		local port = preview_port:get()
+		if port == 0 or port ~= hovered_port:get() then return nil end
+		local vm = layout_vm:get().seats[port]
+		return if vm and vm.id == hovered_tid:get() then vm else nil
+	end
+	-- A timer belongs to this effect run. Leaving a station, opening a menu
+	-- or moving the orbit cancels it, including a wheel turn or inertial spin.
+	ui.effect(function()
+		preview_port:set(0)
+		local port = hovered_port:get()
+		if port == 0 or not M.is_observatory_open() or ui.window.active:get() == false or axis.held:get()
+			or entering:get() ~= 0 or travel.offset:get() ~= 0
+			or alert_pop_open:get() or landed_pop_open:get() or overflow_pop_open:get() then return end
+		for _, popup in ui.window.popups:get() do
+			if popup.kind == "menu" or popup.kind == "popover" then return end
+		end
+		hovered_tid:get()
+		axis.phase:get()
+		axis.zoom:get()
+		ui.after(120, function() preview_port:set(port) end)
+	end)
+
+	-- One read-only lane. During the enter delay, the Inspector keeps its
+	-- existing subscription. A planned task has no stream to open.
+	local watched: string? = nil
+	ui.effect(function()
+		local vm = if M.is_observatory_open() then hovered() or selected() else nil
+		local id = if vm and vm.chat_id and streamer.chat_visible(vm.chat_id) then vm.chat_id else nil
+		if watched == id then return end
+		watched = id
+		if id then
+			lanes.watch(HOVER_SLOT, id, nil, nil, { preview = true })
+		else
+			lanes.watch(HOVER_SLOT, nil)
+		end
+	end)
+	ui.on_cleanup(function()
+		if watched then lanes.watch(HOVER_SLOT, nil) end
+	end)
+
+	local function hover_card(): Node
+		local bounds = ui.computed(function()
+			local port = preview_port:get()
+			if port == 0 then return { x = 0, y = 0, w = 0, h = 0, align = "start" } end
+			return Orbits.preview_bounds(poses[port]:get(), axis.x:get(), axis.y:get(),
+				math.min(pane.width or 0, field_ref.width or 0), pane.height or 0)
+		end)
+		return ui.show(function(): boolean
+			return hovered() ~= nil and bounds:get().w >= 150 and bounds:get().h >= 56
+		end, function(): Node
+			local function height(): number return bounds:get().h end
+			return ui.column {
+				absolute = true, pointer_events = "none", aria_hidden = true,
+				left = function() return ui.raw(bounds:get().x, "preview inside the orbit") end,
+				top = function() return ui.raw(bounds:get().y, "preview inside the orbit") end,
+				w = function() return ui.raw(bounds:get().w, "worker preview width") end,
+				h = function() return ui.raw(height(), "clear space beside the worker") end,
+				justify = function() return bounds:get().align end,
+				ui.column {
+					id = "horizon-orbit-hover-card", pointer_events = "none", w_full = true,
+					max_h = height, overflow = "hidden", p = "$space.3", rounded = "$radius.xl",
+					bg = "$surface.overlay", border = 1, border_color = "$border",
+					inset_shadow = "$zeron.highlight", shadow = "$shadow.md",
+					on_mount = function(el: Element)
+						if not motion.reduced() then
+							anime.animate(el, { opacity = { 0, 1 }, y = { 4, 0 }, duration = 125, ease = "out(3)" })
+						end
+					end,
+					activity_block(hovered, height),
+				},
+			}
+		end)
+	end
+
 	local function station(i: number): Node
 		local pose = poses[i]
 		return ui.show(function(): boolean return count() >= i end, function(): Node
@@ -1615,6 +1914,7 @@ M.Observatory = ui.component(function(): Node
 				opacity = function(): number return 1 - entering:get() end,
 				WorkerCard {
 					port = i, nav_id = nav_id_getter,
+					hover = function(tid, inside) hover(i, tid, inside) end,
 					height = function(): number return ui.raw(pose:get().h, "orbit card height") end,
 					vm = function(): StationVM? return layout_vm:get().seats[i] end,
 					picked = axis.pick, enter = axis.enter, inspect = axis.inspect,
@@ -1642,9 +1942,15 @@ M.Observatory = ui.component(function(): Node
 						on_click = function() axis.select("") end,
 					},
 				},
-				WorkerCard {
-					vm = selected, nav_id = nav_id_getter, picked = axis.pick,
-					enter = axis.enter, inspect = axis.inspect, narrow = function() return false end,
+				ui.scroll {
+					w_full = true,
+					max_h = function()
+						return ui.raw(math.max(48, (pane.height or 500) - 112), "keep inspector actions in the map")
+					end,
+					WorkerCard {
+						vm = selected, nav_id = nav_id_getter, picked = axis.pick,
+						enter = axis.enter, inspect = axis.inspect, narrow = function() return false end,
+					},
 				},
 				ui.show(function(): boolean
 					local vm = selected()
@@ -1808,9 +2114,6 @@ M.Observatory = ui.component(function(): Node
 			relative = true,
 			overflow = "hidden",
 			rounded = "$zeron.inset.radius",
-			bg = "$zeron.inset.bg",
-			border = 1,
-			border_color = "$border.subtle",
 			ui.column {
 				w_full = true,
 				h_full = true,
@@ -2140,6 +2443,7 @@ M.Observatory = ui.component(function(): Node
 						station(5), station(6), station(7), station(8),
 					},
 					inspector(),
+					hover_card(),
 				},
 
 				ui.row {
@@ -2595,7 +2899,7 @@ M.BridgePill = ui.component(function(): Node
 						active = { bg = "$pressed" },
 						focus = control.ring,
 						label = "Back to Fleet Observatory",
-						tooltip = `Return to Fleet Observatory ({ui.shortcut_text("cmd+shift+d")})`,
+						tooltip = shortcut_tip("Return to Fleet Observatory", "horizon.toggle_deck", "cmd+shift+d"),
 						tooltip_placement = { side = "bottom", align = "start", offset = 6 },
 						on_click = return_to_observatory,
 						ds.Icon { name = "arrow-left", size = 11, color = "$text.tertiary" },
