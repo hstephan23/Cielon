@@ -852,6 +852,7 @@ impl Engine {
                 self.sleep_or_wake(Duration::from_secs(60)).await;
                 continue;
             }
+            let target_gen = self.target_gen.get();
             let target = self.target.borrow().clone();
             let (port, token_path, token) = match &target {
                 Some(t) => {
@@ -897,11 +898,18 @@ impl Engine {
             }
             match rpc::connect(port, token.clone()).await {
                 Ok(rpc) => {
+                    if self.target_gen.get() != target_gen || self.rpc.borrow().is_some() {
+                        rpc.close();
+                        continue;
+                    }
                     delay = Duration::from_millis(250);
                     said = None;
                     said_unreachable = false;
                     refused = None;
                     self.attach_rpc(rpc);
+                    continue;
+                }
+                Err(_) if self.target_gen.get() != target_gen || self.rpc.borrow().is_some() => {
                     continue;
                 }
                 Err(DialError::Refused) => {
@@ -1443,5 +1451,184 @@ mod tests {
         restarting.set(true);
         run(stop_engine_for_restart(&rpc, &restarting, &conn_gen, 8));
         assert!(restarting.get(), "'closed' StopEngine error keeps restarting until attach_rpc resets it");
+    }
+
+    #[test]
+    fn supervise_discards_stale_connect_after_target_gen_changes() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(data_dir.join("ipc-token"), "tok-local").unwrap();
+
+        // Gated mock daemon for the initial (soon-to-be-stale) target: accepts TCP,
+        // notifies the test, waits for release before completing WS handshake, and
+        // records when the client closes the stale socket.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stale_port = listener.local_addr().unwrap().port();
+        let (accepted_tx, accepted_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let stale_closed = Arc::new(AtomicBool::new(false));
+        let stale_closed_srv = stale_closed.clone();
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else { return };
+            let _ = accepted_tx.send(());
+            let _ = release_rx.recv();
+            let Ok(mut socket) = tungstenite::accept(stream) else { return };
+            let _ = socket.get_mut().set_read_timeout(Some(Duration::from_secs(2)));
+            loop {
+                match socket.read() {
+                    Ok(tungstenite::Message::Close(_)) | Err(_) => {
+                        stale_closed_srv.store(true, Ordering::Release);
+                        break;
+                    }
+                    Ok(_) => {}
+                }
+            }
+        });
+
+        // Fresh target daemon (org_b) that becomes active while supervise() is mid-connect.
+        let stop_b = Arc::new(AtomicBool::new(false));
+        let port_b = mock_ws_daemon("tok-b".into(), stop_b);
+        let root_b = descriptor::synced_profile_root(&data_dir, "org_b", "user_1");
+        std::fs::create_dir_all(&root_b).unwrap();
+        let lock_b = std::fs::File::options()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(root_b.join("engine.lock"))
+            .unwrap();
+        lock_b.try_lock().unwrap();
+        let token_b = root_b.join("ipc-token");
+        std::fs::write(&token_b, "tok-b").unwrap();
+        let desc_b = descriptor::EngineDescriptor {
+            pid: 4001,
+            port: port_b,
+            build_id: None,
+            org_id: Some("org_b".into()),
+            user_id: Some("user_1".into()),
+            scope: "synced".into(),
+            ipc_token_file: token_b,
+            started_at_ms: 1_700_000_000_000,
+        };
+        std::fs::write(descriptor::descriptor_path(&root_b), serde_json::to_string(&desc_b).unwrap()).unwrap();
+
+        let config = Config::test_config(stale_port, &data_dir);
+        let engine = Rc::new(Engine::test_engine(config));
+        let connected = Rc::new(Cell::new(0usize));
+        let seen = connected.clone();
+        engine.on_connect(move |_| seen.set(seen.get() + 1));
+
+        let mut sup = std::pin::pin!(engine.clone().supervise());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(matches!(sup.as_mut().poll(&mut cx), Poll::Pending));
+        accepted_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("supervise must begin dialing stale_port");
+
+        // While supervise() is suspended inside rpc::connect(stale_port).await,
+        // switch to org_b (bumps target_gen and attaches org_b's RPC).
+        run(engine.switch_org("org_b", "user_1")).expect("switch to org_b");
+        let org_b_rpc = engine.current().expect("org_b rpc attached");
+        assert_eq!(connected.get(), 1);
+        assert_eq!(engine.active_org().as_deref(), Some("org_b"));
+
+        // Now allow the stale connect to resolve Ok(rpc) and poll supervise().
+        let _ = release_tx.send(());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !stale_closed.load(Ordering::Acquire) && Instant::now() < deadline {
+            let _ = sup.as_mut().poll(&mut cx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(stale_closed.load(Ordering::Acquire), "stale rpc must be closed, never attached");
+        assert_eq!(connected.get(), 1, "stale rpc must not fire on_connect");
+        assert!(engine.current().is_some_and(|r| r.same(&org_b_rpc)), "org_b rpc must remain active");
+        assert!(!org_b_rpc.is_closed(), "org_b rpc must stay open");
+        assert_eq!(engine.active_org().as_deref(), Some("org_b"));
+    }
+
+    #[test]
+    fn supervise_discards_stale_error_without_backoff_or_unreachable() {
+        use std::sync::{Arc, atomic::AtomicBool, mpsc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(data_dir.join("ipc-token"), "tok-local").unwrap();
+
+        // Gated server on port_a that returns HTTP 401 (DialError::Unauthorized) once released.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port_a = listener.local_addr().unwrap().port();
+        let (accepted_tx, accepted_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else { return };
+            let _ = accepted_tx.send(());
+            let _ = release_rx.recv();
+            let _ = tungstenite::accept_hdr(stream, |_: &tungstenite::handshake::server::Request, _| {
+                Err(tungstenite::http::Response::builder().status(401).body(None).unwrap())
+            });
+        });
+
+        // New target org_b ready to accept immediately once target changes.
+        let stop_b = Arc::new(AtomicBool::new(false));
+        let port_b = mock_ws_daemon("tok-b".into(), stop_b);
+        let root_b = descriptor::synced_profile_root(&data_dir, "org_b", "user_1");
+        std::fs::create_dir_all(&root_b).unwrap();
+        let lock_b = std::fs::File::options()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(root_b.join("engine.lock"))
+            .unwrap();
+        lock_b.try_lock().unwrap();
+        let token_b = root_b.join("ipc-token");
+        std::fs::write(&token_b, "tok-b").unwrap();
+        let desc_b = descriptor::EngineDescriptor {
+            pid: 4002,
+            port: port_b,
+            build_id: None,
+            org_id: Some("org_b".into()),
+            user_id: Some("user_1".into()),
+            scope: "synced".into(),
+            ipc_token_file: token_b.clone(),
+            started_at_ms: 1_700_000_000_000,
+        };
+        std::fs::write(descriptor::descriptor_path(&root_b), serde_json::to_string(&desc_b).unwrap()).unwrap();
+
+        let config = Config::test_config(port_a, &data_dir);
+        let engine = Rc::new(Engine::test_engine(config));
+        // Force unreachable() to be true if checked so we catch any stale error reaching it.
+        engine.down_since.set(Instant::now() - CONNECT_WAIT - Duration::from_secs(1));
+        let unreachable_fired = Rc::new(Cell::new(false));
+        let uf = unreachable_fired.clone();
+        engine.on_unreachable(move || uf.set(true));
+
+        let mut sup = std::pin::pin!(engine.clone().supervise());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(matches!(sup.as_mut().poll(&mut cx), Poll::Pending));
+        accepted_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("supervise must dial port_a");
+
+        // Retarget to org_b and advance target_gen BEFORE port_a fails with 401.
+        *engine.target.borrow_mut() = Some(OrgTarget {
+            org_id: "org_b".into(),
+            user_id: "user_1".into(),
+            profile_root: root_b,
+            port: port_b,
+            token_file: token_b,
+        });
+        engine.target_gen.set(engine.target_gen.get().wrapping_add(1));
+
+        let _ = release_tx.send(());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while engine.current().is_none() && Instant::now() < deadline {
+            let _ = sup.as_mut().poll(&mut cx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(engine.current().is_some(), "supervise must immediately reconnect to new target after stale error");
+        assert!(!unreachable_fired.get(), "stale target error must not trigger unreachable listeners");
     }
 }

@@ -1,6 +1,14 @@
 #[cfg(all(feature = "community", feature = "selfhost"))]
 compile_error!("features `community` and `selfhost` are mutually exclusive");
 
+#[cfg(feature = "community")]
+fn should_preserve_installed_at(
+    exe: Option<&std::path::Path>,
+    installed_at: Option<&std::ffi::OsStr>,
+) -> bool {
+    exe.is_some_and(|exe| cielon_update::is_valid_trial_installed_at(exe, installed_at))
+}
+
 /// Pin the environment inherited by subprocesses including the MCP fast path.
 /// # Safety
 /// Call before any threads are started, at the beginning of main.
@@ -21,6 +29,10 @@ pub unsafe fn init_community() {
         && std::env::var("CIELON_EDGE_URL")
             .ok()
             .is_some_and(|raw| env::is_valid_community_edge(raw.trim()));
+    let preserve_installed_at = should_preserve_installed_at(
+        std::env::current_exe().ok().as_deref(),
+        std::env::var_os("CIELON_INSTALLED_AT").as_deref(),
+    );
     unsafe {
         for key in ["CIELON_EDGE_TOKEN", "CIELON_WORKOS_CLIENT_ID", "CIELON_RELEASES_URL",
                     "CIELON_USER_ID", "CIELON_WORKOS_API_BASE", "CIELON_CALLBACK_PORT",
@@ -29,8 +41,11 @@ pub unsafe fn init_community() {
                     "ZERON_WORKOS_API_BASE", "ZERON_WORKOS_CLIENT_ID", "ZERON_AUTH_MODE", "CIELON_ZGX_ENGINE_DATA",
                     "CIELON_ZGX_ENGINE_PORT", "ZERON_ZGX_EDGE", "ZERON_ZGX_WORKOS_CLIENT",
                     "CIELON_ZGX_ENGINE_BIN", "CIELON_IPC_TOKEN_FILE", "CIELON_IPC_TOKEN",
-                    "CIELON_INSTALLED_AT", "ZERON_RELEASE_BASE", "ZERON_ZGX_STEP"] {
+                    "ZERON_RELEASE_BASE", "ZERON_ZGX_STEP"] {
             std::env::remove_var(key);
+        }
+        if !preserve_installed_at {
+            std::env::remove_var("CIELON_INSTALLED_AT");
         }
         if !managed_child {
             std::env::remove_var("CIELON_MANAGED_ENGINE");
@@ -1307,5 +1322,158 @@ mod tests {
             #[link_name = "flock"]
             fn libc_flock(fd: i32, op: i32) -> i32;
         }
+    }
+
+    #[cfg(feature = "community")]
+    #[test]
+    fn community_preserves_valid_trial_installed_at_and_strips_hostile_values() {
+        let root = tempfile::tempdir().unwrap();
+
+        #[cfg(target_os = "macos")]
+        {
+            let apps = root.path().join("Applications");
+            let bundle = apps.join("Cielon Community.app");
+            std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+            std::fs::write(bundle.join("Contents/Info.plist"), "<plist></plist>").unwrap();
+            let installed_exe = bundle.join("Contents/MacOS/cielon");
+            std::fs::write(&installed_exe, "").unwrap();
+
+            let stage_exe = apps.join(".cielon-update-trial/Cielon Community.app/Contents/MacOS/cielon");
+            std::fs::create_dir_all(stage_exe.parent().unwrap()).unwrap();
+            std::fs::write(&stage_exe, "").unwrap();
+
+            let new_bundle_stage = apps.join(".Cielon Community.app.new-trial");
+            let new_bundle_exe = new_bundle_stage.join("Contents/MacOS/cielon");
+            std::fs::create_dir_all(new_bundle_exe.parent().unwrap()).unwrap();
+            std::fs::write(new_bundle_stage.join("Contents/Info.plist"), "<plist></plist>").unwrap();
+            std::fs::write(&new_bundle_exe, "").unwrap();
+
+            // Valid staged trial paths are preserved.
+            assert!(should_preserve_installed_at(
+                Some(&stage_exe),
+                Some(bundle.as_os_str()),
+            ));
+            assert!(should_preserve_installed_at(
+                Some(&new_bundle_exe),
+                Some(bundle.as_os_str()),
+            ));
+
+            // Hostile/ambient values are stripped.
+            assert!(!should_preserve_installed_at(
+                Some(&installed_exe),
+                Some(bundle.as_os_str()),
+            ));
+            assert!(!should_preserve_installed_at(
+                Some(&stage_exe),
+                Some(std::ffi::OsStr::new("/tmp/nonexistent.app")),
+            ));
+            assert!(!should_preserve_installed_at(
+                Some(&stage_exe),
+                Some(std::ffi::OsStr::new("relative/Cielon Community.app")),
+            ));
+            assert!(!should_preserve_installed_at(None, Some(bundle.as_os_str())));
+        }
+
+        #[cfg(windows)]
+        {
+            let install = root.path().join("Cielon");
+            let stage = install.join(".cielon-update-trial");
+            std::fs::create_dir_all(&stage).unwrap();
+            std::fs::write(install.join("cielon-update.json"), "{}").unwrap();
+            std::fs::write(stage.join("version"), format!("{}\n", cielon_update::app_version()))
+                .unwrap();
+            let stage_exe = stage.join("cielon.exe");
+            let installed_exe = install.join("cielon.exe");
+            std::fs::write(&stage_exe, "").unwrap();
+            std::fs::write(&installed_exe, "").unwrap();
+
+            assert!(should_preserve_installed_at(
+                Some(&stage_exe),
+                Some(install.as_os_str()),
+            ));
+            assert!(!should_preserve_installed_at(
+                Some(&installed_exe),
+                Some(install.as_os_str()),
+            ));
+            assert!(!should_preserve_installed_at(
+                Some(&stage_exe),
+                Some(root.path().as_os_str()),
+            ));
+        }
+
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let fake = root.path().join("cielon");
+            std::fs::write(&fake, "").unwrap();
+            assert!(!should_preserve_installed_at(
+                Some(&fake),
+                Some(root.path().as_os_str()),
+            ));
+        }
+    }
+
+    #[cfg(all(feature = "community", target_os = "macos"))]
+    #[test]
+    fn init_community_child_preserves_valid_trial_and_strips_hostile_installed_at() {
+        const PROBE_ENV: &str = "CIELON_TEST_INIT_COMMUNITY_PROBE";
+        if std::env::var_os(PROBE_ENV).is_some() {
+            // Child process: run real `init_community()` and report whether
+            // `CIELON_INSTALLED_AT` survived.
+            unsafe {
+                init_community();
+            }
+            let survived = std::env::var_os("CIELON_INSTALLED_AT")
+                .map(|v| v.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            println!("INSTALLED_AT={survived}");
+            return;
+        }
+
+        let current_exe = std::env::current_exe().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let apps = root.path().join("Applications");
+        let bundle = apps.join("Cielon Community.app");
+        std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+        std::fs::write(bundle.join("Contents/Info.plist"), "<plist></plist>").unwrap();
+
+        // 1. Valid staged trial binary in `.cielon-update-*` keeps CIELON_INSTALLED_AT.
+        let stage_exe = apps.join(".cielon-update-child/Cielon Community.app/Contents/MacOS/cielon-test");
+        std::fs::create_dir_all(stage_exe.parent().unwrap()).unwrap();
+        std::fs::copy(&current_exe, &stage_exe).unwrap();
+        let valid_out = std::process::Command::new(&stage_exe)
+            .args([
+                "--exact",
+                "tests::init_community_child_preserves_valid_trial_and_strips_hostile_installed_at",
+                "--nocapture",
+            ])
+            .env(PROBE_ENV, "1")
+            .env("CIELON_INSTALLED_AT", &bundle)
+            .output()
+            .unwrap();
+        assert!(valid_out.status.success(), "valid child failed: {:?}", valid_out);
+        let valid_stdout = String::from_utf8_lossy(&valid_out.stdout);
+        let expected_line = format!("INSTALLED_AT={}", bundle.display());
+        assert!(
+            valid_stdout.contains(&expected_line),
+            "valid trial must preserve CIELON_INSTALLED_AT, got: {valid_stdout}"
+        );
+
+        // 2. Normal binary with ambient/hostile CIELON_INSTALLED_AT has it stripped.
+        let hostile_out = std::process::Command::new(&current_exe)
+            .args([
+                "--exact",
+                "tests::init_community_child_preserves_valid_trial_and_strips_hostile_installed_at",
+                "--nocapture",
+            ])
+            .env(PROBE_ENV, "1")
+            .env("CIELON_INSTALLED_AT", &bundle)
+            .output()
+            .unwrap();
+        assert!(hostile_out.status.success(), "hostile child failed: {:?}", hostile_out);
+        let hostile_stdout = String::from_utf8_lossy(&hostile_out.stdout);
+        assert!(
+            hostile_stdout.contains("INSTALLED_AT=\n") || hostile_stdout.ends_with("INSTALLED_AT="),
+            "hostile/ambient CIELON_INSTALLED_AT must be stripped, got: {hostile_stdout}"
+        );
     }
 }

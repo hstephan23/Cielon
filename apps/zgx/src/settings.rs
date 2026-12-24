@@ -8,33 +8,47 @@ use crate::plugins::{json_value, value_json};
 
 type Outcome = &'static str;
 
-const ENGINE_METHODS: &[&str] = &[
+const ENGINE_READ_METHODS: &[&str] = &[
     "GetCommitCredit",
-    "SetCommitCredit",
     "WorktreeStorage",
     "GetWorktreeSettings",
-    "SetWorktreeSettings",
     "GetTitleSettings",
-    "SetTitleSettings",
     "GetNativeSubagents",
-    "SetNativeSubagents",
     "GetCodeMode",
-    "SetCodeMode",
     "GetZeronMcpOnly",
-    "SetZeronMcpOnly",
     "GetBackgroundSettings",
-    "SetBackgroundSettings",
     "SetViewportFocus",
     "GetNavigatorSettings",
-    "SetNavigatorSettings",
     "ListCrew",
     "GetMissionBoard",
+];
+
+const ENGINE_MUTATING_METHODS: &[&str] = &[
+    "SetCommitCredit",
+    "SetWorktreeSettings",
+    "SetTitleSettings",
+    "SetNativeSubagents",
+    "SetCodeMode",
+    "SetZeronMcpOnly",
+    "SetBackgroundSettings",
+    "SetNavigatorSettings",
     "UpsertMissionBoard",
     "LandMissionTask",
     "DiscardMissionTask",
     "ContinueNavigator",
     "RestoreMissionWorktree",
 ];
+
+fn check_engine_method(method: &str) -> Result<(), String> {
+    if ENGINE_READ_METHODS.contains(&method) {
+        return Ok(());
+    }
+    if ENGINE_MUTATING_METHODS.contains(&method) {
+        return crate::plugins::preview::refuse(&format!("settings.engine.{method}"));
+    }
+    crate::plugins::preview::refuse(&format!("settings.engine.{method}"))?;
+    Err("refused".into())
+}
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     install_host(host);
@@ -199,13 +213,17 @@ pub(crate) fn install_host(host: &ScriptHost) {
         ]))
     });
     host.async_action("notifications.set", |args| {
+        let allowed = crate::plugins::preview::refuse("notifications.set");
         let mut changes = serde_json::Map::new();
         for (field, key) in [("desktop", BANNERS), ("background_only", BACKGROUND_ONLY), ("agent_updates", AGENT_UPDATES)] {
             if let Some(Value::Bool(on)) = args.field(field) {
                 changes.insert(key.into(), Json::Bool(*on));
             }
         }
-        async move { write_ui_settings(changes).map(|()| Value::Nil).map_err(|()| "failed".to_string()) }
+        async move {
+            allowed?;
+            write_ui_settings(changes).map(|()| Value::Nil).map_err(|()| "failed".to_string())
+        }
     });
     host.async_action("streamer.set", |on| {
         let allowed = crate::plugins::preview::refuse("streamer.set");
@@ -243,8 +261,10 @@ pub(crate) fn install_host(host: &ScriptHost) {
         std::thread::spawn(move || play(data));
     });
     host.async_action("wallpaper.keep", |args| {
+        let allowed = crate::plugins::preview::refuse("wallpaper.keep");
         let path = args.field("path").map(text).unwrap_or_default();
         async move {
+            allowed?;
             if !std::path::Path::new(&path).is_absolute() {
                 return Err("invalid".to_string());
             }
@@ -259,6 +279,9 @@ pub(crate) fn install_host(host: &ScriptHost) {
         }
     });
     host.action("wallpaper.forget", |args| {
+        if crate::plugins::preview::refuse_aloud("wallpaper.forget") {
+            return;
+        }
         let path = args.field("path").map(text).unwrap_or_default();
         if let Some(dir) = engine::data_dir() {
             forget_wallpaper(&path, &dir.join(WALLPAPER_DIR));
@@ -268,10 +291,9 @@ pub(crate) fn install_host(host: &ScriptHost) {
     host.async_action("settings.engine", |args| {
         let method = args.field("method").map(text).unwrap_or_default();
         let params = args.field("params").map(value_json).unwrap_or(json!({}));
+        let allowed = check_engine_method(&method);
         async move {
-            if !ENGINE_METHODS.contains(&method.as_str()) {
-                return Err("refused".into());
-            }
+            allowed?;
             let params = if params.is_object() { params } else { json!({}) };
             engine::get()
                 .call(&method, params)
@@ -1027,5 +1049,28 @@ mod tests {
         assert_eq!(outcome(404, &json!({})), "not_found");
         assert_eq!(outcome(429, &json!({})), "rate_limited");
         assert_eq!(outcome(502, &json!({})), "failed");
+    }
+
+    #[test]
+    fn settings_engine_refuses_mutating_methods_in_preview_but_allows_reads() {
+        use crate::plugins::preview::{self, Preview};
+
+        preview::set(None);
+        for &method in ENGINE_READ_METHODS.iter().chain(ENGINE_MUTATING_METHODS.iter()) {
+            assert_eq!(check_engine_method(method), Ok(()), "outside preview: {method}");
+        }
+        assert_eq!(check_engine_method("ListAccounts"), Err("refused".into()));
+
+        preview::set(Some(Preview { id: "agent".into(), name: "Sleek".into() }));
+        for &method in ENGINE_READ_METHODS {
+            assert_eq!(check_engine_method(method), Ok(()), "read method must work in preview: {method}");
+        }
+        for &method in ENGINE_MUTATING_METHODS {
+            let err = check_engine_method(method).expect_err(&format!("mutating method must be refused in preview: {method}"));
+            assert!(preview::refused(&err), "{method}: unexpected error {err}");
+        }
+        let unknown_err = check_engine_method("ListAccounts").expect_err("unknown method must be refused in preview");
+        assert!(preview::refused(&unknown_err), "unknown method: unexpected error {unknown_err}");
+        preview::set(None);
     }
 }

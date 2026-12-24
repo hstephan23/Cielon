@@ -97,12 +97,20 @@ pub fn install(host: &ScriptHost) {
     let a = updates.clone();
     host.async_action("updates.run", move |args| {
         let a = a.clone();
-        async move { a.run(args).await }
+        let allowed = crate::plugins::preview::refuse("updates.run");
+        async move {
+            allowed?;
+            a.run(args).await
+        }
     });
     let a = updates;
     host.async_action("updates.apply_zeron", move |args| {
         let a = a.clone();
-        async move { a.apply_zeron(args).await }
+        let allowed = crate::plugins::preview::refuse("updates.apply_zeron");
+        async move {
+            allowed?;
+            a.apply_zeron(args).await
+        }
     });
 }
 

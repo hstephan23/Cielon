@@ -1975,6 +1975,91 @@ pub fn validated_windows_trial_install_dir(
     Some(dir)
 }
 
+/// Validate `CIELON_INSTALLED_AT` for a macOS update trial binary at `exe`.
+///
+/// Only accepts `installed_at_env` when it is a non-empty absolute path to a
+/// real `.app` bundle containing `Contents/Info.plist`, and `exe` resolves to
+/// a real file inside a `.cielon-update-*` (or `.{bundle_name}.new-*`) staging
+/// directory directly inside that `.app`'s parent directory. Prevents an
+/// ambient or hostile `CIELON_INSTALLED_AT` from spoofing `InstallKind::MacApp`.
+pub fn validated_macos_trial_install_dir(
+    exe: &Path,
+    installed_at_env: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let raw = installed_at_env.filter(|v| !v.is_empty())?;
+    let bundle = PathBuf::from(raw);
+    if !bundle.is_absolute()
+        || bundle.extension().and_then(|e| e.to_str()) != Some("app")
+        || !is_real_dir(&bundle)
+        || !is_real_dir(&bundle.join("Contents"))
+        || !is_real_file(&bundle.join("Contents").join("Info.plist"))
+    {
+        return None;
+    }
+    let bundle_name = bundle.file_name()?.to_str()?;
+    let bundle_parent = bundle.parent()?;
+    let canon_bundle_parent = std::fs::canonicalize(bundle_parent).ok()?;
+    let canon_exe = std::fs::canonicalize(exe).ok()?;
+    if !canon_exe.is_file() {
+        return None;
+    }
+    let rel = canon_exe.strip_prefix(&canon_bundle_parent).ok()?;
+    let mut components = rel.components();
+    let stage_component = components.next()?;
+    // `exe` must live inside the staging directory (not be the staging dir itself).
+    components.next()?;
+    let stage_name = stage_component.as_os_str().to_str()?;
+
+    let new_prefix = format!(".{bundle_name}.new-");
+    let is_cielon_update_stage =
+        stage_name.starts_with(".cielon-update-") && stage_name.len() > ".cielon-update-".len();
+    let is_mac_bundle_stage =
+        stage_name.starts_with(&new_prefix) && stage_name.len() > new_prefix.len();
+    if !is_cielon_update_stage && !is_mac_bundle_stage {
+        return None;
+    }
+
+    let stage_dir = bundle_parent.join(stage_component);
+    if !is_real_dir(&stage_dir) {
+        return None;
+    }
+    if is_mac_bundle_stage {
+        let canon_stage = std::fs::canonicalize(&stage_dir).ok()?;
+        let stage_rel = canon_exe.strip_prefix(&canon_stage).ok()?;
+        if !stage_rel.starts_with(Path::new("Contents").join("MacOS"))
+            || !is_real_dir(&stage_dir.join("Contents"))
+            || !is_real_file(&stage_dir.join("Contents").join("Info.plist"))
+        {
+            return None;
+        }
+    }
+    Some(bundle)
+}
+
+/// Returns whether `installed_at_env` (`CIELON_INSTALLED_AT`) identifies a
+/// verified staged update trial for the executable at `exe` on this platform.
+pub fn is_valid_trial_installed_at(
+    exe: &Path,
+    installed_at_env: Option<&std::ffi::OsStr>,
+) -> bool {
+    #[cfg(windows)]
+    {
+        let canonical = std::fs::canonicalize(exe).ok().map(strip_verbatim_prefix);
+        let effective = canonical.as_deref().unwrap_or(exe);
+        validated_windows_trial_install_dir(effective, installed_at_env, Some(app_version()))
+            .is_some()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        validated_macos_trial_install_dir(exe, installed_at_env).is_some()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (exe, installed_at_env);
+        false
+    }
+}
+
 /// Where this process was installed from, resolved once: an update moves
 /// the running image aside (Windows renames it to `zeron.exe.old`), and a
 /// long-running engine must still recognise the installation it belongs to.
@@ -2003,12 +2088,14 @@ pub fn detect_install() -> InstallKind {
                 let home = std::env::var_os("HOME").map(PathBuf::from);
                 return detect_install_from(effective, home.as_deref());
             }
-            #[cfg(not(windows))]
-            if let Some(installed) = std::env::var_os(INSTALLED_AT_ENV)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
+            #[cfg(target_os = "macos")]
             {
-                return InstallKind::MacApp { bundle: installed };
+                let env_val = std::env::var_os(INSTALLED_AT_ENV);
+                if let Some(installed) =
+                    validated_macos_trial_install_dir(&exe, env_val.as_deref())
+                {
+                    return InstallKind::MacApp { bundle: installed };
+                }
             }
             #[cfg(not(windows))]
             {
@@ -5996,6 +6083,128 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn validated_macos_trial_install_dir_accepts_staged_trials_and_rejects_spoofing() {
+        let root = tempfile::tempdir().unwrap();
+        let apps = root.path().join("Applications");
+        let bundle = apps.join("Cielon Community.app");
+        let bundle_macos = bundle.join("Contents/MacOS");
+        std::fs::create_dir_all(&bundle_macos).unwrap();
+        std::fs::write(bundle.join("Contents/Info.plist"), "<plist></plist>").unwrap();
+        let installed_exe = bundle_macos.join("cielon");
+        std::fs::write(&installed_exe, "").unwrap();
+
+        // Valid `.cielon-update-*` staging directory directly inside `.app`'s parent.
+        let stage = apps.join(".cielon-update-abc");
+        let stage_exe = stage.join("Cielon Community.app/Contents/MacOS/cielon");
+        std::fs::create_dir_all(stage_exe.parent().unwrap()).unwrap();
+        std::fs::write(&stage_exe, "").unwrap();
+        assert_eq!(
+            validated_macos_trial_install_dir(&stage_exe, Some(bundle.as_os_str())),
+            Some(bundle.clone())
+        );
+
+        // Valid `.{bundle_name}.new-*` macOS bundle trial directly inside `.app`'s parent.
+        let new_stage = apps.join(".Cielon Community.app.new-trial1");
+        let new_stage_exe = new_stage.join("Contents/MacOS/cielon");
+        std::fs::create_dir_all(new_stage_exe.parent().unwrap()).unwrap();
+        std::fs::write(new_stage.join("Contents/Info.plist"), "<plist></plist>").unwrap();
+        std::fs::write(&new_stage_exe, "").unwrap();
+        assert_eq!(
+            validated_macos_trial_install_dir(&new_stage_exe, Some(bundle.as_os_str())),
+            Some(bundle.clone())
+        );
+
+        // Ambient/hostile cases must all be rejected:
+        // 1. Empty or relative `CIELON_INSTALLED_AT`.
+        assert_eq!(
+            validated_macos_trial_install_dir(&stage_exe, Some(std::ffi::OsStr::new(""))),
+            None
+        );
+        assert_eq!(
+            validated_macos_trial_install_dir(&stage_exe, Some(std::ffi::OsStr::new("Cielon.app"))),
+            None
+        );
+        // 2. Non-.app target or missing Contents/Info.plist.
+        let not_app = apps.join("NotAnApp");
+        std::fs::create_dir_all(not_app.join("Contents")).unwrap();
+        std::fs::write(not_app.join("Contents/Info.plist"), "<plist></plist>").unwrap();
+        assert_eq!(
+            validated_macos_trial_install_dir(&stage_exe, Some(not_app.as_os_str())),
+            None
+        );
+        let no_plist = apps.join("NoPlist.app");
+        std::fs::create_dir_all(no_plist.join("Contents")).unwrap();
+        assert_eq!(
+            validated_macos_trial_install_dir(&stage_exe, Some(no_plist.as_os_str())),
+            None
+        );
+        // 3. Normal installed exe cannot be spoofed via CIELON_INSTALLED_AT.
+        assert_eq!(
+            validated_macos_trial_install_dir(&installed_exe, Some(bundle.as_os_str())),
+            None
+        );
+        // 4. Exe in another parent directory or nested subdir cannot spoof bundle.
+        let other_dir = root.path().join("Other/.cielon-update-abc");
+        let other_exe = other_dir.join("cielon");
+        std::fs::create_dir_all(&other_dir).unwrap();
+        std::fs::write(&other_exe, "").unwrap();
+        assert_eq!(
+            validated_macos_trial_install_dir(&other_exe, Some(bundle.as_os_str())),
+            None
+        );
+        let nested_exe = apps.join("sub/.cielon-update-abc/cielon");
+        std::fs::create_dir_all(nested_exe.parent().unwrap()).unwrap();
+        std::fs::write(&nested_exe, "").unwrap();
+        assert_eq!(
+            validated_macos_trial_install_dir(&nested_exe, Some(bundle.as_os_str())),
+            None
+        );
+        // 5. Bare `.cielon-update-` with empty suffix is rejected.
+        let bare_stage_exe = apps.join(".cielon-update-/cielon");
+        std::fs::create_dir_all(bare_stage_exe.parent().unwrap()).unwrap();
+        std::fs::write(&bare_stage_exe, "").unwrap();
+        assert_eq!(
+            validated_macos_trial_install_dir(&bare_stage_exe, Some(bundle.as_os_str())),
+            None
+        );
+        // 6. Symlinked `.app` bundle or symlinked staging dir is rejected.
+        #[cfg(unix)]
+        {
+            let linked_app = apps.join("Linked.app");
+            std::os::unix::fs::symlink(&bundle, &linked_app).unwrap();
+            assert_eq!(
+                validated_macos_trial_install_dir(&stage_exe, Some(linked_app.as_os_str())),
+                None
+            );
+            let outside = root.path().join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("cielon"), "").unwrap();
+            let linked_stage = apps.join(".cielon-update-link");
+            std::os::unix::fs::symlink(&outside, &linked_stage).unwrap();
+            assert_eq!(
+                validated_macos_trial_install_dir(
+                    &linked_stage.join("cielon"),
+                    Some(bundle.as_os_str())
+                ),
+                None
+            );
+        }
+
+        // Platform helper `is_valid_trial_installed_at` matches platform rules.
+        #[cfg(target_os = "macos")]
+        {
+            assert!(is_valid_trial_installed_at(&stage_exe, Some(bundle.as_os_str())));
+            assert!(is_valid_trial_installed_at(&new_stage_exe, Some(bundle.as_os_str())));
+            assert!(!is_valid_trial_installed_at(&installed_exe, Some(bundle.as_os_str())));
+            assert!(!is_valid_trial_installed_at(&other_exe, Some(bundle.as_os_str())));
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            assert!(!is_valid_trial_installed_at(&stage_exe, Some(bundle.as_os_str())));
+        }
     }
 
     #[test]
