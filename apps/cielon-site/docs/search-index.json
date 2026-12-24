@@ -233,6 +233,14 @@
   },
   {
     "title": "Navigators & Fleets",
+    "section": "Mission Control in Cielon Horizon",
+    "category": "Core Workspace",
+    "url": "/docs/navigators#mission-control-in-cielon-horizon",
+    "snippet": "Choose Cielon Horizon in Settings → Templates, then open Mission Control from the sidebar or search for it with ⌘K on Mac or Ctrl+K on Windows. Mission Control …",
+    "text": "Choose Cielon Horizon in Settings → Templates, then open Mission Control from the sidebar or search for it with ⌘K on Mac or Ctrl+K on Windows. Mission Control uses your existing sessions. Choose New Navigator to start your first mission. Swipe horizontally, drag the cards, or use the arrow keys to browse your Navigators. Open All Navigators to see the gallery. Select a request under Needs your attention to review it in the chat that asked. Opening the request leaves the decision to you. Open a Navigator and drag the orbit to move its chats around the captain. Click a chat once to inspect it o"
+  },
+  {
+    "title": "Navigators & Fleets",
     "section": "Built-in & custom Fleet Presets",
     "category": "Core Workspace",
     "url": "/docs/navigators#built-in-custom-fleet-presets",
