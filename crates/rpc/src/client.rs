@@ -80,6 +80,22 @@ fn send_cancel_nonblocking(out: &mpsc::Sender<String>, id: u64) {
     }
 }
 
+// The reader removes completed calls before waking the waiter. An entry
+// still present on drop belongs to a cancelled (possibly unsent) request.
+struct CallGuard<'a> {
+    client: &'a RpcClient,
+    id: u64,
+    sent: bool,
+}
+
+impl Drop for CallGuard<'_> {
+    fn drop(&mut self) {
+        if self.client.shared.lock().remove(&self.id).is_some() && self.sent {
+            send_cancel_nonblocking(&self.client.out, self.id);
+        }
+    }
+}
+
 impl RpcClient {
     pub fn new(out: mpsc::Sender<String>, mut inbound: mpsc::Receiver<String>) -> Self {
         let shared = Arc::new(Shared {
@@ -155,16 +171,19 @@ impl RpcClient {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.shared.lock().insert(id, Pending::Call(tx));
+        let mut guard = CallGuard {
+            client: self,
+            id,
+            sent: false,
+        };
         self.send(ClientFrame {
             id,
             method: Some(method.into()),
             params,
             cancel: false,
         })
-        .await
-        .inspect_err(|_| {
-            self.shared.lock().remove(&id);
-        })?;
+        .await?;
+        guard.sent = true;
         rx.await.map_err(|_| RpcError::Closed)?
     }
 
@@ -516,4 +535,27 @@ async fn dial(url: &str, token: Option<&str>) -> Result<RpcClient, DialError> {
         }
     });
     Ok(client)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn timed_out_call_releases_pending_entry_and_cancels() {
+        let (out, mut wire) = mpsc::channel(2);
+        let (_peer, inbound) = mpsc::channel(1);
+        let client = RpcClient::new(out, inbound);
+        let call = client.call("slow", serde_json::Value::Null);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), call)
+                .await
+                .is_err()
+        );
+        assert_eq!(client.outstanding(), 0);
+        let request: ClientFrame = serde_json::from_str(&wire.try_recv().unwrap()).unwrap();
+        let cancel: ClientFrame = serde_json::from_str(&wire.try_recv().unwrap()).unwrap();
+        assert!(cancel.cancel);
+        assert_eq!(cancel.id, request.id);
+    }
 }

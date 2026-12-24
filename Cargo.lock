@@ -1227,6 +1227,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "cielon-sim"
+version = "0.3.36"
+dependencies = [
+ "chrono",
+ "cielon-doc",
+ "cielon-proto",
+ "cielon-rpc",
+ "cielon-sync",
+ "futures",
+ "loro",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "cielon-sync"
 version = "0.3.36"
 dependencies = [
