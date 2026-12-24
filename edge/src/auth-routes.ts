@@ -69,6 +69,9 @@ const useNativeDirectory = (env: Env, caller: Verified): boolean =>
   caller.userId.startsWith("cid_") ||
   (env.AUTH_MODE === "hybrid" && !env.WORKOS_API_KEY);
 
+const isHybridWithWorkOs = (env: Env): boolean =>
+  env.AUTH_MODE === "hybrid" && Boolean(env.WORKOS_API_KEY);
+
 const orgLimit = (limit: number): Response => json({ error: "org_limit", limit }, 409);
 
 const authFailed = (e: unknown): Response =>
@@ -611,11 +614,33 @@ const deleteMe = async (request: Request, env: Env, apiKey: string, userId: stri
   if (!(await callUserDirectory(env, (d) => d.hasStepUp(userId, stepUp), { safeToRetry: true }))) {
     return stepUpRequired();
   }
-  let orgs: Awaited<ReturnType<typeof listOrgs>>;
+  let workosOrgs: Awaited<ReturnType<typeof listOrgs>>;
   try {
-    orgs = await listOrgs(apiKey, userId);
+    workosOrgs = await listOrgs(apiKey, userId);
   } catch (e) {
     return upstream(e, "me");
+  }
+  const hybrid = isHybridWithWorkOs(env);
+  const workosOrgIds = new Set(workosOrgs.map((o) => o.organizationId));
+  let orgs: OrgMembership[] = workosOrgs;
+  if (hybrid && env.USER_DIRECTORY) {
+    let nativeOrgs: OrgMembership[];
+    try {
+      nativeOrgs = await callUserDirectory(env, (d) => d.listUserOrgs(userId), { safeToRetry: true });
+    } catch {
+      return unavailable();
+    }
+    const merged = new Map<string, OrgMembership>();
+    for (const o of workosOrgs) merged.set(o.organizationId, o);
+    for (const o of nativeOrgs) {
+      const existing = merged.get(o.organizationId);
+      if (!existing) {
+        merged.set(o.organizationId, o);
+      } else if (existing.role !== "admin" && o.role === "admin") {
+        merged.set(o.organizationId, { ...existing, role: "admin" });
+      }
+    }
+    orgs = [...merged.values()];
   }
   const locked = await lockOrgs(env, orgs.filter((o) => o.role === "admin").map((o) => o.organizationId));
   if (!locked) return busy();
@@ -623,10 +648,17 @@ const deleteMe = async (request: Request, env: Env, apiKey: string, userId: stri
     const alone: string[] = [];
     try {
       for (const org of orgs) {
-        const others = (await listOrgMembers(apiKey, org.organizationId)).filter((m) => m.userId !== userId);
+        const members =
+          hybrid && env.USER_DIRECTORY
+            ? await unionHybridOrgMembers(env, apiKey, org.organizationId, false)
+            : await listOrgMembers(apiKey, org.organizationId);
+        const self = members.find((m) => m.userId === userId);
+        if (hybrid && !self) continue;
+        const others = members.filter((m) => m.userId !== userId);
+        const selfRole = self ? self.role : org.role;
         if (others.length === 0) {
           alone.push(org.organizationId);
-        } else if (org.role === "admin" && !others.some((m) => m.role === "admin")) {
+        } else if (selfRole === "admin" && !others.some((m) => m.role === "admin")) {
           return json({ error: "last_admin", organization: org.name }, 409);
         }
       }
@@ -639,7 +671,11 @@ const deleteMe = async (request: Request, env: Env, apiKey: string, userId: stri
     } catch {
     }
     try {
-      for (const organizationId of alone) await deleteOrg(apiKey, organizationId);
+      for (const organizationId of alone) {
+        if (!hybrid || workosOrgIds.has(organizationId)) {
+          await deleteOrg(apiKey, organizationId);
+        }
+      }
       await deleteUser(apiKey, userId);
     } catch (e) {
       return upstream(e, "me");
@@ -937,24 +973,35 @@ const deleteNativeMe = async (request: Request, env: Env, userId: string): Promi
     return stepUpRequired();
   }
   const orgs = await callUserDirectory(env, (d) => d.listUserOrgs(userId), { safeToRetry: true });
+  const hybrid = isHybridWithWorkOs(env);
   const locked = await lockOrgs(env, orgs.filter((o) => o.role === "admin").map((o) => o.organizationId));
   if (!locked) return busy();
   try {
     const alone: string[] = [];
-    for (const org of orgs) {
-      const others = (await callUserDirectory(env, (d) => d.listNativeOrgMembers(org.organizationId), { safeToRetry: true })).filter(
-        (m) => m.userId !== userId
-      );
-      if (others.length === 0) {
-        alone.push(org.organizationId);
-      } else if (org.role === "admin" && !others.some((m) => m.role === "admin")) {
-        return json({ error: "last_admin", organization: org.name }, 409);
+    try {
+      for (const org of orgs) {
+        const members = hybrid
+          ? await unionHybridOrgMembers(env, env.WORKOS_API_KEY!, org.organizationId, true)
+          : await callUserDirectory(env, (d) => d.listNativeOrgMembers(org.organizationId), { safeToRetry: true });
+        const others = members.filter((m) => m.userId !== userId);
+        if (others.length === 0) {
+          alone.push(org.organizationId);
+        } else if (org.role === "admin" && !others.some((m) => m.role === "admin")) {
+          return json({ error: "last_admin", organization: org.name }, 409);
+        }
       }
+    } catch (e) {
+      return upstream(e, "me");
     }
     const photoKey = profile.photoKey;
     const deletedAt = new Date().toISOString();
     const aloneSet = new Set(alone);
     for (const organizationId of alone) {
+      if (hybrid) {
+        await deleteOrg(env.WORKOS_API_KEY!, organizationId).catch((e: unknown) =>
+          console.warn("auth/me: workos org delete mirror failed", e instanceof Error ? e.name : "error")
+        );
+      }
       await callUserDirectory(
         env,
         (d) =>
@@ -1049,24 +1096,133 @@ const orgSettingsRoute = (parts: readonly string[], method: string): OrgHandler 
   return undefined;
 };
 
+const listWorkOsOrgMembersSafe = async (apiKey: string, orgId: string): Promise<OrgMember[]> => {
+  try {
+    return await listOrgMembers(apiKey, orgId);
+  } catch (e) {
+    if (e instanceof WorkOsAuthFailed && e.status === 404) return [];
+    throw e;
+  }
+};
+
+/** Union active members across WorkOS and `UserDirectory` in hybrid mode.
+ *  - Active `UserDirectory` rows are always included.
+ *  - A WorkOS member who also has an active `UserDirectory` row is merged by `userId`
+ *    with effective admin requiring BOTH stores to agree on `"admin"` (matching `gate()`).
+ *  - A WorkOS member who was recorded in `UserDirectory` for this org but is no longer
+ *    active there (tombstoned / inactivated / deleted) is excluded. */
+const unionHybridOrgMembers = async (
+  env: Env,
+  apiKey: string,
+  orgId: string,
+  preferNativeIds: boolean
+): Promise<OrgMember[]> => {
+  if (!env.USER_DIRECTORY) return listWorkOsOrgMembersSafe(apiKey, orgId);
+  const [workosMembers, nativeMembers, recordedIds] = await Promise.all([
+    listWorkOsOrgMembersSafe(apiKey, orgId),
+    callUserDirectory(env, (d) => d.listNativeOrgMembers(orgId), { safeToRetry: true }),
+    callUserDirectory(env, (d) => d.orgMemberIds(orgId), { safeToRetry: true })
+  ]);
+  const recordedSet = new Set(recordedIds);
+  const nativeByUser = new Map<string, OrgMember>();
+  const byUser = new Map<string, OrgMember>();
+  for (const m of nativeMembers) {
+    const entry: OrgMember = {
+      membershipId: m.membershipId,
+      userId: m.userId,
+      role: m.role,
+      status: m.status,
+      createdAt: m.createdAt
+    };
+    nativeByUser.set(m.userId, entry);
+    byUser.set(m.userId, entry);
+  }
+  for (const w of workosMembers) {
+    const native = nativeByUser.get(w.userId);
+    if (native) {
+      const effectiveRole =
+        w.role === "admin" && native.role === "admin"
+          ? "admin"
+          : native.role === "admin"
+            ? w.role
+            : native.role;
+      byUser.set(w.userId, {
+        membershipId: preferNativeIds ? native.membershipId : w.membershipId,
+        userId: w.userId,
+        role: effectiveRole,
+        status: w.status,
+        createdAt: preferNativeIds ? native.createdAt : w.createdAt
+      });
+    } else if (!recordedSet.has(w.userId)) {
+      byUser.set(w.userId, w);
+    }
+  }
+  return [...byUser.values()];
+};
+
+/** Enforce `UserDirectory` and `OrgRoom` revocations / demotions for WorkOS callers
+ *  in `AUTH_MODE=hybrid` so native admin actions take effect immediately even if
+ *  WorkOS has not yet reflected the change. */
+const hybridDirectoryRefusal = async (
+  env: Env,
+  orgId: string,
+  userId: string,
+  admin: boolean
+): Promise<Response | undefined> => {
+  if (!isHybridWithWorkOs(env)) return undefined;
+  if (env.USER_DIRECTORY) {
+    let status: Awaited<ReturnType<DurableObjectStub<UserDirectory>["orgMembershipStatus"]>>;
+    try {
+      status = await callUserDirectory(env, (d) => d.orgMembershipStatus(orgId, userId), {
+        safeToRetry: true
+      });
+    } catch {
+      return unavailable();
+    }
+    if (status.orgDeleted || status.memberDeleted) return forbidden();
+    if (status.memberStatus !== null && status.memberStatus !== "active") return forbidden();
+    if (admin && status.memberStatus === "active" && status.memberRole !== "admin") return forbidden();
+  }
+  if (env.ORG_ROOMS) {
+    let roomState: { readonly purged: boolean; readonly revoked: boolean };
+    try {
+      roomState = await callOrgRoom(env, orgId, (r) => r.getOrgCloudAndVaultState(userId), {
+        safeToRetry: true
+      });
+    } catch {
+      return unavailable();
+    }
+    if (roomState.purged || roomState.revoked) return forbidden();
+  }
+  return undefined;
+};
+
 const ctxListUserOrgs = async (ctx: OrgContext): Promise<OrgMembership[]> =>
   ctx.native
     ? callUserDirectory(ctx.env, (d) => d.listUserOrgs(ctx.userId), { safeToRetry: true })
     : listOrgs(ctx.apiKey!, ctx.userId);
 
-const ctxListOrgMembers = async (ctx: OrgContext): Promise<OrgMember[]> =>
-  ctx.native
+const ctxListOrgMembers = async (ctx: OrgContext): Promise<OrgMember[]> => {
+  if (isHybridWithWorkOs(ctx.env) && ctx.env.USER_DIRECTORY) {
+    return unionHybridOrgMembers(ctx.env, ctx.apiKey!, ctx.orgId, ctx.native);
+  }
+  return ctx.native
     ? callUserDirectory(ctx.env, (d) => d.listNativeOrgMembers(ctx.orgId), { safeToRetry: true })
     : listOrgMembers(ctx.apiKey!, ctx.orgId);
+};
 
 const gate = async (ctx: OrgContext, admin: boolean): Promise<Response | undefined> => {
   try {
     const membership = (await ctxListUserOrgs(ctx)).find((m) => m.organizationId === ctx.orgId);
     if (!membership || (admin && membership.role !== "admin")) return forbidden();
-    return undefined;
   } catch (e) {
     return authFailed(e);
   }
+  if (!ctx.native) {
+    const refused = await hybridDirectoryRefusal(ctx.env, ctx.orgId, ctx.userId, admin);
+    if (refused) return refused;
+  }
+  return undefined;
 };
 
 const patchOrg: OrgHandler = async (ctx) => {
@@ -1168,15 +1324,167 @@ const listMembers: OrgHandler = async (ctx) => {
 const otherMembership = async (ctx: OrgContext): Promise<MembershipRef | Response> => {
   let membership: MembershipRef | undefined;
   try {
-    membership = ctx.native
-      ? await callUserDirectory(ctx.env, (d) => d.getNativeMembership(ctx.itemId!), { safeToRetry: true })
-      : await getMembership(ctx.apiKey!, ctx.itemId!);
+    if (ctx.native) {
+      membership = await callUserDirectory(ctx.env, (d) => d.getNativeMembership(ctx.itemId!), { safeToRetry: true });
+      if (!membership && isHybridWithWorkOs(ctx.env)) {
+        membership = await getMembership(ctx.apiKey!, ctx.itemId!);
+      }
+    } else {
+      membership = await getMembership(ctx.apiKey!, ctx.itemId!);
+      if (!membership && isHybridWithWorkOs(ctx.env) && ctx.env.USER_DIRECTORY) {
+        membership = await callUserDirectory(ctx.env, (d) => d.getNativeMembership(ctx.itemId!), { safeToRetry: true });
+      }
+    }
   } catch (e) {
     return upstream(e, "members");
   }
   if (!membership || membership.organizationId !== ctx.orgId) return notFound();
   if (membership.userId === ctx.userId) return json({ error: "self" }, 400);
   return membership;
+};
+
+const removeDirectoryMembershipsForUser = async (
+  env: Env,
+  membership: {
+    readonly membershipId: string;
+    readonly organizationId: string;
+    readonly userId: string;
+    readonly role: string | null;
+    readonly status: string;
+    readonly createdAt: string;
+  },
+  now: string,
+  swallowErrors: boolean
+): Promise<void> => {
+  if (!env.USER_DIRECTORY) return;
+  const run = async () => {
+    const active = await callUserDirectory(env, (d) => d.listNativeOrgMembers(membership.organizationId), {
+      safeToRetry: true
+    });
+    const matching = active.filter((m) => m.userId === membership.userId);
+    if (matching.length > 0) {
+      for (const row of matching) {
+        await callUserDirectory(env, (d) => d.removeNativeMembership(row.membershipId, now), {
+          safeToRetry: false
+        });
+      }
+      return;
+    }
+    await callUserDirectory(
+      env,
+      (d) =>
+        d.removeMembership(
+          {
+            id: membership.membershipId,
+            organization_id: membership.organizationId,
+            user_id: membership.userId,
+            role: membership.role,
+            status: "inactive",
+            created_at: membership.createdAt,
+            updated_at: now
+          },
+          now
+        ),
+      { safeToRetry: false }
+    );
+  };
+  if (swallowErrors) {
+    await run().catch((e: unknown) =>
+      console.warn("auth/orgs: membership tombstone failed", e instanceof Error ? e.name : "error")
+    );
+  } else {
+    await run();
+  }
+};
+
+const setDirectoryRoleForUser = async (
+  env: Env,
+  membership: MembershipRef,
+  role: string,
+  swallowErrors: boolean
+): Promise<void> => {
+  if (!env.USER_DIRECTORY) return;
+  const run = async () => {
+    const active = await callUserDirectory(env, (d) => d.listNativeOrgMembers(membership.organizationId), {
+      safeToRetry: true
+    });
+    const matching = active.filter((m) => m.userId === membership.userId);
+    if (matching.length > 0) {
+      for (const row of matching) {
+        await callUserDirectory(env, (d) => d.setNativeMembershipRole(row.membershipId, role), {
+          safeToRetry: false
+        });
+      }
+      return;
+    }
+    const status = await callUserDirectory(env, (d) => d.orgMembershipStatus(membership.organizationId, membership.userId), {
+      safeToRetry: true
+    });
+    if (status.memberDeleted || status.orgDeleted) return;
+    const now = new Date().toISOString();
+    await callUserDirectory(
+      env,
+      (d) =>
+        d.upsertMembership({
+          id: membership.membershipId,
+          organization_id: membership.organizationId,
+          user_id: membership.userId,
+          role,
+          status: membership.status,
+          created_at: membership.createdAt,
+          updated_at: now
+        }),
+      { safeToRetry: false }
+    );
+  };
+  if (swallowErrors) {
+    await run().catch((e: unknown) =>
+      console.warn("auth/orgs: directory role mirror failed", e instanceof Error ? e.name : "error")
+    );
+  } else {
+    await run();
+  }
+};
+
+const mirrorWorkOsRemoval = async (apiKey: string, orgId: string, userId: string): Promise<void> => {
+  try {
+    const workosMemberships = (await listOrgs(apiKey, userId)).filter((m) => m.organizationId === orgId);
+    for (const wm of workosMemberships) {
+      try {
+        await removeMembership(apiKey, wm.id);
+      } catch (e) {
+        if (!(e instanceof WorkOsAuthFailed && e.status === 404)) throw e;
+      }
+    }
+  } catch (e) {
+    console.warn(
+      "auth/orgs: workos membership removal mirror failed",
+      e instanceof WorkOsAuthFailed ? (e.status ?? "no status") : e instanceof Error ? e.name : "error"
+    );
+  }
+};
+
+const mirrorWorkOsRoleChange = async (
+  apiKey: string,
+  orgId: string,
+  userId: string,
+  role: string
+): Promise<void> => {
+  try {
+    const workosMemberships = (await listOrgs(apiKey, userId)).filter((m) => m.organizationId === orgId);
+    for (const wm of workosMemberships) {
+      try {
+        await setMembershipRole(apiKey, wm.id, role);
+      } catch (e) {
+        if (!(e instanceof WorkOsAuthFailed && e.status === 404)) throw e;
+      }
+    }
+  } catch (e) {
+    console.warn(
+      "auth/orgs: workos membership role mirror failed",
+      e instanceof WorkOsAuthFailed ? (e.status ?? "no status") : e instanceof Error ? e.name : "error"
+    );
+  }
 };
 
 const tombstoneMembership = async (
@@ -1192,23 +1500,27 @@ const tombstoneMembership = async (
 ): Promise<void> => {
   const now = new Date().toISOString();
   if (env.USER_DIRECTORY) {
-    await callUserDirectory(
-      env,
-      (d) =>
-        d.removeMembership(
-          {
-            id: membership.membershipId,
-            organization_id: membership.organizationId,
-            user_id: membership.userId,
-            role: membership.role,
-            status: membership.status,
-            created_at: membership.createdAt,
-            updated_at: now
-          },
-          now
-        ),
-      { safeToRetry: false }
-    ).catch((e: unknown) => console.warn("auth/orgs: membership tombstone failed", String(e)));
+    if (isHybridWithWorkOs(env)) {
+      await removeDirectoryMembershipsForUser(env, membership, now, true);
+    } else {
+      await callUserDirectory(
+        env,
+        (d) =>
+          d.removeMembership(
+            {
+              id: membership.membershipId,
+              organization_id: membership.organizationId,
+              user_id: membership.userId,
+              role: membership.role,
+              status: membership.status,
+              created_at: membership.createdAt,
+              updated_at: now
+            },
+            now
+          ),
+        { safeToRetry: false }
+      ).catch((e: unknown) => console.warn("auth/orgs: membership tombstone failed", String(e)));
+    }
   }
   if (env.ORG_ROOMS) {
     await callOrgRoom(env, membership.organizationId, (r) => r.onMemberRevoked(membership.userId), {
@@ -1236,7 +1548,9 @@ const adminChange = async (
       } catch (e) {
         return upstream(e, "members");
       }
-      const left = members.filter((m) => m.role === "admin" && m.membershipId !== ctx.itemId);
+      const left = members.filter(
+        (m) => m.role === "admin" && m.userId !== target.userId && m.membershipId !== ctx.itemId
+      );
       if (left.length === 0) return json({ error: "last_admin" }, 409);
     }
     try {
@@ -1253,8 +1567,22 @@ const adminChange = async (
 
 const removeMember: OrgHandler = (ctx) =>
   adminChange(ctx, true, async (membership) => {
+    const now = new Date().toISOString();
+    const hybrid = isHybridWithWorkOs(ctx.env);
     if (ctx.native) {
-      await callUserDirectory(ctx.env, (d) => d.removeNativeMembership(ctx.itemId!, new Date().toISOString()), {
+      if (hybrid) {
+        await removeDirectoryMembershipsForUser(ctx.env, membership, now, false);
+        if (ctx.env.ORG_ROOMS) {
+          await callOrgRoom(ctx.env, membership.organizationId, (r) => r.onMemberRevoked(membership.userId), {
+            safeToRetry: false
+          }).catch((e: unknown) => console.warn("auth/orgs: org room revocation failed", String(e)));
+        }
+        if (!membership.userId.startsWith("cid_")) {
+          await mirrorWorkOsRemoval(ctx.apiKey!, membership.organizationId, membership.userId);
+        }
+        return;
+      }
+      await callUserDirectory(ctx.env, (d) => d.removeNativeMembership(ctx.itemId!, now), {
         safeToRetry: false
       });
       if (ctx.env.ORG_ROOMS) {
@@ -1264,7 +1592,41 @@ const removeMember: OrgHandler = (ctx) =>
       }
       return;
     }
-    await removeMembership(ctx.apiKey!, ctx.itemId!);
+    if (hybrid && membership.userId.startsWith("cid_")) {
+      await removeDirectoryMembershipsForUser(ctx.env, membership, now, false);
+      if (ctx.env.ORG_ROOMS) {
+        await callOrgRoom(ctx.env, membership.organizationId, (r) => r.onMemberRevoked(membership.userId), {
+          safeToRetry: false
+        }).catch((e: unknown) => console.warn("auth/orgs: org room revocation failed", String(e)));
+      }
+      return;
+    }
+    let workosRemoved = false;
+    try {
+      await removeMembership(ctx.apiKey!, ctx.itemId!);
+      workosRemoved = true;
+    } catch (e) {
+      if (hybrid && e instanceof WorkOsAuthFailed && e.status === 404) {
+        const workosMemberships = (await listOrgs(ctx.apiKey!, membership.userId)).filter(
+          (m) => m.organizationId === membership.organizationId
+        );
+        for (const wm of workosMemberships) {
+          await removeMembership(ctx.apiKey!, wm.id);
+          workosRemoved = true;
+        }
+      } else {
+        throw e;
+      }
+    }
+    if (hybrid && !workosRemoved) {
+      await removeDirectoryMembershipsForUser(ctx.env, membership, now, false);
+      if (ctx.env.ORG_ROOMS) {
+        await callOrgRoom(ctx.env, membership.organizationId, (r) => r.onMemberRevoked(membership.userId), {
+          safeToRetry: false
+        }).catch((e: unknown) => console.warn("auth/orgs: org room revocation failed", String(e)));
+      }
+      return;
+    }
     await tombstoneMembership(ctx.env, membership);
   });
 
@@ -1273,12 +1635,43 @@ const ROLES = new Set(["admin", "member"]);
 const patchMember: OrgHandler = async (ctx) => {
   const role = (await bodyJson<{ role?: unknown }>(ctx.request))?.role;
   if (typeof role !== "string" || !ROLES.has(role)) return invalid();
-  return adminChange(ctx, role !== "admin", async () => {
+  return adminChange(ctx, role !== "admin", async (membership) => {
+    const hybrid = isHybridWithWorkOs(ctx.env);
     if (ctx.native) {
+      if (hybrid) {
+        await setDirectoryRoleForUser(ctx.env, membership, role, false);
+        if (!membership.userId.startsWith("cid_")) {
+          await mirrorWorkOsRoleChange(ctx.apiKey!, membership.organizationId, membership.userId, role);
+        }
+        return;
+      }
       await callUserDirectory(ctx.env, (d) => d.setNativeMembershipRole(ctx.itemId!, role), { safeToRetry: false });
       return;
     }
-    await setMembershipRole(ctx.apiKey!, ctx.itemId!, role);
+    if (hybrid && membership.userId.startsWith("cid_")) {
+      await setDirectoryRoleForUser(ctx.env, membership, role, false);
+      return;
+    }
+    let workosUpdated = false;
+    try {
+      await setMembershipRole(ctx.apiKey!, ctx.itemId!, role);
+      workosUpdated = true;
+    } catch (e) {
+      if (hybrid && e instanceof WorkOsAuthFailed && e.status === 404) {
+        const workosMemberships = (await listOrgs(ctx.apiKey!, membership.userId)).filter(
+          (m) => m.organizationId === membership.organizationId
+        );
+        for (const wm of workosMemberships) {
+          await setMembershipRole(ctx.apiKey!, wm.id, role);
+          workosUpdated = true;
+        }
+      } else {
+        throw e;
+      }
+    }
+    if (hybrid) {
+      await setDirectoryRoleForUser(ctx.env, membership, role, workosUpdated);
+    }
   });
 };
 
@@ -1340,6 +1733,10 @@ const deleteOrgRoute: OrgHandler = async (ctx) => {
     return authFailed(e);
   }
   if (!membership || membership.role !== "admin") return forbidden();
+  if (!ctx.native) {
+    const hybridRefused = await hybridDirectoryRefusal(ctx.env, ctx.orgId, ctx.userId, true);
+    if (hybridRefused) return hybridRefused;
+  }
 
   let orgName = membership.name;
   try {
@@ -1366,10 +1763,21 @@ const deleteOrgRoute: OrgHandler = async (ctx) => {
     const refused = await gate(ctx, true);
     if (refused) return refused;
     let memberUserIds: string[] = [ctx.userId];
-    try {
-      const members = await ctxListOrgMembers(ctx);
-      memberUserIds = [...new Set([ctx.userId, ...members.map((m) => m.userId)])];
-    } catch {
+    if (isHybridWithWorkOs(ctx.env) && ctx.env.USER_DIRECTORY) {
+      const [workosRes, nativeRes] = await Promise.allSettled([
+        listWorkOsOrgMembersSafe(ctx.apiKey!, ctx.orgId),
+        callUserDirectory(ctx.env, (d) => d.listNativeOrgMembers(ctx.orgId), { safeToRetry: true })
+      ]);
+      const ids = [ctx.userId];
+      if (workosRes.status === "fulfilled") ids.push(...workosRes.value.map((m) => m.userId));
+      if (nativeRes.status === "fulfilled") ids.push(...nativeRes.value.map((m) => m.userId));
+      memberUserIds = [...new Set(ids)];
+    } else {
+      try {
+        const members = await ctxListOrgMembers(ctx);
+        memberUserIds = [...new Set([ctx.userId, ...members.map((m) => m.userId)])];
+      } catch {
+      }
     }
     if (!ctx.native) {
       try {
@@ -1377,6 +1785,10 @@ const deleteOrgRoute: OrgHandler = async (ctx) => {
       } catch (e) {
         return upstream(e, "orgs");
       }
+    } else if (isHybridWithWorkOs(ctx.env)) {
+      await deleteOrg(ctx.apiKey!, ctx.orgId).catch((e: unknown) =>
+        console.warn("auth/orgs/delete: workos org delete mirror failed", e instanceof Error ? e.name : "error")
+      );
     }
     await callUserDirectory(ctx.env, (d) => d.useStepUp(ctx.userId, stepUp), { safeToRetry: false }).catch(() => undefined);
     const now = new Date().toISOString();
@@ -1660,6 +2072,8 @@ const invite = async (
   } catch (e) {
     return authFailed(e);
   }
+  const hybridRefused = await hybridDirectoryRefusal(env, organizationId, userId, true);
+  if (hybridRefused) return hybridRefused;
   if (
     env.USER_DIRECTORY &&
     !(await callUserDirectory(env, (d) => d.takeInviteQuota(userId, emails.length), { safeToRetry: false }))
