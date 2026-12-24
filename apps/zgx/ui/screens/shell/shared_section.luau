@@ -495,10 +495,11 @@ function M.View(has_local: () -> boolean, compact: State<boolean>, area: Ref): N
 			end,
 			row_button,
 			ui.show(show_split, function(): Node
+				local inset = (ui.theme.get("space.1") :: number?) or 4
 				return ui.div {
 					absolute = true,
-					right = "$space.1",
-					top = "$space.1",
+					right = inset,
+					top = inset,
 					ds.IconButton {
 						id = `shared-split-{share.chat_id}`,
 						label = locale.t("shell.sidebar.menu.open_in_split"),

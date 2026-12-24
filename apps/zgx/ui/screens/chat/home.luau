@@ -113,7 +113,10 @@ local HomeKindSwitcher = ui.component(function(props: { value: State<any>, progr
 				w = ui.raw(SWITCH_SEG_W, "balanced equal-width Home mode pill segment"),
 				h_full = true,
 				shrink = 0,
-				gap = "$zeron.space.tight",
+				-- The 13pt glyph already has 3.5pt on either side in its 20pt
+				-- badge slot. Balance that space without moving the badge target.
+				gap = "$zeron.space.hair",
+				pr = "$space.1",
 				items = "center",
 				justify = "center",
 				rounded = "$radius.full",
@@ -188,8 +191,9 @@ local HomeKindSwitcher = ui.component(function(props: { value: State<any>, progr
 		ui.div {
 			id = "home-kind-segmented-thumb",
 			absolute = true,
-			left = "$zeron.space.hair",
-			top = "$zeron.space.hair",
+			-- Numeric insets start inside the track's border.
+			left = SWITCH_PAD,
+			top = SWITCH_PAD,
 			w = ui.raw(SWITCH_SEG_W, "matches one equal-width Home mode pill segment"),
 			h = ui.raw(SWITCH_THUMB_H, "concentric pill thumb height inside 32px bordered capsule"),
 			rounded = "$radius.full",
