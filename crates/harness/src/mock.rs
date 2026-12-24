@@ -739,7 +739,7 @@ impl Harness for MockHarness {
                         AgentEvent::ToolCall {
                             id: "sub2-burst".into(),
                             call: cielon_proto::ToolCall::Exec {
-                                command: "cargo test -p zeron-doc cadence_burst -- --nocapture".into(),
+                                command: "cargo test -p cielon-doc cadence_burst -- --nocapture".into(),
                             },
                         },
                     ),
@@ -768,7 +768,7 @@ impl Harness for MockHarness {
                         AgentEvent::ToolCall {
                             id: "sub2-steer-burst".into(),
                             call: cielon_proto::ToolCall::Exec {
-                                command: "cargo test -p zeron-doc cadence_steer -- --nocapture"
+                                command: "cargo test -p cielon-doc cadence_steer -- --nocapture"
                                     .into(),
                             },
                         },
@@ -961,14 +961,14 @@ const BACKGROUND_PROCESSES: [(&str, &str, &str, i64, &[&str]); 3] = [
     ),
     (
         "mock-bg-watch",
-        "cargo watch -x 'test -p zeron-doc'",
+        "cargo watch -x 'test -p cielon-doc'",
         "Re-run the doc tests on change",
         187,
         &[
-            "[Running 'cargo test -p zeron-doc']",
-            "   Compiling zeron-doc v0.2.129 (/work/crates/doc)",
+            "[Running 'cargo test -p cielon-doc']",
+            "   Compiling cielon-doc v0.2.129 (/work/crates/doc)",
             "    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.81s",
-            "     Running unittests src/lib.rs (target/debug/deps/zeron_doc-3f1c)",
+            "     Running unittests src/lib.rs (target/debug/deps/cielon_doc-3f1c)",
             "test result: ok. 412 passed; 0 failed; 0 ignored; finished in 1.92s",
             "[Finished running. Exit status: 0]",
         ],

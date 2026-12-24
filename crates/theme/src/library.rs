@@ -420,7 +420,7 @@ impl CustomThemeLibrary {
         let editable_dir = data_dir.join("custom-themes");
         fs::create_dir_all(&editable_dir)
             .with_context(|| format!("could not create {}", editable_dir.display()))?;
-        let path = editable_dir.join(format!("{new_id}.cielon-theme.json"));
+        let path = editable_dir.join(format!("{new_id}{EDITABLE_SUFFIX}"));
         replace_file_recoverably(&path, &serde_json::to_vec_pretty(&family)?)?;
 
         let selected_variant_ids = family
@@ -535,20 +535,23 @@ fn replace_file_recoverably(path: &Path, contents: &[u8]) -> Result<()> {
     Ok(())
 }
 
+const EDITABLE_SUFFIX: &str = ".cielon-theme.json";
+const LEGACY_EDITABLE_SUFFIX: &str = ".zeron-theme.json";
+
 fn resolve_editable_path(path: &Path) -> PathBuf {
-    if path.exists() {
-        return path.to_path_buf();
-    }
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return path.to_path_buf();
     };
-    let alt = if let Some(stem) = name.strip_suffix(".cielon-theme.json") {
-        Some(path.with_file_name(format!("{stem}.zeron-theme.json")))
-    } else {
-        name.strip_suffix(".zeron-theme.json")
-            .map(|stem| path.with_file_name(format!("{stem}.cielon-theme.json")))
+    let Some(stem) = name
+        .strip_suffix(EDITABLE_SUFFIX)
+        .or_else(|| name.strip_suffix(LEGACY_EDITABLE_SUFFIX))
+    else {
+        return path.to_path_buf();
     };
-    alt.filter(|candidate| candidate.exists())
+    [EDITABLE_SUFFIX, LEGACY_EDITABLE_SUFFIX]
+        .into_iter()
+        .map(|suffix| path.with_file_name(format!("{stem}{suffix}")))
+        .find(|candidate| candidate.exists())
         .unwrap_or_else(|| path.to_path_buf())
 }
 
@@ -796,6 +799,19 @@ mod tests {
     }
 
     #[test]
+    fn editable_paths_prefer_cielon_and_fall_back_to_legacy_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("example.cielon-theme.json");
+        let legacy = dir.path().join("example.zeron-theme.json");
+        fs::write(&legacy, "").unwrap();
+        assert_eq!(resolve_editable_path(&current), legacy);
+        assert_eq!(resolve_editable_path(&legacy), legacy);
+        fs::write(&current, "").unwrap();
+        assert_eq!(resolve_editable_path(&legacy), current);
+        assert_eq!(resolve_editable_path(&current), current);
+    }
+
+    #[test]
     fn editable_duplicate_reloads_and_keeps_last_known_good_on_failure() {
         let source = tempfile::tempdir().unwrap();
         package(source.path());
@@ -812,7 +828,15 @@ mod tests {
             source => panic!("expected editable source, found {source:?}"),
         };
 
+        assert!(path.ends_with(format!("{copy}.cielon-theme.json")));
+        let legacy = path.with_file_name(format!("{copy}.zeron-theme.json"));
+        fs::rename(&path, &legacy).unwrap();
         let mut edited = library.entry(&copy).unwrap().family.clone();
+        edited.name = "Legacy Copy".into();
+        fs::write(&legacy, serde_json::to_vec_pretty(&edited).unwrap()).unwrap();
+        library.reload(&copy).unwrap();
+        assert_eq!(library.entry(&copy).unwrap().name, "Legacy Copy");
+
         edited.name = "Edited Copy".into();
         fs::write(&path, serde_json::to_vec_pretty(&edited).unwrap()).unwrap();
         library.reload(&copy).unwrap();

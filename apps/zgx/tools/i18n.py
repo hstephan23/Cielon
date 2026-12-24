@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zeron's words (ui/locales): keep the catalog whole while it grows.
+"""Cielon's words (ui/locales): keep the catalog whole while it grows.
 
   tools/i18n.py merge <fragment.json>   add a fragment's keys to en.json (a
                                         lock held: several editors at once);
@@ -43,7 +43,7 @@ SOURCE = os.path.join(LOCALES, "en.json")
 PSEUDO = "en-XA"
 
 SAME_OK = re.compile(
-    r"^(Zeron|Appshots|GitHub|Cloud|Claude|Codex|Claude Code|Gemini|Grok|Cursor|OpenCode|Amp|"
+    r"^(Cielon|Appshots|GitHub|Cloud|Claude|Codex|Claude Code|Gemini|Grok|Cursor|OpenCode|Amp|"
     r"Git|Slack|Linear|macOS|Mac|iOS|Android|Linux|Windows|Geist|English|简体中文|"
     r"OK|URL|API|PR|SSH|MCP|JSON|PNG|PDF)$"
 )

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Repeatable 120 Hz scroll, 100-tool torture, and over-time soak benchmark for Zeron (zgx).
+Repeatable 120 Hz scroll, 100-tool torture, and over-time soak benchmark for Cielon (zgx).
 
 Launches `cielon-zgx fixture=scroll_torture_fixture.luau --inspect` with `ZGX_PRESENT_LOG=1`
 and `ZGX_GPU_STATS=1`, drives deterministic 120 Hz trackpad & fling tapes over the `--inspect`
@@ -697,7 +697,7 @@ def run_case(
 
 def print_scorecard(results: list[dict[str, Any]]) -> None:
     print("\n" + "=" * 116)
-    print("ZERON 120 Hz SCROLL & 100-TOOL TORTURE SCORECARD")
+    print("CIELON 120 Hz SCROLL & 100-TOOL TORTURE SCORECARD")
     print("=" * 116)
     hdr = (
         f"{'Case':<22} {'Frames':>6} {'HW FPS':>7} {'HW Gap p50/p95/p99':>19} "
@@ -779,14 +779,14 @@ def print_scorecard(results: list[dict[str, Any]]) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Zeron 120 Hz scroll & 100-tool torture benchmark")
+    ap = argparse.ArgumentParser(description="Cielon 120 Hz scroll & 100-tool torture benchmark")
     ap.add_argument("--bin", type=Path, default=DEFAULT_BIN, help="Path to cielon-zgx binary")
     ap.add_argument(
         "--cases",
         default="all",
         help="Comma-separated subset: steady,torture,zoom110,jitter90,soak (default: all)",
     )
-    ap.add_argument("--frame", default="120,80,3200,1920,2", help="ZERON_ZGX_FRAME x,y,w,h,scale")
+    ap.add_argument("--frame", default="120,80,3200,1920,2", help="Frame x,y,w,h,scale")
     ap.add_argument("--json", type=Path, default=None, help="Write full JSON report here")
     ap.add_argument("--keep-stderr", type=Path, default=None, help="Dump raw stderr log here")
     ap.add_argument(
