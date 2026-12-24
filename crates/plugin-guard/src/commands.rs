@@ -198,6 +198,7 @@ fn git_index_path(value: &str) -> bool {
     }
     let path = Path::new(value);
     if !path.is_absolute()
+        || value.split(std::path::is_separator).any(|part| part == ".")
         || !path
             .components()
             .all(|c| !matches!(c, Component::ParentDir | Component::CurDir))
@@ -235,6 +236,56 @@ fn git_index_path(value: &str) -> bool {
     canonicalize_allowing_missing_tail(path).is_some()
 }
 
+fn git_pointer(path: &Path) -> Option<String> {
+    const LIMIT: u64 = 4096;
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path).ok()?.take(LIMIT + 1).read_to_string(&mut text).ok()?;
+    if text.len() > LIMIT as usize || text.lines().count() != 1 || text.trim().is_empty() {
+        return None;
+    }
+    Some(text)
+}
+
+fn enclosing_git_dir(base: &Path) -> Option<PathBuf> {
+    for dir in base.ancestors() {
+        let dot_git = dir.join(".git");
+        // Only an absent marker allows lookup to continue into a parent repository.
+        let meta = match dot_git.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            result => result.ok()?,
+        };
+        let git_dir = if meta.is_dir() {
+            dot_git.canonicalize().ok()?
+        } else if meta.is_file() {
+            let pointer = git_pointer(&dot_git)?;
+            let target = pointer.strip_prefix("gitdir:")?.trim();
+            if target.is_empty() {
+                return None;
+            }
+            // Strip trailing separators before checking the directory for symlinks.
+            let target: PathBuf = dir.join(target).components().collect();
+            if !target.symlink_metadata().ok()?.is_dir() {
+                return None;
+            }
+            let git_dir = target.canonicalize().ok()?;
+            // A worktree cannot grant itself access to another repository's index.
+            let back = git_pointer(&git_dir.join("gitdir"))?;
+            if git_dir.join(back.trim()).canonicalize().ok()? != dot_git.canonicalize().ok()? {
+                return None;
+            }
+            git_dir
+        } else {
+            return None;
+        };
+        return git_dir.join("HEAD").symlink_metadata().ok()?.is_file().then_some(git_dir);
+    }
+    None
+}
+
 fn git_index_path_in(value: &str, cwd: Option<&Path>) -> bool {
     if !git_index_path(value) {
         return false;
@@ -242,18 +293,12 @@ fn git_index_path_in(value: &str, cwd: Option<&Path>) -> bool {
     let Some(base) = cwd else {
         return false;
     };
-    if !inside(base, value) {
-        return false;
-    }
     let Ok(canon_base) = std::fs::canonicalize(base) else {
         return false;
     };
     let Some(canon_target) = canonicalize_allowing_missing_tail(Path::new(value)) else {
         return false;
     };
-    if !path_starts_with_for(&canon_target, &canon_base, cfg!(windows)) {
-        return false;
-    }
     let raw_target = Path::new(value);
     if raw_target.starts_with(base) && has_symlink_component_inside(base, raw_target) {
         return false;
@@ -261,7 +306,13 @@ fn git_index_path_in(value: &str, cwd: Option<&Path>) -> bool {
     if raw_target.starts_with(&canon_base) && has_symlink_component_inside(&canon_base, raw_target) {
         return false;
     }
-    !has_symlink_component_inside(&canon_base, &canon_target)
+    if path_starts_with_for(&canon_target, &canon_base, cfg!(windows)) {
+        return !has_symlink_component_inside(&canon_base, &canon_target);
+    }
+    enclosing_git_dir(&canon_base).is_some_and(|git_dir| {
+        canon_target.parent() == Some(git_dir.as_path())
+            && !has_symlink_component_inside(&git_dir, raw_target)
+    })
 }
 
 pub const GIT_HARDENED: &[(&str, &str)] = &[
