@@ -134,50 +134,42 @@ export function linkDownload(html, release, sha256, options = {}) {
     return html.replace(
       slot,
       `<!-- community-download -->
-        <p class="closing-sub">
-          Cielon Community starts locally on Apple silicon Macs and Windows x64 PCs with no account required—plus accountless teams on edge.cielon.dev or your own self-hosted Edge.
-        </p>
-
-        <div class="closing-actions">
-          <a class="c-btn c-btn--primary" href="/community">
-            <span>${label}</span>
-            <svg class="c-btn__arw" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 8h9m-3.5-3.5L12.5 8 9 11.5"/></svg>
+          <a class="cta" href="/community">
+            <span class="circle start" aria-hidden="true">
+              <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M6 18 18 6M8 6h10v10" /></svg>
+            </span>
+            <span class="pill">${label}</span>
+            <span class="circle end" aria-hidden="true">
+              <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M6 18 18 6M8 6h10v10" /></svg>
+            </span>
           </a>
-          <a class="c-btn c-btn--ghost" href="https://github.com/${repo}/tree/main/edge">
-            <span>Self-host Edge</span>
-          </a>
-        </div>
-
-        <div class="closing-links">
-          <a href="https://cielon-install.harrison-b86.workers.dev/">Private team installer ↗</a>
-          <a href="https://github.com/${repo}/tree/main/community">Build from source ↗</a>
-        </div>
-        <!-- /community-download -->`,
+          <div class="callout-links">
+            <a href="https://github.com/${repo}/tree/main/edge">Self-host Edge</a>
+            <a href="https://cielon-install.harrison-b86.workers.dev/">Private team installer</a>
+            <a href="https://github.com/${repo}/tree/main/community">Build from source</a>
+          </div>
+          <!-- /community-download -->`,
     )
   }
   const label = release.prerelease ? 'Download Mac preview' : 'Download for Mac'
   return html.replace(
     slot,
     `<!-- community-download -->
-        <p class="closing-sub">
-          Cielon Community starts locally on Apple silicon Macs and Windows x64 PCs with no account required—plus accountless teams on edge.cielon.dev or your own self-hosted Edge.
-        </p>
-
-        <div class="closing-actions">
-          <a class="c-btn c-btn--primary" href="${url}">
-            <span>${label}</span>
-            <svg class="c-btn__arw" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 3.5v9m-3.5-3.5L8 12.5 11.5 9"/></svg>
+          <a class="cta" href="${url}">
+            <span class="circle start" aria-hidden="true">
+              <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M6 18 18 6M8 6h10v10" /></svg>
+            </span>
+            <span class="pill">${label}</span>
+            <span class="circle end" aria-hidden="true">
+              <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M6 18 18 6M8 6h10v10" /></svg>
+            </span>
           </a>
-          <a class="c-btn c-btn--ghost" href="https://github.com/${repo}/tree/main/edge">
-            <span>Self-host Edge</span>
-          </a>
-        </div>
-
-        <div class="closing-links">
-          <a href="/community">Mac &amp; Windows installer →</a>
-          <a href="https://cielon-install.harrison-b86.workers.dev/">Private team installer ↗</a>
-        </div>
-        <!-- /community-download -->`,
+          <div class="callout-links">
+            <a href="/community">Mac &amp; Windows installer</a>
+            <a href="https://github.com/${repo}/tree/main/edge">Self-host Edge</a>
+            <a href="https://cielon-install.harrison-b86.workers.dev/">Private team installer</a>
+          </div>
+          <!-- /community-download -->`,
   )
 }
 

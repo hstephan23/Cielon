@@ -1,448 +1,567 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-motion="balanced">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Cielon · Build together. Command a fleet.</title>
-  <meta name="description" content="Open-source desktop workspace for multiplayer coding threads and autonomous Robot Navigators orchestrating AI coding fleets across isolated Git worktrees.">
-  <meta name="theme-color" content="#06080E">
+  <title>Cielon · Command a fleet. Keep the horizon calm.</title>
+  <meta name="description" content="Open-source desktop workspace where named Navigators coordinate AI coding fleets in orbit—with live human approvals and verified Git worktree landing.">
+  <meta name="theme-color" content="#08080a">
   <link rel="canonical" href="https://cielon.dev/">
-  <meta property="og:title" content="Cielon · Build together. Command a fleet.">
-  <meta property="og:description" content="Calm multiplayer coding threads and autonomous Robot Navigators orchestrating AI agents across isolated Git worktrees.">
+  <meta property="og:title" content="Cielon · Command a fleet. Keep the horizon calm.">
+  <meta property="og:description" content="Open-source desktop workspace where named Navigators coordinate AI coding agents in orbit—with live human approvals and verified Git worktree landing.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://cielon.dev/">
   <meta property="og:image" content="https://cielon.dev/assets/social.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Cielon. Build together. Command a fleet.">
+  <meta property="og:image:alt" content="Cielon. Command a fleet. Keep the horizon calm.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="assets/cielon-favicon.png" type="image/png">
-  <link rel="preload" href="assets/fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="assets/fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="assets/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
-  <script>
-    if ('IntersectionObserver' in window && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      document.documentElement.classList.add('has-reveal-io');
-    }
-  </script>
+  <link rel="preload" href="assets/horizon/fonts/Exo2-Regular.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="preload" href="assets/horizon/fonts/Exo2-Medium.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="preload" href="assets/horizon/fonts/AzeretMono-Regular.ttf" as="font" type="font/ttf" crossorigin>
   <link rel="stylesheet" href="home.css">
+  <script src="assets/horizon/motion.js" defer></script>
   <script src="home.js" defer></script>
 </head>
-<body id="top">
+<body>
   <a class="skip-link" href="#main">Skip to content</a>
 
-  <!-- Cielon Bridge Navigation -->
-  <header class="nav" id="site-nav">
-    <a class="nav__brand" href="#top" aria-label="Cielon home">
-      <img src="assets/cielon-logo-256.png" width="30" height="30" alt="">
-      <span class="nav__word">CIELON</span>
-    </a>
-
-    <nav class="nav__center" aria-label="Primary">
-      <a class="nav__link" href="#routing">Routing</a>
-      <a class="nav__link" href="#navigators">Navigators</a>
-      <a class="nav__link" href="#principles">Multiplayer</a>
-      <a class="nav__link" href="/changelog">Changelog</a>
-      <a class="nav__link" href="/docs">Docs</a>
-    </nav>
-
-    <div class="nav__right">
-      <a class="nav__link" href="https://github.com/hstephan23/Cielon">GitHub</a>
-      <a class="c-btn c-btn--primary c-btn--sm" href="#get">
-        <span>Get Cielon</span>
-        <svg class="c-btn__arw" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 8h9m-3.5-3.5L12.5 8 9 11.5"/></svg>
-      </a>
-    </div>
-  </header>
+  <!-- DETAILS VAULT: TOP MORPHING NAVIGATION (vault:top-morphing-navigation) -->
+  <div data-nav-view="top-morphing-navigation" data-open="false" data-theme="dark">
+    <div class="backdrop" data-backdrop aria-hidden="true"></div>
+    <header data-header>
+      <div class="panel" data-panel>
+        <div class="bar">
+          <a class="home" href="#top" data-home data-close aria-label="Cielon Home">
+            <svg width="24" height="24" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true" data-mark>
+              <path d="M848.08,410.00 C825.24,328.10 775.67,257.74 708.45,211.80 C641.22,165.85 560.82,147.37 481.93,159.75 C403.05,172.13 330.95,214.53 278.82,279.21 C226.69,343.88 198.00,426.51 198.00,512.00 C198.00,597.49 226.69,680.12 278.82,744.79 C330.95,809.47 403.05,851.87 481.93,864.25 C560.82,876.63 641.22,858.15 708.45,812.20 C775.67,766.26 825.24,695.90 848.08,614.00 L693.06,614.00 C673.19,655.26 641.85,687.81 603.96,706.52 C566.08,725.23 523.80,729.05 483.81,717.36 C443.81,705.67 408.36,679.15 383.05,641.97 C357.74,604.79 344.00,559.06 344.00,512.00 C344.00,464.94 357.74,419.21 383.05,382.03 C408.36,344.85 443.81,318.33 483.81,306.64 C523.80,294.95 566.08,298.77 603.96,317.48 C641.85,336.19 673.19,368.74 693.06,410.00 Z" />
+            </svg>
+          </a>
+          <span class="brand-word" aria-hidden="true">CIELON</span>
+          <button class="toggle" type="button" data-toggle aria-label="Open menu" aria-expanded="false" aria-controls="top-morphing-navigation-menu">
+            <span data-top aria-hidden="true"></span>
+            <span data-bottom aria-hidden="true"></span>
+          </button>
+        </div>
+        <div class="content" id="top-morphing-navigation-menu" data-content inert aria-hidden="true">
+          <div class="spread">
+            <div class="directory">
+              <nav data-links aria-label="Main navigation">
+                <div data-enter>
+                  <a href="#top" data-preview-link="0" data-close><span class="word">Overview</span></a>
+                </div>
+                <div data-enter>
+                  <a href="#orbit-gallery" data-preview-link="1" data-close><span class="word">Navigators</span></a>
+                </div>
+                <div data-enter>
+                  <a href="#observatory" data-preview-link="2" data-close><span class="word">Observatory</span></a>
+                </div>
+                <div data-enter>
+                  <a href="#get" data-preview-link="3" data-close><span class="word">Install</span></a>
+                </div>
+              </nav>
+            </div>
+            <div class="media" data-enter="fade" aria-hidden="true">
+              <div class="preview" data-preview="0">
+                <img src="assets/horizon/screens/nav-home.webp" width="1194" height="636" alt="" loading="eager" decoding="async" />
+              </div>
+              <div class="preview" data-preview="1">
+                <img src="assets/horizon/screens/nav-gallery.webp" width="1194" height="636" alt="" loading="eager" decoding="async" />
+              </div>
+              <div class="preview" data-preview="2">
+                <img src="assets/horizon/screens/nav-orbit.webp" width="1194" height="636" alt="" loading="eager" decoding="async" />
+              </div>
+              <div class="preview" data-preview="3">
+                <img src="assets/horizon/glass-sky.webp" width="1194" height="636" alt="" style="object-position:56% 45%" loading="eager" decoding="async" />
+              </div>
+            </div>
+            <footer class="footer" data-enter>
+              <nav class="socials" aria-label="Community links">
+                <a href="https://github.com/hstephan23/Cielon" target="_blank" rel="noopener noreferrer" aria-label="GitHub">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.54 2.87 8.39 6.84 9.75.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.9 1.56 2.35 1.11 2.92.85.09-.67.35-1.11.64-1.37-2.22-.26-4.56-1.14-4.56-5.06 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.36 9.36 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.93-2.34 4.8-4.57 5.05.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.27 10.27 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z" />
+                  </svg>
+                </a>
+              </nav>
+              <nav class="utility" aria-label="Additional navigation">
+                <a href="/docs" data-close>Docs</a>
+                <a href="/changelog" data-close>Changelog</a>
+                <a href="https://github.com/hstephan23/Cielon/tree/main/edge" data-close>Edge</a>
+              </nav>
+            </footer>
+          </div>
+        </div>
+      </div>
+    </header>
+  </div>
 
   <main id="main">
-    <!-- BEAT 1: ORIGINAL CIELON CELESTIAL COMPASS BRIDGE HERO -->
-    <section class="hero" id="hero" aria-labelledby="hero-title">
-      <div class="hero__stage" aria-hidden="true">
-        <canvas id="astrolabe-canvas" class="hero__astrolabe"></canvas>
-        <div class="hero__atmosphere"></div>
+  <!-- BEAT 1: LIVING CURVED PLANETARY HORIZON FULL-VIEWPORT HERO -->
+  <section class="hero" id="top" data-dock-section="top">
+    <canvas class="hero__canvas" id="edolus-horizon" aria-hidden="true"></canvas>
+    <div class="hero__vignette" aria-hidden="true"></div>
+
+    <div class="hero-center">
+      <h1 class="hero-title">Command a fleet.<br>Keep the horizon calm.</h1>
+      <p class="hero-sub">
+        The open-source desktop workspace where named Navigators coordinate AI coding agents in orbit—with live human approvals and verified Git worktree landing.
+      </p>
+      <div class="hero-cta-wrap">
+        <a class="reticle-btn" href="#get"><i></i><span>Install Cielon</span></a>
+        <a class="ghost-link" href="#orbit-gallery">Meet the Navigators ↓</a>
       </div>
+    </div>
+  </section>
 
-      <!-- 6 Orbital Navigator Stations anchored along the outer celestial worktree arcs (desktop) -->
-      <div class="hero__orbit" id="hero-orbit" aria-label="Featured Robot Navigators on station">
-        <button type="button" class="orbit-node" data-cap-idx="0" data-slot="nw" aria-label="Inspect Glacier Blue — Scout">
-          <span class="orbit-node__ring">
-            <img src="assets/navigators/01-glacier-blue.webp" width="44" height="44" alt="">
-            <i class="orbit-node__dot is-blue" aria-hidden="true"></i>
-          </span>
-          <span class="orbit-node__tag"><strong>Glacier Blue</strong><em>SCOUT · 01</em></span>
-        </button>
+  <!-- BEAT 2: DETAILS VAULT — ORBITAL SCROLL CARDS (vault:orbital-scroll-cards) -->
+  <section data-orbital-scroll-cards data-theme="dark" id="orbit-gallery" data-dock-section="orbit-gallery" aria-labelledby="orbital-scroll-cards-title">
+    <header class="section-header">
+      <h2 id="orbital-scroll-cards-title">
+        <span data-reveal-06 data-threshold="0.35" data-duration="1.25" data-delay="0.06" data-resting-color="#f5f5f2">Sixteen Navigators.</span>
+        <span class="muted" data-reveal-06 data-threshold="0.35" data-duration="1.3" data-delay="0.24" data-resting-color="#8a8b99">Custom names, dynamic hues, and live orbits.</span>
+      </h2>
+      <button type="button" class="roster-trigger" id="open-roster">
+        <span>Browse all 16 Navigators</span>
+        <span aria-hidden="true">↗</span>
+      </button>
+    </header>
 
-        <button type="button" class="orbit-node is-active" data-cap-idx="13" data-slot="w" aria-label="Inspect Cosmic Navy — Commander">
-          <span class="orbit-node__ring">
-            <img src="assets/navigators/14-cosmic-navy.webp" width="48" height="48" alt="">
-            <i class="orbit-node__dot is-gold" aria-hidden="true"></i>
-          </span>
-          <span class="orbit-node__tag"><strong>Cosmic Navy</strong><em>COMMAND · 14</em></span>
-        </button>
+    <div class="scene" data-scene>
+      <div class="camera" data-camera id="orbital-camera"></div>
+    </div>
+  </section>
 
-        <button type="button" class="orbit-node" data-cap-idx="7" data-slot="sw" aria-label="Inspect Ocean Teal — Worktree Sync">
-          <span class="orbit-node__ring">
-            <img src="assets/navigators/08-ocean-teal.webp" width="44" height="44" alt="">
-            <i class="orbit-node__dot is-cyan" aria-hidden="true"></i>
-          </span>
-          <span class="orbit-node__tag"><strong>Ocean Teal</strong><em>WORKTREE · 08</em></span>
-        </button>
+  <!-- BEAT 2.5: M.V.P.-INSPIRED FROSTED HARNESSES SHOWCASE -->
+  <section class="mvp-harnesses" id="harnesses" data-mvp-harnesses aria-labelledby="mvp-harnesses-title">
+    <div class="mvp-bg-stage" aria-hidden="true">
+      <canvas id="mvp-corridor-canvas"></canvas>
+      <div class="mvp-bg-fade mvp-bg-fade--top"></div>
+      <div class="mvp-bg-fade mvp-bg-fade--bot"></div>
+    </div>
 
-        <button type="button" class="orbit-node" data-cap-idx="1" data-slot="ne" aria-label="Inspect Golden Amber — Implementer">
-          <span class="orbit-node__ring">
-            <img src="assets/navigators/02-golden-amber.webp" width="44" height="44" alt="">
-            <i class="orbit-node__dot is-orange" aria-hidden="true"></i>
-          </span>
-          <span class="orbit-node__tag"><strong>Golden Amber</strong><em>IMPLEMENT · 02</em></span>
-        </button>
-
-        <button type="button" class="orbit-node" data-cap-idx="15" data-slot="e" aria-label="Inspect Matrix Green — Reviewer">
-          <span class="orbit-node__ring">
-            <img src="assets/navigators/16-matrix-green.webp" width="48" height="48" alt="">
-            <i class="orbit-node__dot is-green" aria-hidden="true"></i>
-          </span>
-          <span class="orbit-node__tag"><strong>Matrix Green</strong><em>REVIEW · 16</em></span>
-        </button>
-
-        <button type="button" class="orbit-node" data-cap-idx="4" data-slot="se" aria-label="Inspect Sakura Pink — UI Craft">
-          <span class="orbit-node__ring">
-            <img src="assets/navigators/05-sakura-pink.webp" width="44" height="44" alt="">
-            <i class="orbit-node__dot is-violet" aria-hidden="true"></i>
-          </span>
-          <span class="orbit-node__tag"><strong>Sakura Pink</strong><em>UI CRAFT · 05</em></span>
-        </button>
-      </div>
-
-      <div class="hero__inner">
-        <a class="hero__crest reveal" href="#navigators" style="--d:0s">
-          <span class="hero__crest-star" aria-hidden="true">✦</span>
-          <img id="hero-cap-img" src="assets/navigators/14-cosmic-navy.webp" width="22" height="22" alt="">
-          <span id="hero-cap-label">Cosmic Navy on deck · 16 Navigators · 12 coding agents</span>
-        </a>
-
-        <h1 id="hero-title" class="hero__title reveal" style="--d:90ms">Build together.<br>Command a fleet.</h1>
-
-        <p class="hero__sub reveal" style="--d:170ms">
-          Calm multiplayer coding threads and autonomous Robot Navigators orchestrating AI agents across isolated Git worktrees.
-        </p>
-
-        <div class="hero__actions reveal" style="--d:240ms">
-          <a class="c-btn c-btn--primary" href="#get">
-            <span>Install for macOS</span>
-            <svg class="c-btn__arw" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 8h9m-3.5-3.5L12.5 8 9 11.5"/></svg>
-          </a>
-          <a class="c-btn c-btn--ghost" href="#routing">
-            <span>Watch live routing</span>
-          </a>
-        </div>
-
-        <p class="hero__fine reveal" style="--d:300ms">Free &amp; open source · Apple&nbsp;silicon · macOS 13+ · Local-first</p>
-      </div>
-
-      <!-- Cielon Bridge Telemetry Horizon Bar -->
-      <div class="hero__horizon">
-        <div class="wrap hero__horizon-inner">
-          <span class="horizon__metric">
-            <span class="horizon__dot" aria-hidden="true"></span>
-            <span id="hero-hdg">HDG 042°</span>
-            <span class="horizon__sub"><span class="horizon__sep">/</span> <span>MAIN · ISOLATED WORKTREES</span></span>
-          </span>
-          <a class="horizon__scroll" href="#routing">
-            <span>Live routing</span>
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 3v10m-3.5-3.5L8 13l3.5-3.5"/></svg>
-          </a>
-          <span class="horizon__metric horizon__metric--right">HUMAN-ONLY APPROVALS · ED25519 MULTIPLAYER</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- BEAT 2: LIVE FLEET ROUTING PANEL + GLOWING FIBRES + 12-AGENT INTEGRATION STRIP -->
-    <section class="router-band" id="routing" aria-labelledby="routing-title">
-      <div class="router-stage">
-        <canvas id="fibres-canvas" class="fibres-canvas" aria-hidden="true"></canvas>
-
-        <!-- Upper-right dark minimal native Cielon routing window -->
-        <div class="router-panel" id="router-panel" data-hue="blue">
-          <div class="rp-head">
-            <div class="rp-captain">
-              <img class="sync-cap-img" src="assets/navigators/14-cosmic-navy.webp" width="22" height="22" alt="Active Navigator">
-              <span class="rp-mission">OAuth PKCE migration</span>
-              <span class="rp-wave" id="rp-wave">Wave 1 · Scout</span>
-            </div>
-            <div class="rp-roles" id="rp-roles" role="tablist" aria-label="Navigator routing roles">
-              <span class="rp-role-bar" id="rp-role-bar" aria-hidden="true"></span>
-              <button type="button" class="rp-role-tab is-active" role="tab" aria-selected="true" data-route-idx="0">Scout</button>
-              <button type="button" class="rp-role-tab" role="tab" aria-selected="false" data-route-idx="1">Implementer</button>
-              <button type="button" class="rp-role-tab" role="tab" aria-selected="false" data-route-idx="2">Reviewer</button>
-              <button type="button" class="rp-role-tab" role="tab" aria-selected="false" data-route-idx="3">Multiplayer</button>
-            </div>
-          </div>
-
-          <div class="rp-body">
-            <p class="rp-prompt" id="rp-prompt">
-              Audit desktop and web OAuth callback handlers and map refresh token migration boundaries.
-            </p>
-
-            <div class="rp-meta-line">
-              <span class="rp-model-inline">
-                <img id="rp-mark" src="assets/marks/antigravity.svg" width="14" height="14" alt="">
-                <span id="rp-model">Antigravity · Gemini Neon XHigh</span>
-              </span>
-              <code class="rp-branch" id="rp-branch">shared checkout · read-only</code>
-            </div>
-
-            <div class="rp-rows" id="rp-rows">
-              <div class="rp-row" data-row-idx="0">
-                <img class="rp-row__mark" id="rp-r1-mark" src="assets/marks/antigravity.svg" width="14" height="14" alt="">
-                <span class="rp-row__title" id="rp-v1">Map 6 OAuth callback handlers across apps/zgx and edge/src</span>
-                <span class="rp-row__stat" id="rp-s1">read-only</span>
-                <span class="rp-status is-done" id="rp-st1" aria-hidden="true"></span>
-              </div>
-              <div class="rp-row" data-row-idx="1">
-                <img class="rp-row__mark" id="rp-r2-mark" src="assets/marks/claude.svg" width="14" height="14" alt="">
-                <span class="rp-row__title" id="rp-v2">Implement PKCE S256 verifier &amp; fallback refresh store</span>
-                <span class="rp-row__stat" id="rp-s2"><em class="add">+142</em> <em class="del">-18</em></span>
-                <span class="rp-status is-working" id="rp-st2" aria-hidden="true"></span>
-              </div>
-              <div class="rp-row" data-row-idx="2">
-                <img class="rp-row__mark mark-invert" id="rp-r3-mark" src="assets/marks/openai.svg" width="14" height="14" alt="">
-                <span class="rp-row__title" id="rp-v3">Cross-harness review on commit 8f4a21c before merge</span>
-                <span class="rp-row__stat" id="rp-s3">queued</span>
-                <span class="rp-status is-queued" id="rp-st3" aria-hidden="true"></span>
-              </div>
-            </div>
-          </div>
-
-          <div class="rp-composer">
-            <div class="rp-skel" aria-hidden="true">
-              <span class="rp-skel__bar is-long"></span>
-              <span class="rp-skel__bar is-short"></span>
-            </div>
-            <div class="rp-composer__right">
-              <span class="rp-fleet-select" id="rp-foot-note">Auto Fleet ▾</span>
-              <span class="rp-route-pill" id="rp-corner-chip" title="Drag to tug routing fibres">
-                <span class="rp-route-pill__glow" aria-hidden="true"></span>
-                <span class="rp-route-pill__dot" aria-hidden="true"></span>
-                <span id="rp-corner-state">Routing…</span>
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Lower-left editorial copy block -->
-        <div class="router-intro" data-reveal>
-          <div class="compat-pill">
-            <span>Works with</span>
-            <span class="compat-item"><img src="assets/marks/claude.svg" width="16" height="16" alt="">Claude Code</span>
-            <span class="compat-and">and</span>
-            <span class="compat-item"><img src="assets/marks/openai.svg" class="mark-invert" width="16" height="16" alt="">Codex</span>
-            <span class="compat-and">+</span>
-            <span class="compat-item"><img src="assets/marks/antigravity.svg" width="16" height="16" alt="">Antigravity</span>
-          </div>
-
-          <h2 id="routing-title" class="router-title">Route every role.<br>Land verified diffs.</h2>
-          <p class="router-lede">
-            Assign specialized coding harnesses to Scout, Implement, and Review in parallel Git worktrees—while tool approvals stay strictly human.
-          </p>
-
-          <div class="router-actions">
-            <a class="c-btn c-btn--primary" href="#get">
-              <span>Download for macOS</span>
-              <svg class="c-btn__arw" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 8h9m-3.5-3.5L12.5 8 9 11.5"/></svg>
-            </a>
-            <a class="c-btn c-btn--ghost" href="https://github.com/hstephan23/Cielon">View source</a>
-          </div>
-          <p class="router-fine">Free &amp; open source · Apple silicon · macOS 13 or later</p>
-        </div>
-      </div>
-
-      <!-- Bordered provider integration band -->
-      <div class="integration-band" id="agents">
-        <div class="wrap integration-grid">
-          <div class="int-group int-group--primary">
-            <span class="int-label">Flagship Fleet Harnesses</span>
-            <div class="int-cards">
-              <span class="int-tile"><img src="assets/marks/claude.svg" width="20" height="20" alt="">Claude Code</span>
-              <span class="int-tile"><img src="assets/marks/openai.svg" class="mark-invert" width="20" height="20" alt="">Codex</span>
-              <span class="int-tile"><img src="assets/marks/antigravity.svg" width="20" height="20" alt="">Antigravity</span>
-            </div>
-          </div>
-
-          <div class="int-group int-group--all">
-            <span class="int-label">Routes across 12 native coding agents</span>
-            <div class="int-strip">
-              <span><img src="assets/marks/cursor.svg" class="mark-invert" width="15" height="15" alt="">Cursor</span>
-              <span><img src="assets/marks/opencode.svg" class="mark-invert" width="15" height="15" alt="">OpenCode</span>
-              <span><img src="assets/marks/devin.svg" class="mark-invert" width="15" height="15" alt="">Devin</span>
-              <span><img src="assets/marks/grok.svg" class="mark-invert" width="15" height="15" alt="">Grok</span>
-              <span><img src="assets/marks/hermes.svg" class="mark-invert" width="15" height="15" alt="">Hermes</span>
-              <span><img src="assets/marks/pi.svg" class="mark-invert" width="15" height="15" alt="">Pi</span>
-              <span><img src="assets/marks/muse.svg" width="15" height="15" alt="">Muse Code</span>
-              <span><img src="assets/marks/omp.svg" class="mark-invert" width="15" height="15" alt="">Oh My Pi</span>
-              <span><img src="assets/marks/fx.svg" class="mark-invert" width="15" height="15" alt="">fx</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- BEAT 3: THE 16 ROBOT NAVIGATORS FLIGHT DECK -->
-    <section class="deck-section" id="navigators" aria-labelledby="deck-title">
-      <div class="wrap">
-        <div class="split-head" data-reveal>
-          <h2 id="deck-title" class="sec-title">Sixteen captains.<br>One flight deck.</h2>
-          <p class="sec-lead">
-            Each Navigator mission carries its own illustrated emblem on the Mission Board and sidebar—distinct at a glance without cluttering your workspace.
+    <div class="mvp-clients">
+      <div class="mvp-inner">
+        <div class="mvp-header">
+          <h2 class="mvp-title" id="mvp-harnesses-title" data-mvp-split>Native<br>Harnesses</h2>
+          <p class="mvp-sub">
+            <span data-reveal-06 data-threshold="0.35" data-duration="1.35" data-delay="0.16" data-resting-color="rgba(235, 236, 245, 0.78)">Routes across twelve native coding agents with automatic failover.</span>
           </p>
         </div>
 
-        <div class="flight-deck" id="flight-deck">
-          <div class="deck-grid" id="deck-grid" role="listbox" aria-label="Select a Robot Navigator captain">
-            <div class="deck-reticle" id="deck-reticle" aria-hidden="true"></div>
+        <div class="mvp-grid" id="mvp-grid">
+          <div class="mvp-card" tabindex="0">
+            <span class="mvp-card__num">01</span>
+            <span class="mvp-card__lockup">
+              <img class="mark-white" src="assets/marks/claude.svg" alt="">
+              <span class="mvp-card__name">Claude Code</span>
+            </span>
+            <span class="mvp-card__spec"><span>Native CLI · Hooks &amp; worktrees</span><em aria-hidden="true"></em></span>
           </div>
 
-          <aside class="deck-spotlight" aria-live="polite" data-reveal style="--rd:120ms">
-            <div class="spot-media">
-              <svg class="spot-compass" viewBox="0 0 240 240" aria-hidden="true">
-                <circle cx="120" cy="120" r="112" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
-                <circle cx="120" cy="120" r="106" fill="none" stroke="rgba(212,155,75,0.34)" stroke-width="1" stroke-dasharray="2 11.88"/>
-                <path d="M120 4v10M120 226v10M4 120h10M226 120h10" stroke="rgba(212,155,75,0.65)" stroke-width="1"/>
-              </svg>
-              <svg class="spot-compass-inner" viewBox="0 0 240 240" aria-hidden="true">
-                <circle cx="120" cy="120" r="97" fill="none" stroke="rgba(109,230,248,0.22)" stroke-width="1" stroke-dasharray="18 28 4 28"/>
-              </svg>
-              <img id="spot-img" src="assets/navigators/14-cosmic-navy.webp" width="184" height="184" alt="Cosmic Navy Navigator">
-            </div>
+          <div class="mvp-card" tabindex="0">
+            <span class="mvp-card__num">02</span>
+            <span class="mvp-card__lockup">
+              <img class="mark-white" src="assets/marks/openai.svg" alt="">
+              <span class="mvp-card__name">Codex</span>
+            </span>
+            <span class="mvp-card__spec"><span>Local sandbox · Fast patch apply</span><em aria-hidden="true"></em></span>
+          </div>
 
-            <div class="spot-copy">
-              <span class="spot-code" id="spot-code">NAVIGATOR 14 / 16</span>
-              <h3 id="spot-name">Cosmic Navy</h3>
-              <p id="spot-desc">Deep-space mission commander orchestrating multi-wave refactors and cross-harness reviews end to end.</p>
-            </div>
+          <div class="mvp-card" tabindex="0">
+            <span class="mvp-card__num">03</span>
+            <span class="mvp-card__lockup">
+              <img class="mark-white" src="assets/marks/antigravity.svg" alt="">
+              <span class="mvp-card__name">Antigravity</span>
+            </span>
+            <span class="mvp-card__spec"><span>Multi-agent · Deep planning</span><em aria-hidden="true"></em></span>
+          </div>
 
-            <dl class="spot-specs">
-              <div><dt>Default Fleet</dt><dd id="spot-fleet">Cross-Review Fleet</dd></div>
-              <div><dt>Isolation</dt><dd>Adaptive Git worktrees</dd></div>
-              <div><dt>Approvals</dt><dd>Human-only boundary</dd></div>
-            </dl>
+          <div class="mvp-card" tabindex="0">
+            <span class="mvp-card__num">04</span>
+            <span class="mvp-card__lockup">
+              <img class="mark-white" src="assets/marks/cursor.svg" alt="">
+              <span class="mvp-card__name">Cursor</span>
+            </span>
+            <span class="mvp-card__spec"><span>Background agents · Diff parity</span><em aria-hidden="true"></em></span>
+          </div>
 
-            <button type="button" class="c-btn c-btn--dark spot-action" id="spot-assign">
-              <span id="spot-btn-label">Assign captain to router</span>
-              <svg class="c-btn__arw" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 8h9m-3.5-3.5L12.5 8 9 11.5"/></svg>
+          <div class="mvp-card" tabindex="0">
+            <span class="mvp-card__num">05</span>
+            <span class="mvp-card__lockup">
+              <img class="mark-tone" src="assets/marks/opencode.svg" alt="">
+              <span class="mvp-card__name">OpenCode</span>
+            </span>
+            <span class="mvp-card__spec"><span>Open models · Bring your own key</span><em aria-hidden="true"></em></span>
+          </div>
+        </div>
+
+        <div class="mvp-more">
+          <span class="mvp-more__label">Plus seven more native harnesses with automatic failover</span>
+          <div class="mvp-more__list" id="harness-all"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- BEAT 3: EDITORIAL ACCORDION + LIVE INTERACTIVE HORIZON WORKSPACE -->
+  <section class="split-seq" id="observatory" data-dock-section="observatory">
+    <div class="wrap">
+      <div class="split-head">
+        <h2><span data-reveal-06 data-threshold="0.35" data-duration="1.35" data-delay="0.08" data-resting-color="#f5f5f2">Built for clarity when eight agents run at once.</span></h2>
+        <p>Approve decisions, inspect workers in orbit, and land verified diffs from one workspace.</p>
+      </div>
+
+      <div class="split-grid">
+        <div class="split-flow" id="split-flow">
+          <div class="acc-item is-active" data-step-idx="0" data-stage-view="mission">
+            <button type="button" class="acc-trigger" aria-expanded="true">
+              <span class="acc-num">01</span>
+              <span class="acc-title">Mission Control</span>
+              <span class="acc-icon" aria-hidden="true"></span>
             </button>
-          </aside>
+            <div class="acc-panel">
+              <div class="acc-panel__inner">
+                <p>Approve database migrations, pick release channels, and jump into any captain’s orbit from one quiet Obsidian canvas.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="acc-item" data-step-idx="1" data-stage-view="orbit">
+            <button type="button" class="acc-trigger" aria-expanded="false">
+              <span class="acc-num">02</span>
+              <span class="acc-title">Fleet Observatory</span>
+              <span class="acc-icon" aria-hidden="true"></span>
+            </button>
+            <div class="acc-panel">
+              <div class="acc-panel__inner">
+                <p>Drag the ring around Vega, Atlas, or Mint. Every satellite is a live agent thread running in its own isolated Git worktree.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="acc-item" data-step-idx="2" data-stage-view="orbit-inspect">
+            <button type="button" class="acc-trigger" aria-expanded="false">
+              <span class="acc-num">03</span>
+              <span class="acc-title">Live Inspector</span>
+              <span class="acc-icon" aria-hidden="true"></span>
+            </button>
+            <div class="acc-panel">
+              <div class="acc-panel__inner">
+                <p>Select any worker in orbit to read its summary, diff stats, and test verdict right beside the ring—without leaving the view.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="acc-item" data-step-idx="3" data-stage-view="changes">
+            <button type="button" class="acc-trigger" aria-expanded="false">
+              <span class="acc-num">04</span>
+              <span class="acc-title">Verified Diffs</span>
+              <span class="acc-icon" aria-hidden="true"></span>
+            </button>
+            <div class="acc-panel">
+              <div class="acc-panel__inner">
+                <p>Inspect inline changes beside the transcript, have a second harness review the exact commit SHA, and let the worktree hibernate.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="split-stage-track">
+          <div class="live-window" id="live-window">
+            <canvas class="live-window__sky" id="live-sky" aria-hidden="true"></canvas>
+            <div class="lw-bar">
+              <div class="lw-left">
+                <span class="lw-brand" aria-hidden="true"><img src="assets/cielon.svg" width="14" height="14" alt=""></span>
+                <div class="lw-tabs" role="tablist" aria-label="Workspace views">
+                  <button type="button" class="is-current" data-lw-tab="mission">Mission Control</button>
+                  <button type="button" data-lw-tab="orbit" id="lw-orbit-tab">Vega · Observatory</button>
+                  <button type="button" data-lw-tab="changes">Changes</button>
+                </div>
+              </div>
+              <span class="lw-kbd" aria-hidden="true">⌘K</span>
+            </div>
+
+            <div class="lw-body">
+              <!-- LIVE VIEW 1: MISSION CONTROL -->
+              <div class="lw-view is-active" data-lw-view="mission">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+                  <strong style="font-size:24px; font-weight:500; letter-spacing:-0.025em;">Mission Control</strong>
+                  <span style="font-size:12px; color:#a4a49c; padding:4px 10px; border-radius:8px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.08);">All projects ▾</span>
+                </div>
+                <div style="font-size:13px; color:#d8d8d0; margin-bottom:8px; display:flex; align-items:center; gap:8px;">
+                  <span>Needs your attention</span>
+                  <span id="lw-pending-badge" style="font-family:var(--font-mono); font-size:11px; padding:1px 6px; border-radius:6px; background:rgba(255,255,255,0.08);">2</span>
+                </div>
+                <div style="border-radius:14px; border:1px solid rgba(255,255,255,0.09); background:rgba(20,20,20,0.85); padding:4px;">
+                  <button type="button" class="mc-row" data-lw-decision="0">
+                    <span class="mc-row__ico" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l7 3v6c0 5-3.5 8-7 9-3.5-1-7-4-7-9V6l7-3z"/><path d="M9.5 12l1.8 1.8 3.7-3.8"/></svg>
+                    </span>
+                    <span class="mc-row__text">
+                      <span class="mc-row__title">Approve the passkey database migration</span>
+                      <span class="mc-row__sub">Atlas / Passkey sign-in · isolated worktree</span>
+                    </span>
+                    <span class="mc-row__btn" data-btn-text>Approve ›</span>
+                  </button>
+                  <button type="button" class="mc-row" data-lw-decision="1">
+                    <span class="mc-row__ico" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 8.5v7a2.5 2.5 0 0 0 2.5 2.5H15.5M18 8.5v7"/></svg>
+                    </span>
+                    <span class="mc-row__text">
+                      <span class="mc-row__title">Choose a release channel for the desktop updater</span>
+                      <span class="mc-row__sub">Sol / Desktop updater · Ed25519 manifest verified</span>
+                    </span>
+                    <span class="mc-row__btn" data-btn-text>Choose ›</span>
+                  </button>
+                </div>
+                <div style="font-size:13px; color:#d8d8d0; margin-top:16px;">Navigators</div>
+                <div class="mc-mini-cards" id="lw-mini-cards"></div>
+              </div>
+
+              <!-- LIVE VIEW 2: FLEET OBSERVATORY -->
+              <div class="lw-view" data-lw-view="orbit">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:6px; flex-wrap:wrap;">
+                  <div>
+                    <strong id="lw-obs-title" style="font-size:22px; font-weight:500;">Cloud sync</strong>
+                    <div id="lw-obs-sub" style="font-size:12px; color:#8f908a;">Console · 5 agent chats · Wave 2</div>
+                  </div>
+                  <div style="display:flex; gap:6px; font-family:var(--font-mono); font-size:11px;">
+                    <span style="padding:4px 9px; border-radius:999px; border:1px solid rgba(255,210,150,0.34); color:var(--warn);">1 approval</span>
+                    <span style="padding:4px 9px; border-radius:999px; border:1px solid rgba(116,233,197,0.34); color:var(--ok);">3 landed</span>
+                  </div>
+                </div>
+                <div class="obs-wrap" id="lw-obs-wrap">
+                  <svg class="obs-svg" id="lw-obs-svg" viewBox="0 0 760 390" preserveAspectRatio="none"></svg>
+                  <div class="obs-hub">
+                    <img id="lw-obs-img" src="assets/horizon/navigators/14-cosmic-navy.webp" alt="Vega">
+                    <div id="lw-obs-name" style="font-size:13.5px; font-weight:500;">Vega</div>
+                    <div style="font-size:11px; color:var(--accent);">Navigator</div>
+                  </div>
+                  <div id="lw-obs-sats"></div>
+                  <div class="obs-inspector" id="lw-obs-inspector">
+                    <h4 id="lw-ins-title">Planner · Complete</h4>
+                    <p id="lw-ins-note">Mapped the cloud sync workflow and handed off to Frontend and Backend.</p>
+                    <button type="button" class="obs-btn" id="lw-ins-open">Open inline diff →</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- LIVE VIEW 3: INLINE CHANGES DIFF -->
+              <div class="lw-view" data-lw-view="changes">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+                  <strong style="font-size:20px; font-weight:500;">Frontend · Vega · Cloud sync</strong>
+                  <span style="font-family:var(--font-mono); font-size:11.5px; color:var(--ok);">6 tests passed</span>
+                </div>
+                <div class="diff-grid">
+                  <div class="diff-box">
+                    <div style="align-self:flex-end; padding:9px 12px; border-radius:12px; background:#232328; font-size:13px;">
+                      Can I retry a stalled sync without re-uploading every file?
+                    </div>
+                    <div style="font-size:13px; color:#d4d4dc; line-height:1.55;">
+                      <div style="display:flex; align-items:center; gap:7px; margin-bottom:6px; font-weight:500; color:#f5f5f2;">
+                        <img class="inv" src="assets/marks/openai.svg" width="14" height="14" alt="">
+                        <span>Codex</span>
+                      </div>
+                      Added <strong>Retry failed files</strong> to the sync summary. Only failed chunks re-queue while completed uploads stay intact.
+                    </div>
+                    <div style="margin-top:auto; padding:10px 12px; border-radius:10px; background:#1a1a1f; border:1px solid rgba(255,255,255,0.08); display:flex; justify-content:space-between; font-size:12.5px;">
+                      <span>2 files · <span style="color:#74e9c5">+27</span> <span style="color:#f87171">-2</span></span>
+                      <span style="color:var(--accent);">Reviewer approved</span>
+                    </div>
+                  </div>
+                  <div class="diff-box">
+                    <div style="display:flex; justify-content:space-between; font-family:var(--font-mono); font-size:11.5px; color:#9698a6;">
+                      <span>src/sync/SyncSummary.tsx</span>
+                      <span><span style="color:#74e9c5">+13</span> <span style="color:#f87171">-1</span></span>
+                    </div>
+                    <pre class="diff-code"><span class="ctx">21  export function SyncSummary() {</span>
+<span class="add">22 +  const { hasFailures, retryFailedFiles } =</span>
+<span class="add">23 +    useSyncSummaryActions();</span>
+<span class="ctx">24    return (</span>
+<span class="ctx">25      &lt;section&gt;</span>
+<span class="del">26 -      &lt;Button&gt;View sync history&lt;/Button&gt;</span>
+<span class="add">27 +      {hasFailures &amp;&amp; (</span>
+<span class="add">28 +        &lt;Button onClick={retryFailedFiles} variant="primary"&gt;</span>
+<span class="add">29 +          Retry failed files</span>
+<span class="add">30 +        &lt;/Button&gt;</span>
+<span class="add">31 +      )}</span>
+<span class="ctx">32      &lt;/section&gt;</span>
+<span class="ctx">33    );</span></pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
-    </section>
+    </div>
+  </section>
 
-    <!-- BEAT 4: ARCHITECTURAL PRINCIPLES -->
-    <section class="principles-section" id="principles" aria-labelledby="principles-title">
-      <div class="wrap">
-        <div class="split-head" data-reveal>
-          <h2 id="principles-title" class="sec-title">Calm Multiplayer.<br>Strict boundaries.</h2>
-          <p class="sec-lead">
-            Built for teams shipping production code together—local-first on your Mac, open source, and self-hostable on Cloudflare Workers.
-          </p>
-        </div>
-
-        <div class="principles-grid">
-          <article class="principle-cell" data-reveal style="--rd:0ms">
-            <span class="principle-num">01</span>
-            <h3>Viewer-first multiplayer</h3>
-            <p>Invite teammates with an accountless Ed25519 link. Visitors follow live threads and private team whispers without touching running commands.</p>
-          </article>
-          <article class="principle-cell" data-reveal style="--rd:110ms">
-            <span class="principle-num">02</span>
-            <h3>Verified worktree landing</h3>
-            <p>Concurrent workers automatically receive isolated Git worktrees, pass independent cross-harness review on their exact commit, and hibernate cleanly after merge.</p>
-          </article>
-          <article class="principle-cell" data-reveal style="--rd:220ms">
-            <span class="principle-num">03</span>
-            <h3>Human-only tool approvals</h3>
-            <p>Navigators answer technical worker questions autonomously, but command and permission prompts always surface directly to you.</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- BEAT 5: CELESTIAL COMPASS HORIZON CLOSING BAND WITH AB-3 EMBLEM -->
-    <section class="closing-section" id="get" aria-labelledby="closing-title">
-      <div class="closing-media" aria-hidden="true">
-        <canvas id="closing-astrolabe" class="closing-astrolabe"></canvas>
-        <div class="closing-veil"></div>
-      </div>
-
-      <div class="wrap closing-inner" data-reveal>
-        <div class="closing-emblem">
-          <img class="closing-logo" src="assets/cielon-logo-256.png" width="108" height="108" alt="Cielon Compass Navigator Logo">
-        </div>
-        <h2 id="closing-title" class="closing-title">Set sail with Cielon.</h2>
-        <!-- community-download -->
-        <p class="closing-sub">
-          Cielon Community starts locally on Apple silicon Macs and Windows x64 PCs with no account required—plus accountless teams on edge.cielon.dev or your own self-hosted Edge.
-        </p>
-
-        <div class="closing-actions">
-          <a class="c-btn c-btn--primary" href="/community">
-            <span>Install Cielon Community</span>
-            <svg class="c-btn__arw" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 8h9m-3.5-3.5L12.5 8 9 11.5"/></svg>
-          </a>
-          <a class="c-btn c-btn--ghost" href="https://github.com/hstephan23/Cielon/tree/main/edge">
-            <span>Self-host Edge</span>
-          </a>
-        </div>
-
-        <div class="closing-links">
-          <a href="https://cielon-install.harrison-b86.workers.dev/">Private team installer ↗</a>
-          <a href="https://github.com/hstephan23/Cielon/tree/main/community">Build from source ↗</a>
-        </div>
-        <!-- /community-download -->
-
-        <p class="closing-meta">Community<span data-community-version></span> · Team<span data-team-version></span> · macOS 13+ · Windows 10+ x64 · MIT</p>
-      </div>
-    </section>
   </main>
 
-  <!-- SPACIOUS ARCHITECTURAL FOOTER -->
-  <footer class="footer">
-    <div class="wrap">
-      <div class="footer__top">
-        <div class="footer__brand">
-          <div class="footer__lockup">
-            <img src="assets/cielon-logo-256.png" width="44" height="44" alt="">
-            <span>CIELON</span>
-          </div>
-          <p>Open-source desktop workspace for multiplayer coding threads and autonomous Robot Navigators.</p>
+  <!-- BEAT 4: DETAILS VAULT — FOOTER 2 (vault:footer-2) WITH WORKER HOOKS -->
+  <div data-footer-2 data-theme="dark" id="get" data-dock-section="get">
+    <div class="stage" data-footer-stage>
+      <section class="scene" aria-label="Install Cielon Community" data-footer-scene>
+        <div class="film" data-footer-film>
+          <img src="assets/horizon/glass-sky.webp" alt="" aria-hidden="true" draggable="false">
         </div>
+        <div class="shade" aria-hidden="true"></div>
+        <div class="fade" aria-hidden="true"></div>
 
-        <div class="footer__cols">
-          <div class="footer__col">
-            <h4>Workspace</h4>
-            <a href="#routing">Live Routing</a>
-            <a href="#navigators">16 Navigators</a>
-            <a href="#principles">Multiplayer</a>
-            <a href="#get">Download</a>
-          </div>
-          <div class="footer__col">
-            <h4>Documentation</h4>
-            <a href="/docs">Guides</a>
-            <a href="/docs/navigators">Navigator Fleets</a>
-            <a href="/docs/multiplayer">Accountless Teams</a>
-            <a href="/changelog">Changelog</a>
-          </div>
-          <div class="footer__col">
-            <h4>Distribution</h4>
-            <a href="/community">Community Edition</a>
-            <a href="https://cielon-install.harrison-b86.workers.dev/">Team Installer</a>
+        <div class="callout" data-footer-callout>
+          <h2>Bring your keys.<br>Launch your fleet.</h2>
+          <!-- community-download -->
+          <a class="cta" href="/community">
+            <span class="circle start" aria-hidden="true">
+              <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M6 18 18 6M8 6h10v10" /></svg>
+            </span>
+            <span class="pill">Install Cielon Community</span>
+            <span class="circle end" aria-hidden="true">
+              <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M6 18 18 6M8 6h10v10" /></svg>
+            </span>
+          </a>
+          <div class="callout-links">
             <a href="https://github.com/hstephan23/Cielon/tree/main/edge">Self-host Edge</a>
-            <a href="https://github.com/hstephan23/Cielon">GitHub Source</a>
+            <a href="https://cielon-install.harrison-b86.workers.dev/">Private team installer</a>
+            <a href="https://github.com/hstephan23/Cielon/tree/main/community">Build from source</a>
+          </div>
+          <!-- /community-download -->
+        </div>
+
+        <div class="dim" aria-hidden="true" data-footer-dim></div>
+      </section>
+
+      <footer class="panel" data-footer-panel>
+        <div class="lead">
+          <div class="item about" style="--index: 0">
+            <p class="value">
+              <span class="lift">Calm multiplayer threads and autonomous Navigators.</span>
+            </p>
+          </div>
+
+          <div class="item" style="--index: 1">
+            <p class="label">Release</p>
+            <a class="value" href="/community">
+              <span class="lift">Community<span data-community-version></span> · Team<span data-team-version></span></span>
+            </a>
+          </div>
+
+          <div class="item" style="--index: 2">
+            <p class="label">Platforms</p>
+            <p class="value">
+              <span class="lift">macOS 13+ Apple silicon<br>Windows 10+ x64</span>
+            </p>
           </div>
         </div>
-      </div>
 
-      <div class="footer__wordmark" data-reveal aria-hidden="true">CIELON</div>
+        <span class="rule" aria-hidden="true"></span>
+
+        <nav class="columns" aria-label="Footer">
+          <div class="column" style="--index: 0">
+            <p class="label">Horizon</p>
+            <ul>
+              <li><a class="slide" href="#top"><span class="slide-window"><span class="slide-text">Overview</span></span></a></li>
+              <li><a class="slide" href="#orbit-gallery"><span class="slide-window"><span class="slide-text">16 Navigators</span></span></a></li>
+              <li><a class="slide" href="#observatory"><span class="slide-window"><span class="slide-text">Fleet Observatory</span></span></a></li>
+              <li><a class="slide" href="#get"><span class="slide-window"><span class="slide-text">Install</span></span></a></li>
+            </ul>
+          </div>
+          <div class="column" style="--index: 1">
+            <p class="label">Documentation</p>
+            <ul>
+              <li><a class="slide" href="/docs"><span class="slide-window"><span class="slide-text">Guides</span></span></a></li>
+              <li><a class="slide" href="/docs/navigators"><span class="slide-window"><span class="slide-text">Navigators &amp; Fleets</span></span></a></li>
+              <li><a class="slide" href="/docs/multiplayer"><span class="slide-window"><span class="slide-text">Accountless Teams</span></span></a></li>
+              <li><a class="slide" href="/changelog"><span class="slide-window"><span class="slide-text">Changelog</span></span></a></li>
+            </ul>
+          </div>
+          <div class="column" style="--index: 2">
+            <p class="label">Distribution</p>
+            <ul>
+              <li><a class="slide" href="/community"><span class="slide-window"><span class="slide-text">Community Edition</span></span></a></li>
+              <li><a class="slide" href="https://cielon-install.harrison-b86.workers.dev/"><span class="slide-window"><span class="slide-text">Team Installer</span></span></a></li>
+              <li><a class="slide" href="https://github.com/hstephan23/Cielon/tree/main/edge"><span class="slide-window"><span class="slide-text">Self-host Edge</span></span></a></li>
+              <li><a class="slide" href="https://github.com/hstephan23/Cielon"><span class="slide-window"><span class="slide-text">GitHub Source</span></span></a></li>
+            </ul>
+          </div>
+        </nav>
+
+        <div class="legal label">
+          <div class="sign">
+            <a class="mark" href="#top" aria-label="Cielon, back to top" data-footer-top>
+              <img src="assets/cielon.svg" alt="">
+              <span>CIELON</span>
+            </a>
+          </div>
+          <ul>
+            <li><a href="https://github.com/hstephan23/Cielon/blob/main/LICENSE">MIT License</a></li>
+            <li><a href="/docs">Local-first</a></li>
+            <li><a href="https://github.com/hstephan23/Cielon">GitHub</a></li>
+          </ul>
+          <a class="top" href="#top" data-footer-top>Back to top</a>
+        </div>
+      </footer>
     </div>
-  </footer>
+  </div>
+
+  <!-- PERSISTENT FLOATING HORIZON WAVE DOCK + DESIGN MODE POPOVER -->
+  <div class="site-dock-wrap" id="site-dock-wrap">
+    <div class="design-popover" id="design-popover" role="dialog" aria-label="Horizon Design Mode">
+      <span>Horizon accent</span>
+      <div class="swatch-row" id="dock-swatches"></div>
+    </div>
+
+    <nav class="wave-dock" id="site-wave-dock" aria-label="Floating Horizon navigation">
+      <a class="dock-btn is-active" data-dock-btn data-dock-target="top" href="#top" aria-label="Horizon overview">
+        <span class="dock-face" data-dock-face>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+        </span>
+        <span class="dock-glow" data-dock-glow></span>
+        <span class="dock-tip">Horizon</span>
+      </a>
+      <a class="dock-btn" data-dock-btn data-dock-target="orbit-gallery" href="#orbit-gallery" aria-label="Sixteen Navigators">
+        <span class="dock-face" data-dock-face>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><ellipse cx="12" cy="12" rx="9.5" ry="4.5" transform="rotate(-18 12 12)"/></svg>
+        </span>
+        <span class="dock-glow" data-dock-glow></span>
+        <span class="dock-tip">Navigators</span>
+      </a>
+      <a class="dock-btn dock-btn--plus" data-dock-btn data-dock-target="get" href="#get" aria-label="Install Cielon">
+        <span class="dock-face" data-dock-face>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 4v12m0 0l-5-5m5 5l5-5M5 20h14"/></svg>
+        </span>
+        <span class="dock-glow" data-dock-glow></span>
+        <span class="dock-tip">Install Cielon</span>
+      </a>
+      <a class="dock-btn" data-dock-btn data-dock-target="observatory" href="#observatory" aria-label="Interactive Observatory">
+        <span class="dock-face" data-dock-face>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H9l-5 4V6z"/></svg>
+        </span>
+        <span class="dock-glow" data-dock-glow></span>
+        <span class="dock-tip">Observatory</span>
+      </a>
+      <button type="button" class="dock-btn" data-dock-btn id="dock-design-btn" aria-label="Design Mode accent tint" aria-expanded="false">
+        <span class="dock-face" data-dock-face>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 8h16M4 16h16"/><circle cx="9" cy="8" r="2" fill="currentColor"/><circle cx="15" cy="16" r="2" fill="currentColor"/></svg>
+        </span>
+        <span class="dock-glow" data-dock-glow></span>
+        <span class="dock-tip">Design Mode</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ALL 16 NAVIGATORS GALLERY MODAL -->
+  <div class="roster-modal" id="roster-modal" role="dialog" aria-modal="true" aria-labelledby="roster-title">
+    <div class="roster-dialog">
+      <div class="roster-dialog__top">
+        <h3 id="roster-title">All 16 Navigators</h3>
+        <button type="button" class="roster-close" id="close-roster" aria-label="Close">✕</button>
+      </div>
+      <div class="roster-grid" id="roster-grid"></div>
+    </div>
+  </div>
+
 </body>
 </html>

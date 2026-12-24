@@ -1,1186 +1,1324 @@
-(() => {
-  'use strict';
+/* Cielon Horizon — Production homepage interactions & shaders */
+/* Shared Cielon Horizon data, shaders & Wave Dock physics
+   Derived directly from apps/zgx/ui/templates/cielon-horizon/ */
 
-  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+window.HORIZON_NAVIGATORS = [
+  { id: "atlas",   num: 1,  name: "Atlas",   colorway: "Glacier Blue",     mission: "Passkey sign-in",    project: "Cielon",  status: "Needs review", tone: "warn", agents: 5, marks: ["openai", "claude", "antigravity"], img: "assets/horizon/navigators/01-glacier-blue.webp",     sky: ["#a1dcff", "#487ce3", "#473690", "#151933"], orbitTasks: [
+    { role: "Auth audit", status: "Complete", state: "done", mark: "antigravity", diff: "read-only", note: "Mapped WebAuthn challenge & session endpoints." },
+    { role: "Passkey API", status: "Needs review", state: "warn", mark: "claude", diff: "+148 -19", note: "Implemented Ed25519 challenge verification & recovery." },
+    { role: "UI sheet", status: "Building", state: "work", mark: "openai", diff: "+84 -12", note: "Native passkey enrollment prompt in Settings." },
+    { role: "E2E tests", status: "Queued", state: "wait", mark: "claude", diff: "queued", note: "Waiting on Passkey API approval to run suite." }
+  ]},
+  { id: "sol",     num: 6,  name: "Sol",     colorway: "Coral Sunset",     mission: "Desktop updater",    project: "Cielon",  status: "Needs input",  tone: "warn", agents: 3, marks: ["openai", "claude"], img: "assets/horizon/navigators/06-coral-sunset.webp",     sky: ["#ffda91", "#fc8059", "#a43d3b", "#371e25"], orbitTasks: [
+    { role: "Release channel", status: "Needs input", state: "warn", mark: "claude", diff: "decision", note: "Choose stable or canary rollout for macOS 0.3.40." },
+    { role: "Bundle verify", status: "Complete", state: "done", mark: "openai", diff: "+62 -8", note: "Verified Ed25519 manifest and SHA-256 signature." },
+    { role: "Rollback guard", status: "Building", state: "work", mark: "antigravity", diff: "+91 -4", note: "Atomic swap fallback if launch fails." }
+  ]},
+  { id: "iris",    num: 4,  name: "Iris",    colorway: "Cyberpunk Violet", mission: "Usage insights",     project: "Console", status: "Working",      tone: "live", agents: 4, marks: ["claude", "antigravity", "openai"], img: "assets/horizon/navigators/04-cyberpunk-violet.webp", sky: ["#ffc6ea", "#b877ed", "#6d44ba", "#2c193e"], orbitTasks: [
+    { role: "Cost rollup", status: "Building", state: "work", mark: "claude", diff: "+112 -24", note: "Aggregating Navigator and worker API cost trees." },
+    { role: "Chart pass", status: "Building", state: "work", mark: "antigravity", diff: "+76 -9", note: "Per-harness token breakdown across local & Cloud." },
+    { role: "Quota guard", status: "Complete", state: "done", mark: "openai", diff: "+43 -5", note: "Soft USD budget pause triggers cleanly." },
+    { role: "CSV export", status: "Queued", state: "wait", mark: "claude", diff: "queued", note: "Scheduled for Wave 2." }
+  ]},
+  { id: "vega",    num: 14, name: "Vega",    colorway: "Cosmic Navy",      mission: "Cloud sync",         project: "Console", status: "Working",      tone: "live", agents: 5, marks: ["openai", "claude", "antigravity"], img: "assets/horizon/navigators/14-cosmic-navy.webp",      sky: ["#b9caff", "#6476d7", "#393589", "#13183a"], orbitTasks: [
+    { role: "Planner", status: "Complete", state: "done", mark: "antigravity", diff: "read-only", note: "Mapped the cloud sync workflow and handed off to Frontend and Backend." },
+    { role: "Frontend", status: "Building", state: "work", mark: "openai", diff: "+27 -2", note: "Added Retry failed files to the sync summary panel." },
+    { role: "Backend", status: "Building", state: "work", mark: "claude", diff: "+134 -18", note: "Resumable chunk uploads on Cloudflare Durable Objects." },
+    { role: "Tester", status: "Waiting", state: "wait", mark: "claude", diff: "6 passed", note: "Verifying offline reconnect and conflict replay." },
+    { role: "Reviewer", status: "Queued", state: "wait", mark: "antigravity", diff: "gate on", note: "Independent cross-harness audit before landing." }
+  ]},
+  { id: "mint",    num: 3,  name: "Mint",    colorway: "Lime Mint",        mission: "Quick actions",      project: "Cielon",  status: "Working",      tone: "live", agents: 4, marks: ["openai", "claude", "antigravity"], img: "assets/horizon/navigators/03-lime-mint.webp",        sky: ["#eaffab", "#a9de4e", "#438244", "#132f24"], orbitTasks: [
+    { role: "Command palette", status: "Needs review", state: "warn", mark: "openai", diff: "+84 -12", note: "Fuzzy ranking for Navigator & recent threads." },
+    { role: "Search ranking", status: "Building", state: "work", mark: "claude", diff: "+142 -38", note: "Sub-millisecond index over local sessions." },
+    { role: "Shortcut audit", status: "Verified", state: "done", mark: "antigravity", diff: "ready to land", note: "Verified macOS & Windows chord parity." },
+    { role: "Focus handling", status: "Planned", state: "wait", mark: "openai", diff: "planned", note: "Restore composer caret after Escape." }
+  ]},
+  { id: "reef",    num: 8,  name: "Reef",    colorway: "Ocean Teal",       mission: "Search indexing",    project: "Cielon",  status: "Working",      tone: "live", agents: 2, marks: ["antigravity", "claude"], img: "assets/horizon/navigators/08-ocean-teal.webp",       sky: ["#aaf7d2", "#41c89f", "#11616e", "#0d262b"], orbitTasks: [
+    { role: "Trigram index", status: "Building", state: "work", mark: "claude", diff: "+190 -44", note: "Incremental workspace indexing across worktrees." },
+    { role: "Benchmarks", status: "Complete", state: "done", mark: "antigravity", diff: "0.8ms p99", note: "Verified latency under 200k files." }
+  ]},
+  { id: "aurelia", num: 2,  name: "Aurelia", colorway: "Golden Amber",     mission: "Release notes",      project: "Site",    status: "Ready",        tone: "idle", agents: 2, marks: ["claude", "openai"], img: "assets/horizon/navigators/02-golden-amber.webp",     sky: ["#fff2ab", "#ffb038", "#a76319", "#42250f"], orbitTasks: [] },
+  { id: "onyx",    num: 9,  name: "Onyx",    colorway: "Cyber Charcoal",   mission: "Terminal history",   project: "Engine",  status: "Working",      tone: "live", agents: 3, marks: ["openai", "antigravity"], img: "assets/horizon/navigators/09-cyber-charcoal.webp",   sky: ["#7cd9ff", "#3274a0", "#183548", "#0e1a25"], orbitTasks: [] },
+  { id: "sakura",  num: 5,  name: "Sakura",  colorway: "Sakura Pink",      mission: "Theme gallery",      project: "Horizon", status: "Ready",        tone: "idle", agents: 2, marks: ["claude", "antigravity"], img: "assets/horizon/navigators/05-sakura-pink.webp",      sky: ["#ffc6ed", "#fa8eb3", "#ac4865", "#451730"], orbitTasks: [] },
+  { id: "fern",    num: 12, name: "Fern",    colorway: "Forest Moss",      mission: "Offline reading",    project: "Mobile",  status: "Working",      tone: "live", agents: 2, marks: ["claude", "openai"], img: "assets/horizon/navigators/12-forest-moss.webp",      sky: ["#c9e78c", "#79ad55", "#33663f", "#162a21"], orbitTasks: [] },
+  { id: "brass",   num: 10, name: "Brass",   colorway: "Steampunk Bronze", mission: "Import settings",    project: "Engine",  status: "Ready",        tone: "idle", agents: 1, marks: ["openai"], img: "assets/horizon/navigators/10-steampunk-bronze.webp", sky: ["#edc695", "#b87643", "#684429", "#301f17"], orbitTasks: [] },
+  { id: "luna",    num: 11, name: "Luna",    colorway: "Lavender Sky",     mission: "Focus mode",         project: "Horizon", status: "Working",      tone: "live", agents: 3, marks: ["antigravity", "claude"], img: "assets/horizon/navigators/11-lavender-sky.webp",     sky: ["#ebdeff", "#b4a1ff", "#7558b6", "#302147"], orbitTasks: [] },
+  { id: "ember",   num: 7,  name: "Ember",   colorway: "Volcanic Ruby",    mission: "Build alerts",       project: "CI",      status: "Ready",        tone: "idle", agents: 2, marks: ["openai", "claude"], img: "assets/horizon/navigators/07-volcanic-ruby.webp",    sky: ["#ffae80", "#f44133", "#9b1f37", "#310f1b"], orbitTasks: [] },
+  { id: "polar",   num: 13, name: "Polar",   colorway: "Snow White",       mission: "Language picker",    project: "Horizon", status: "Ready",        tone: "idle", agents: 2, marks: ["claude"], img: "assets/horizon/navigators/13-snow-white.webp",       sky: ["#f5faff", "#acbdde", "#5e7698", "#202936"], orbitTasks: [] },
+  { id: "neo",     num: 16, name: "Neo",     colorway: "Matrix Green",     mission: "Log filters",        project: "Engine",  status: "Working",      tone: "live", agents: 3, marks: ["antigravity", "openai"], img: "assets/horizon/navigators/16-matrix-green.webp",     sky: ["#9effbf", "#28c274", "#105139", "#102820"], orbitTasks: [] },
+  { id: "maple",   num: 15, name: "Maple",   colorway: "Autumn Amber",     mission: "Reading list",       project: "Docs",    status: "Ready",        tone: "idle", agents: 1, marks: ["claude"], img: "assets/horizon/navigators/15-autumn-amber.webp",     sky: ["#ffd489", "#e97b25", "#9a4512", "#412016"], orbitTasks: [] }
+];
 
-  // Each canvas owns one clock. Geometry changes independently of animation frames.
-  function animateCanvas(canvas, section, draw, { layout, anchor, onActive } = {}) {
-    const ctx = canvas?.getContext('2d');
-    if (!ctx || !section) return;
-    let w, h;
-    let visible = false;
-    let rafId = null;
-    let lastNow = 0;
+window.HORIZON_SWATCHES = [
+  { id: "lavender", label: "Lavender", hex: "#c9c8ff", rgb: [201, 200, 255] },
+  { id: "ice",      label: "Ice",      hex: "#a1d0ff", rgb: [161, 208, 255] },
+  { id: "teal",     label: "Teal",     hex: "#8fded5", rgb: [143, 222, 213] },
+  { id: "mint",     label: "Mint",     hex: "#c5ee9f", rgb: [197, 238, 159] },
+  { id: "amber",    label: "Amber",    hex: "#ffcb8a", rgb: [255, 203, 138] },
+  { id: "rose",     label: "Rose",     hex: "#ffafcd", rgb: [255, 175, 205] }
+];
 
-    function paint(dt) {
-      ctx.clearRect(0, 0, w, h);
-      draw(ctx, w, h, dt);
-    }
+window.HORIZON_HARNESSES = [
+  { name: "Claude Code", mark: "claude", invert: false },
+  { name: "Codex",       mark: "openai", invert: true },
+  { name: "Antigravity", mark: "antigravity", invert: false },
+  { name: "Cursor",      mark: "cursor", invert: true },
+  { name: "OpenCode",    mark: "opencode", invert: true },
+  { name: "Devin",       mark: "devin", invert: true },
+  { name: "Grok",        mark: "grok", invert: true },
+  { name: "Hermes",      mark: "hermes", invert: true },
+  { name: "Pi",          mark: "pi", invert: true },
+  { name: "Muse Code",   mark: "muse", invert: false },
+  { name: "Oh My Pi",    mark: "omp", invert: true },
+  { name: "fx",          mark: "fx", invert: true }
+];
 
-    function refresh() {
-      const bounds = canvas.getBoundingClientRect();
-      w = bounds.width;
-      h = bounds.height;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const width = Math.round(w * dpr);
-      const height = Math.round(h * dpr);
-      if (canvas.width !== width) canvas.width = width;
-      if (canvas.height !== height) canvas.height = height;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      layout?.(bounds);
-      if (visible && !document.hidden) paint(0);
-    }
+/* Exact port of mission_control.luau SKY WGSL shader to 2D Canvas */
+window.drawHorizonSky = function drawHorizonSky(canvas, hexColor, intensity) {
+  if (!canvas) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = canvas.clientWidth || 1200;
+  const h = canvas.clientHeight || 420;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
 
-    function frame(now) {
-      const dt = Math.max(0, Math.min(0.05, (now - lastNow) / 1000));
-      lastNow = now;
-      paint(dt);
-      rafId = window.requestAnimationFrame(frame);
-    }
+  const hex = (hexColor || "#c9c8ff").replace("#", "");
+  const r = parseInt(hex.slice(0, 2), 16) || 201;
+  const g = parseInt(hex.slice(2, 4), 16) || 200;
+  const b = parseInt(hex.slice(4, 6), 16) || 255;
+  const alphaScale = (intensity == null ? 0.85 : intensity);
 
-    function start() {
-      if (rafId !== null) return;
-      paint(0);
-      if (reducedMotion || !('IntersectionObserver' in window)) return;
-      lastNow = performance.now();
-      rafId = window.requestAnimationFrame(frame);
-      onActive?.(true);
-    }
-
-    function stop() {
-      if (rafId === null) return;
-      window.cancelAnimationFrame(rafId);
-      rafId = null;
-      onActive?.(false);
-    }
-
-    function syncVisibility() {
-      const active = visible && !document.hidden;
-      section.classList.toggle('is-paused', !active);
-      if (active) start();
-      else stop();
-    }
-
-    refresh();
-    if ('ResizeObserver' in window) {
-      const sizes = new ResizeObserver(refresh);
-      sizes.observe(canvas);
-      sizes.observe(section);
-      if (anchor) sizes.observe(anchor);
-    }
-    window.addEventListener('resize', refresh);
-    document.fonts?.ready.then(refresh);
-    document.addEventListener('visibilitychange', syncVisibility);
-    if ('IntersectionObserver' in window) {
-      // Edge contact alone can count as intersecting with the default threshold.
-      new IntersectionObserver((entries) => {
-        visible = entries[entries.length - 1].intersectionRatio > 0;
-        syncVisibility();
-      }, { threshold: 0.000001 }).observe(canvas);
-    } else {
-      visible = true;
-      syncVisibility();
-    }
-    return refresh;
-  }
-
-  // --- ORIGINAL CIELON CELESTIAL COMPASS ASTROLABE & WORKTREE ORBIT HERO ---
-  const heroSection = document.getElementById('hero');
-  const astrolabeCanvas = document.getElementById('astrolabe-canvas');
-  const heroHdg = document.getElementById('hero-hdg');
-  const heroOrbit = document.getElementById('hero-orbit');
-  const orbitNodes = Array.from(document.querySelectorAll('.orbit-node'));
-
-  const SLOT_ANGLES = {
-    nw: -152 * (Math.PI / 180),
-    w: 180 * (Math.PI / 180),
-    sw: 152 * (Math.PI / 180),
-    ne: -28 * (Math.PI / 180),
-    e: 0,
-    se: 28 * (Math.PI / 180)
-  };
-
-  const SLOT_COLORS = {
-    nw: '#5C98FF',
-    w: '#D49B4B',
-    sw: '#6DE6F8',
-    ne: '#FFA64F',
-    e: '#62D96B',
-    se: '#B49BFF'
-  };
-
-  // Sparse architectural celestial star coordinates
-  const STARS = Array.from({ length: 52 }, (_, i) => {
-    const s1 = Math.sin(i * 127.1 + 3.1) * 43758.5453;
-    const s2 = Math.sin(i * 311.7 + 9.4) * 43758.5453;
-    const s3 = Math.sin(i * 74.7 + 1.7) * 43758.5453;
-    return {
-      nx: s1 - Math.floor(s1),
-      ny: s2 - Math.floor(s2),
-      r: 0.65 + (s3 - Math.floor(s3)) * 1.15,
-      phase: (s1 - Math.floor(s1)) * Math.PI * 2,
-      speed: 0.6 + (s3 - Math.floor(s3)) * 1.1
-    };
-  });
-
-  // 6 orbital worktree pulses gliding calmly around the astrolabe rings
-  const ORBIT_ARCS = [
-    { start: -0.9, span: 0.62, ring: 0.80, speed: 0.14, color: '#5C98FF' },
-    { start: 0.4, span: 0.54, ring: 0.80, speed: -0.11, color: '#D49B4B' },
-    { start: 2.1, span: 0.72, ring: 0.80, speed: 0.12, color: '#6DE6F8' },
-    { start: -2.4, span: 0.48, ring: 0.94, speed: -0.09, color: '#62D96B' },
-    { start: 1.3, span: 0.44, ring: 0.94, speed: 0.10, color: '#FFA64F' },
-    { start: -0.2, span: 0.36, ring: 0.62, speed: 0.16, color: '#B49BFF' }
-  ];
-
-  const astroState = {
-    time: 2.4,
-    targetAngle: -0.72,
-    angle: -0.72,
-    pointerInside: false,
-    activeSlot: 'w',
-    pulsePackets: []
-  };
-
-  function layoutOrbitNodes({ width: w, height: h, left, top }) {
-    astroState.left = left + window.scrollX;
-    astroState.top = top + window.scrollY;
-    astroState.showOrbit = heroOrbit && getComputedStyle(heroOrbit).display !== 'none';
-    astroState.cx = w * 0.5;
-    astroState.cy = h * 0.49;
-    astroState.R = w < 720
-      ? Math.min(w * 0.64, h * 0.43)
-      : Math.min(w * 0.38, h * 0.46, 415);
-    astroState.rx = Math.min(w * 0.45, 585);
-    astroState.ry = Math.min(h * 0.33, 275);
-
-    orbitNodes.forEach((node) => {
-      const slot = node.dataset.slot;
-      const a = SLOT_ANGLES[slot];
-      if (a === undefined) return;
-      const x = astroState.cx + Math.cos(a) * astroState.rx;
-      const y = astroState.cy + Math.sin(a) * astroState.ry;
-      node.style.setProperty('--ox', `${x.toFixed(1)}px`);
-      node.style.setProperty('--oy', `${y.toFixed(1)}px`);
-    });
-    heroOrbit?.classList.add('is-ready');
-  }
-
-  function emitWorktreePulse(slot) {
-    if (reducedMotion || SLOT_ANGLES[slot] === undefined) return;
-    astroState.pulsePackets.push({
-      slot,
-      t: 0,
-      color: SLOT_COLORS[slot] || '#D49B4B'
-    });
-  }
-
-  function sampleQuad(p0, p1, p2, u) {
-    const m = 1 - u;
-    return {
-      x: m * m * p0.x + 2 * m * u * p1.x + u * u * p2.x,
-      y: m * m * p0.y + 2 * m * u * p1.y + u * u * p2.y
-    };
-  }
-
-  // Smooth both ends of a repeating path, including the wrap back to zero.
-  function sparkOpacity(u) {
-    const t = Math.min(1, u / 0.1, (1 - u) / 0.1);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const img = ctx.createImageData(canvas.width, canvas.height);
+  const data = img.data;
+  const cw = canvas.width;
+  const ch = canvas.height;
+  const smoothstep = (e0, e1, x) => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
     return t * t * (3 - 2 * t);
-  }
-
-  function drawAstrolabe(ctx, w, h, dt) {
-    astroState.time += dt;
-
-    // Smooth shortest-arc angular lerp for compass azimuth needle
-    let diff = astroState.targetAngle - astroState.angle;
-    while (diff > Math.PI) diff -= Math.PI * 2;
-    while (diff < -Math.PI) diff += Math.PI * 2;
-    astroState.angle += diff * (1 - Math.exp(-8 * dt));
-
-    const { cx, cy, R, rx, ry, time } = astroState;
-
-    // 1. Subtle deep-celestial lighting field (midnight cobalt + glacier glow + warm horizon whisper)
-    const g1 = ctx.createRadialGradient(cx - R * 0.72, cy - R * 0.45, 0, cx - R * 0.72, cy - R * 0.45, R * 1.45);
-    g1.addColorStop(0, 'rgba(42, 92, 188, 0.24)');
-    g1.addColorStop(0.55, 'rgba(20, 48, 102, 0.08)');
-    g1.addColorStop(1, 'rgba(6, 8, 14, 0)');
-    ctx.fillStyle = g1;
-    ctx.fillRect(0, 0, w, h);
-
-    const g2 = ctx.createRadialGradient(cx + R * 0.78, cy - R * 0.2, 0, cx + R * 0.78, cy - R * 0.2, R * 1.25);
-    g2.addColorStop(0, 'rgba(48, 166, 206, 0.14)');
-    g2.addColorStop(1, 'rgba(6, 8, 14, 0)');
-    ctx.fillStyle = g2;
-    ctx.fillRect(0, 0, w, h);
-
-    const g3 = ctx.createRadialGradient(cx, h * 0.96, 0, cx, h * 0.96, R * 1.35);
-    g3.addColorStop(0, 'rgba(212, 155, 75, 0.16)');
-    g3.addColorStop(0.5, 'rgba(138, 86, 36, 0.05)');
-    g3.addColorStop(1, 'rgba(6, 8, 14, 0)');
-    ctx.fillStyle = g3;
-    ctx.fillRect(0, 0, w, h);
-
-    // 2. Sparse crisp stars in outer dark space
-    STARS.forEach((st) => {
-      const x = st.nx * w;
-      const y = st.ny * h;
-      const distCenter = Math.hypot((x - cx) / 1.4, y - cy);
-      if (distCenter < R * 0.56) return;
-      const alpha = 0.14 + 0.26 * (0.5 + 0.5 * Math.sin(time * st.speed + st.phase));
-      ctx.fillStyle = `rgba(226, 236, 255, ${alpha.toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(x, y, st.r, 0, Math.PI * 2);
-      ctx.fill();
-    });
-
-    // 3. Architectural meridian crosshairs (ultra-fine)
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.045)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(cx, 0);
-    ctx.lineTo(cx, h);
-    ctx.moveTo(0, cy);
-    ctx.lineTo(w, cy);
-    ctx.stroke();
-
-    // 4. Concentric Celestial Compass Rings (slow mechanical chronometer rotation)
-    const slowRot = time * 0.012;
-    const counterRot = -time * 0.018;
-
-    // Outer calibrated compass ring
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(slowRot);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.095)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.arc(0, 0, R, 0, Math.PI * 2);
-    ctx.stroke();
-
-    // 72 precision 5-degree ticks around the compass bezel
-    for (let i = 0; i < 72; i++) {
-      const a = (i / 72) * Math.PI * 2;
-      const isCardinal = i % 18 === 0;
-      const isMajor = i % 6 === 0;
-      const len = isCardinal ? 14 : (isMajor ? 8 : 4);
-      ctx.strokeStyle = isCardinal
-        ? 'rgba(212, 155, 75, 0.72)'
-        : (isMajor ? 'rgba(255, 255, 255, 0.28)' : 'rgba(255, 255, 255, 0.10)');
-      ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * (R - len), Math.sin(a) * (R - len));
-      ctx.lineTo(Math.cos(a) * R, Math.sin(a) * R);
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    // Degree bearing labels at fixed cardinal points (desktop & tablet only so mobile copy stays spotless)
-    if (w >= 720) {
-      ctx.font = '400 10px "JetBrains Mono", monospace';
-      ctx.fillStyle = 'rgba(212, 155, 75, 0.68)';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('000° N', cx, Math.max(82, cy - R - 14));
-      ctx.fillText('180° S', cx, Math.min(h - 58, cy + R + 14));
-    }
-
-    // Middle elliptical orbital track connecting the 6 Navigator stations (desktop)
-    if (astroState.showOrbit) {
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
-      ctx.setLineDash([2, 8]);
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-
-    // Inner counter-rotating astrolabe ring
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(counterRot);
-    ctx.strokeStyle = 'rgba(212, 155, 75, 0.14)';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 10]);
-    ctx.beginPath();
-    ctx.arc(0, 0, R * 0.80, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.045)';
-    ctx.beginPath();
-    ctx.arc(0, 0, R * 0.62, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-
-    // 5. Luminous orbital trajectory arcs + gliding starlight beads
-    ctx.globalCompositeOperation = 'lighter';
-    const arcAlphaScale = w < 720 ? 0.55 : 1;
-    ORBIT_ARCS.forEach((arc) => {
-      const r = R * arc.ring;
-      const a0 = arc.start + time * arc.speed;
-      const a1 = a0 + arc.span;
-      const hx = cx + Math.cos(a1) * r;
-      const hy = cy + Math.sin(a1) * r;
-      const tx = cx + Math.cos(a0) * r;
-      const ty = cy + Math.sin(a0) * r;
-
-      const grad = ctx.createLinearGradient(tx, ty, hx, hy);
-      grad.addColorStop(0, 'rgba(255,255,255,0)');
-      grad.addColorStop(0.7, arc.color);
-      grad.addColorStop(1, '#FFFFFF');
-
-      ctx.strokeStyle = grad;
-      ctx.globalAlpha = 0.55 * arcAlphaScale;
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, a0, a1);
-      ctx.stroke();
-
-      // Leading starlight node
-      ctx.fillStyle = '#FFFFFF';
-      ctx.globalAlpha = 0.85 * arcAlphaScale;
-      ctx.beginPath();
-      ctx.arc(hx, hy, 2, 0, Math.PI * 2);
-      ctx.fill();
-    });
-
-    // 6. Git Worktree Convergence Curves from the 6 Orbital Stations down to bottom-center `main` meridian
-    if (astroState.showOrbit) {
-      const mergeTarget = { x: cx, y: h - 44 };
-      Object.entries(SLOT_ANGLES).forEach(([slot, angle], idx) => {
-        const sx = cx + Math.cos(angle) * rx;
-        const sy = cy + Math.sin(angle) * ry;
-        const isSelected = slot === astroState.activeSlot;
-        const side = sx < cx ? -1 : 1;
-        const ctrl = { x: sx + side * -90, y: Math.max(sy + 140, h * 0.84) };
-        const color = SLOT_COLORS[slot];
-
-        ctx.strokeStyle = isSelected ? color : 'rgba(255, 255, 255, 0.14)';
-        ctx.globalAlpha = isSelected ? 0.42 : 0.12;
-        ctx.lineWidth = isSelected ? 1.35 : 1;
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-        ctx.quadraticCurveTo(ctrl.x, ctrl.y, mergeTarget.x, mergeTarget.y);
-        ctx.stroke();
-
-        // Calm periodic worktree diff pulse traveling from station to main
-        const u = (time * 0.20 + idx * 0.17) % 1;
-        const pt = sampleQuad({ x: sx, y: sy }, ctrl, mergeTarget, u);
-        ctx.fillStyle = color;
-        ctx.globalAlpha = sparkOpacity(u) * (isSelected ? 0.9 : 0.52);
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, isSelected ? 2.4 : 1.6, 0, Math.PI * 2);
-        ctx.fill();
-      });
-
-      // Click-triggered fast worktree merge packets
-      for (let i = astroState.pulsePackets.length - 1; i >= 0; i--) {
-        const p = astroState.pulsePackets[i];
-        p.t += dt * 1.15;
-        if (p.t > 1) {
-          astroState.pulsePackets.splice(i, 1);
-          continue;
-        }
-        const a = SLOT_ANGLES[p.slot];
-        const sx = cx + Math.cos(a) * rx;
-        const sy = cy + Math.sin(a) * ry;
-        const side = sx < cx ? -1 : 1;
-        const ctrl = { x: sx + side * -90, y: Math.max(sy + 140, h * 0.84) };
-        const head = sampleQuad({ x: sx, y: sy }, ctrl, mergeTarget, p.t);
-        const tail = sampleQuad({ x: sx, y: sy }, ctrl, mergeTarget, Math.max(0, p.t - 0.16));
-        const grad = ctx.createLinearGradient(tail.x, tail.y, head.x, head.y);
-        grad.addColorStop(0, 'rgba(255,255,255,0)');
-        grad.addColorStop(0.65, p.color);
-        grad.addColorStop(1, '#FFFFFF');
-        ctx.strokeStyle = grad;
-        ctx.globalAlpha = 0.95;
-        ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        ctx.moveTo(tail.x, tail.y);
-        ctx.lineTo(head.x, head.y);
-        ctx.stroke();
-      }
-    }
-
-    // 7. Interactive Pointer Azimuth Bearing Marker on Outer Compass Bezel
-    const bx0 = cx + Math.cos(astroState.angle) * (R * 0.80);
-    const by0 = cy + Math.sin(astroState.angle) * (R * 0.80);
-    const bx1 = cx + Math.cos(astroState.angle) * (R + 8);
-    const by1 = cy + Math.sin(astroState.angle) * (R + 8);
-    ctx.strokeStyle = '#D49B4B';
-    ctx.globalAlpha = astroState.pointerInside ? 0.58 : 0.24;
-    ctx.lineWidth = 1.25;
-    ctx.beginPath();
-    ctx.moveTo(bx0, by0);
-    ctx.lineTo(bx1, by1);
-    ctx.stroke();
-
-    ctx.fillStyle = '#F5D08A';
-    ctx.globalAlpha = astroState.pointerInside ? 0.95 : 0.45;
-    ctx.beginPath();
-    ctx.arc(cx + Math.cos(astroState.angle) * R, cy + Math.sin(astroState.angle) * R, 2.6, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 1;
-  }
-
-  animateCanvas(astrolabeCanvas, heroSection, drawAstrolabe, { layout: layoutOrbitNodes });
-
-  if (heroSection && !reducedMotion) {
-    heroSection.addEventListener('pointermove', (e) => {
-      const mx = e.pageX - astroState.left;
-      const my = e.pageY - astroState.top;
-      astroState.pointerInside = true;
-      astroState.targetAngle = Math.atan2(my - astroState.cy, mx - astroState.cx);
-      if (heroHdg) {
-        const deg = Math.round(((astroState.targetAngle * 180 / Math.PI) + 450) % 360);
-        const heading = `HDG ${String(deg).padStart(3, '0')}°`;
-        if (heroHdg.textContent !== heading) heroHdg.textContent = heading;
-      }
-    });
-    heroSection.addEventListener('pointerleave', () => {
-      astroState.pointerInside = false;
-    });
-  }
-
-  // --- CLOSING SECTION CELESTIAL COMPASS HORIZON CANVAS ---
-  const closingSection = document.getElementById('get');
-  const closingCanvas = document.getElementById('closing-astrolabe');
-  let closingTime = 1.2;
-
-  function drawClosingAstrolabe(ctx, w, h, dt) {
-    closingTime += dt;
-    const cx = w * 0.5;
-    const cy = h * 0.92;
-    const baseR = Math.min(w * 0.56, 680);
-
-    // Subtle warm-gold & sapphire celestial horizon glow
-    const horizonGlow = ctx.createRadialGradient(cx, h * 0.44, 0, cx, h * 0.44, baseR * 0.85);
-    horizonGlow.addColorStop(0, 'rgba(38, 86, 174, 0.24)');
-    horizonGlow.addColorStop(0.55, 'rgba(212, 155, 75, 0.12)');
-    horizonGlow.addColorStop(1, 'rgba(6, 8, 14, 0)');
-    ctx.fillStyle = horizonGlow;
-    ctx.fillRect(0, 0, w, h);
-
-    // Concentric compass horizon arcs
-    [0.52, 0.74, 0.96].forEach((mult, idx) => {
-      const rad = baseR * mult;
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(closingTime * (idx % 2 === 0 ? 0.01 : -0.014));
-      ctx.strokeStyle = idx === 1 ? 'rgba(212, 155, 75, 0.20)' : 'rgba(255, 255, 255, 0.075)';
-      ctx.lineWidth = 1;
-      if (idx === 1) ctx.setLineDash([3, 12]);
-      ctx.beginPath();
-      ctx.arc(0, 0, rad, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.restore();
-    });
-
-    // Two gentle horizon starlight beads gliding along the middle arc
-    ctx.globalCompositeOperation = 'lighter';
-    [0, 1].forEach((k) => {
-      const rad = baseR * 0.74;
-      const u = (closingTime * 0.09 + k * 0.5) % 1;
-      const a = -Math.PI * 0.82 + u * (Math.PI * 0.64);
-      const px = cx + Math.cos(a) * rad;
-      const py = cy + Math.sin(a) * rad;
-      ctx.fillStyle = k === 0 ? '#D49B4B' : '#6DE6F8';
-      ctx.globalAlpha = 0.75 * sparkOpacity(u);
-      ctx.beginPath();
-      ctx.arc(px, py, 2.2, 0, Math.PI * 2);
-      ctx.fill();
-    });
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 1;
-  }
-
-  animateCanvas(closingCanvas, closingSection, drawClosingAstrolabe);
-
-  // --- Fixed Nav ---
-  const siteNav = document.getElementById('site-nav');
-  function syncNav() {
-    if (!siteNav) return;
-    siteNav.classList.toggle('is-glass', window.scrollY > 36);
-  }
-  syncNav();
-  window.addEventListener('scroll', syncNav, { passive: true });
-
-  // --- Progressive Scroll-Choreographed Reveals across the Main Page ---
-  const revealNodes = Array.from(document.querySelectorAll('[data-reveal]'));
-  const deckGrid = document.getElementById('deck-grid');
-
-  if (!reducedMotion && 'IntersectionObserver' in window) {
-    const revealIo = new IntersectionObserver((entries, io) => {
-      entries.forEach((entry) => {
-        if (entry.isIntersecting) {
-          entry.target.classList.add('is-in');
-          io.unobserve(entry.target);
-        }
-      });
-    }, { threshold: 0.02, rootMargin: '0px 0px -12px 0px' });
-
-    revealNodes.forEach((el) => revealIo.observe(el));
-    const panelEl = document.getElementById('router-panel');
-    if (panelEl) revealIo.observe(panelEl);
-  }
-
-  // Subtle scroll-linked parallax drift on footer wordmark
-  const footerWordmark = document.querySelector('.footer__wordmark');
-  if (footerWordmark && !reducedMotion) {
-    let wordmarkTop, wordmarkHeight;
-    function layoutWordmark() {
-      // Measure without the transform, and only when page geometry changes.
-      wordmarkTop = footerWordmark.offsetTop;
-      wordmarkHeight = footerWordmark.offsetHeight;
-      updateWordmark();
-    }
-    function updateWordmark() {
-      const top = wordmarkTop - window.scrollY;
-      const vh = window.innerHeight;
-      if (top < vh) {
-        const progress = Math.min(1, (vh - top) / (vh + wordmarkHeight));
-        footerWordmark.style.setProperty('--wm-shift', `${((1 - progress) * 18).toFixed(1)}px`);
-      }
-    }
-    window.addEventListener('scroll', updateWordmark, { passive: true });
-    window.addEventListener('resize', layoutWordmark);
-    if ('ResizeObserver' in window) new ResizeObserver(layoutWordmark).observe(document.body);
-    document.fonts?.ready.then(layoutWordmark);
-    layoutWordmark();
-  }
-
-  // --- AutoRouter Glowing Colored Fibres + Draggable Spring-Physics Corner Handle ---
-  const fibresCanvas = document.getElementById('fibres-canvas');
-  const routerPanel = document.getElementById('router-panel');
-  const routerStage = document.querySelector('.router-stage');
-  const dragChip = document.getElementById('rp-corner-chip');
-
-  const HUE_HEX = {
-    blue: '#5C98FF',
-    orange: '#FFA64F',
-    green: '#62D96B',
-    violet: '#B49BFF'
-  };
-  const STRAND_COLORS = ['#5C98FF', '#6DE6F8', '#9C62FF', '#FFA64F', '#62D96B', '#FF6FAE'];
-  const STRANDS = Array.from({ length: 56 }, (_, i) => {
-    const t = i / 55;
-    return {
-      t,
-      color: STRAND_COLORS[i % STRAND_COLORS.length],
-      spread: (t - 0.5) * 2,
-      phase: (i * 0.37) % 1,
-      speed: 0.28 + ((i * 17) % 10) * 0.022
-    };
-  });
-
-  const burstSparks = [];
-  let activeHueHex = HUE_HEX.blue;
-
-  function triggerFiberBurst(hex) {
-    if (reducedMotion) return;
-    // Multiple assignments from the deck should leave just one burst for the return.
-    if (routerStage?.classList.contains('is-paused')) burstSparks.length = 0;
-    for (let i = 0; i < 12; i++) {
-      burstSparks.push({
-        strandIdx: Math.floor((i / 12) * STRANDS.length),
-        u: -i * 0.025,
-        speed: 0.95 + (i % 4) * 0.14,
-        color: hex
-      });
-    }
-  }
-
-  const spring = {
-    dragging: false,
-    startX: 0,
-    startY: 0,
-    x: 0,
-    y: 0,
-    vx: 0,
-    vy: 0
   };
 
-  if (dragChip && routerPanel && !reducedMotion) {
-    dragChip.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      refreshFibres?.();
-      spring.dragging = true;
-      spring.startX = e.clientX;
-      spring.startY = e.clientY;
-      spring.vx = 0;
-      spring.vy = 0;
-      routerPanel.classList.add('is-dragging');
-      dragChip.setPointerCapture(e.pointerId);
-    });
+  for (let y = 0; y < ch; y++) {
+    const uy = y / Math.max(ch, 1);
+    const fadeY = 1 - smoothstep(0.34, 1.0, uy);
+    if (fadeY <= 0.001) continue;
+    const pyCss = y / dpr;
+    for (let x = 0; x < cw; x++) {
+      const ux = x / Math.max(cw, 1);
+      const px = (ux - 0.8) * 1.45;
+      const py = uy - 0.23 + (ux - 0.8) * 0.52;
+      const g1x = px * 1.9, g1y = py * 6.0;
+      const glow = Math.exp(-(g1x * g1x + g1y * g1y)) * 0.34;
+      const b1x = px * 2.4, b1y = py * 19.0;
+      const band = Math.exp(-(b1x * b1x + b1y * b1y)) * 0.25;
+      const dist = Math.abs(py - 1.43 * px * px - 0.055) * (ch / dpr);
+      const line = (1 - smoothstep(0.45, 1.6, dist)) * 0.44;
 
-    dragChip.addEventListener('pointermove', (e) => {
-      if (!spring.dragging) return;
-      const dx = e.clientX - spring.startX;
-      const dy = e.clientY - spring.startY;
-      spring.x = Math.tanh(dx / 95) * 34;
-      spring.y = Math.tanh(dy / 85) * 26;
-      routerPanel.style.setProperty('--pull-x', `${spring.x.toFixed(2)}px`);
-      routerPanel.style.setProperty('--pull-y', `${spring.y.toFixed(2)}px`);
-    });
-
-    function releaseDrag(e) {
-      if (!spring.dragging) return;
-      spring.dragging = false;
-      routerPanel.classList.remove('is-dragging');
-      if (e && dragChip.hasPointerCapture(e.pointerId)) {
-        dragChip.releasePointerCapture(e.pointerId);
+      const gx = Math.floor((x / dpr) / 14);
+      const gy = Math.floor(pyCss / 14);
+      const star = Math.abs(Math.sin(gx * 127.1 + gy * 311.7) * 43758.5453) % 1;
+      let grain = 0;
+      if (star > 0.968) {
+        const fx = ((x / dpr) % 14) - 7;
+        const fy = (pyCss % 14) - 7;
+        grain = (1 - smoothstep(0.2, 1.35, Math.hypot(fx, fy))) * 0.65;
       }
-      refreshFibres?.();
-      triggerFiberBurst(activeHueHex);
-    }
 
-    dragChip.addEventListener('pointerup', releaseDrag);
-    dragChip.addEventListener('pointercancel', releaseDrag);
-  }
-
-  function sampleCubic(p0, p1, p2, p3, u) {
-    const m = 1 - u;
-    const m2 = m * m;
-    const u2 = u * u;
-    return {
-      x: m2 * m * p0.x + 3 * m2 * u * p1.x + 3 * m * u2 * p2.x + u2 * u * p3.x,
-      y: m2 * m * p0.y + 3 * m2 * u * p1.y + 3 * m * u2 * p2.y + u2 * u * p3.y
-    };
-  }
-
-  let fibresTime = 4.0;
-  const fibreOrigin = {};
-
-  function layoutFibres({ width, height }) {
-    // Panel offsets exclude the reveal and spring transforms. Add the current pull at draw time.
-    fibreOrigin.x = routerPanel ? routerPanel.offsetLeft - fibresCanvas.offsetLeft + routerPanel.offsetWidth * 0.56 : width * 0.68;
-    fibreOrigin.y = routerPanel ? routerPanel.offsetTop - fibresCanvas.offsetTop + routerPanel.offsetHeight - 12 : height * 0.45;
-  }
-
-  function drawFibres(ctx, w, h, dt) {
-    if (!spring.dragging && (Math.abs(spring.x) > 0.05 || Math.abs(spring.y) > 0.05 || Math.abs(spring.vx) > 0.05 || Math.abs(spring.vy) > 0.05)) {
-      const k = 220;
-      const damping = 18;
-      const ax = -k * spring.x - damping * spring.vx;
-      const ay = -k * spring.y - damping * spring.vy;
-      spring.vx += ax * dt;
-      spring.vy += ay * dt;
-      spring.x += spring.vx * dt;
-      spring.y += spring.vy * dt;
-      if (Math.abs(spring.x) < 0.08 && Math.abs(spring.vx) < 0.2) { spring.x = 0; spring.vx = 0; }
-      if (Math.abs(spring.y) < 0.08 && Math.abs(spring.vy) < 0.2) { spring.y = 0; spring.vy = 0; }
-      if (routerPanel) {
-        routerPanel.style.setProperty('--pull-x', `${spring.x.toFixed(2)}px`);
-        routerPanel.style.setProperty('--pull-y', `${spring.y.toFixed(2)}px`);
+      const a = Math.min(1, (glow + band + line + grain) * fadeY * alphaScale);
+      if (a > 0.003) {
+        const idx = (y * cw + x) * 4;
+        data[idx] = r;
+        data[idx + 1] = g;
+        data[idx + 2] = b;
+        data[idx + 3] = Math.round(a * 255);
       }
     }
-
-    const pullMag = Math.hypot(spring.x, spring.y) / 34;
-    fibresTime += dt * (1 + pullMag * 0.9);
-
-    const anchorX = fibreOrigin.x + spring.x;
-    const anchorY = fibreOrigin.y + spring.y;
-    const reach = Math.min(130, (h - anchorY) * 0.55);
-    const pinchX = w * 0.63 + spring.x * 1.45;
-    const pinchY = anchorY + reach + spring.y * 1.1;
-    const endX = w * 0.78;
-    const endY = h + 16;
-
-    ctx.lineCap = 'round';
-    ctx.globalCompositeOperation = 'lighter';
-
-    const curves = new Array(STRANDS.length);
-
-    STRANDS.forEach((s, idx) => {
-      const p0 = { x: anchorX + s.spread * 110, y: anchorY - 40 + Math.abs(s.spread) * 28 };
-      const p1 = { x: anchorX + s.spread * (155 + pullMag * 32) + spring.x * 0.7, y: anchorY + reach * 0.54 + spring.y * 0.6 };
-      const p2 = { x: pinchX + s.spread * (24 + pullMag * 12), y: pinchY };
-      const p3 = { x: endX + s.spread * 130, y: endY };
-      curves[idx] = [p0, p1, p2, p3];
-
-      const isActiveMatch = s.color === activeHueHex;
-      ctx.strokeStyle = s.color;
-      ctx.globalAlpha = isActiveMatch ? 0.34 : 0.21;
-      ctx.lineWidth = isActiveMatch ? 1.25 : 1.05;
-      ctx.beginPath();
-      ctx.moveTo(p0.x, p0.y);
-      ctx.bezierCurveTo(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
-      ctx.stroke();
-
-      const headU = (s.phase + fibresTime * s.speed) % 1;
-      const tailU = Math.max(0, headU - 0.14);
-      const a = sampleCubic(p0, p1, p2, p3, tailU);
-      const b = sampleCubic(p0, p1, p2, p3, headU);
-      const grad = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
-      grad.addColorStop(0, 'rgba(255,255,255,0)');
-      grad.addColorStop(0.65, s.color);
-      grad.addColorStop(1, '#FFFFFF');
-
-      ctx.strokeStyle = grad;
-      ctx.globalAlpha = sparkOpacity(headU) * (isActiveMatch ? 0.88 : 0.66);
-      ctx.lineWidth = isActiveMatch ? 1.9 : 1.55;
-      ctx.beginPath();
-      for (let step = 0; step <= 8; step++) {
-        const u = tailU + (headU - tailU) * (step / 8);
-        const pt = sampleCubic(p0, p1, p2, p3, u);
-        if (step === 0) ctx.moveTo(pt.x, pt.y);
-        else ctx.lineTo(pt.x, pt.y);
-      }
-      ctx.stroke();
-    });
-
-    for (let i = burstSparks.length - 1; i >= 0; i--) {
-      const sp = burstSparks[i];
-      sp.u += dt * sp.speed;
-      if (sp.u > 1.18) {
-        burstSparks.splice(i, 1);
-        continue;
-      }
-      if (sp.u <= 0) continue;
-      const [p0, p1, p2, p3] = curves[sp.strandIdx % curves.length];
-      const headU = Math.min(1, sp.u);
-      const tailU = Math.max(0, headU - 0.18);
-      const a = sampleCubic(p0, p1, p2, p3, tailU);
-      const b = sampleCubic(p0, p1, p2, p3, headU);
-      const grad = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
-      grad.addColorStop(0, 'rgba(255,255,255,0)');
-      grad.addColorStop(0.55, sp.color);
-      grad.addColorStop(1, '#FFFFFF');
-
-      ctx.strokeStyle = grad;
-      ctx.globalAlpha = 0.95 * (1 - Math.max(0, sp.u - 0.95) / 0.23);
-      ctx.lineWidth = 2.3;
-      ctx.beginPath();
-      for (let step = 0; step <= 8; step++) {
-        const u = tailU + (headU - tailU) * (step / 8);
-        const pt = sampleCubic(p0, p1, p2, p3, u);
-        if (step === 0) ctx.moveTo(pt.x, pt.y);
-        else ctx.lineTo(pt.x, pt.y);
-      }
-      ctx.stroke();
-    }
-
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 1;
   }
+  ctx.putImageData(img, 0, 0);
+};
 
-  // --- Live Role-Routing Demo (clean native Mission Board rows) ---
-  const ROUTES = [
-    {
-      hue: 'blue',
-      wave: 'Wave 1 · Scout',
-      prompt: 'Audit desktop and web OAuth callback handlers and map refresh token migration boundaries.',
-      mark: 'assets/marks/antigravity.svg',
-      invertMark: false,
-      model: 'Antigravity · Gemini Neon XHigh',
-      branch: 'shared checkout · read-only',
-      rows: [
-        { mark: 'assets/marks/antigravity.svg', invert: false, title: 'Map 6 OAuth callback handlers across apps/zgx and edge/src', stat: 'read-only', status: 'done' },
-        { mark: 'assets/marks/claude.svg', invert: false, title: 'Implement PKCE S256 verifier & fallback refresh store', stat: '+142 -18', diff: true, status: 'working' },
-        { mark: 'assets/marks/openai.svg', invert: true, title: 'Cross-harness review on commit 8f4a21c before merge', stat: 'queued', status: 'queued' }
-      ],
-      fleet: 'Auto Fleet ▾',
-      state: 'Routing…'
-    },
-    {
-      hue: 'orange',
-      wave: 'Wave 2 · Implementer',
-      prompt: 'Implement PKCE S256 verifier persistence and keep legacy refresh tokens backwards-compatible.',
-      mark: 'assets/marks/claude.svg',
-      invertMark: false,
-      model: 'Claude Code · Sonnet 4',
-      branch: 'cielon/swift-raven · isolated worktree',
-      rows: [
-        { mark: 'assets/marks/claude.svg', invert: false, title: 'PKCE verifier & state persistence store', stat: '+142 -18', diff: true, status: 'working' },
-        { mark: 'assets/marks/openai.svg', invert: true, title: 'Refresh token backwards-compatibility tests', stat: '+86 -12', diff: true, status: 'working' },
-        { mark: 'assets/marks/antigravity.svg', invert: false, title: 'Scout audit of OAuth callback routes', stat: '+19 -4', diff: true, status: 'done' }
-      ],
-      fleet: 'Cross-Review ▾',
-      state: '2 worktrees'
-    },
-    {
-      hue: 'green',
-      wave: 'Wave 2 · Reviewer',
-      prompt: 'Audit exact commit 8f4a21c on cielon/swift-raven for token replay, race conditions, and rollback safety.',
-      mark: 'assets/marks/openai.svg',
-      invertMark: true,
-      model: 'Codex · GPT-6.3 Astra Max',
-      branch: 'cross-harness audit · read-only',
-      rows: [
-        { mark: 'assets/marks/openai.svg', invert: true, title: 'Cross-harness diff audit on commit 8f4a21c', stat: 'APPROVED', status: 'done' },
-        { mark: 'assets/marks/claude.svg', invert: false, title: 'Sequential merge & worktree hibernation', stat: 'ready', status: 'working' },
-        { mark: 'assets/marks/antigravity.svg', invert: false, title: 'Integration suite & lint verification', stat: '44/44', status: 'done' }
-      ],
-      fleet: 'Reviewer On ▾',
-      state: 'APPROVED'
-    },
-    {
-      hue: 'violet',
-      wave: 'Multiplayer · Live',
-      prompt: 'Maya (Viewer) whispered: "Reuse the original idempotency key on retry so gateway drops never double-charge."',
-      mark: 'assets/marks/claude.svg',
-      invertMark: false,
-      model: 'Team Whisper · Promoted to draft',
-      branch: 'edge.cielon.dev · Ed25519 link',
-      rows: [
-        { mark: 'assets/marks/claude.svg', invert: false, title: 'Checkout retry wrapper in src/checkout.ts', stat: '+14 -3', diff: true, status: 'done' },
-        { mark: 'assets/marks/openai.svg', invert: true, title: 'Await human approval: npm test -- --pkce', stat: 'needs you', status: 'working' },
-        { mark: 'assets/marks/antigravity.svg', invert: false, title: 'Teammates inspect live diffs as Viewer by default', stat: '2 online', status: 'done' }
-      ],
-      fleet: 'Multiplayer ▾',
-      state: 'Needs you'
-    }
-  ];
+/* Faithful Gaussian Wave Magnification Dock from mission_control.luau */
+window.attachWaveDock = function attachWaveDock(dockEl, opts = {}) {
+  if (!dockEl) return;
+  const items = Array.from(dockEl.querySelectorAll("[data-dock-btn]"));
+  if (!items.length) return;
+  const reduced = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.dataset.motion === "minimal";
+  const sigma = () => document.documentElement.dataset.motion === "expressive" ? 54 : 44;
 
-  const routeTabs = Array.from(document.querySelectorAll('[data-route-idx]'));
-  const rpRoleBar = document.getElementById('rp-role-bar');
-  const rpWave = document.getElementById('rp-wave');
-  const rpPrompt = document.getElementById('rp-prompt');
-  const rpMark = document.getElementById('rp-mark');
-  const rpModel = document.getElementById('rp-model');
-  const rpBranch = document.getElementById('rp-branch');
-  const rpNote = document.getElementById('rp-foot-note');
-  const rpCornerState = document.getElementById('rp-corner-state');
-
-  let currentRoute = 0;
-  let routeTimer = null;
-  let contentTimer = null;
-  let autoRoute = true;
-
-  function syncRoleBar(instant) {
-    const activeTab = routeTabs[currentRoute];
-    if (!rpRoleBar || !activeTab) return;
-    if (instant) rpRoleBar.style.transition = 'none';
-    rpRoleBar.style.width = `${activeTab.offsetWidth}px`;
-    rpRoleBar.style.transform = `translate3d(${activeTab.offsetLeft}px, 0, 0)`;
-    if (instant) {
-      rpRoleBar.getBoundingClientRect();
-      rpRoleBar.style.transition = '';
-    }
-  }
-
-  function formatStat(el, text, isDiff) {
-    if (!el) return;
-    if (isDiff) {
-      const parts = text.split(' ');
-      el.innerHTML = `<em class="add">${parts[0]}</em> <em class="del">${parts[1] || ''}</em>`;
-    } else {
-      el.textContent = text;
-    }
-  }
-
-  function updateRouteContent(r) {
-    if (rpWave) rpWave.textContent = r.wave;
-    if (rpPrompt) rpPrompt.textContent = r.prompt;
-    if (rpMark) {
-      rpMark.src = r.mark;
-      rpMark.classList.toggle('mark-invert', r.invertMark);
-    }
-    if (rpModel) rpModel.textContent = r.model;
-    if (rpBranch) rpBranch.textContent = r.branch;
-    if (rpNote) rpNote.textContent = r.fleet;
-    if (rpCornerState) rpCornerState.textContent = r.state;
-
-    r.rows.forEach((row, i) => {
-      const markEl = document.getElementById(`rp-r${i + 1}-mark`);
-      const titleEl = document.getElementById(`rp-v${i + 1}`);
-      const statEl = document.getElementById(`rp-s${i + 1}`);
-      const stEl = document.getElementById(`rp-st${i + 1}`);
-      if (markEl) {
-        markEl.src = row.mark;
-        markEl.classList.toggle('mark-invert', row.invert);
-      }
-      if (titleEl) titleEl.textContent = row.title;
-      formatStat(statEl, row.stat, row.diff);
-      if (stEl) stEl.className = `rp-status is-${row.status}`;
-    });
-    routerPanel?.classList.remove('is-changing');
-    triggerFiberBurst(activeHueHex);
-  }
-
-  function applyRoute(idx, stopAuto) {
-    if (stopAuto) {
-      autoRoute = false;
-      syncRouteTimer(false);
-    }
-
-    const next = idx % ROUTES.length;
-    if (next === currentRoute) return;
-    currentRoute = next;
-    const r = ROUTES[currentRoute];
-    activeHueHex = HUE_HEX[r.hue];
-
-    if (routerPanel) routerPanel.dataset.hue = r.hue;
-    routeTabs.forEach((btn, i) => {
-      const active = i === currentRoute;
-      btn.classList.toggle('is-active', active);
-      btn.setAttribute('aria-selected', active ? 'true' : 'false');
-    });
-    syncRoleBar();
-
-    // Swap the copy only once the outgoing rows are transparent. CSS staggers the return.
-    window.clearTimeout(contentTimer);
-    if (reducedMotion) {
-      updateRouteContent(r);
-    } else {
-      routerPanel?.classList.add('is-changing');
-      contentTimer = window.setTimeout(() => updateRouteContent(r), 140);
-    }
-  }
-
-  routeTabs.forEach((btn, i) => btn.addEventListener('click', () => applyRoute(i, true)));
-  syncRoleBar(true);
-  document.fonts?.ready.then(() => syncRoleBar(true));
-  window.addEventListener('resize', () => syncRoleBar(true));
-
-  function syncRouteTimer(active) {
-    window.clearInterval(routeTimer);
-    routeTimer = null;
-    if (active && autoRoute) {
-      routeTimer = window.setInterval(() => {
-        if (!spring.dragging) applyRoute(currentRoute + 1, false);
-      }, 5200);
-    }
-  }
-
-  const refreshFibres = animateCanvas(fibresCanvas, routerStage, drawFibres, {
-    layout: layoutFibres,
-    anchor: routerPanel,
-    onActive: syncRouteTimer
-  });
-
-  // --- 16 Robot Navigators Precision Flight Deck ---
-  const CAPTAINS = [
-    { file: '01-glacier-blue.webp', name: 'Glacier Blue', fleet: 'Auto Fleet', desc: 'Steady polar navigator keeping long multi-wave refactors calm, ordered, and cleanly merged.' },
-    { file: '02-golden-amber.webp', name: 'Golden Amber', fleet: 'Cross-Review Fleet', desc: 'Sunlit observatory strategist mapping architecture changes before a single edit lands.' },
-    { file: '03-lime-mint.webp', name: 'Lime Mint', fleet: 'Auto Fleet', desc: 'Crisp test-first captain spotting edge cases and keeping verification suites green.' },
-    { file: '04-cyberpunk-violet.webp', name: 'Cyberpunk Violet', fleet: 'Cloud Parallel Fleet', desc: 'High-speed parallel orchestrator coordinating concurrent worktrees through neon night runs.' },
-    { file: '05-sakura-pink.webp', name: 'Sakura Pink', fleet: 'Cross-Review Fleet', desc: 'Detail-minded craft captain focused on typography, animation curves, and UI polish.' },
-    { file: '06-coral-sunset.webp', name: 'Coral Sunset', fleet: 'Auto Fleet', desc: 'Coastal lighthouse captain keeping multiplayer threads warm, readable, and unblocked.' },
-    { file: '07-volcanic-ruby.webp', name: 'Volcanic Ruby', fleet: 'Cross-Review Fleet', desc: 'Relentless debugger diving deep into race conditions and stubborn build failures.' },
-    { file: '08-ocean-teal.webp', name: 'Ocean Teal', fleet: 'Cloud Parallel Fleet', desc: 'Deep-water systems navigator specializing in sync protocols, RPCs, and data safety.' },
-    { file: '09-cyber-charcoal.webp', name: 'Cyber Charcoal', fleet: 'Cross-Review Fleet', desc: 'No-nonsense server-room engineer auditing permissions, worktree safety, and lock order.' },
-    { file: '10-steampunk-bronze.webp', name: 'Steampunk Bronze', fleet: 'Auto Fleet', desc: 'Chartroom veteran pairing precision tooling with clean git history and recovery refs.' },
-    { file: '11-lavender-sky.webp', name: 'Lavender Sky', fleet: 'Cross-Review Fleet', desc: 'Calm cross-harness mediator routing work smoothly between Claude, Codex, and Antigravity.' },
-    { file: '12-forest-moss.webp', name: 'Forest Moss', fleet: 'Auto Fleet', desc: 'Patient maintainer tending migrations, dependency upgrades, and cleanup waves.' },
-    { file: '13-snow-white.webp', name: 'Snow White', fleet: 'Auto Fleet', desc: 'Quiet aurora specialist keeping docs, release manifests, and installers spotless.' },
-    { file: '14-cosmic-navy.webp', name: 'Cosmic Navy', fleet: 'Cross-Review Fleet', desc: 'Deep-space mission commander orchestrating multi-wave refactors and cross-harness reviews end to end.' },
-    { file: '15-autumn-amber.webp', name: 'Autumn Amber', fleet: 'Auto Fleet', desc: 'Warm studio collaborator turning private team whispers into crisp implementation briefs.' },
-    { file: '16-matrix-green.webp', name: 'Matrix Green', fleet: 'Cloud Parallel Fleet', desc: 'Terminal-native specialist living in CLI flags, benchmarks, and shell verification.' }
-  ];
-
-  const deckReticle = document.getElementById('deck-reticle');
-  const spotImg = document.getElementById('spot-img');
-  const spotCode = document.getElementById('spot-code');
-  const spotName = document.getElementById('spot-name');
-  const spotDesc = document.getElementById('spot-desc');
-  const spotFleet = document.getElementById('spot-fleet');
-  const spotAssign = document.getElementById('spot-assign');
-  const spotBtnLabel = document.getElementById('spot-btn-label');
-  const heroCapImg = document.getElementById('hero-cap-img');
-  const heroCapLabel = document.getElementById('hero-cap-label');
-
-  let selectedIdx = 13; // Cosmic Navy default
-  let deckCells = [];
-  let scrambleTimer = null;
-  let portraitRequest = 0;
-  let assignmentTimer = null;
-
-  function moveReticle(cell, instant) {
-    if (!deckReticle || !cell) return;
-    if (instant) deckReticle.style.transition = 'none';
-    deckReticle.style.width = `${cell.offsetWidth}px`;
-    deckReticle.style.height = `${cell.offsetHeight}px`;
-    deckReticle.style.transform = `translate3d(${cell.offsetLeft}px, ${cell.offsetTop}px, 0)`;
-    if (instant) {
-      deckReticle.getBoundingClientRect();
-      deckReticle.style.transition = '';
-    }
-  }
-
-  function decodeCode(targetText) {
-    if (!spotCode) return;
-    if (scrambleTimer) window.clearInterval(scrambleTimer);
-    if (reducedMotion) {
-      spotCode.textContent = targetText;
+  function applyPointer(clientX) {
+    if (reduced() || clientX == null) {
+      items.forEach(btn => {
+        const face = btn.querySelector("[data-dock-face]") || btn;
+        const glow = btn.querySelector("[data-dock-glow]");
+        face.style.transform = "";
+        if (glow) glow.style.opacity = "0";
+      });
       return;
     }
-    const chars = '0123456789ABCDEF/';
-    let frame = 0;
-    const total = 8;
-    scrambleTimer = window.setInterval(() => {
-      frame += 1;
-      const locked = Math.floor((frame / total) * targetText.length);
-      let out = '';
-      for (let i = 0; i < targetText.length; i++) {
-        out += i < locked || targetText[i] === ' ' ? targetText[i] : chars[(frame * 7 + i * 3) % chars.length];
-      }
-      spotCode.textContent = out;
-      if (frame >= total) {
-        spotCode.textContent = targetText;
-        window.clearInterval(scrambleTimer);
-        scrambleTimer = null;
-      }
-    }, 28);
+    const sig = sigma();
+    items.forEach(btn => {
+      const rect = btn.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const dx = cx - clientX;
+      const strength = Math.exp(-0.5 * Math.pow(dx / sig, 2));
+      const tx = dx * 0.24 * strength;
+      const ty = -12.5 * strength;
+      const sc = 1 + 0.28 * strength;
+      const face = btn.querySelector("[data-dock-face]") || btn;
+      const glow = btn.querySelector("[data-dock-glow]");
+      face.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${sc.toFixed(3)})`;
+      if (glow) glow.style.opacity = String(Math.pow(strength, 3).toFixed(3));
+    });
   }
 
-  function syncActiveCaptain(idx) {
-    const c = CAPTAINS[idx];
-    const src = `assets/navigators/${c.file}`;
-    if (heroCapImg) heroCapImg.src = src;
-    if (heroCapLabel) heroCapLabel.textContent = `${c.name} on deck · 16 Navigators · 12 coding agents`;
-    document.querySelectorAll('.sync-cap-img').forEach((el) => { el.src = src; });
-  }
+  dockEl.addEventListener("pointermove", (e) => applyPointer(e.clientX));
+  dockEl.addEventListener("pointerleave", () => applyPointer(null));
+};
 
-  async function swapPortrait(c, animate) {
-    const request = ++portraitRequest;
-    const src = `assets/navigators/${c.file}`;
-    if (spotImg.getAttribute('src') === src && spotImg.complete && spotImg.naturalWidth) {
-      spotImg.classList.remove('is-swapping');
-      return;
+/* Helper: generate Navigator card sky gradient + 4 tilted elliptical orbit rings SVG */
+window.navCardSkyStyle = function navCardSkyStyle(sky) {
+  const [c0, c1, c2, c3] = sky;
+  return `
+    background:
+      radial-gradient(52% 64% at 95% 12%, ${c0}bf 0%, transparent 100%),
+      radial-gradient(58% 77% at 88% 19%, ${c1}e8 0%, transparent 100%),
+      radial-gradient(88% 75% at 91% 16%, ${c2}d9 0%, transparent 100%),
+      linear-gradient(180deg, ${c3} 0%, #17181f 62%, #15161c 100%);
+  `;
+};
+
+window.NAV_CARD_ORBITS_SVG = `
+  <svg class="nav-card__orbits" viewBox="0 0 360 244" fill="none" aria-hidden="true">
+    <g transform="translate(262 55) rotate(-22)">
+      <ellipse rx="123" ry="60" stroke="rgba(255,255,255,0.20)" stroke-width="1"/>
+      <ellipse rx="145" ry="79" stroke="rgba(255,255,255,0.15)" stroke-width="1"/>
+      <ellipse rx="167" ry="98" stroke="rgba(255,255,255,0.11)" stroke-width="1"/>
+      <ellipse rx="189" ry="117" stroke="rgba(255,255,255,0.07)" stroke-width="1"/>
+    </g>
+  </svg>
+`;
+
+
+(function () {
+  const animate = window.Motion && window.Motion.animate;
+
+  // =====================================================================
+  // 0. DETAILS VAULT: TOP MORPHING NAVIGATION (vault:top-morphing-navigation)
+  // Canonical Motion animate() implementation with exact timing/easing,
+  // spring mark & scroll-hide physics, focus trap, and preview crossfade
+  // =====================================================================
+  function morphingVideoNavigation(scope = document) {
+    const root = scope.querySelector('[data-nav-view="top-morphing-navigation"]');
+    if (!root || !animate) return;
+    root.navigationCleanup?.();
+    const events = new AbortController();
+    const on = (node, event, callback, options = {}) => node.addEventListener(event, callback, { ...options, signal: events.signal });
+    const panel = root.querySelector('[data-panel]');
+    const content = root.querySelector('[data-content]');
+    const header = root.querySelector('[data-header]');
+    const home = root.querySelector('[data-home]');
+    const toggle = root.querySelector('[data-toggle]');
+    const mark = root.querySelector('[data-mark]');
+    const top = root.querySelector('[data-top]');
+    const bottom = root.querySelector('[data-bottom]');
+    const previews = [...root.querySelectorAll('[data-preview]')];
+    const images = previews.map(preview => preview.querySelector('img'));
+    const entries = [...content.querySelectorAll('[data-enter]')];
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const ease = [.75, 0, .25, 1];
+    const revealEase = [.165, .84, .44, 1];
+    const controls = new Map();
+    const initialStyles = [panel, content, header, home, toggle, mark, top, bottom, ...previews, ...images, ...entries].map(node => [node, node.getAttribute('style')]);
+    const savedOverflow = [document.documentElement.style.overflow, document.body.style.overflow];
+    let open = false;
+    let geometry;
+    let resizeFrame;
+    let hover = false;
+    let activePreview = 0;
+    let previewLayer = 0;
+    let lastScroll = window.scrollY;
+    let direction;
+
+    function move(key, target, values, options) {
+      controls.get(key)?.stop();
+      const animation = animate(target, values, reducedMotion.matches
+        ? { duration: 0, delay: 0, onComplete: options.onComplete }
+        : options);
+      controls.set(key, animation);
+      return animation;
     }
-
-    const portrait = new Image();
-    spotImg.classList.toggle('is-swapping', animate);
-    try {
-      const ready = new Promise((resolve, reject) => {
-        portrait.onload = resolve;
-        portrait.onerror = reject;
-        portrait.src = src;
-      });
-      await Promise.all([
-        ready.then(() => portrait.decode?.()),
-        animate && new Promise(resolve => window.setTimeout(resolve, 140))
-      ]);
-      if (request !== portraitRequest) return;
-      spotImg.src = src;
-      spotImg.alt = `${c.name} Navigator`;
-    } catch {
-      // Keep the last good portrait if the requested asset couldn't be decoded.
-    } finally {
-      if (request === portraitRequest) spotImg.classList.remove('is-swapping');
-    }
-  }
-
-  function selectCaptain(idx, animateSwap) {
-    selectedIdx = ((idx % CAPTAINS.length) + CAPTAINS.length) % CAPTAINS.length;
-    const c = CAPTAINS[selectedIdx];
-    const codeText = `NAVIGATOR ${String(selectedIdx + 1).padStart(2, '0')} / 16`;
-
-    if (spotImg) swapPortrait(c, animateSwap && !reducedMotion);
-    if (animateSwap) decodeCode(codeText);
-    else if (spotCode) spotCode.textContent = codeText;
-
-    if (spotName) spotName.textContent = c.name;
-    if (spotDesc) spotDesc.textContent = c.desc;
-    if (spotFleet) spotFleet.textContent = c.fleet;
-
-    deckCells.forEach((cell, i) => {
-      cell.setAttribute('aria-selected', i === selectedIdx ? 'true' : 'false');
-    });
-    moveReticle(deckCells[selectedIdx]);
-  }
-
-  // Wire Hero Orbital Navigator Stations <-> Astrolabe & Flight Deck
-  orbitNodes.forEach((node) => {
-    const slot = node.dataset.slot;
-    const capIdx = Number(node.dataset.capIdx);
-
-    node.addEventListener('pointerenter', () => {
-      astroState.activeSlot = slot;
-      orbitNodes.forEach((n) => n.classList.toggle('is-active', n === node));
-      emitWorktreePulse(slot);
-    });
-
-    node.addEventListener('click', () => {
-      astroState.activeSlot = slot;
-      orbitNodes.forEach((n) => n.classList.toggle('is-active', n === node));
-      emitWorktreePulse(slot);
-      if (!Number.isNaN(capIdx)) {
-        selectCaptain(capIdx, true);
-        syncActiveCaptain(capIdx);
-      }
-    });
-  });
-
-  if (deckGrid) {
-    CAPTAINS.forEach((c, idx) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'nav-cell';
-      btn.setAttribute('role', 'option');
-      btn.setAttribute('aria-selected', idx === selectedIdx ? 'true' : 'false');
-      const row = Math.floor(idx / 4);
-      const col = idx % 4;
-      btn.style.setProperty('--stagger', `${(row + col) * 32}ms`);
-      btn.innerHTML = `<img src="assets/navigators/${c.file}" width="62" height="62" alt="" loading="lazy"><span>${c.name}</span>`;
-      btn.addEventListener('click', () => selectCaptain(idx, true));
-
-      btn.addEventListener('keydown', (e) => {
-        const cols = window.innerWidth <= 720 ? 2 : 4;
-        let next = null;
-        if (e.key === 'ArrowRight') next = (idx + 1) % CAPTAINS.length;
-        else if (e.key === 'ArrowLeft') next = (idx - 1 + CAPTAINS.length) % CAPTAINS.length;
-        else if (e.key === 'ArrowDown') next = (idx + cols) % CAPTAINS.length;
-        else if (e.key === 'ArrowUp') next = (idx - cols + CAPTAINS.length) % CAPTAINS.length;
-        if (next !== null) {
-          e.preventDefault();
-          selectCaptain(next, true);
-          deckCells[next]?.focus();
-        }
-      });
-
-      btn.addEventListener('pointermove', (e) => {
-        if (reducedMotion || e.pointerType === 'touch') return;
-        const px = e.offsetX / btn.clientWidth;
-        const py = e.offsetY / btn.clientHeight;
-        btn.style.setProperty('--mx', `${(px * 100).toFixed(1)}%`);
-        btn.style.setProperty('--my', `${(py * 100).toFixed(1)}%`);
-        btn.style.setProperty('--tilt-y', `${((px - 0.5) * 14).toFixed(2)}deg`);
-        btn.style.setProperty('--tilt-x', `${((0.5 - py) * 14).toFixed(2)}deg`);
-      });
-      btn.addEventListener('pointerleave', () => {
-        btn.style.setProperty('--tilt-x', '0deg');
-        btn.style.setProperty('--tilt-y', '0deg');
-      });
-
-      deckGrid.appendChild(btn);
-      deckCells.push(btn);
-    });
-
-    moveReticle(deckCells[selectedIdx], true);
-    document.fonts?.ready.then(() => moveReticle(deckCells[selectedIdx], true));
-    if ('ResizeObserver' in window) {
-      new ResizeObserver(() => moveReticle(deckCells[selectedIdx], true)).observe(deckGrid);
-    }
-    window.addEventListener('resize', () => moveReticle(deckCells[selectedIdx], true));
-
-    if (!reducedMotion && 'IntersectionObserver' in window) {
-      const rect = deckGrid.getBoundingClientRect();
-      if (rect.top > window.innerHeight * 0.96) {
-        deckGrid.classList.add('is-awaiting');
-        const deckRevealIo = new IntersectionObserver((entries, io) => {
-          if (entries[0]?.isIntersecting) {
-            deckGrid.classList.remove('is-awaiting');
-            io.unobserve(deckGrid);
+    function sizePanel(instant = false) {
+      move('width', panel, {
+        width: open ? geometry.width : geometry.closed,
+        borderRadius: open && geometry.mobile ? 0 : 12,
+      }, { duration: instant ? 0 : .73, delay: instant || open ? 0 : .21, ease });
+      move('height', panel, { height: open ? geometry.height : 60 }, {
+        duration: instant ? 0 : open ? .73 : .49,
+        delay: !instant && open ? .23 : 0,
+        ease,
+        onComplete: () => {
+          if (!open) {
+            content.scrollTop = 0;
+            showPreview(0, true);
           }
-        }, { threshold: 0.12 });
-        deckRevealIo.observe(deckGrid);
+        },
+      });
+      move('header', header, { y: open && geometry.mobile ? -geometry.pad : 0 }, {
+        duration: instant ? 0 : .73, delay: instant || open ? 0 : .21, ease,
+      });
+    }
+    function layout() {
+      const w = window.innerWidth;
+      const mobile = w < 768;
+      const pad = mobile ? 16 : 24;
+      const closed = mobile ? w - pad * 2 : 330;
+      const width = mobile ? w : Math.min(750, w - pad * 2);
+      content.style.width = `${width}px`;
+      const height = mobile ? window.innerHeight : content.offsetHeight + 60;
+      geometry = { width, height, closed, mobile, pad };
+      sizePanel(true);
+    }
+    function paintMark() {
+      move('mark', mark, { rotate: 0, scale: hover ? .91 : 1 }, { type: 'spring', stiffness: 203, damping: 25, mass: .9 });
+    }
+    function showPreview(index, instant = false) {
+      if (!previews[index] || (!instant && index === activePreview)) return;
+      activePreview = index;
+      if (instant) {
+        previewLayer = 0;
+        previews.forEach((preview, item) => {
+          controls.get(`preview-${item}`)?.stop();
+          controls.get(`image-${item}`)?.stop();
+          preview.style.opacity = item === index ? '1' : '0';
+          preview.style.zIndex = item === index ? '1' : '0';
+          images[item].style.transform = 'none';
+        });
+        return;
       }
+      const opacity = Number(getComputedStyle(previews[index]).opacity);
+      previews[index].style.zIndex = String(++previewLayer + 1);
+      move(`preview-${index}`, previews[index], { opacity: [opacity, 1] }, {
+        duration: .2, ease: [.25, .46, .45, .94],
+        onComplete: () => {
+          if (activePreview !== index) return;
+          previews.forEach((preview, item) => {
+            if (item === index) return;
+            controls.get(`preview-${item}`)?.stop();
+            controls.get(`image-${item}`)?.stop();
+            preview.style.opacity = '0';
+          });
+        },
+      });
+      move(`image-${index}`, images[index], { scale: [1.1, 1] }, {
+        duration: .6, ease: [.215, .61, .355, 1],
+      });
+    }
+    function setOpen(next) {
+      if (next === open) return;
+      open = next;
+      root.dataset.open = String(open);
+      content.inert = !open;
+      content.setAttribute('aria-hidden', String(!open));
+      toggle.setAttribute('aria-expanded', String(open));
+      toggle.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+      document.documentElement.style.overflow = open ? 'hidden' : savedOverflow[0];
+      document.body.style.overflow = open ? 'hidden' : savedOverflow[1];
+      if (!open) toggle.focus({ preventScroll: true });
+      sizePanel();
+      entries.forEach((entry, index) => {
+        move(`entry-${index}`, entry, entry.dataset.enter === 'fade' ? {
+          opacity: open ? 1 : 0,
+        } : {
+          y: open ? 0 : 20,
+          opacity: open ? 1 : 0,
+          filter: open ? 'blur(0px)' : 'blur(4px)',
+        }, {
+          duration: open ? .73 : .3,
+          delay: open ? .5 + (entry.dataset.enter === 'fade' ? 0 : index * .065) : (entries.length - 1 - index) * .03,
+          ease: open ? (entry.dataset.enter === 'fade' ? ease : revealEase) : 'easeIn',
+        });
+      });
+      const iconMotion = { duration: .49, ease };
+      move('top', top, { top: open ? '50%' : '42%', rotate: open ? 45 : 0 }, iconMotion);
+      move('bottom', bottom, { top: open ? '50%' : '58%', rotate: open ? -45 : 0 }, iconMotion);
+      paintMark();
+    }
+
+    entries.forEach((entry, index) => {
+      move(`entry-${index}`, entry, entry.dataset.enter === 'fade'
+        ? { opacity: 0 }
+        : { y: 20, opacity: 0, filter: 'blur(4px)' }, { duration: 0 });
+    });
+    layout();
+    document.fonts.ready.then(() => { if (!events.signal.aborted) layout(); });
+    on(toggle, 'click', () => setOpen(!open));
+    on(root.querySelector('[data-backdrop]'), 'click', () => setOpen(false));
+    root.querySelectorAll('[data-close]').forEach(link => on(link, 'click', () => setOpen(false)));
+    on(home, 'pointerenter', () => { hover = true; paintMark(); });
+    on(home, 'pointerleave', () => { hover = false; paintMark(); });
+    root.querySelectorAll('[data-preview-link]').forEach(link => {
+      const show = () => showPreview(Number(link.dataset.previewLink));
+      on(link, 'pointerenter', event => { if (event.pointerType !== 'touch') show(); });
+      on(link, 'focus', show);
+    });
+    on(window, 'resize', () => { cancelAnimationFrame(resizeFrame); resizeFrame = requestAnimationFrame(layout); });
+    on(window, 'scroll', () => {
+      const current = window.scrollY;
+      const next = current > lastScroll ? 'down' : 'up';
+      if (!open && Math.abs(current - lastScroll) > 10 && next !== direction) {
+        direction = next;
+        move('header', header, { y: direction === 'down' ? -100 : 0 }, { type: 'spring', stiffness: 303, damping: 30.2, mass: .5 });
+      }
+      lastScroll = Math.max(0, current);
+    }, { passive: true });
+    on(window, 'keydown', event => {
+      if (!open) return;
+      if (event.key === 'Escape') { event.preventDefault(); setOpen(false); }
+      if (event.key === 'Tab') {
+        const focusable = [...panel.querySelectorAll('a[href], button')];
+        const first = focusable[0];
+        const last = focusable.at(-1);
+        const outside = !panel.contains(document.activeElement);
+        if (event.shiftKey && (document.activeElement === first || outside)) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && (document.activeElement === last || outside)) { event.preventDefault(); first.focus(); }
+      }
+    });
+    on(root, 'touchmove', event => {
+      if (open && !content.contains(event.target) && event.touches.length < 2) event.preventDefault();
+    }, { passive: false });
+
+    root.navigationCleanup = () => {
+      events.abort();
+      cancelAnimationFrame(resizeFrame);
+      controls.forEach(control => control.stop());
+      document.documentElement.style.overflow = savedOverflow[0];
+      document.body.style.overflow = savedOverflow[1];
+      initialStyles.forEach(([node, style]) => style === null ? node.removeAttribute('style') : node.setAttribute('style', style));
+      root.dataset.open = 'false';
+      content.inert = true;
+      content.setAttribute('aria-hidden', 'true');
+      toggle.setAttribute('aria-expanded', 'false');
+      toggle.setAttribute('aria-label', 'Open menu');
+      delete root.navigationCleanup;
+    };
+    on(window, 'pagehide', root.navigationCleanup);
+
+  }
+  morphingVideoNavigation();
+
+  const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  let currentAccent = "#c9c8ff";
+  function hexToRgb(hex) {
+    const h = hex.replace("#", "");
+    return [parseInt(h.slice(0, 2), 16) || 201, parseInt(h.slice(2, 4), 16) || 200, parseInt(h.slice(4, 6), 16) || 255];
+  }
+
+  // =====================================================================
+  // 1. LIVING CURVED PLANETARY HORIZON HERO CANVAS (pauses offscreen)
+  // =====================================================================
+  const heroEl = document.getElementById("top");
+  const heroCanvas = document.getElementById("edolus-horizon");
+  const hCtx = heroCanvas.getContext("2d");
+  let heroVisible = true;
+  let ptrX = 0, ptrY = 0, smoothX = 0, smoothY = 0;
+  let heroTick = 0;
+
+  if ("IntersectionObserver" in window) {
+    new IntersectionObserver((entries) => {
+      heroVisible = entries[0].isIntersecting;
+    }, { threshold: 0.02 }).observe(heroEl);
+  }
+
+  heroEl.addEventListener("pointermove", (e) => {
+    if (reducedMotion()) return;
+    const r = heroEl.getBoundingClientRect();
+    ptrX = ((e.clientX - r.left) / Math.max(1, r.width) - 0.5) * 2;
+    ptrY = ((e.clientY - r.top) / Math.max(1, r.height) - 0.5) * 2;
+  });
+
+  function drawEdolusHorizon(t) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = heroCanvas.clientWidth || window.innerWidth || 1440;
+    const h = heroCanvas.clientHeight || window.innerHeight || 900;
+    if (heroCanvas.width !== Math.round(w * dpr) || heroCanvas.height !== Math.round(h * dpr)) {
+      heroCanvas.width = Math.round(w * dpr);
+      heroCanvas.height = Math.round(h * dpr);
+    }
+    smoothX += (ptrX - smoothX) * 0.06;
+    smoothY += (ptrY - smoothY) * 0.06;
+    const [ar, ag, ab] = hexToRgb(currentAccent);
+
+    hCtx.save();
+    hCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    hCtx.fillStyle = "#060609";
+    hCtx.fillRect(0, 0, w, h);
+
+    // Starfield with ultra-subtle pointer drift
+    for (let i = 0; i < 185; i++) {
+      const bx = ((Math.sin(i * 127.1) * 43758.5453) % 1 + 1) % 1 * w;
+      const by = ((Math.sin(i * 311.7) * 19381.23) % 1 + 1) % 1 * (h * 0.78);
+      const depth = (i % 4 + 1) * 2.2;
+      const sx = bx - smoothX * depth;
+      const sy = by - smoothY * depth;
+      const sr = (i % 6 === 0) ? 1.45 : 0.85;
+      const sa = 0.15 + (i % 7) * 0.065;
+      hCtx.fillStyle = `rgba(${Math.min(255, ar + 30)}, ${Math.min(255, ag + 30)}, 255, ${sa})`;
+      hCtx.beginPath();
+      hCtx.arc(sx, sy, sr, 0, Math.PI * 2);
+      hCtx.fill();
+    }
+
+    // Planetary horizon sweeping diagonally behind headline (tuned for both desktop & mobile)
+    const isNarrow = w < 640;
+    const radius = isNarrow ? Math.max(w * 1.9, h * 1.1) : Math.max(w * 1.15, h * 1.35);
+    const cx = (isNarrow ? w * 0.7 : w * 0.78) + smoothX * 14;
+    const cy = (isNarrow ? h * 0.38 : h * 0.34) + radius + smoothY * 10;
+
+    // Atmospheric scatter tinted by active Design Mode accent
+    const halo = hCtx.createRadialGradient(cx, cy, radius * 0.96, cx, cy, radius * 1.16);
+    halo.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0)`);
+    halo.addColorStop(0.16, `rgba(${ar}, ${ag}, ${ab}, 0.44)`);
+    halo.addColorStop(0.36, `rgba(${Math.round(ar * 0.7)}, ${Math.round(ag * 0.72)}, ${Math.round(ab * 0.96)}, 0.20)`);
+    halo.addColorStop(0.7, `rgba(${Math.round(ar * 0.35)}, ${Math.round(ag * 0.38)}, ${Math.round(ab * 0.65)}, 0.06)`);
+    halo.addColorStop(1, "rgba(6, 6, 9, 0)");
+    hCtx.fillStyle = halo;
+    hCtx.fillRect(0, 0, w, h);
+
+    const aurora = hCtx.createRadialGradient(w * 0.72, h * 0.28, 10, w * 0.72, h * 0.28, w * 0.48);
+    aurora.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.22)`);
+    aurora.addColorStop(0.55, `rgba(${ar}, ${ag}, ${ab}, 0.06)`);
+    aurora.addColorStop(1, "rgba(6, 6, 9, 0)");
+    hCtx.fillStyle = aurora;
+    hCtx.fillRect(0, 0, w, h);
+
+    // Dark limb fill
+    const limb = hCtx.createRadialGradient(w * 0.62, h * 0.32, 30, cx, cy, radius);
+    limb.addColorStop(0, `rgba(${Math.round(ar * 0.22)}, ${Math.round(ag * 0.24)}, ${Math.round(ab * 0.34)}, 1)`);
+    limb.addColorStop(0.24, "#131526");
+    limb.addColorStop(0.56, "#0b0c14");
+    limb.addColorStop(1, "#060609");
+    hCtx.fillStyle = limb;
+    hCtx.beginPath();
+    hCtx.arc(cx, cy, radius, 0, Math.PI * 2);
+    hCtx.fill();
+
+    // Luminous horizon rim filament
+    hCtx.strokeStyle = `rgba(${Math.min(255, ar + 35)}, ${Math.min(255, ag + 35)}, ${Math.min(255, ab + 35)}, 0.82)`;
+    hCtx.lineWidth = 1.6;
+    hCtx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.92)`;
+    hCtx.shadowBlur = 22;
+    hCtx.beginPath();
+    hCtx.arc(cx, cy, radius, Math.PI * 1.12, Math.PI * 1.78);
+    hCtx.stroke();
+
+    // Slowly drifting orbital degree ticks above limb
+    hCtx.shadowBlur = 0;
+    hCtx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, 0.17)`;
+    hCtx.lineWidth = 1;
+    hCtx.beginPath();
+    hCtx.arc(cx, cy, radius + 44, Math.PI * 1.14, Math.PI * 1.76);
+    hCtx.stroke();
+    const drift = reducedMotion() ? 0 : (t * 0.000012) % (Math.PI * 0.04);
+    for (let i = 0; i <= 44; i++) {
+      const a = Math.PI * 1.16 + (i / 44) * Math.PI * 0.56 + drift;
+      hCtx.beginPath();
+      hCtx.moveTo(cx + Math.cos(a) * (radius + 40), cy + Math.sin(a) * (radius + 40));
+      hCtx.lineTo(cx + Math.cos(a) * (radius + 48), cy + Math.sin(a) * (radius + 48));
+      hCtx.stroke();
+    }
+    hCtx.restore();
+  }
+
+  function animateHero(t) {
+    if (heroVisible) {
+      drawEdolusHorizon(t);
+    }
+    if (!reducedMotion()) {
+      requestAnimationFrame(animateHero);
+    }
+  }
+  drawEdolusHorizon(0);
+  if (!reducedMotion()) {
+    requestAnimationFrame(animateHero);
+  }
+
+  // =====================================================================
+  // 2. DETAILS VAULT: ORBITAL SCROLL CARDS + ALL-16 ROSTER MODAL
+  // =====================================================================
+  const featuredIds = ["atlas", "sol", "iris", "vega", "mint", "reef", "aurelia", "luna"];
+  const featured = featuredIds.map(id => window.HORIZON_NAVIGATORS.find(n => n.id === id));
+  const camera = document.getElementById("orbital-camera");
+  const orbitRoot = document.querySelector("[data-orbital-scroll-cards]");
+  const scene = orbitRoot.querySelector("[data-scene]");
+
+  featured.forEach((nav) => {
+    const orbit = document.createElement("div");
+    orbit.className = "orbit";
+    orbit.setAttribute("data-orbit", "");
+    orbit.innerHTML = `
+      <div class="card" data-card>
+        <div class="portrait" role="button" tabindex="0" aria-label="Inspect ${nav.name} in Fleet Observatory">
+          <div class="orbit-card-canvas" style="${window.navCardSkyStyle(nav.sky)}">
+            ${window.NAV_CARD_ORBITS_SVG}
+            <div class="orbit-card-canvas__top">
+              <span>${nav.status}</span>
+              <span style="font-family:var(--font-mono); opacity:0.88;">${nav.agents} agents</span>
+            </div>
+            <img class="nav-hero-img" src="${nav.img}" alt="${nav.name} — ${nav.colorway}" draggable="false" />
+            <div class="orbit-card-canvas__bot">
+              <span>${nav.mission}</span>
+              <span>${nav.project} ↗</span>
+            </div>
+          </div>
+        </div>
+        <p class="name" data-name>${nav.name}<span>${nav.colorway}</span></p>
+      </div>
+    `;
+    const pEl = orbit.querySelector(".portrait");
+    const launch = () => {
+      selectObservatoryCaptain(nav);
+      setStageView("orbit", 1);
+      document.getElementById("observatory").scrollIntoView({ behavior: "smooth" });
+    };
+    pEl.addEventListener("click", launch);
+    pEl.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); launch(); } });
+    camera.appendChild(orbit);
+  });
+
+  // Exact Vault Orbital Scroll Cards math with widened center caption plateau for readability
+  const orbits = Array.from(orbitRoot.querySelectorAll("[data-orbit]"));
+  const duration = 0.5;
+  const stagger = 0.091;
+  const totalDuration = duration + (orbits.length - 1) * stagger;
+  orbitRoot.style.setProperty("--scroll-ratio", String(totalDuration / 0.955));
+
+  function easePower1InOut(t) {
+    return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+  }
+
+  function applyOrbitProgress(rawProgress) {
+    const time = rawProgress * totalDuration;
+    orbits.forEach((orbit, i) => {
+      const tOrbit = Math.max(0, Math.min(1, (time - i * stagger) / duration));
+      const rot = 30.15 + (-60.3) * easePower1InOut(tOrbit);
+      orbit.style.transform = `rotate(${rot.toFixed(3)}deg)`;
+
+      const nameEl = orbit.querySelector("[data-name]");
+      const center = duration / 2 + i * stagger;
+      const halfWindow = stagger * 0.72;
+      const plateau = stagger * 0.24;
+      const dist = time - center;
+      let opacity = 0;
+      let xPct = 19.8;
+      if (Math.abs(dist) <= plateau) {
+        opacity = 1;
+        xPct = -(dist / halfWindow) * 19.8;
+      } else if (dist > -halfWindow && dist < -plateau) {
+        const p = (dist + halfWindow) / (halfWindow - plateau);
+        opacity = p;
+        xPct = 19.8 * (1 - p);
+      } else if (dist > plateau && dist < halfWindow) {
+        const p = (dist - plateau) / (halfWindow - plateau);
+        opacity = 1 - p;
+        xPct = -19.8 * p;
+      }
+      nameEl.style.opacity = opacity.toFixed(3);
+      nameEl.style.transform = `translateX(${xPct.toFixed(2)}%)`;
+    });
+  }
+
+  function updateOrbitalScroll() {
+    if (reducedMotion()) return;
+    const rect = scene.getBoundingClientRect();
+    const vh = window.innerHeight;
+    const phone = window.matchMedia("(max-width: 767px)").matches;
+    const endPx = phone ? vh * 0.4 : 0;
+    const startY = vh;
+    const travel = rect.height + startY - endPx;
+    const rawProgress = Math.max(0, Math.min(1, (startY - rect.top) / Math.max(1, travel)));
+    applyOrbitProgress(rawProgress);
+  }
+  window.addEventListener("scroll", () => requestAnimationFrame(updateOrbitalScroll), { passive: true });
+  window.addEventListener("resize", () => requestAnimationFrame(updateOrbitalScroll));
+  updateOrbitalScroll();
+
+  // All-16 Navigators Roster Modal
+  const rosterModal = document.getElementById("roster-modal");
+  const rosterGrid = document.getElementById("roster-grid");
+  window.HORIZON_NAVIGATORS.forEach(nav => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "roster-tile";
+    b.innerHTML = `<img src="${nav.img}" alt="${nav.name}"><strong>${nav.name}</strong><span>${nav.colorway}</span>`;
+    b.addEventListener("click", () => {
+      rosterModal.classList.remove("is-open");
+      selectObservatoryCaptain(nav);
+      setStageView("orbit", 1);
+      document.getElementById("observatory").scrollIntoView({ behavior: "smooth" });
+    });
+    rosterGrid.appendChild(b);
+  });
+  document.getElementById("open-roster").addEventListener("click", () => rosterModal.classList.add("is-open"));
+  document.getElementById("close-roster").addEventListener("click", () => rosterModal.classList.remove("is-open"));
+  rosterModal.addEventListener("click", (e) => { if (e.target === rosterModal) rosterModal.classList.remove("is-open"); });
+  window.addEventListener("keydown", (e) => { if (e.key === "Escape") rosterModal.classList.remove("is-open"); });
+
+  // =====================================================================
+  // 3. M.V.P. FROSTED HARNESSES: PINNED LIGHT-CORRIDOR CANVAS + SPLIT REVEAL
+  // =====================================================================
+  const hAll = document.getElementById("harness-all");
+  window.HORIZON_HARNESSES.slice(5).forEach(h => {
+    const span = document.createElement("span");
+    span.className = "h-mini";
+    span.innerHTML = h.mark === "fx"
+      ? `<img src="assets/marks/fx.svg" alt="fx" style="width:19px;height:15px;">`
+      : `<img src="assets/marks/${h.mark}.svg" alt=""><span>${h.name}</span>`;
+    hAll.appendChild(span);
+  });
+
+  const mvpSection = document.getElementById("harnesses");
+  const mvpCanvas = document.getElementById("mvp-corridor-canvas");
+  const mCtx = mvpCanvas.getContext("2d");
+  let mvpVisible = false;
+  let mvpSpotX = 0.5, mvpSpotY = 0.55, mvpSpotActive = 0;
+  let mvpCurX = 0.5, mvpCurY = 0.55, mvpCurActive = 0;
+
+  // Pointer-tracked optical glass bevel & volumetric behind-glass light pull
+  const mvpCards = [...document.querySelectorAll(".mvp-card")];
+  mvpCards.forEach((card) => {
+    const setSpotFromCard = (clientX, clientY) => {
+      const r = card.getBoundingClientRect();
+      card.style.setProperty("--mx", `${(clientX - r.left).toFixed(1)}px`);
+      card.style.setProperty("--my", `${(clientY - r.top).toFixed(1)}px`);
+      const sr = mvpCanvas.getBoundingClientRect();
+      if (sr.width > 0 && sr.height > 0) {
+        mvpSpotX = (clientX - sr.left) / sr.width;
+        mvpSpotY = (clientY - sr.top) / sr.height;
+        mvpSpotActive = 1;
+      }
+    };
+    card.addEventListener("pointermove", (e) => setSpotFromCard(e.clientX, e.clientY));
+    card.addEventListener("pointerenter", (e) => setSpotFromCard(e.clientX, e.clientY));
+    card.addEventListener("focus", () => {
+      const r = card.getBoundingClientRect();
+      setSpotFromCard(r.left + r.width * 0.5, r.top + r.height * 0.5);
+    });
+    card.addEventListener("pointerleave", () => { mvpSpotActive = 0; });
+    card.addEventListener("blur", () => { mvpSpotActive = 0; });
+  });
+
+  if ("IntersectionObserver" in window) {
+    new IntersectionObserver((entries) => {
+      mvpVisible = entries[0].isIntersecting;
+    }, { threshold: 0.01 }).observe(mvpSection);
+  } else {
+    mvpVisible = true;
+  }
+
+  // Live architectural light-corridor & three-beam horizon canvas matched to M.V.P. frames 1–7
+  function drawMvpCorridor(t) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = mvpCanvas.clientWidth || window.innerWidth || 1440;
+    const h = mvpCanvas.clientHeight || window.innerHeight || 900;
+    if (mvpCanvas.width !== Math.round(w * dpr) || mvpCanvas.height !== Math.round(h * dpr)) {
+      mvpCanvas.width = Math.round(w * dpr);
+      mvpCanvas.height = Math.round(h * dpr);
+    }
+    const [ar, ag, ab] = hexToRgb(currentAccent);
+    const phase = reducedMotion() ? 0.34 : (Math.sin(t * 0.00048 - Math.PI * 0.25) + 1) * 0.5;
+    const travel = reducedMotion() ? 0.32 : (t * 0.00018) % 1;
+
+    mCtx.save();
+    mCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // 1. Deep obsidian-slate ambient backdrop (shifts from cool steel mist to deep midnight)
+    const baseGrad = mCtx.createLinearGradient(0, 0, 0, h);
+    const topBright = 1 - phase * 0.82;
+    baseGrad.addColorStop(0, `rgb(${Math.round(18 * topBright + 5)}, ${Math.round(21 * topBright + 6)}, ${Math.round(30 * topBright + 9)})`);
+    baseGrad.addColorStop(0.52, `rgb(${Math.round(26 * (1 - phase * 0.55) + 7)}, ${Math.round(30 * (1 - phase * 0.55) + 8)}, ${Math.round(42 * (1 - phase * 0.5) + 12)})`);
+    baseGrad.addColorStop(1, "#07080d");
+    mCtx.fillStyle = baseGrad;
+    mCtx.fillRect(0, 0, w, h);
+
+    const vx = w * 0.5;
+    const vy = h * 0.56;
+
+    // 2. Architectural perspective corridor bays & ceiling truss lines (M.V.P. frames 1–4)
+    const corridorAlpha = Math.max(0.08, 1 - phase * 0.88);
+    mCtx.save();
+    mCtx.globalAlpha = corridorAlpha;
+
+    // Overhead luminous ceiling light strip sweeping smoothly across corridor
+    const stripY = h * (0.14 + Math.sin(travel * Math.PI * 2) * 0.05);
+    const ceilGlow = mCtx.createLinearGradient(0, stripY - h * 0.16, 0, stripY + h * 0.22);
+    ceilGlow.addColorStop(0, "rgba(215, 224, 245, 0)");
+    ceilGlow.addColorStop(0.42, `rgba(${Math.round(190 + ar * 0.24)}, ${Math.round(198 + ag * 0.22)}, 255, 0.38)`);
+    ceilGlow.addColorStop(0.50, "rgba(244, 247, 255, 0.58)");
+    ceilGlow.addColorStop(0.62, `rgba(${ar}, ${ag}, ${ab}, 0.20)`);
+    ceilGlow.addColorStop(1, "rgba(18, 22, 34, 0)");
+    mCtx.fillStyle = ceilGlow;
+    mCtx.fillRect(0, 0, w, h * 0.56);
+
+    // Perspective steel ribs & converging floor/ceiling rails
+    mCtx.strokeStyle = `rgba(${Math.round(170 + ar * 0.25)}, ${Math.round(176 + ag * 0.25)}, 220, 0.22)`;
+    mCtx.lineWidth = 1.25;
+    for (let i = -5; i <= 5; i++) {
+      const tx = vx + i * (w * 0.18);
+      mCtx.beginPath();
+      mCtx.moveTo(tx, 0);
+      mCtx.lineTo(vx + i * (w * 0.045), vy);
+      mCtx.stroke();
+    }
+    // Moving depth cross-beams drifting toward viewer
+    for (let i = 0; i < 6; i++) {
+      const d = ((i / 6) + travel) % 1;
+      const easeD = d * d;
+      const yTop = vy - easeD * (vy + 40);
+      const halfW = w * (0.14 + easeD * 0.55);
+      mCtx.strokeStyle = `rgba(220, 226, 246, ${(0.08 + easeD * 0.22).toFixed(3)})`;
+      mCtx.lineWidth = 1 + easeD * 3.5;
+      mCtx.beginPath();
+      mCtx.moveTo(vx - halfW, yTop);
+      mCtx.lineTo(vx + halfW, yTop);
+      mCtx.stroke();
+    }
+
+    // Side architectural vertical wall slats (subtle frosted refraction texture on left & right)
+    mCtx.strokeStyle = "rgba(210, 218, 242, 0.11)";
+    mCtx.lineWidth = 2;
+    for (let s = 0; s < 14; s++) {
+      const f = s / 14;
+      const lx = f * (w * 0.26);
+      const rx = w - lx;
+      const topY = vy - (1 - f) * (h * 0.18);
+      const botY = h;
+      mCtx.beginPath(); mCtx.moveTo(lx, topY); mCtx.lineTo(lx, botY); mCtx.stroke();
+      mCtx.beginPath(); mCtx.moveTo(rx, topY); mCtx.lineTo(rx, botY); mCtx.stroke();
+    }
+    mCtx.restore();
+
+    // 3. Three symmetric luminous lower-horizon beams & wet-floor reflections (M.V.P. frames 5–7)
+    const beamStrength = 0.42 + phase * 0.58;
+    const beamY = h * 0.72;
+    const beamXs = [w * 0.20, w * 0.50, w * 0.80];
+
+    // Wide cool atmospheric horizon haze right across middle-bottom
+    const haze = mCtx.createRadialGradient(vx, beamY - h * 0.04, 20, vx, beamY, w * 0.62);
+    haze.addColorStop(0, `rgba(${Math.round(168 + ar * 0.3)}, ${Math.round(174 + ag * 0.3)}, 255, ${(0.34 * beamStrength).toFixed(3)})`);
+    haze.addColorStop(0.45, `rgba(${ar}, ${ag}, ${ab}, ${(0.18 * beamStrength).toFixed(3)})`);
+    haze.addColorStop(1, "rgba(8, 9, 15, 0)");
+    mCtx.fillStyle = haze;
+    mCtx.fillRect(0, h * 0.24, w, h * 0.76);
+
+    // Individual light bays + glossy floor reflections
+    beamXs.forEach((bx, idx) => {
+      const sway = Math.sin(t * 0.0007 + idx * 1.9) * (reducedMotion() ? 0 : 12);
+      const px = bx + sway;
+      // Soft lamp flare
+      const flare = mCtx.createRadialGradient(px, beamY, 4, px, beamY, w * 0.18);
+      flare.addColorStop(0, `rgba(255, 245, 232, ${(0.52 * beamStrength).toFixed(3)})`);
+      flare.addColorStop(0.28, `rgba(${Math.round(ar * 0.72 + 70)}, ${Math.round(ag * 0.72 + 62)}, ${Math.round(ab * 0.8 + 45)}, ${(0.28 * beamStrength).toFixed(3)})`);
+      flare.addColorStop(1, "rgba(0, 0, 0, 0)");
+      mCtx.fillStyle = flare;
+      mCtx.fillRect(px - w * 0.2, beamY - h * 0.22, w * 0.4, h * 0.46);
+
+      // Silky elliptical floor light bloom (zero hard rectangular edges)
+      mCtx.save();
+      const ry = (h - beamY) * 0.92;
+      const rx = w * 0.14;
+      mCtx.translate(px, beamY + ry * 0.36);
+      mCtx.scale(rx / Math.max(1, ry), 1);
+      const refl = mCtx.createRadialGradient(0, -ry * 0.25, 2, 0, 0, ry);
+      refl.addColorStop(0, `rgba(255, 238, 218, ${(0.34 * beamStrength).toFixed(3)})`);
+      refl.addColorStop(0.42, `rgba(${ar}, ${ag}, ${ab}, ${(0.18 * beamStrength).toFixed(3)})`);
+      refl.addColorStop(1, "rgba(8, 8, 12, 0)");
+      mCtx.fillStyle = refl;
+      mCtx.beginPath();
+      mCtx.arc(0, 0, ry, 0, Math.PI * 2);
+      mCtx.fill();
+      mCtx.restore();
+    });
+
+    // Subtle horizontal specular horizon filament
+    const rim = mCtx.createLinearGradient(w * 0.05, 0, w * 0.95, 0);
+    rim.addColorStop(0, "rgba(255,255,255,0)");
+    rim.addColorStop(0.22, `rgba(${ar}, ${ag}, ${ab}, ${(0.28 * beamStrength).toFixed(3)})`);
+    rim.addColorStop(0.5, `rgba(245, 246, 255, ${(0.46 * beamStrength).toFixed(3)})`);
+    rim.addColorStop(0.78, `rgba(${ar}, ${ag}, ${ab}, ${(0.28 * beamStrength).toFixed(3)})`);
+    rim.addColorStop(1, "rgba(255,255,255,0)");
+    mCtx.fillStyle = rim;
+    mCtx.fillRect(0, beamY - 1, w, 2);
+
+    // 4. Cursor-steered behind-glass optical light bloom (physically refracts through frosted cards)
+    if (!reducedMotion()) {
+      mvpCurX += (mvpSpotX - mvpCurX) * 0.08;
+      mvpCurY += (mvpSpotY - mvpCurY) * 0.08;
+      mvpCurActive += (mvpSpotActive - mvpCurActive) * 0.09;
+    }
+    if (mvpCurActive > 0.01) {
+      const sx = mvpCurX * w;
+      const sy = mvpCurY * h;
+      const rad = Math.max(w * 0.24, 240);
+      const spot = mCtx.createRadialGradient(sx, sy, 8, sx, sy, rad);
+      spot.addColorStop(0, `rgba(${Math.min(255, ar + 38)}, ${Math.min(255, ag + 38)}, 255, ${(0.42 * mvpCurActive).toFixed(3)})`);
+      spot.addColorStop(0.45, `rgba(${ar}, ${ag}, ${ab}, ${(0.18 * mvpCurActive).toFixed(3)})`);
+      spot.addColorStop(1, "rgba(8, 8, 12, 0)");
+      mCtx.fillStyle = spot;
+      mCtx.beginPath();
+      mCtx.arc(sx, sy, rad, 0, Math.PI * 2);
+      mCtx.fill();
+    }
+
+    mCtx.restore();
+  }
+
+  function animateMvp(t) {
+    if (mvpVisible) {
+      drawMvpCorridor(t);
+    }
+    if (!reducedMotion()) {
+      requestAnimationFrame(animateMvp);
+    }
+  }
+  drawMvpCorridor(0);
+  if (!reducedMotion()) {
+    requestAnimationFrame(animateMvp);
+  }
+
+  // Desktop vertical character reveal (M.V.P. lines 4582–4604: scaleY 0->1, origin 50% 0%, 0.5s, back ease, 0.03s stagger)
+  const mvpTitleEl = document.querySelector("[data-mvp-split]");
+  if (mvpTitleEl && window.innerWidth > 1024 && !reducedMotion() && animate) {
+    const lines = mvpTitleEl.innerHTML.split(/<br\s*\/?>/i);
+    mvpTitleEl.innerHTML = lines.map(line =>
+      line.trim().split(/\s+/).map(word =>
+        `<span class="mvp-word">${[...word].map(ch => `<span class="mvp-char">${ch}</span>`).join("")}</span>`
+      ).join(" ")
+    ).join("<br>");
+    const chars = [...mvpTitleEl.querySelectorAll(".mvp-char")];
+    chars.forEach(c => { c.style.transform = "scaleY(0)"; c.style.opacity = "0"; });
+
+    let titleRevealed = false;
+    const checkMvpTitle = () => {
+      if (titleRevealed) return;
+      const r = mvpTitleEl.getBoundingClientRect();
+      const center = r.top + r.height / 2;
+      if (center <= window.innerHeight * 0.95) {
+        titleRevealed = true;
+        chars.forEach((ch, idx) => {
+          animate(ch, { scaleY: [0, 1], opacity: [0, 1] }, {
+            duration: 0.5,
+            delay: idx * 0.03,
+            ease: [0.34, 1.56, 0.64, 1]
+          });
+        });
+        window.removeEventListener("scroll", checkMvpTitle);
+      }
+    };
+    window.addEventListener("scroll", checkMvpTitle, { passive: true });
+    checkMvpTitle();
+  }
+
+  // =====================================================================
+  // 3.5. DETAILS VAULT: GRADIENT SWEEP TEXT REVEAL (vault:text-reveal-06)
+  // Canonical IntersectionObserver + scoped destroy contract
+  // =====================================================================
+  function textReveal06(scope = document) {
+    const config = { threshold: 0.5, duration: 1.2, delay: 0.1 };
+    const root = scope === document ? document.documentElement : scope;
+    const elements = [...scope.querySelectorAll("[data-reveal-06]")];
+    const settings = new Map(
+      elements.map((element) => {
+        const thresholdValue = Number.parseFloat(element.dataset.threshold);
+        const durationValue = Number.parseFloat(element.dataset.duration);
+        const delayValue = Number.parseFloat(element.dataset.delay);
+        const threshold = Number.isNaN(thresholdValue)
+          ? config.threshold
+          : Math.min(Math.max(thresholdValue, 0), 1);
+        const duration = Number.isNaN(durationValue)
+          ? config.duration
+          : Math.max(durationValue, 0);
+        const delay = Number.isNaN(delayValue)
+          ? config.delay
+          : Math.max(delayValue, 0);
+
+        element.style.setProperty("--reveal-duration", `${duration}s`);
+        element.style.setProperty("--reveal-delay", `${delay}s`);
+        if (element.dataset.restingColor) {
+          element.style.setProperty("--reveal-resting-color", element.dataset.restingColor);
+        }
+        return [element, { threshold }];
+      })
+    );
+    const thresholds = [...new Set([...settings.values()].map(({ threshold }) => threshold))];
+    root.textReveal06Destroy?.();
+
+    if (!("IntersectionObserver" in window)) {
+      elements.forEach((el) => el.classList.add("is-revealed"));
+      return () => {};
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          const { threshold } = settings.get(entry.target);
+          if (!entry.isIntersecting || entry.intersectionRatio < threshold) return;
+          entry.target.classList.add("is-revealed");
+          observer.unobserve(entry.target);
+        });
+      },
+      { threshold: thresholds }
+    );
+    elements.forEach((element) => {
+      if (!element.classList.contains("is-revealed")) observer.observe(element);
+    });
+
+    const destroy = () => {
+      observer.disconnect();
+      if (root.textReveal06Destroy === destroy) delete root.textReveal06Destroy;
+    };
+    root.textReveal06Destroy = destroy;
+    return destroy;
+  }
+  textReveal06();
+
+  // =====================================================================
+  // 4. INTERACTIVE SPLIT LIVE HORIZON STAGE
+  // =====================================================================
+  let activeCaptain = window.HORIZON_NAVIGATORS[3]; // Vega
+  let orbitAngle = 0;
+  let selectedSat = 0;
+
+  function renderLiveSky() {
+    window.drawHorizonSky(document.getElementById("live-sky"), currentAccent, 0.85);
+  }
+  renderLiveSky();
+  window.addEventListener("resize", () => requestAnimationFrame(renderLiveSky));
+
+  // Populate Mission Control mini cards
+  const miniCards = document.getElementById("lw-mini-cards");
+  [0, 1, 2].forEach(idx => {
+    const nav = window.HORIZON_NAVIGATORS[idx];
+    const c = document.createElement("button");
+    c.type = "button";
+    c.className = "mc-card";
+    c.setAttribute("style", window.navCardSkyStyle(nav.sky));
+    c.innerHTML = `
+      ${window.NAV_CARD_ORBITS_SVG}
+      <img class="mc-cap" src="${nav.img}" alt="${nav.name}">
+      <span style="position:relative; z-index:2; font-size:11.5px; display:inline-flex; align-items:center; gap:6px;">
+        <i style="width:6px; height:6px; border-radius:50%; background:${nav.tone === "warn" ? "#ffd296" : "#74e9c5"}; display:inline-block;"></i>
+        ${nav.status}
+      </span>
+      <span style="position:relative; z-index:2;">
+        <strong style="display:block; font-size:19px; font-weight:500;">${nav.name}</strong>
+        <span style="display:block; font-size:12px; color:#dcdce5;">${nav.mission}</span>
+      </span>
+    `;
+    c.addEventListener("click", () => {
+      selectObservatoryCaptain(nav);
+      setStageView("orbit", 1);
+    });
+    miniCards.appendChild(c);
+  });
+
+  // Decision approval toggles
+  document.querySelectorAll("[data-lw-decision]").forEach(row => {
+    row.addEventListener("click", () => {
+      const done = row.classList.toggle("is-done");
+      row.querySelector("[data-btn-text]").textContent = done ? "Approved ✓" : (row.dataset.lwDecision === "0" ? "Approve ›" : "Choose ›");
+      const left = document.querySelectorAll("[data-lw-decision]:not(.is-done)").length;
+      document.getElementById("lw-pending-badge").textContent = String(left);
+    });
+  });
+
+  function selectObservatoryCaptain(nav) {
+    activeCaptain = nav;
+    selectedSat = 0;
+    renderLiveOrbit();
+  }
+
+  const obsWrap = document.getElementById("lw-obs-wrap");
+  const obsSvg = document.getElementById("lw-obs-svg");
+  const obsSats = document.getElementById("lw-obs-sats");
+
+  function renderLiveOrbit() {
+    const nav = activeCaptain;
+    document.getElementById("lw-orbit-tab").textContent = `${nav.name} · Observatory`;
+    document.getElementById("lw-obs-title").textContent = nav.mission;
+    document.getElementById("lw-obs-sub").textContent = `${nav.project} · ${nav.agents} agent chats · Wave 2`;
+    document.getElementById("lw-obs-img").src = nav.img;
+    document.getElementById("lw-obs-name").textContent = nav.name;
+
+    const tasks = nav.orbitTasks && nav.orbitTasks.length ? nav.orbitTasks : window.HORIZON_NAVIGATORS[3].orbitTasks;
+    if (selectedSat >= tasks.length) selectedSat = 0;
+
+    const narrow = window.innerWidth <= 980;
+    const cx = narrow ? 380 : 252;
+    const cy = narrow ? 150 : 196;
+    const rx = narrow ? 230 : 172;
+    const ry = narrow ? 96 : 134;
+
+    let ticks = "";
+    for (let i = 0; i < 64; i++) {
+      const a = (i / 64) * Math.PI * 2 + orbitAngle * 0.25;
+      ticks += `<line x1="${(cx + Math.cos(a)*(rx+10)).toFixed(1)}" y1="${(cy + Math.sin(a)*(ry+8)).toFixed(1)}" x2="${(cx + Math.cos(a)*(rx+16)).toFixed(1)}" y2="${(cy + Math.sin(a)*(ry+12)).toFixed(1)}" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>`;
+    }
+    let beams = "";
+    obsSats.innerHTML = "";
+    tasks.forEach((t, i) => {
+      const a = orbitAngle + (i / tasks.length) * Math.PI * 2 - Math.PI * 0.56;
+      const px = cx + Math.cos(a) * rx;
+      const py = cy + Math.sin(a) * ry;
+      beams += `<line x1="${cx}" y1="${cy}" x2="${px.toFixed(1)}" y2="${py.toFixed(1)}" stroke="${i === selectedSat ? currentAccent : "rgba(255,255,255,0.16)"}" stroke-dasharray="3 5" stroke-width="${i === selectedSat ? 1.5 : 1}"/>`;
+      beams += `<circle cx="${(cx + Math.cos(a)*rx*0.64).toFixed(1)}" cy="${(cy + Math.sin(a)*ry*0.64).toFixed(1)}" r="3.2" fill="${t.state === "warn" ? "#ffd296" : t.state === "done" ? "#74e9c5" : currentAccent}"/>`;
+
+      const sat = document.createElement("button");
+      sat.type = "button";
+      sat.className = "obs-sat" + (i === selectedSat ? " is-selected" : "");
+      sat.style.left = ((px / 760) * 100).toFixed(2) + "%";
+      sat.style.top = ((py / 390) * 100).toFixed(2) + "%";
+      const inv = t.mark === "openai" ? "inv" : "";
+      sat.innerHTML = `
+        <span class="obs-sat__mark"><img src="assets/marks/${t.mark}.svg" class="${inv}" alt=""></span>
+        <span>
+          <strong style="display:block; font-size:12.5px; font-weight:500;">${t.role}</strong>
+          <span style="display:block; font-size:11px; color:#9a9ca8; font-family:var(--font-mono);">${t.status} · ${t.diff}</span>
+        </span>
+      `;
+      sat.addEventListener("click", (e) => {
+        e.stopPropagation();
+        selectedSat = i;
+        renderLiveOrbit();
+      });
+      obsSats.appendChild(sat);
+    });
+
+    obsSvg.innerHTML = `
+      <defs>
+        <radialGradient id="lwHalo" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="${currentAccent}" stop-opacity="0.18"/>
+          <stop offset="100%" stop-color="${currentAccent}" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <ellipse cx="${cx}" cy="${cy}" rx="${rx+12}" ry="${ry+12}" fill="url(#lwHalo)"/>
+      <ellipse cx="${cx}" cy="${cy}" rx="${rx+12}" ry="${ry+10}" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
+      <ellipse cx="${cx}" cy="${cy}" rx="${Math.round(rx*0.72)}" ry="${Math.round(ry*0.72)}" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+      <ellipse cx="${cx}" cy="${cy}" rx="${Math.round(rx*0.44)}" ry="${Math.round(ry*0.44)}" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+      ${ticks}
+      ${beams}
+    `;
+
+    const cur = tasks[selectedSat];
+    document.getElementById("lw-ins-title").textContent = `${cur.role} · ${cur.status}`;
+    document.getElementById("lw-ins-note").textContent = cur.note;
+  }
+
+  let dragX = null;
+  obsWrap.addEventListener("pointerdown", e => { dragX = e.clientX; obsWrap.setPointerCapture(e.pointerId); });
+  obsWrap.addEventListener("pointermove", e => {
+    if (dragX == null) return;
+    orbitAngle += (e.clientX - dragX) * 0.006;
+    dragX = e.clientX;
+    renderLiveOrbit();
+  });
+  obsWrap.addEventListener("pointerup", () => { dragX = null; });
+  renderLiveOrbit();
+
+  const steps = Array.from(document.querySelectorAll("[data-step-idx]"));
+  function setStageView(viewKey, stepIdx) {
+    const realView = viewKey === "orbit-inspect" ? "orbit" : viewKey;
+    document.querySelectorAll("[data-lw-view]").forEach(v => v.classList.toggle("is-active", v.dataset.lwView === realView));
+    document.querySelectorAll("[data-lw-tab]").forEach(b => b.classList.toggle("is-current", b.dataset.lwTab === realView));
+    if (stepIdx != null) {
+      steps.forEach((s, i) => {
+        const active = i === stepIdx;
+        s.classList.toggle("is-active", active);
+        const trig = s.querySelector(".acc-trigger");
+        if (trig) trig.setAttribute("aria-expanded", String(active));
+      });
+    }
+    if (viewKey === "orbit-inspect") { selectedSat = 1; }
+    if (realView === "orbit") renderLiveOrbit();
+  }
+
+  steps.forEach((s, idx) => {
+    const trig = s.querySelector(".acc-trigger") || s;
+    trig.addEventListener("click", () => setStageView(s.dataset.stageView, idx));
+  });
+  document.querySelectorAll("[data-lw-tab]").forEach(tab => {
+    tab.addEventListener("click", () => {
+      const map = { mission: 0, orbit: 1, changes: 3 };
+      setStageView(tab.dataset.lwTab, map[tab.dataset.lwTab]);
+    });
+  });
+  document.getElementById("lw-ins-open").addEventListener("click", () => setStageView("changes", 3));
+
+  // =====================================================================
+  // 4.5. DETAILS VAULT: FOOTER 2 SCROLL MECHANICS + DOCK AUTO-HIDE
+  // Exact vault:footer-2 geometry, film scrub, panel rise, callout fade,
+  // one-time masked arrival, and smart Wave Dock auto-hide over footer
+  // =====================================================================
+  const f2Root = document.querySelector("[data-footer-2]");
+  const f2Stage = f2Root.querySelector("[data-footer-stage]");
+  const f2Scene = f2Root.querySelector("[data-footer-scene]");
+  const f2Film = f2Root.querySelector("[data-footer-film]");
+  const f2Dim = f2Root.querySelector("[data-footer-dim]");
+  const f2Callout = f2Root.querySelector("[data-footer-callout]");
+  const f2Panel = f2Root.querySelector("[data-footer-panel]");
+  const dockWrap = document.getElementById("site-dock-wrap");
+
+  const F2_RISE = 196;
+  const F2_SCALE = 1.1;
+  let f2Arrived = false;
+
+  if (reducedMotion()) {
+    f2Scene.classList.add("is-lit");
+    f2Panel.dataset.arrive = "done";
+    f2Arrived = true;
+  } else {
+    f2Panel.dataset.arrive = "waiting";
+  }
+
+  function computeCalloutFadeStart(travel) {
+    const panelH = f2Panel.offsetHeight;
+    const offset = F2_RISE - (F2_SCALE - 1) * panelH;
+    const sceneTop = f2Scene.getBoundingClientRect().top;
+    const children = Array.from(f2Callout.children);
+    const bottom = children.length
+      ? Math.max(...children.map(c => c.getBoundingClientRect().bottom - sceneTop))
+      : f2Scene.offsetHeight * 0.65;
+    return Math.max(0, Math.round((f2Scene.offsetHeight + offset - bottom) / (1 + offset / Math.max(1, travel))));
+  }
+
+  function updateFooter2() {
+    if (reducedMotion()) {
+      f2Scene.classList.add("is-lit");
+      f2Panel.dataset.arrive = "done";
+      const pTop = f2Panel.getBoundingClientRect().top;
+      dockWrap.classList.toggle("is-hidden", pTop < window.innerHeight - 24);
+      return;
+    }
+
+    const vh = window.innerHeight;
+    const rect = f2Stage.getBoundingClientRect();
+
+    // 1. Light up scene when stage top reaches 35% of viewport
+    f2Scene.classList.toggle("is-lit", rect.top <= vh * 0.35);
+
+    // 2. Film parallax drift (top bottom -> top top)
+    const pFilm = Math.max(0, Math.min(1, (vh - rect.top) / Math.max(1, vh)));
+    const filmScale = 1.1 - 0.1 * pFilm;
+    const filmY = -12 * (1 - pFilm);
+    f2Film.style.transform = `translate3d(0, ${filmY.toFixed(3)}%, 0) scale(${filmScale.toFixed(4)})`;
+
+    // 3. Panel rise & scene dim (top top -> bottom bottom)
+    const travel = Math.max(1, f2Stage.offsetHeight - vh);
+    const scrolled = Math.max(0, Math.min(travel, -rect.top));
+    const pRise = scrolled / travel;
+    const py = F2_RISE * (1 - pRise);
+    const ps = 1 + (F2_SCALE - 1) * (1 - pRise);
+    f2Panel.style.transform = `translate3d(0, ${py.toFixed(2)}px, 0) scale(${ps.toFixed(4)})`;
+    f2Dim.style.opacity = (0.26 * pRise).toFixed(3);
+
+    // 4. Callout fade right as rising panel top reaches callout bottom
+    const startPx = computeCalloutFadeStart(travel);
+    const endPx = Math.max(startPx + 1, travel);
+    const pFade = Math.max(0, Math.min(1, (scrolled - startPx) / (endPx - startPx)));
+    const alpha = 1 - pFade;
+    f2Callout.style.opacity = alpha.toFixed(3);
+    f2Callout.style.visibility = alpha <= 0.01 ? "hidden" : "visible";
+    f2Callout.style.pointerEvents = alpha <= 0.35 ? "none" : "auto";
+
+    // 5. One-time masked arrival once panel has risen 60% of its height
+    if (!f2Arrived && scrolled >= Math.round(f2Panel.offsetHeight * 0.55)) {
+      f2Arrived = true;
+      f2Panel.dataset.arrive = "done";
+    }
+
+    // 6. Auto-hide floating Wave Dock cleanly whenever frosted footer panel enters viewport
+    const panelRect = f2Panel.getBoundingClientRect();
+    const hideDock = panelRect.height > 0 && panelRect.top < vh - 28;
+    dockWrap.classList.toggle("is-hidden", hideDock);
+    if (hideDock) {
+      const pop = document.getElementById("design-popover");
+      const dBtn = document.getElementById("dock-design-btn");
+      if (pop) pop.classList.remove("is-open");
+      if (dBtn) { dBtn.classList.remove("is-active"); dBtn.setAttribute("aria-expanded", "false"); }
     }
   }
 
-  spotAssign?.addEventListener('click', () => {
-    const c = CAPTAINS[selectedIdx];
-    syncActiveCaptain(selectedIdx);
-    triggerFiberBurst(activeHueHex);
-    if (spotBtnLabel) {
-      spotBtnLabel.textContent = `${c.name} active on router`;
-      window.clearTimeout(assignmentTimer);
-      assignmentTimer = window.setTimeout(() => { spotBtnLabel.textContent = 'Assign captain to router'; }, 2200);
+  f2Root.querySelectorAll("[data-footer-top]").forEach(link => {
+    link.addEventListener("click", (e) => {
+      e.preventDefault();
+      window.scrollTo({ top: 0, behavior: reducedMotion() ? "auto" : "smooth" });
+    });
+  });
+
+  window.addEventListener("scroll", () => requestAnimationFrame(updateFooter2), { passive: true });
+  window.addEventListener("resize", () => requestAnimationFrame(updateFooter2));
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => requestAnimationFrame(updateFooter2));
+  }
+  updateFooter2();
+
+  // =====================================================================
+  // 5. FLOATING WAVE DOCK + SCROLL SPY + DESIGN MODE ACCENT POPOVER
+  // =====================================================================
+  window.attachWaveDock(document.getElementById("site-wave-dock"));
+
+  // Scroll-spy active highlight on Wave Dock
+  const dockSections = Array.from(document.querySelectorAll("[data-dock-section]"));
+  const dockLinks = Array.from(document.querySelectorAll("[data-dock-target]"));
+  if ("IntersectionObserver" in window) {
+    const spy = new IntersectionObserver((entries) => {
+      entries.forEach(en => {
+        if (en.isIntersecting) {
+          const id = en.target.dataset.dockSection;
+          dockLinks.forEach(a => a.classList.toggle("is-active", a.dataset.dockTarget === id));
+        }
+      });
+    }, { rootMargin: "-35% 0px -45% 0px", threshold: 0.01 });
+    dockSections.forEach(s => spy.observe(s));
+  }
+
+  // Design Mode Accent Swatches in Dock Popover
+  const popover = document.getElementById("design-popover");
+  const designBtn = document.getElementById("dock-design-btn");
+  const swRow = document.getElementById("dock-swatches");
+
+  window.HORIZON_SWATCHES.forEach((sw, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "swatch-dot" + (i === 0 ? " is-active" : "");
+    b.style.background = sw.hex;
+    b.title = sw.label;
+    b.setAttribute("aria-label", sw.label);
+    b.addEventListener("click", () => {
+      currentAccent = sw.hex;
+      document.documentElement.style.setProperty("--accent", sw.hex);
+      swRow.querySelectorAll(".swatch-dot").forEach(x => x.classList.remove("is-active"));
+      b.classList.add("is-active");
+      drawEdolusHorizon(performance.now());
+      drawMvpCorridor(performance.now());
+      renderLiveSky();
+      renderLiveOrbit();
+    });
+    swRow.appendChild(b);
+  });
+
+  designBtn.addEventListener("click", () => {
+    const open = popover.classList.toggle("is-open");
+    designBtn.classList.toggle("is-active", open);
+    designBtn.setAttribute("aria-expanded", String(open));
+  });
+  document.addEventListener("click", (e) => {
+    if (!popover.contains(e.target) && !designBtn.contains(e.target)) {
+      popover.classList.remove("is-open");
+      designBtn.classList.remove("is-active");
+      designBtn.setAttribute("aria-expanded", "false");
     }
   });
 })();
