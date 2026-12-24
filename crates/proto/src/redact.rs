@@ -58,6 +58,40 @@ struct Redactor {
     command: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum TextStep {
+    Done,
+    Continue(usize),
+    Split(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SchemeScan {
+    Unscanned,
+    Found(usize),
+    None,
+}
+
+impl SchemeScan {
+    fn contains_scheme(&mut self, initial: &str, lo: usize, hi: usize) -> bool {
+        match *self {
+            Self::None => false,
+            Self::Found(pos) if pos >= lo => pos + 3 <= hi,
+            Self::Unscanned | Self::Found(_) => match initial[lo..].find("://") {
+                Some(off) => {
+                    let pos = lo + off;
+                    *self = Self::Found(pos);
+                    pos + 3 <= hi
+                }
+                None => {
+                    *self = Self::None;
+                    false
+                }
+            },
+        }
+    }
+}
+
 impl Redactor {
     fn space(&mut self, c: char) {
         if c == '\n' && matches!(self.state, State::Separator(_) | State::Hidden { .. }) {
@@ -82,39 +116,64 @@ impl Redactor {
         self.previous = word.to_ascii_lowercase();
     }
 
-    fn segment(&mut self, part: &str) {
-        if part.is_empty() {
+    fn segment(&mut self, initial: &str) {
+        if initial.is_empty() {
             return;
         }
-        match self.state {
-            State::Text => self.text(part),
-            State::Separator(label) => match strip_separator(part) {
-                Some(rest) => {
-                    self.emit(&part[..part.len() - rest.len()]);
-                    self.state = State::Value(label);
-                    self.segment(rest);
+        let mut scheme_scan = SchemeScan::Unscanned;
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        let mut current = Some((0usize, initial.len()));
+
+        while let Some((lo, hi)) = current.take().or_else(|| stack.pop()) {
+            let part = &initial[lo..hi];
+            if part.is_empty() {
+                continue;
+            }
+            match self.state {
+                State::Text => {
+                    match self.text(part, || scheme_scan.contains_scheme(initial, lo, hi)) {
+                        TextStep::Done => {}
+                        TextStep::Continue(consumed) => current = Some((lo + consumed, hi)),
+                        TextStep::Split(mid) => {
+                            stack.push((lo + mid, hi));
+                            current = Some((lo, lo + mid));
+                        }
+                    }
                 }
-                None => {
+                State::Separator(label) => match strip_separator(part) {
+                    Some(rest) => {
+                        let consumed = part.len() - rest.len();
+                        self.emit(&part[..consumed]);
+                        self.state = State::Value(label);
+                        current = Some((lo + consumed, hi));
+                    }
+                    None => {
+                        self.state = State::Text;
+                        current = Some((lo, hi));
+                    }
+                },
+                State::Value(label) => {
+                    if matches!(part, "=" | ":" | "=>") {
+                        self.emit(part);
+                        continue;
+                    }
                     self.state = State::Text;
-                    self.text(part);
+                    current = match label {
+                        Label::Secret => self.secret_value(part),
+                        Label::Authorization => self.authorization_value(part),
+                    }
+                    .map(|consumed| (lo + consumed, hi));
                 }
-            },
-            State::Value(label) => {
-                if matches!(part, "=" | ":" | "=>") {
-                    self.emit(part);
-                    return;
-                }
-                self.state = State::Text;
-                match label {
-                    Label::Secret => self.secret_value(part),
-                    Label::Authorization => self.authorization_value(part),
+                State::Hidden { quote, masked } => {
+                    current = self
+                        .hidden(part, quote, masked)
+                        .map(|consumed| (lo + consumed, hi));
                 }
             }
-            State::Hidden { quote, masked } => self.hidden(part, quote, masked),
         }
     }
 
-    fn text(&mut self, part: &str) {
+    fn text(&mut self, part: &str, has_scheme: impl FnOnce() -> bool) -> TextStep {
         if let Some(parts) = parse_label(part) {
             let kind = label_kind(parts.key, &self.previous)
                 .or_else(|| {
@@ -131,18 +190,18 @@ impl Redactor {
                     let word = redact_word(part, &self.previous);
                     self.emit(&word);
                     self.state = State::Separator(label);
-                    return;
+                    return TextStep::Done;
                 }
                 (Some(label), Some(rest)) => {
-                    self.emit(&part[..part.len() - rest.len()]);
+                    let consumed = part.len() - rest.len();
+                    self.emit(&part[..consumed]);
                     self.state = State::Value(label);
-                    self.segment(rest);
-                    return;
+                    return TextStep::Continue(consumed);
                 }
                 (None, Some(rest)) if !rest.is_empty() => {
-                    self.emit(&part[..part.len() - rest.len()]);
-                    self.segment(rest);
-                    return;
+                    let consumed = part.len() - rest.len();
+                    self.emit(&part[..consumed]);
+                    return TextStep::Continue(consumed);
                 }
                 _ => {}
             }
@@ -152,29 +211,27 @@ impl Redactor {
         {
             let head = redact_word(&part[..end], &self.previous);
             self.emit(&head);
-            self.segment(&part[end..]);
-            return;
+            return TextStep::Continue(end);
         }
-        if !part.contains("://")
-            && let Some(comma) = part.find(',')
+        if let Some(comma) = part.find(',')
             && comma + 1 < part.len()
+            && !has_scheme()
         {
-            self.segment(&part[..=comma]);
-            self.segment(&part[comma + 1..]);
-            return;
+            return TextStep::Split(comma + 1);
         }
         let word = redact_word(part, &self.previous);
         self.emit(&word);
+        TextStep::Done
     }
 
-    fn secret_value(&mut self, part: &str) {
+    fn secret_value(&mut self, part: &str) -> Option<usize> {
         if part == "{" {
             self.emit(part);
-            return;
+            return None;
         }
         let Some(quote) = opening_quote(part) else {
             self.emit(&redact_labeled_value(part));
-            return;
+            return None;
         };
         let inner = &part[1..];
         self.emit(&part[..1]);
@@ -185,7 +242,7 @@ impl Redactor {
                     self.emit(mask(content));
                 }
                 self.emit(&inner[close..=close]);
-                self.segment(&inner[close + 1..]);
+                Some(close + 2)
             }
             None => {
                 if !inner.is_empty() {
@@ -195,11 +252,12 @@ impl Redactor {
                     quote: Some(quote),
                     masked: !inner.is_empty(),
                 };
+                None
             }
         }
     }
 
-    fn authorization_value(&mut self, part: &str) {
+    fn authorization_value(&mut self, part: &str) -> Option<usize> {
         let quote = opening_quote(part);
         let body = match quote {
             Some(_) => {
@@ -215,8 +273,7 @@ impl Redactor {
                 self.emit(REDACTED);
             }
             self.emit(&body[close..=close]);
-            self.segment(&body[close + 1..]);
-            return;
+            return Some(close + 2);
         }
         let masked = if is_auth_scheme(body) {
             self.emit(body);
@@ -228,9 +285,10 @@ impl Redactor {
             true
         };
         self.state = State::Hidden { quote, masked };
+        None
     }
 
-    fn hidden(&mut self, part: &str, quote: Option<char>, mut masked: bool) {
+    fn hidden(&mut self, part: &str, quote: Option<char>, mut masked: bool) -> Option<usize> {
         let close = quote.and_then(|quote| find_closing(part, quote));
         let content = &part[..close.unwrap_or(part.len())];
         if masked {
@@ -243,9 +301,12 @@ impl Redactor {
             Some(close) => {
                 self.state = State::Text;
                 self.emit(&part[close..=close]);
-                self.segment(&part[close + 1..]);
+                Some(close + 1)
             }
-            None => self.state = State::Hidden { quote, masked },
+            None => {
+                self.state = State::Hidden { quote, masked };
+                None
+            }
         }
     }
 }
@@ -1081,5 +1142,138 @@ mod tests {
             strip_ansi("\u{1b}]8;;https://a\u{7}link\u{1b}]8;;\u{7} \u{1b}[1mbold\u{1b}[0m"),
             "link bold"
         );
+    }
+
+    #[test]
+    fn minified_large_json_does_not_overflow_stack_and_redacts_secrets() {
+        let handle = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                let mut array = String::with_capacity(400_000);
+                array.push('[');
+                for i in 0..30_000usize {
+                    if i > 0 {
+                        array.push(',');
+                    }
+                    if i == 15_000 {
+                        array.push_str(r#""ghp_1234567890abcdefghijklmnop","#);
+                    }
+                    use std::fmt::Write;
+                    let _ = write!(array, "\"item{i:05}\"");
+                }
+                array.push(']');
+                assert!(array.len() > 350_000);
+
+                let start = std::time::Instant::now();
+                let out_array = redact_output(&array);
+                let array_elapsed = start.elapsed();
+                assert!(!out_array.contains("ghp_1234567890abcdefghijklmnop"));
+                assert!(out_array.contains(r#""item14999","[redacted]","item15000""#));
+                assert!(out_array.starts_with(r#"["item00000","#));
+                assert!(out_array.ends_with(r#","item29999"]"#));
+                assert!(
+                    array_elapsed < std::time::Duration::from_secs(5),
+                    "minified JSON array redaction took too long: {array_elapsed:?}"
+                );
+
+                let mut object = String::with_capacity(600_000);
+                object.push('{');
+                for i in 0..30_000usize {
+                    if i > 0 {
+                        object.push(',');
+                    }
+                    if i == 15_000 {
+                        object.push_str(r#""access_token":"super_secret_token_value","#);
+                    }
+                    use std::fmt::Write;
+                    let _ = write!(object, "\"k{i:05}\":\"v{i:05}\"");
+                }
+                object.push('}');
+                assert!(object.len() > 350_000);
+
+                let start = std::time::Instant::now();
+                let out_object = redact_output(&object);
+                let object_elapsed = start.elapsed();
+                assert!(!out_object.contains("super_secret_token_value"));
+                assert!(
+                    out_object
+                        .contains(r#""k14999":"v14999","access_token":"[redacted]","k15000""#)
+                );
+                assert!(out_object.starts_with(r#"{"k00000":"v00000","#));
+                assert!(out_object.ends_with(r#","k29999":"v29999"}"#));
+                assert!(
+                    object_elapsed < std::time::Duration::from_secs(5),
+                    "minified JSON object redaction took too long: {object_elapsed:?}"
+                );
+            })
+            .expect("spawn small-stack thread");
+        handle
+            .join()
+            .expect("redaction must not overflow 512 KiB stack");
+    }
+
+    #[test]
+    fn many_comma_separated_items_complete_in_linear_time() {
+        let handle = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                let mut csv = String::with_capacity(450_000);
+                for i in 0..50_000usize {
+                    if i > 0 {
+                        csv.push(',');
+                    }
+                    if i == 25_000 {
+                        csv.push_str("ghp_1234567890abcdef,");
+                    }
+                    use std::fmt::Write;
+                    let _ = write!(csv, "i{i}");
+                }
+                csv.push_str(",token=s3cr3t_val");
+
+                let start = std::time::Instant::now();
+                let out = redact_output(&csv);
+                let elapsed = start.elapsed();
+                assert!(!out.contains("ghp_1234567890abcdef"));
+                assert!(!out.contains("s3cr3t_val"));
+                assert!(out.contains("i24999,[redacted],i25000"));
+                assert!(out.ends_with("i49999,token=[redacted]"));
+                assert!(
+                    elapsed < std::time::Duration::from_secs(5),
+                    "comma-separated redaction took too long: {elapsed:?}"
+                );
+            })
+            .expect("spawn small-stack thread");
+        handle
+            .join()
+            .expect("comma-separated redaction must not overflow stack");
+    }
+
+    #[test]
+    fn comma_containing_urls_preserve_exact_redaction() {
+        let cases = [
+            (
+                "https://example.com/a,b?token=secret123",
+                "https://example.com/a,b?…",
+            ),
+            (
+                "https://user:pass@example.com/a,b,c?token=secret123",
+                "https://[redacted]@example.com/a,b,c?…",
+            ),
+            (
+                "redirect=https://example.com/a,b?token=secret123",
+                "redirect=https://example.com/a,b?…",
+            ),
+            (
+                "https://example.com/a,b/ghp_1234567890abcdef?token=secret123",
+                "https://example.com/a,b/[redacted]?…",
+            ),
+            (
+                r#"{"url":"https://example.com/a,b?token=secret","token":"my_secret"},k1,k2,ghp_1234567890abcdef"#,
+                r#"{"url":"https://example.com/a,b?…","token":"[redacted]"},k1,k2,[redacted]"#,
+            ),
+        ];
+        for (input, want) in cases {
+            assert_eq!(redact_output(input), want, "{input}");
+        }
     }
 }
