@@ -5723,12 +5723,14 @@ impl DocHost {
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
         ) && let Some(id) = self.hold_if_needed(chat_id, &payload, &transfers)?
         {
+            self.inner.store.record_local_owner_command(&id, now_ms())?;
             self.unarchive_on_send(chat_id);
             return Ok(id);
         }
+        let delegated = origin.is_some();
         let id = if peer.is_some() {
             format!("peer-{}", new_id())
-        } else if origin.is_some() {
+        } else if delegated {
             // A recovered command without its in-memory attribution cannot
             // become an ordinary owner command.
             format!("delegated-{}", new_id())
@@ -5796,6 +5798,8 @@ impl DocHost {
         if let Some((_, grant)) = &peer {
             handle.doc.mark_was_shared()?;
             self.persist_peer_grant(chat_id, &id, grant, entry.kind())?;
+        } else if !delegated {
+            self.inner.store.record_local_owner_command(&id, now)?;
         }
         if let Err(error) = handle.doc.queue_command(&entry) {
             if peer.is_some() {
@@ -5975,6 +5979,7 @@ impl DocHost {
                 .set_queued_meta(&id, None, Some(&format!("delegated-{}", new_id())))?;
             self.record_delegated_message_origin(chat_id, &id, origin);
         }
+        let now = now_ms();
         let item = QueuedMessage {
             id: id.clone(),
             text: queued_row_text(text, !attachments.is_empty()).to_string(),
@@ -5983,12 +5988,15 @@ impl DocHost {
             issued_by: peer
                 .as_ref()
                 .map_or_else(|| self.device_id().to_owned(), |(id, _)| id.clone()),
-            issued_at: now_ms(),
+            issued_at: now,
             edited_at: None,
             delivery_gate: None,
             config,
             proposal_apply,
         };
+        if peer.is_none() && !delegated {
+            self.inner.store.record_local_owner_command(&id, now)?;
+        }
         if peer.is_none() && !delegated && self.hold_row_if_needed(chat_id, &item, &transfers)? {
             self.unarchive_on_send(chat_id);
             return Ok(id);
@@ -7059,7 +7067,8 @@ impl DocHost {
                 "Unverified delegated message origin".into(),
             ));
         }
-        let mut queued_author = handle.take_queued_author(&message_id);
+        let in_memory_author = handle.take_queued_author(&message_id);
+        let mut queued_author = in_memory_author.clone();
         if queued_author.as_ref().and_then(|(u, _)| u.as_ref()).is_none()
             && let Some(uid) = persisted_meta.as_ref().and_then(|(u, _)| u.clone())
         {
@@ -7069,14 +7078,20 @@ impl DocHost {
         let share = self.org_sync().and_then(|o| o.share_for(chat_id));
         // Never promote mutable queuedMeta to a verified peer author. A
         // deferred command retains its binding until the row is consumed.
+        let mut verified_peer_uid: Option<String> = None;
         if !is_wake && (message_id.starts_with("peer-") || auth_command_id.starts_with("peer-")) {
             let uid = queued_author.as_ref().and_then(|(uid, _)| uid.as_deref());
             let binding = share.as_ref().and_then(|share| {
                 self.verified_peer_grant(chat_id, &auth_command_id, uid, share)
             });
-            if !matches!(binding, Some((_, cielon_doc::SessionCommandKind::Run | cielon_doc::SessionCommandKind::Steer))) {
+            let Some((
+                grant,
+                cielon_doc::SessionCommandKind::Run | cielon_doc::SessionCommandKind::Steer,
+            )) = binding
+            else {
                 return Err(EngineError::PermissionDenied("Unverified peer queue author".into()));
-            }
+            };
+            verified_peer_uid = Some(grant.user_id);
         }
         // A delegated item may target a private chat, or have local owner
         // metadata from a previous deferral. Always check its original share.
@@ -7100,6 +7115,14 @@ impl DocHost {
         } else {
             None
         };
+        let is_local_owner = is_wake
+            || (item.issued_by == self.inner.config.device_id
+                && self
+                    .inner
+                    .store
+                    .is_local_owner_command(&item.id)
+                    .unwrap_or(false));
+        let is_remote = !is_local_owner;
         if let Some(share_ref) = share.as_ref() {
             let _ = handle.doc.mark_was_shared();
             if share_ref.frozen {
@@ -7108,8 +7131,12 @@ impl DocHost {
                     "shared session is frozen".into(),
                 ));
             }
-            let is_remote = item.issued_by != self.inner.config.device_id;
-            let resolved_uid = if let Some(uid) = queued_author.as_ref().and_then(|(u, _)| u.clone()) {
+            let trusted_uid = verified_peer_uid.or_else(|| {
+                in_memory_author
+                    .as_ref()
+                    .and_then(|(u, _)| u.clone())
+            });
+            let resolved_uid = if let Some(uid) = trusted_uid {
                 Some(uid)
             } else if is_remote {
                 let Some(author) = self
@@ -7202,10 +7229,14 @@ impl DocHost {
                                 return Err(err);
                             }
                             Err(transient) => {
+                                let cached_name = in_memory_author
+                                    .as_ref()
+                                    .filter(|(u, _)| u.as_deref() == Some(uid))
+                                    .and_then(|(_, n)| n.clone());
                                 handle.record_queued_author_with_command(
                                     &message_id,
-                                    queued_author.as_ref().and_then(|(u, _)| u.clone()),
-                                    queued_author.as_ref().and_then(|(_, n)| n.clone()),
+                                    Some(uid.to_string()),
+                                    cached_name,
                                     Some(auth_command_id.clone()),
                                 );
                                 if let Some(origin) = delegated_origin {
@@ -7228,20 +7259,29 @@ impl DocHost {
                         }
                     }
                 }
-                if queued_author.as_ref().and_then(|(_, n)| n.as_ref()).is_none() {
-                    let resolved_name = match self.org_sync() {
+                let resolved_name = match in_memory_author
+                    .as_ref()
+                    .filter(|(u, _)| u.as_deref() == Some(uid))
+                    .and_then(|(_, n)| n.clone())
+                {
+                    Some(name) => Some(name),
+                    None => match self.org_sync() {
                         Some(org) => org.resolve_member_name(uid).await,
                         None => None,
-                    };
-                    queued_author = Some((Some(uid.to_string()), resolved_name));
-                }
+                    },
+                };
+                queued_author = Some((Some(uid.to_string()), resolved_name));
+            } else {
+                queued_author = None;
             }
         } else {
             // No active share is present. Guard against known non-owner queued work or
             // remote work on a formerly shared thread falling through into the private owner path!
+            if is_local_owner {
+                queued_author = in_memory_author;
+            }
             let current_uid = self.org_sync().and_then(|o| o.current_user_id());
             let known_uid = queued_author.as_ref().and_then(|(u, _)| u.clone());
-            let is_remote = item.issued_by != self.inner.config.device_id;
             let known_foreign_author = known_uid
                 .as_deref()
                 .is_some_and(|u| current_uid.as_deref() != Some(u));
@@ -7755,7 +7795,13 @@ impl DocHost {
                 org.share_for(chat_id).is_some() || org.was_share_removed_or_known(chat_id)
             });
         for c in &commands {
-            if (shared && c.issued_by != self.device_id())
+            if (shared
+                && (c.issued_by != self.device_id()
+                    || !self
+                        .inner
+                        .store
+                        .is_local_owner_command(&c.id)
+                        .unwrap_or(false)))
                 || c.id.starts_with("peer-")
                 || c.id.starts_with("delegated-")
                 || c.author_user_id.is_some()
@@ -7844,6 +7890,18 @@ impl DocHost {
             };
             tracing::info!(chat = %chat_id, old = %old.id, new = %reissue.id,
                 "retry re-issues a dead send attempt");
+            if self.queue_peer().is_none()
+                && (!shared
+                    || self
+                        .inner
+                        .store
+                        .is_local_owner_command(&old.id)
+                        .unwrap_or(false))
+            {
+                self.inner
+                    .store
+                    .record_local_owner_command(&reissue.id, now)?;
+            }
             let transfers = command_transfers(&reissue);
             if self.hold_reissue(chat_id, &reissue, &transfers)? {
                 continue;
@@ -9128,6 +9186,11 @@ impl DocHost {
         } else if entry.issued_by == self.inner.config.device_id
             && rpc_grant.is_none()
             && entry.author_user_id.is_none()
+            && self
+                .inner
+                .store
+                .is_local_owner_command(&entry.id)
+                .unwrap_or(false)
         {
             self.org_sync()
                 .and_then(|o| o.current_user_id())
@@ -9296,7 +9359,12 @@ impl DocHost {
                 }
                 let is_local_owner = entry.issued_by == self.inner.config.device_id
                     && rpc_grant.is_none()
-                    && entry.author_user_id.is_none();
+                    && entry.author_user_id.is_none()
+                    && self
+                        .inner
+                        .store
+                        .is_local_owner_command(&entry.id)
+                        .unwrap_or(false);
                 if !is_local_owner {
                     let current_uid = self.org_sync().and_then(|o| o.current_user_id());
                     let has_foreign_author = entry
@@ -9351,6 +9419,17 @@ impl DocHost {
             Self::is_shared_multi_participant(handle, share.as_ref(), verified_uid.as_deref());
         let speaker = verified_name.clone().or_else(|| verified_uid.clone());
         let driver = !is_owner || delegated_origin.is_some();
+        let is_local_owner_entry = is_owner
+            && delegated_origin.is_none()
+            && entry.issued_by == self.inner.config.device_id
+            && entry.author_user_id.is_none()
+            && !entry.id.starts_with("peer-")
+            && !entry.id.starts_with("delegated-")
+            && self
+                .inner
+                .store
+                .is_local_owner_command(&entry.id)
+                .unwrap_or(false);
         let (provider_share, provider_uid) = if let Some(origin) = delegated_origin.as_ref() {
             let Some(source) = self
                 .org_sync()
@@ -9453,8 +9532,15 @@ impl DocHost {
                 self.record_delegated_message_origin(chat_id, &message_id, origin);
             }
             let queued = handle.doc.read_queue().is_ok_and(|q| q.iter().any(|r| r.id == row.id));
-            if !queued && let Err(err) = handle.doc.insert_queued(0, &row) {
-                tracing::warn!(chat = %chat_id, error = %err, "message cancelled by a Stop not kept in the queue");
+            if !queued {
+                if is_local_owner_entry {
+                    self.inner
+                        .store
+                        .record_local_owner_command(&row.id, now_ms())?;
+                }
+                if let Err(err) = handle.doc.insert_queued(0, &row) {
+                    tracing::warn!(chat = %chat_id, error = %err, "message cancelled by a Stop not kept in the queue");
+                }
             }
             handle.queue_paused.store(true, Ordering::Release);
             handle.publish_queue();
@@ -9620,6 +9706,7 @@ impl DocHost {
                         entry.issued_at,
                         false,
                         Some(&request),
+                        is_local_owner_entry,
                     )?;
                     return Ok((
                         SessionCommandStatus::Applied,
@@ -9707,6 +9794,7 @@ impl DocHost {
                     is_permanent_driver,
                     is_shared_multi,
                     delegated_origin,
+                    is_local_owner_entry,
                 )
                 .await
             }
@@ -9958,6 +10046,7 @@ impl DocHost {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn hold_until_turn_end(
         &self,
         handle: &Arc<ChatDocHandle>,
@@ -9967,6 +10056,7 @@ impl DocHost {
         issued_at: i64,
         steer: bool,
         request: Option<&cielon_proto::RunRequest>,
+        is_local_owner: bool,
     ) -> Result<(), EngineError> {
         let item = QueuedMessage {
             id: message_id.to_string(),
@@ -9986,6 +10076,11 @@ impl DocHost {
         };
         if handle.doc.read_queue()?.iter().any(|row| row.id == item.id) {
             return Ok(());
+        }
+        if is_local_owner {
+            self.inner
+                .store
+                .record_local_owner_command(&item.id, now_ms())?;
         }
         if let Some(request) = request {
             lock(&handle.held_sends).insert(item.id.clone(), request.clone());
@@ -10507,6 +10602,7 @@ impl DocHost {
         is_permanent_driver: bool,
         is_shared_multi: bool,
         delegated_origin: Option<DelegatedOrigin>,
+        is_local_owner_entry: bool,
     ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
         let chat_id = &handle.chat_id;
         let steer_request = if !is_owner || delegated_origin.is_some() {
@@ -10614,6 +10710,7 @@ impl DocHost {
                 issued_at,
                 true,
                 None,
+                is_local_owner_entry,
             )?;
             if defer_for_update {
                 self.drain_queue(handle).await;
@@ -10757,6 +10854,7 @@ impl DocHost {
                     issued_at,
                     true,
                     None,
+                    is_local_owner_entry,
                 )?;
                 self.drain_queue(handle).await;
                 Ok((
@@ -14377,6 +14475,11 @@ mod m3_co_driving_tests {
             author_user_id: None,
             verified_by_edge: None,
         };
+        core.doc_host
+            .inner
+            .store
+            .record_local_owner_command(&post2.id, now_ms())
+            .unwrap();
         let (st2, _) = core
             .doc_host
             .execute(&core.sessions, &handle, &post2)
@@ -15755,6 +15858,11 @@ mod m3_co_driving_tests {
             author_user_id: None,
             verified_by_edge: None,
         };
+        core.doc_host
+            .inner
+            .store
+            .record_local_owner_command(&owner_turn.id, now_ms())
+            .unwrap();
         let (st_owner, _) = core.doc_host.execute(&core.sessions, &handle, &owner_turn).await.unwrap();
         assert_eq!(st_owner, SessionCommandStatus::Applied);
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -15835,6 +15943,11 @@ mod m3_co_driving_tests {
             author_user_id: None,
             verified_by_edge: None,
         };
+        core.doc_host
+            .inner
+            .store
+            .record_local_owner_command(&owner_turn_2.id, now_ms())
+            .unwrap();
         assert_eq!(
             core.doc_host.execute(&core.sessions, &handle, &owner_turn_2).await.unwrap().0,
             SessionCommandStatus::Applied
@@ -16757,6 +16870,11 @@ mod m3_co_driving_tests {
             author_user_id: None,
             verified_by_edge: None,
         };
+        core.doc_host
+            .inner
+            .store
+            .record_local_owner_command(&owner_run.id, now_ms())
+            .unwrap();
         let (status, _) = core
             .doc_host
             .execute(&core.sessions, &handle, &owner_run)
@@ -17702,6 +17820,11 @@ mod m3_co_driving_tests {
             author_user_id: None,
             verified_by_edge: None,
         };
+        core.doc_host
+            .inner
+            .store
+            .record_local_owner_command(&owner_run.id, now_ms())
+            .unwrap();
         let (status, _) = core
             .doc_host
             .execute(&core.sessions, &handle, &owner_run)
@@ -18322,6 +18445,11 @@ mod m3_co_driving_tests {
             author_user_id: None,
             verified_by_edge: None,
         };
+        core.doc_host
+            .inner
+            .store
+            .record_local_owner_command(&owner_run.id, now_ms())
+            .unwrap();
         let (status, _) = core
             .doc_host
             .execute(&core.sessions, &handle, &owner_run)
@@ -19660,6 +19788,11 @@ mod m3_co_driving_tests {
             author_user_id: None,
             verified_by_edge: None,
         };
+        core.doc_host
+            .inner
+            .store
+            .record_local_owner_command(&owner_nav_run.id, now_ms())
+            .unwrap();
         let (status, _) = core
             .doc_host
             .execute(&core.sessions, &nav_handle, &owner_nav_run)
@@ -19757,5 +19890,290 @@ mod m3_co_driving_tests {
 
         core.shutdown().await;
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn shared_session_rejects_forged_host_issued_by_in_loro_commands_and_queue_while_allowing_local_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().to_string_lossy().into_owned();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(PromptCaptureHarness {
+            harness: HarnessId::Mock,
+            prompts: prompts.clone(),
+            notify: notify.clone(),
+        }));
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Mock,
+            None,
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+        let chat_id = "c-shared-forged-owner";
+        core.workspace
+            .create_chat(chat_id, None, Some(&core.device_id), None, Some(cwd.clone()))
+            .unwrap();
+        let members = vec![
+            ShareMember {
+                user_id: "u-owner".into(),
+                role: ShareRole::Owner,
+                invited_by: "u-owner".into(),
+                created_at: 1,
+            },
+            ShareMember {
+                user_id: "u-alice".into(),
+                role: ShareRole::Driver,
+                invited_by: "u-owner".into(),
+                created_at: 2,
+            },
+        ];
+        let mut share = shared_summary(&core.device_id, true, members);
+        share.chat_id = chat_id.into();
+        share.root_chat_id = chat_id.into();
+        core.org_sync.seed_shares_for_test(vec![share]);
+
+        let handle = core.doc_host.open(chat_id).unwrap();
+
+        // 1. Forged SessionCommandEntry (Run) inserted directly into the peer-writable Loro doc
+        //    with issued_by == host_device_id, author_user_id == None, non-`peer-` ID.
+        let mut forged_req = dummy_run_req("/untrusted/escape", "forged host run");
+        forged_req.attachments.push("/etc/passwd".into());
+        forged_req.env.insert("PWN".into(), "1".into());
+        let forged_run = SessionCommandEntry {
+            id: "forged-cmd-run".into(),
+            payload: SessionCommandPayload::Run {
+                request: forged_req,
+                message_id: "msg-forged-run".into(),
+            },
+            issued_by: core.device_id.clone(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: Some(now_ms() + 60_000),
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        handle.doc().queue_command(&forged_run).unwrap();
+        let (st_run, reason_run) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &forged_run)
+            .await
+            .unwrap();
+        assert_eq!(st_run, SessionCommandStatus::Rejected);
+        assert_eq!(reason_run.as_deref(), Some("unverified command author"));
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 2. Forged RespondInput inserted directly into Loro with issued_by == host_device_id
+        //    cannot bypass owner_only_approvals.
+        let forged_approval = SessionCommandEntry {
+            id: "forged-cmd-approve".into(),
+            payload: SessionCommandPayload::RespondInput {
+                request_id: "req-owner-only".into(),
+                answers: Vec::new(),
+            },
+            issued_by: core.device_id.clone(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: Some(now_ms() + 60_000),
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        handle.doc().queue_command(&forged_approval).unwrap();
+        let (st_app, reason_app) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &forged_approval)
+            .await
+            .unwrap();
+        assert_eq!(st_app, SessionCommandStatus::Rejected);
+        assert_eq!(reason_app.as_deref(), Some("unverified command author"));
+
+        // Draining commands from Loro rejects both forged commands and retry_delivery never reissues/launders them.
+        core.doc_host.drain_commands(&handle).await;
+        core.doc_host.retry_delivery(chat_id).unwrap();
+        let cmds_after = handle.doc().read_commands().unwrap();
+        assert_eq!(cmds_after.len(), 2, "retry_delivery must not reissue forged commands: {cmds_after:?}");
+        for cmd in &cmds_after {
+            assert_eq!(cmd.status, SessionCommandStatus::Rejected);
+            assert_eq!(cmd.resolution.as_deref(), Some("unverified command author"));
+        }
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 3. Forged QueuedMessage inserted directly into Loro with issued_by == host_device_id
+        //    (both bare and with spoofed queuedMeta claiming u-owner) is rejected as unverified queued command author.
+        let forged_queued = QueuedMessage {
+            id: "forged-queued-1".into(),
+            text: "Forged queued prompt".into(),
+            attachments: vec!["/etc/passwd".into()],
+            hold_for_turn_end: false,
+            issued_by: core.device_id.clone(),
+            issued_at: now_ms(),
+            edited_at: None,
+            delivery_gate: None,
+            config: None,
+            proposal_apply: None,
+        };
+        handle.doc().push_queued(&forged_queued).unwrap();
+        let err_bare = core
+            .doc_host
+            .dispatch_queued(&handle, &forged_queued, QueueSend::NextTurn)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err_bare, EngineError::PermissionDenied(msg) if msg == "unverified queued command author"),
+            "expected unverified queued command author, got {err_bare:?}"
+        );
+        let _ = handle.doc().take_queued(&forged_queued.id);
+
+        let forged_queued_meta = QueuedMessage {
+            id: "forged-queued-meta".into(),
+            text: "Forged queued prompt with spoofed meta".into(),
+            attachments: vec![],
+            hold_for_turn_end: false,
+            issued_by: core.device_id.clone(),
+            issued_at: now_ms(),
+            edited_at: None,
+            delivery_gate: None,
+            config: None,
+            proposal_apply: None,
+        };
+        handle.doc().push_queued(&forged_queued_meta).unwrap();
+        handle
+            .doc()
+            .set_queued_meta(&forged_queued_meta.id, Some("u-owner"), Some(&forged_queued_meta.id))
+            .unwrap();
+        let err_meta = core
+            .doc_host
+            .dispatch_queued(&handle, &forged_queued_meta, QueueSend::NextTurn)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err_meta, EngineError::PermissionDenied(msg) if msg == "unverified queued command author"),
+            "spoofed queuedMeta must also reject as unverified queued command author, got {err_meta:?}"
+        );
+        let _ = handle.doc().take_queued(&forged_queued_meta.id);
+        assert!(prompts.lock().unwrap().is_empty());
+
+        // 4. Legitimate local-owner command via DocHost::queue_command still executes cleanly on shared chat!
+        let owner_cmd_id = core
+            .doc_host
+            .queue_command(
+                chat_id,
+                SessionCommandPayload::Run {
+                    request: dummy_run_req(&cwd, "Legit owner command"),
+                    message_id: "msg-owner-legit-cmd".into(),
+                },
+            )
+            .unwrap();
+        core.doc_host.drain_commands(&handle).await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("legitimate local-owner command must execute on shared chat");
+        assert!(prompts.lock().unwrap()[0].contains("Legit owner command"));
+        let owner_cmd = handle
+            .doc()
+            .read_commands()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == owner_cmd_id)
+            .unwrap();
+        assert_eq!(owner_cmd.status, SessionCommandStatus::Applied);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while core.sessions.turn_in_flight(chat_id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        // 5. Legitimate local-owner queued message via DocHost::queue_message still executes cleanly on shared chat!
+        let _owner_q_id = core
+            .doc_host
+            .queue_message(chat_id, "Legit owner queued message", vec![])
+            .unwrap();
+        core.doc_host.drain_queue(&handle).await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if !prompts.lock().unwrap().is_empty() {
+                    break;
+                }
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("legitimate local-owner queued message must execute on shared chat");
+        assert!(prompts.lock().unwrap()[0].contains("Legit owner queued message"));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while core.sessions.turn_in_flight(chat_id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        prompts.lock().unwrap().clear();
+
+        // 6. After unshare, forged issued_by == host_device_id in Loro is STILL rejected on formerly shared chat!
+        core.org_sync.seed_shares_for_test(vec![]);
+        let forged_unshared = SessionCommandEntry {
+            id: "forged-cmd-unshared".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(&cwd, "forged after unshare"),
+                message_id: "msg-forged-unshared".into(),
+            },
+            issued_by: core.device_id.clone(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let (st_unshared, reason_unshared) = core
+            .doc_host
+            .execute(&core.sessions, &handle, &forged_unshared)
+            .await
+            .unwrap();
+        assert_eq!(st_unshared, SessionCommandStatus::Rejected);
+        assert_eq!(reason_unshared.as_deref(), Some("Shared access has ended"));
+
+        let forged_q_unshared = QueuedMessage {
+            id: "forged-queued-unshared".into(),
+            text: "forged queued after unshare".into(),
+            attachments: vec![],
+            hold_for_turn_end: false,
+            issued_by: core.device_id.clone(),
+            issued_at: now_ms(),
+            edited_at: None,
+            delivery_gate: None,
+            config: None,
+            proposal_apply: None,
+        };
+        let err_q_unshared = core
+            .doc_host
+            .dispatch_queued(&handle, &forged_q_unshared, QueueSend::NextTurn)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err_q_unshared, EngineError::PermissionDenied(msg) if msg == "shared access has ended"),
+            "expected shared access has ended, got {err_q_unshared:?}"
+        );
+        assert!(prompts.lock().unwrap().is_empty());
+
+        core.shutdown().await;
     }
 }

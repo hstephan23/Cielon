@@ -1125,16 +1125,53 @@ async fn read_worktree_source(root: &Path, path: &Path) -> Result<Capture, Engin
     })
 }
 
+pub(crate) fn validate_git_ref_arg(raw: &str) -> Result<&str, EngineError> {
+    if raw.is_empty()
+        || raw.starts_with('-')
+        || raw
+            .chars()
+            .any(|c| c == '\0' || c.is_control() || c.is_whitespace())
+    {
+        return Err(EngineError::Other(format!(
+            "invalid git ref argument: {raw:?}"
+        )));
+    }
+    Ok(raw)
+}
+
+fn is_verified_hex_oid(raw: &str) -> bool {
+    matches!(raw.len(), 40 | 64) && raw.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub(crate) async fn resolve_commit_oid(root: &Path, raw: &str) -> Result<String, EngineError> {
+    let raw = validate_git_ref_arg(raw)?;
+    let spec = format!("{raw}^{{commit}}");
+    let capture = capture_git(
+        root,
+        &["rev-parse", "--verify", "--end-of-options", &spec],
+        256,
+    )
+    .await?;
+    let oid = String::from_utf8_lossy(&capture.stdout).trim().to_string();
+    if !is_verified_hex_oid(&oid) {
+        return Err(EngineError::Other(format!(
+            "git rev-parse did not resolve to a commit SHA for {raw:?}"
+        )));
+    }
+    Ok(oid)
+}
+
 async fn read_git_source(
     root: &Path,
     revision: &str,
     snapshot: Option<&TreeSnapshot>,
     path: &Path,
 ) -> Result<Capture, EngineError> {
+    let revision = validate_git_ref_arg(revision)?;
     let spec = format!("{revision}:{}", path.to_string_lossy());
     capture_git_in(
         root,
-        &["cat-file", "blob", &spec],
+        &["cat-file", "--end-of-options", "blob", &spec],
         MAX_DIFF_SOURCE_BYTES,
         snapshot,
     )
@@ -1158,6 +1195,11 @@ pub(crate) async fn read_diff_file_text_at(
 ) -> Result<DiffFileTextPair, EngineError> {
     let new_path = validate_diff_path(&file.path)?;
     let old_path = validate_diff_path(file.old_path.as_deref().unwrap_or(&file.path))?;
+    let base = validate_git_ref_arg(base)?;
+    let resolved_target = match target {
+        Some(target) => Some(resolve_commit_oid(root, target).await?),
+        None => None,
+    };
 
     let old = if file.status == "added" {
         None
@@ -1166,7 +1208,7 @@ pub(crate) async fn read_diff_file_text_at(
     };
     let new = if file.status == "deleted" {
         None
-    } else if let Some(target) = target {
+    } else if let Some(target) = resolved_target.as_deref() {
         Some(read_git_source(root, target, None, new_path).await?)
     } else {
         Some(read_worktree_source(root, new_path).await?)
@@ -1203,15 +1245,26 @@ pub(crate) async fn read_diff_file_text_at(
 }
 
 pub(crate) async fn commit_diff_base(root: &Path, sha: &str) -> String {
-    let parent_spec = format!("{sha}^");
-    let parent = capture_git(root, &["rev-parse", "--verify", &parent_spec], 256)
-        .await
-        .map(|capture| String::from_utf8_lossy(&capture.stdout).trim().to_string())
-        .unwrap_or_default();
-    if parent.is_empty() {
-        EMPTY_TREE_SHA.to_string()
-    } else {
+    let Ok(oid) = resolve_commit_oid(root, sha).await else {
+        return EMPTY_TREE_SHA.to_string();
+    };
+    commit_diff_base_oid(root, &oid).await
+}
+
+async fn commit_diff_base_oid(root: &Path, oid: &str) -> String {
+    let parent_spec = format!("{oid}^");
+    let parent = capture_git(
+        root,
+        &["rev-parse", "--verify", "--end-of-options", &parent_spec],
+        256,
+    )
+    .await
+    .map(|capture| String::from_utf8_lossy(&capture.stdout).trim().to_string())
+    .unwrap_or_default();
+    if is_verified_hex_oid(&parent) {
         parent
+    } else {
+        EMPTY_TREE_SHA.to_string()
     }
 }
 
@@ -1240,7 +1293,18 @@ pub async fn capture_diff_against(
         .await
         .map(|c| String::from_utf8_lossy(&c.stdout).trim().to_string())
         .unwrap_or_default();
-    let base: &str = match base_override {
+    let resolved_override = match base_override {
+        Some(raw) => {
+            let raw = validate_git_ref_arg(raw)?;
+            if raw == EMPTY_TREE_SHA {
+                Some(EMPTY_TREE_SHA.to_string())
+            } else {
+                Some(resolve_commit_oid(root, raw).await?)
+            }
+        }
+        None => None,
+    };
+    let base: &str = match resolved_override.as_deref() {
         Some(base) => base,
         None if head.is_empty() => EMPTY_TREE_SHA,
         None => &head,
@@ -1252,13 +1316,29 @@ pub async fn capture_diff_against(
 
     let names = capture_git(
         root,
-        &["diff", "--name-status", "-z", "--find-renames", base, "--"],
+        &[
+            "diff",
+            "--name-status",
+            "-z",
+            "--find-renames",
+            "--end-of-options",
+            base,
+            "--",
+        ],
         2 * 1024 * 1024,
     )
     .await?;
     let nums = capture_git(
         root,
-        &["diff", "--numstat", "-z", "--find-renames", base, "--"],
+        &[
+            "diff",
+            "--numstat",
+            "-z",
+            "--find-renames",
+            "--end-of-options",
+            base,
+            "--",
+        ],
         2 * 1024 * 1024,
     )
     .await?;
@@ -1270,6 +1350,7 @@ pub async fn capture_diff_against(
             "--no-color",
             "--find-renames",
             "--unified=3",
+            "--end-of-options",
             base,
             "--",
         ],
@@ -1633,7 +1714,8 @@ pub async fn capture_commit_diff(
     root: &Path,
     sha: &str,
 ) -> Result<DiffSnapshot, EngineError> {
-    let base = commit_diff_base(root, sha).await;
+    let oid = resolve_commit_oid(root, sha).await?;
+    let base = commit_diff_base_oid(root, &oid).await;
     let branch = repos
         .current_branch(root)
         .await
@@ -1645,8 +1727,9 @@ pub async fn capture_commit_diff(
             "--name-status",
             "-z",
             "--find-renames",
+            "--end-of-options",
             &base,
-            sha,
+            &oid,
             "--",
         ],
         2 * 1024 * 1024,
@@ -1659,8 +1742,9 @@ pub async fn capture_commit_diff(
             "--numstat",
             "-z",
             "--find-renames",
+            "--end-of-options",
             &base,
-            sha,
+            &oid,
             "--",
         ],
         2 * 1024 * 1024,
@@ -1674,8 +1758,9 @@ pub async fn capture_commit_diff(
             "--no-color",
             "--find-renames",
             "--unified=3",
+            "--end-of-options",
             &base,
-            sha,
+            &oid,
             "--",
         ],
         MAX_PATCH_BYTES,
@@ -1697,7 +1782,7 @@ pub async fn capture_commit_diff(
     let mut hasher = Sha256::new();
     hasher.update(branch.as_bytes());
     hasher.update([0u8]);
-    hasher.update(sha.as_bytes());
+    hasher.update(oid.as_bytes());
     hasher.update([0u8]);
     hasher.update(patch.as_bytes());
     hasher.update([0u8]);
@@ -1706,7 +1791,7 @@ pub async fn capture_commit_diff(
     let checksum = crate::repos::hex(&hasher.finalize());
     Ok(DiffSnapshot {
         branch,
-        head_sha: Some(sha.to_string()),
+        head_sha: Some(oid),
         git_status: None,
         patch,
         files,
@@ -1718,9 +1803,15 @@ pub async fn capture_commit_diff(
 }
 
 pub async fn merge_base(root: &Path, base_ref: &str) -> Result<String, EngineError> {
-    let capture = capture_git(root, &["merge-base", base_ref, "HEAD"], 256).await?;
+    let base_oid = resolve_commit_oid(root, base_ref).await?;
+    let capture = capture_git(
+        root,
+        &["merge-base", "--end-of-options", &base_oid, "HEAD"],
+        256,
+    )
+    .await?;
     let sha = String::from_utf8_lossy(&capture.stdout).trim().to_string();
-    if sha.is_empty() {
+    if !is_verified_hex_oid(&sha) {
         return Err(EngineError::Other(format!("no merge base with {base_ref}")));
     }
     Ok(sha)
@@ -2019,5 +2110,106 @@ mod watch_budget_tests {
         std::fs::create_dir_all(root.join("real/inner")).unwrap();
         std::os::unix::fs::symlink(root.join("real"), root.join("real/inner/loop")).unwrap();
         assert!(!exceeds_watch_budget(root));
+    }
+
+    #[tokio::test]
+    async fn git_ref_validation_blocks_option_injection_and_file_overwrite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let data = tmp.path().join("data");
+        let repos = crate::repos::Repos::with_worktrees_root(&data, "dev", data.join("worktrees"));
+
+        for args in [
+            &["init", "-b", "main"][..],
+            &["config", "user.name", "Test"][..],
+            &["config", "user.email", "test@example.com"][..],
+        ] {
+            let status = tokio::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .await
+                .unwrap();
+            assert!(status.success(), "{args:?}");
+        }
+        std::fs::write(root.join("a.txt"), "hello\n").unwrap();
+        for args in [
+            &["add", "a.txt"][..],
+            &["commit", "-m", "initial"][..],
+        ] {
+            let status = tokio::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .await
+                .unwrap();
+            assert!(status.success(), "{args:?}");
+        }
+
+        let target_file = tmp.path().join("pwned-by-git-diff.txt");
+        let output_flag = format!("--output={}", target_file.display());
+        for bad_sha in [
+            output_flag.as_str(),
+            "--ext-diff",
+            "",
+            "HEAD --ext-diff",
+            "HEAD\n--ext-diff",
+            "HEAD\0",
+        ] {
+            assert!(
+                super::capture_commit_diff(&repos, &root, bad_sha)
+                    .await
+                    .is_err(),
+                "capture_commit_diff must reject {bad_sha:?}"
+            );
+            assert!(
+                !target_file.exists(),
+                "capture_commit_diff must not create {target_file:?} for {bad_sha:?}"
+            );
+            let file = cielon_proto::DiffFileSummary {
+                path: "a.txt".into(),
+                old_path: None,
+                status: "modified".into(),
+                additions: 1,
+                deletions: 0,
+                binary: false,
+            };
+            assert!(
+                super::read_diff_file_text_at(&root, super::EMPTY_TREE_SHA, None, Some(bad_sha), &file)
+                    .await
+                    .is_err(),
+                "read_diff_file_text_at must reject target {bad_sha:?}"
+            );
+        }
+
+        for bad_base in ["--all", "--octopus", output_flag.as_str(), "", "main\t--all"] {
+            assert!(
+                super::merge_base(&root, bad_base).await.is_err(),
+                "merge_base must reject {bad_base:?}"
+            );
+            assert!(
+                super::capture_diff_against(&repos, &root, Some(bad_base))
+                    .await
+                    .is_err(),
+                "capture_diff_against must reject {bad_base:?}"
+            );
+            assert!(
+                !target_file.exists(),
+                "merge_base/capture_diff_against must not create {target_file:?}"
+            );
+        }
+
+        // Valid commit ref and branch base still work cleanly.
+        let snapshot = super::capture_commit_diff(&repos, &root, "HEAD")
+            .await
+            .expect("valid HEAD commit diff should succeed");
+        assert!(snapshot.head_sha.as_deref().is_some_and(super::is_verified_hex_oid));
+        let mb = super::merge_base(&root, "main")
+            .await
+            .expect("valid main merge_base should succeed");
+        assert!(super::is_verified_hex_oid(&mb));
     }
 }
