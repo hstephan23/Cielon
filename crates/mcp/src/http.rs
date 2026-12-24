@@ -1216,7 +1216,7 @@ impl McpHttpServer {
                         .and_then(|pid| u32::try_from(pid).ok());
                     let Some(inner) = weak.upgrade() else { return };
                     tokio::spawn(async move {
-                        serve_io(inner, stream, peer_pid).await;
+                        serve_io(inner, stream, true, peer_pid).await;
                         drop(slot);
                     });
                 }
@@ -1335,7 +1335,7 @@ impl McpHttpServer {
     {
         let inner = self.inner.clone();
         tokio::spawn(async move {
-            serve_io(inner, io, None).await;
+            serve_io(inner, io, false, None).await;
         })
     }
 }
@@ -1629,10 +1629,10 @@ async fn serve_socket(inner: Arc<Inner>, stream: tokio::net::TcpStream, peer: So
         return;
     }
     let _ = stream.set_nodelay(true);
-    serve_io(inner, stream, None).await;
+    serve_io(inner, stream, false, None).await;
 }
 
-async fn serve_io<S>(inner: Arc<Inner>, stream: S, peer_pid: Option<u32>)
+async fn serve_io<S>(inner: Arc<Inner>, stream: S, from_uds: bool, peer_pid: Option<u32>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -1642,7 +1642,7 @@ where
         let inner = inner.clone();
         let phase = service_phase.clone();
         async move {
-            let mut response = handle(inner, request, peer_pid).await;
+            let mut response = handle(inner, request, from_uds, peer_pid).await;
             if response.status().is_client_error() || phase.take_saw_opaque_body() {
                 response
                     .headers_mut()
@@ -2376,6 +2376,7 @@ async fn authorize_grant(
 async fn handle(
     inner: Arc<Inner>,
     request: Request<hyper::body::Incoming>,
+    from_uds: bool,
     peer_pid: Option<u32>,
 ) -> Response<Body> {
     let headers = request.headers().clone();
@@ -2503,8 +2504,9 @@ async fn handle(
         return empty(StatusCode::ACCEPTED);
     };
 
-    let from_cli = header(&headers, CLI_HEADER) == Some("1")
-        || header(&headers, LEGACY_CLI_HEADER) == Some("1")
+    let cli_header = header(&headers, CLI_HEADER) == Some("1")
+        || header(&headers, LEGACY_CLI_HEADER) == Some("1");
+    let from_cli = (from_uds && cli_header)
         || grant.uds_only.load(Ordering::Acquire)
         || peer_pid.is_some();
 
@@ -2562,6 +2564,22 @@ async fn handle(
                     &error_response(id, METHOD_NOT_FOUND, &format!("unknown method: {method}")),
                 ),
                 "tools/call" => call(&inner, &grant, &headers, id, method, params, true, from_cli, peer_pid),
+                "tools/list" if !from_cli && cli_header => {
+                    if grant.revoked.load(Ordering::Acquire) {
+                        return revoked_response("token revoked");
+                    }
+                    let tools = tools_for(&inner, &grant);
+                    let listed = tools.list_all().await;
+                    if grant.revoked.load(Ordering::Acquire) {
+                        return revoked_response("token revoked");
+                    }
+                    let response = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "tools": listed },
+                    });
+                    json_response(StatusCode::OK, &modernize(response, &method))
+                }
                 _ => {
                     let tools = tools_for(&inner, &grant);
                     let response = handle_request_with_context(
@@ -2593,6 +2611,24 @@ async fn handle(
             match method.as_str() {
                 "tools/call" => {
                     call(&inner, &grant, &headers, id, method, params, false, from_cli, peer_pid)
+                }
+                "tools/list" if !from_cli && cli_header => {
+                    if grant.revoked.load(Ordering::Acquire) {
+                        return revoked_response("token revoked");
+                    }
+                    let tools = tools_for(&inner, &grant);
+                    let listed = tools.list_all().await;
+                    if grant.revoked.load(Ordering::Acquire) {
+                        return revoked_response("token revoked");
+                    }
+                    json_response(
+                        StatusCode::OK,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "tools": listed },
+                        }),
+                    )
                 }
                 _ => {
                     let tools = tools_for(&inner, &grant);
@@ -2850,3 +2886,136 @@ fn listen(inner: &Arc<Inner>, grant: &Arc<GrantState>, id: Value, params: &Value
 #[cfg(test)]
 #[path = "http_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod cli_header_transport_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct NoopEngine;
+
+    #[async_trait::async_trait]
+    impl cielon_rpc::RpcService for NoopEngine {
+        async fn handle(
+            &self,
+            method: &str,
+            _params: Value,
+        ) -> Result<cielon_rpc::RpcReply, cielon_rpc::RpcError> {
+            match method {
+                cielon_rpc::methods::LOCAL_DEVICE => {
+                    Ok(cielon_rpc::RpcReply::Value(json!({ "deviceId": "dev-1" })))
+                }
+                _ => Ok(cielon_rpc::RpcReply::Value(json!({}))),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cli_header_is_ignored_over_tcp_and_trusted_only_over_unix_socket() {
+        let observed = Arc::new(Mutex::new(Vec::<crate::tools::AuthenticatedToolDispatch>::new()));
+        let obs_clone = observed.clone();
+        let factory: ToolsFactory = Arc::new(move |origin| {
+            let obs = obs_clone.clone();
+            let service = cielon_rpc::agent_service(
+                Arc::new(NoopEngine),
+                origin.chat_id.clone().unwrap_or_default(),
+            );
+            let tools = Tools::new(Arc::new(crate::cielon::Zeron::with_client(
+                cielon_rpc::memory_client(service),
+                origin.clone(),
+            )))
+            .with_dispatch_observer(Arc::new(move |_chat, dispatch| {
+                lock(&obs).push(dispatch);
+            }));
+            Arc::new(tools)
+        });
+
+        let server = McpHttpServer::bind(factory).await.unwrap();
+        let origin = Origin {
+            chat_id: Some("chat-cli-hdr".into()),
+            ..Default::default()
+        };
+        let grant = server.grant(origin).unwrap();
+        let port = server.port();
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "whoami", "arguments": {} }
+        })
+        .to_string();
+
+        // 1. Over TCP, both X-Cielon-Cli: 1 and legacy X-Zeron-Cli: 1 must NOT set from_cli.
+        for hdr in ["X-Cielon-Cli", "X-Zeron-Cli"] {
+            let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nContent-Type: application/json\r\n{hdr}: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                grant.token(),
+                body.len()
+            );
+            tcp.write_all(req.as_bytes()).await.unwrap();
+            let mut raw = Vec::new();
+            tcp.read_to_end(&mut raw).await.unwrap();
+            let resp = String::from_utf8_lossy(&raw);
+            assert!(resp.starts_with("HTTP/1.1 200"), "{hdr}: {resp}");
+        }
+        {
+            let seen = lock(&observed);
+            assert_eq!(seen.len(), 2);
+            assert!(
+                seen.iter().all(|d| !d.from_cli),
+                "TCP requests must never have from_cli=true even with CLI headers: {seen:?}"
+            );
+        }
+
+        // 1b. Over TCP, tools/list with X-Cielon-Cli: 1 must NOT emit a spoofed CLI dispatch.
+        {
+            let list_body = json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/list",
+                "params": {}
+            })
+            .to_string();
+            let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nContent-Type: application/json\r\nX-Cielon-Cli: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{list_body}",
+                grant.token(),
+                list_body.len()
+            );
+            tcp.write_all(req.as_bytes()).await.unwrap();
+            let mut raw = Vec::new();
+            tcp.read_to_end(&mut raw).await.unwrap();
+            assert!(String::from_utf8_lossy(&raw).starts_with("HTTP/1.1 200"));
+            assert_eq!(
+                lock(&observed).len(),
+                2,
+                "TCP tools/list with X-Cielon-Cli: 1 must never emit an AuthenticatedToolDispatch"
+            );
+        }
+
+        // 2. Over Unix domain socket, X-Cielon-Cli: 1 sets from_cli=true.
+        #[cfg(unix)]
+        {
+            let sock = server.socket_path().expect("unix socket bound");
+            let mut uds = tokio::net::UnixStream::connect(sock).await.unwrap();
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nContent-Type: application/json\r\nX-Cielon-Cli: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                grant.token(),
+                body.len()
+            );
+            uds.write_all(req.as_bytes()).await.unwrap();
+            let mut raw = Vec::new();
+            uds.read_to_end(&mut raw).await.unwrap();
+            let resp = String::from_utf8_lossy(&raw);
+            assert!(resp.starts_with("HTTP/1.1 200"), "UDS: {resp}");
+            let seen = lock(&observed);
+            assert_eq!(seen.len(), 3);
+            assert!(seen[2].from_cli, "UDS request with X-Cielon-Cli: 1 must set from_cli=true");
+        }
+    }
+}

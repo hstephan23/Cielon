@@ -22,6 +22,54 @@ fn refused(message: impl Into<String>) -> RpcError {
     RpcError::Failed(message.into())
 }
 
+fn is_approval_label(raw: &str) -> bool {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return false;
+    }
+    let tokens: Vec<&str> = normalized
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return false;
+    }
+    let first = tokens[0];
+    if matches!(
+        first,
+        "no" | "nope" | "never" | "deny" | "denied" | "reject" | "rejected" | "decline"
+            | "declined" | "cancel" | "cancelled" | "canceled" | "abort" | "aborted"
+            | "refuse" | "refused" | "disallow" | "block" | "stop" | "skip" | "dismiss"
+    ) {
+        return false;
+    }
+    let starts_with_do_not = (first == "do" && tokens.get(1) == Some(&"not"))
+        || (first == "don" && tokens.get(1) == Some(&"t"))
+        || first == "dont";
+    if starts_with_do_not {
+        // "Don't ask again" is a persistent approval option, whereas "Don't allow" / "Do not approve" refuses.
+        return tokens.contains(&"ask");
+    }
+    if matches!(
+        first,
+        "yes" | "y" | "yeah" | "yep" | "ok" | "okay" | "allow" | "allowed" | "always"
+            | "approve" | "approved" | "accept" | "accepted" | "accepting" | "confirm"
+            | "confirmed" | "grant" | "granted" | "permit" | "permitted" | "proceed"
+            | "continue" | "trust" | "trusted" | "enable" | "run" | "execute" | "apply"
+            | "sure" | "agree" | "true" | "once"
+    ) {
+        return true;
+    }
+    tokens.iter().any(|t| {
+        matches!(
+            *t,
+            "allow" | "allowed" | "approve" | "approved" | "accept" | "accepted"
+                | "confirm" | "confirmed" | "grant" | "granted" | "permit" | "permitted"
+                | "proceed" | "trust" | "yes"
+        )
+    })
+}
+
 impl EngineRpc {
     fn calling(&self, chat_id: &str, chats: &[Chat]) -> Calling {
         let chat = chats.iter().find(|c| c.id == chat_id);
@@ -30,7 +78,6 @@ impl EngineRpc {
         } else {
             Some(match chat.and_then(|c| c.config.as_ref()) {
                 Some(config) => (config.sandbox, config.access),
-                None if chat.is_some() => (SandboxLevel::WorkspaceWrite, AccessMode::FullAccess),
                 None => (SandboxLevel::ReadOnly, AccessMode::Supervised),
             })
         };
@@ -39,6 +86,31 @@ impl EngineRpc {
             label: label(chat, chat_id),
             ceiling,
         }
+    }
+
+    pub(super) fn chat_has_ancestor(&self, chat_id: &str, ancestor_id: &str, chats: &[Chat]) -> bool {
+        if chat_id.is_empty() || ancestor_id.is_empty() {
+            return false;
+        }
+        let mut cur = chat_id;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..16 {
+            if !seen.insert(cur) {
+                break;
+            }
+            let Some(parent) = chats
+                .iter()
+                .find(|c| c.id == cur)
+                .and_then(|c| c.parent_chat_id.as_deref())
+            else {
+                break;
+            };
+            if parent == ancestor_id {
+                return true;
+            }
+            cur = parent;
+        }
+        false
     }
 
     fn chat_or_ancestor_is_shared(&self, chat_id: &str, chats: &[Chat]) -> bool {
@@ -89,6 +161,7 @@ impl EngineRpc {
         let Caller::Agent { chat } = cielon_rpc::caller() else {
             return Ok(params);
         };
+        let chat = chat.filter(|id| !id.trim().is_empty());
         if matches!(
             method,
             methods::ROUTE_TO_NAVIGATOR | methods::DISPATCH_FLEET_ROLE
@@ -165,11 +238,11 @@ impl EngineRpc {
                 delegated,
             )
         };
+        let full_access = calling.as_ref().is_some_and(|c| {
+            c.ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess)
+        });
         if command {
-            let full = calling.as_ref().is_none_or(|c| {
-                c.ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess)
-            });
-            if !full {
+            if !full_access {
                 return Err(refused(
                     "A command runs as the person, unconfined: only a chat with full access runs one. Ask the person to give this chat full access, or to run it themselves",
                 ));
@@ -191,7 +264,11 @@ impl EngineRpc {
                         serde_json::from_value::<cielon_proto::HarnessId>(config["harness"].clone())
                             .ok()
                             .unwrap_or_else(|| self.doc_host.default_harness());
-                    if let Some((max_sandbox, max_access)) = calling.as_ref().and_then(|c| c.ceiling) {
+                    let ceiling = match calling.as_ref() {
+                        Some(c) => c.ceiling,
+                        None => Some((SandboxLevel::ReadOnly, AccessMode::Supervised)),
+                    };
+                    if let Some((max_sandbox, max_access)) = ceiling {
                         let sandbox = serde_json::from_value(config["sandbox"].clone())
                             .unwrap_or(SandboxLevel::DangerFullAccess);
                         let access = serde_json::from_value(config["access"].clone()).unwrap_or_default();
@@ -203,14 +280,26 @@ impl EngineRpc {
                         config["sandbox"] = json!(sandbox);
                         config["access"] = json!(access);
                     }
+                    if chat.is_none()
+                        && params["parentChatId"]
+                            .as_str()
+                            .is_some_and(|id| self.chat_or_ancestor_is_shared(id, &chats))
+                    {
+                        return Err(RpcError::PermissionDenied(
+                            "An unpinned agent cannot create a child chat under a shared session".into(),
+                        ));
+                    }
                     self.check_provider_agent_delegation(chat.as_deref(), params["chatId"].as_str().unwrap_or_default(), target_harness)
                         .await?;
                     Ok(params)
                 }
                 "setChatArchived" => {
-                    let caller_shared = chat
-                        .as_deref()
-                        .is_some_and(|id| self.chat_or_ancestor_is_shared(id, &chats));
+                    let Some(caller_id) = chat.as_deref() else {
+                        return Err(RpcError::PermissionDenied(
+                            "An unpinned agent cannot archive or unarchive chats".into(),
+                        ));
+                    };
+                    let caller_shared = self.chat_or_ancestor_is_shared(caller_id, &chats);
                     let target_shared = params["chatId"]
                         .as_str()
                         .is_some_and(|id| self.chat_or_ancestor_is_shared(id, &chats));
@@ -222,7 +311,35 @@ impl EngineRpc {
                     }
                     Ok(params)
                 }
-                "renameChat" | "markChatSeen" => Ok(params),
+                op @ ("renameChat" | "markChatSeen") => {
+                    let Some(caller_id) = chat.as_deref() else {
+                        return Err(RpcError::PermissionDenied(format!(
+                            "An unpinned agent cannot call {op}"
+                        )));
+                    };
+                    let target_id = params["chatId"].as_str().unwrap_or_default();
+                    if target_id.is_empty() {
+                        return Err(RpcError::PermissionDenied(format!(
+                            "{op} requires a target chatId"
+                        )));
+                    }
+                    let caller_shared = self.chat_or_ancestor_is_shared(caller_id, &chats);
+                    let target_shared = self.chat_or_ancestor_is_shared(target_id, &chats);
+                    if caller_shared || target_shared {
+                        return Err(RpcError::PermissionDenied(format!(
+                            "An agent cannot call {op} from or targeting a shared session"
+                        )));
+                    }
+                    let in_scope = target_id == caller_id
+                        || self.chat_has_ancestor(target_id, caller_id, &chats)
+                        || cielon_proto::voice::is_orchestrator_chat(caller_id);
+                    if !in_scope {
+                        return Err(RpcError::PermissionDenied(format!(
+                            "An agent can only call {op} on its own chat or its delegated descendants"
+                        )));
+                    }
+                    Ok(params)
+                }
                 op => Err(refused(format!(
                     "An agent can't {op}: only create, rename or archive chats (the person changes the rest in Cielon)"
                 ))),
@@ -264,10 +381,13 @@ impl EngineRpc {
                                 request["plan"] = json!(config.plan);
                             }
                             None => {
-                                let ceiling = calling
-                                    .as_ref()
-                                    .and_then(|c| c.ceiling)
-                                    .unwrap_or((SandboxLevel::DangerFullAccess, AccessMode::FullAccess));
+                                let ceiling = match calling.as_ref() {
+                                    Some(c) => c.ceiling.unwrap_or((
+                                        SandboxLevel::DangerFullAccess,
+                                        AccessMode::FullAccess,
+                                    )),
+                                    None => (SandboxLevel::ReadOnly, AccessMode::Supervised),
+                                };
                                 let sandbox = serde_json::from_value(request["sandbox"].clone())
                                     .unwrap_or(SandboxLevel::DangerFullAccess);
                                 let access = serde_json::from_value(request["access"].clone()).unwrap_or_default();
@@ -314,12 +434,9 @@ impl EngineRpc {
                                 .as_array()
                                 .into_iter()
                                 .flatten()
-                                .any(|l| l.as_str().is_some_and(|l| l.trim().eq_ignore_ascii_case("yes")))
+                                .any(|l| l.as_str().is_some_and(is_approval_label))
                         });
-                        let full = calling.as_ref().is_none_or(|c| {
-                            c.ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess)
-                        });
-                        if approves && !full {
+                        if approves && !full_access {
                             return Err(refused(
                                 "This chat isn't in full access, so it can't approve what another chat asks: tell the person, who answers it in that chat",
                             ));
@@ -468,11 +585,14 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(allowed, as_from("free", method), "{method}");
-            with_caller(Caller::Agent { chat: None }, async {
+            let unpinned = with_caller(Caller::Agent { chat: None }, async {
                 rpc.agent_gate(method, open.clone()).await
             })
-            .await
-            .unwrap();
+            .await;
+            assert!(
+                matches!(&unpinned, Err(cielon_rpc::RpcError::Failed(m)) if m.contains("only a chat with full access")),
+                "unpinned agent {method} must be refused: {unpinned:?}"
+            );
             assert_eq!(rpc.agent_gate(method, open.clone()).await.unwrap(), open);
         }
         let dir = tempfile::tempdir().unwrap();
@@ -1374,6 +1494,255 @@ mod tests {
                 );
             }
         }
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn chat_with_missing_config_and_unpinned_agent_fail_closed() {
+        let (_temp, core) = core().await;
+        // Create a chat whose config is None (legacy / unconfigured chat).
+        core.workspace
+            .create_chat("no-config", None, Some(&core.device_id), None, None)
+            .unwrap();
+        assert!(core.workspace.chat("no-config").unwrap().unwrap().config.is_none());
+        let rpc = core.rpc_service();
+
+        for caller in [agent("no-config"), Caller::Agent { chat: None }] {
+            // Cannot run commands.
+            assert!(
+                with_caller(
+                    caller.clone(),
+                    rpc.agent_gate(methods::RUN_COMMAND, json!({ "command": "id" })),
+                )
+                .await
+                .is_err(),
+                "{caller:?} must not run commands"
+            );
+            // New chats are capped at ReadOnly / Supervised.
+            let created = with_caller(
+                caller.clone(),
+                rpc.agent_gate(
+                    methods::MUTATE,
+                    json!({
+                        "op": "createChat",
+                        "chatId": "c1",
+                        "config": { "harness": "codex", "sandbox": "danger-full-access", "access": "full-access" }
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(created["config"]["sandbox"], "read-only", "{caller:?}");
+            assert_eq!(created["config"]["access"], "supervised", "{caller:?}");
+
+            // QUEUE_COMMAND(run) on an unconfigured target chat is capped at ReadOnly / Supervised.
+            let run = with_caller(
+                caller.clone(),
+                rpc.agent_gate(
+                    methods::QUEUE_COMMAND,
+                    json!({
+                        "chatId": "no-config",
+                        "command": {
+                            "kind": "run",
+                            "messageId": "m1",
+                            "request": {
+                                "prompt": "go",
+                                "harness": "codex",
+                                "sandbox": "danger-full-access",
+                                "access": "full-access"
+                            }
+                        }
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(run["command"]["request"]["sandbox"], "read-only", "{caller:?}");
+            assert_eq!(run["command"]["request"]["access"], "supervised", "{caller:?}");
+        }
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn respond_input_blocks_broad_approval_labels_for_non_full_access_and_unpinned_agents() {
+        let (_temp, core) = core().await;
+        chat(&core, "careful", "Careful", "workspace-write", "supervised").await;
+        chat(&core, "bold", "Bold", "workspace-write", "full-access").await;
+        let rpc = core.rpc_service();
+        let answer = |label: &str| {
+            json!({
+                "chatId": "child",
+                "command": {
+                    "kind": "respondInput",
+                    "requestId": "r",
+                    "answers": [{ "questionId": "q", "labels": [label] }]
+                }
+            })
+        };
+
+        for approval in [
+            "Yes",
+            "yes",
+            "Yes, allow once",
+            "Allow",
+            "Allow once",
+            "Allow always",
+            "allow_once",
+            "allow_always",
+            "Allow for Session",
+            "Always allow in this workspace: touch ...",
+            "Approve",
+            "Approved",
+            "Approve once",
+            "Accept",
+            "Accept edits",
+            "Accept all",
+            "Confirm",
+            "Proceed",
+            "Continue",
+            "Grant",
+            "Permit",
+            "OK",
+            "Run",
+            "Execute",
+            "Trust",
+            "Apply",
+            "Don't ask again",
+            "y",
+        ] {
+            for caller in [agent("careful"), Caller::Agent { chat: None }] {
+                let res = with_caller(caller.clone(), async {
+                    rpc.agent_gate(methods::QUEUE_COMMAND, answer(approval)).await
+                })
+                .await;
+                assert!(
+                    res.is_err(),
+                    "{caller:?} should be blocked from approving with {approval:?}"
+                );
+            }
+            // Full-access agent still succeeds.
+            with_caller(agent("bold"), async {
+                rpc.agent_gate(methods::QUEUE_COMMAND, answer(approval)).await
+            })
+            .await
+            .unwrap_or_else(|e| panic!("full-access agent should allow {approval:?}: {e:?}"));
+        }
+
+        // Refusal and neutral multiple-choice labels remain allowed for supervised agents.
+        for non_approval in [
+            "No",
+            "Deny",
+            "Reject",
+            "Reject once",
+            "Cancel",
+            "Decline",
+            "Abort",
+            "Don't allow",
+            "Do not approve",
+            "Never allow",
+            "Option B",
+        ] {
+            with_caller(agent("careful"), async {
+                rpc.agent_gate(methods::QUEUE_COMMAND, answer(non_approval)).await
+            })
+            .await
+            .unwrap_or_else(|e| panic!("supervised agent should allow {non_approval:?}: {e:?}"));
+        }
+
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn rename_chat_and_mark_chat_seen_enforce_shared_and_parent_scope() {
+        let (_temp, core) = core().await;
+        chat(&core, "parent", "Parent", "workspace-write", "full-access").await;
+        chat(&core, "unrelated", "Unrelated", "workspace-write", "full-access").await;
+        chat(&core, "shared-root", "Shared", "workspace-write", "full-access").await;
+        let rpc = core.rpc_service();
+        rpc.handle(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": "child",
+                "deviceId": core.device_id,
+                "parentChatId": "parent",
+                "config": { "harness": "codex", "sandbox": "workspace-write", "access": "full-access" }
+            }),
+        )
+        .await
+        .unwrap();
+        rpc.handle(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": "shared-child",
+                "deviceId": core.device_id,
+                "parentChatId": "shared-root",
+                "config": { "harness": "codex", "sandbox": "workspace-write", "access": "full-access" }
+            }),
+        )
+        .await
+        .unwrap();
+
+        core.org_sync.seed_shares_for_test(vec![cielon_proto::ShareSummary {
+            chat_id: "shared-root".into(),
+            root_chat_id: "shared-root".into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-owner".into(),
+            host_device_id: core.device_id.clone(),
+            ..Default::default()
+        }]);
+
+        for op in ["renameChat", "markChatSeen"] {
+            let payload = |target: &str| {
+                if op == "renameChat" {
+                    json!({ "op": op, "chatId": target, "title": "New Title" })
+                } else {
+                    json!({ "op": op, "chatId": target })
+                }
+            };
+
+            // Allowed: own chat and delegated descendant (when neither is shared).
+            with_caller(agent("parent"), rpc.agent_gate(methods::MUTATE, payload("parent")))
+                .await
+                .unwrap();
+            with_caller(agent("parent"), rpc.agent_gate(methods::MUTATE, payload("child")))
+                .await
+                .unwrap();
+
+            // Denied: unrelated chat, child targeting parent, unpinned agent, or any shared chat.
+            for (caller, target, label) in [
+                (agent("parent"), "unrelated", "unrelated chat"),
+                (agent("child"), "parent", "child targeting parent"),
+                (Caller::Agent { chat: None }, "parent", "unpinned agent"),
+                (agent("shared-root"), "shared-root", "shared self"),
+                (agent("shared-root"), "shared-child", "shared child"),
+                (agent("shared-root"), "unrelated", "shared targeting private"),
+                (agent("shared-child"), "unrelated", "shared descendant targeting private"),
+                (agent("parent"), "shared-root", "private targeting shared"),
+            ] {
+                let err = with_caller(caller, rpc.agent_gate(methods::MUTATE, payload(target)))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(err, cielon_rpc::RpcError::PermissionDenied(_)),
+                    "{op} ({label}) must be PermissionDenied, got {err:?}"
+                );
+            }
+        }
+
+        // Unpinned agent also cannot archive chats.
+        let err = with_caller(
+            Caller::Agent { chat: None },
+            rpc.agent_gate(
+                methods::MUTATE,
+                json!({ "op": "setChatArchived", "chatId": "unrelated", "archived": true }),
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, cielon_rpc::RpcError::PermissionDenied(_)));
+
         core.sessions.shutdown().await;
     }
 }

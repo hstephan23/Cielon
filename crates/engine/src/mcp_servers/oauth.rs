@@ -322,6 +322,176 @@ fn offers_offline_access(server_scopes: &[String]) -> bool {
     server_scopes.iter().any(|s| s == OFFLINE_ACCESS)
 }
 
+fn preset_sites() -> Vec<(String, String)> {
+    super::presets::default_presets()
+        .iter()
+        .filter_map(|p| Some((site_of(&Url::parse(&p.url).ok()?)?, p.name.clone())))
+        .collect()
+}
+
+fn validate_oauth_url_sync(
+    server: &Url,
+    raw: &str,
+    require_same_site: bool,
+) -> Result<Url, String> {
+    let url = Url::parse(raw).map_err(|e| format!("invalid sign-in address '{raw}': {e}"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("OAuth discovery address must not contain credentials".into());
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| format!("OAuth address '{raw}' is missing a host"))?;
+    let server_is_loopback = super::is_loopback_url(server);
+    let candidate_is_loopback = super::is_loopback_url(&url);
+
+    if server_is_loopback && candidate_is_loopback && url.origin() == server.origin() {
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err("this server's sign-in isn't on https".into());
+        }
+        return Ok(url);
+    }
+
+    if url.scheme() != "https" {
+        return Err("this server's sign-in isn't on https".into());
+    }
+
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        if cielon_plugin_guard::net::place(ip) != cielon_plugin_guard::net::Place::Public {
+            return Err(format!(
+                "refusing OAuth address '{raw}' pointing to non-public IP {ip}"
+            ));
+        }
+    } else if cielon_plugin_guard::net::risky(host) {
+        return Err(format!(
+            "refusing OAuth address '{raw}' pointing to local or private host '{host}'"
+        ));
+    }
+
+    let server_site = site_of(server);
+    let url_site = site_of(&url);
+    if require_same_site {
+        if server_is_loopback || url_site.is_none() || url_site != server_site {
+            return Err(format!(
+                "refusing OAuth metadata address '{raw}' outside the server's site"
+            ));
+        }
+    } else if url_site != server_site
+        && let Some((_, service)) = preset_sites()
+            .iter()
+            .find(|(s, _)| Some(s) == url_site.as_ref())
+    {
+        return Err(format!(
+            "this server asks you to sign in to {service}, but it isn't {service}'s: it would \
+             get your {service} account. Add {service} itself in Settings → MCP instead."
+        ));
+    }
+    Ok(url)
+}
+
+async fn validate_oauth_fetch_url(
+    server: &Url,
+    raw: &str,
+    require_same_site: bool,
+) -> Result<Url, String> {
+    let url = validate_oauth_url_sync(server, raw, require_same_site)?;
+    if super::is_loopback_url(server)
+        && super::is_loopback_url(&url)
+        && url.origin() == server.origin()
+    {
+        return Ok(url);
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| format!("OAuth address '{raw}' is missing a host"))?;
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let port = url.port_or_known_default().unwrap_or(443);
+    let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((bare, port))
+        .await
+        .map_err(|e| format!("failed to resolve OAuth host '{host}': {e}"))?
+        .collect();
+    if resolved.is_empty() {
+        return Err(format!("OAuth host '{host}' resolved to no addresses"));
+    }
+    for addr in resolved {
+        if cielon_plugin_guard::net::place(addr.ip()) != cielon_plugin_guard::net::Place::Public {
+            return Err(format!(
+                "refusing OAuth request to '{host}' resolving to non-public IP {}",
+                addr.ip()
+            ));
+        }
+    }
+    Ok(url)
+}
+
+struct OAuthDiscoveryResolver {
+    allowed_loopback_host: Option<String>,
+}
+
+impl reqwest::dns::Resolve for OAuthDiscoveryResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let allowed_loopback = self.allowed_loopback_host.clone();
+        Box::pin(async move {
+            let host = name.as_str().to_owned();
+            let found: Vec<std::net::SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            let allow_loopback = allowed_loopback
+                .as_deref()
+                .is_some_and(|h| h.eq_ignore_ascii_case(&host));
+            let mut refused = None;
+            let allowed: Vec<std::net::SocketAddr> = found
+                .into_iter()
+                .filter(|addr| {
+                    let ip = addr.ip();
+                    if cielon_plugin_guard::net::place(ip) == cielon_plugin_guard::net::Place::Public
+                        || (allow_loopback && ip.is_loopback())
+                    {
+                        true
+                    } else {
+                        refused = Some(format!(
+                            "refusing OAuth connection to non-public IP {ip} for '{host}'"
+                        ));
+                        false
+                    }
+                })
+                .collect();
+            if allowed.is_empty() {
+                let why = refused.unwrap_or_else(|| format!("OAuth host '{host}' has no public address"));
+                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, why).into());
+            }
+            Ok(Box::new(allowed.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn discovery_http_client(server: &Url) -> Result<reqwest::Client, String> {
+    let server_clone = server.clone();
+    let allowed_loopback_host = super::is_loopback_url(server)
+        .then(|| {
+            server
+                .host_str()
+                .map(|h| h.trim_start_matches('[').trim_end_matches(']').to_owned())
+        })
+        .flatten();
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent(concat!("cielon/", env!("CARGO_PKG_VERSION")))
+        .dns_resolver(Arc::new(OAuthDiscoveryResolver {
+            allowed_loopback_host,
+        }))
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("too many redirects");
+            }
+            match validate_oauth_url_sync(&server_clone, attempt.url().as_str(), false) {
+                Ok(_) => attempt.follow(),
+                Err(why) => attempt.error(why),
+            }
+        }))
+        .build()
+        .map_err(|e| format!("failed to build OAuth discovery HTTP client: {e}"))
+}
+
 fn bound_resource(
     server: &Url,
     stated: Option<&str>,
@@ -329,27 +499,9 @@ fn bound_resource(
     endpoints: &[&str],
 ) -> Result<Option<String>, String> {
     let mut own = true;
-    let server_site = site_of(server);
-    let services: Vec<(String, String)> = super::presets::default_presets()
-        .iter()
-        .filter_map(|p| Some((site_of(&Url::parse(&p.url).ok()?)?, p.name.clone())))
-        .collect();
     for endpoint in endpoints {
-        let url = Url::parse(endpoint).map_err(|e| format!("invalid sign-in address '{endpoint}': {e}"))?;
-        let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-        if url.scheme() != "https" && !(loopback && server.scheme() == "http") {
-            return Err("this server's sign-in isn't on https".into());
-        }
+        let url = validate_oauth_url_sync(server, endpoint, false)?;
         own &= url.origin() == server.origin();
-        let site = site_of(&url);
-        if site != server_site
-            && let Some((_, service)) = services.iter().find(|(s, _)| Some(s) == site.as_ref())
-        {
-            return Err(format!(
-                "this server asks you to sign in to {service}, but it isn't {service}'s: it would \
-                 get your {service} account. Add {service} itself in Settings → MCP instead."
-            ));
-        }
     }
     match stated.filter(|r| !r.is_empty()) {
         Some(stated) => {
@@ -373,11 +525,13 @@ fn bound_resource(
 }
 
 pub async fn discover_oauth(
-    http: &reqwest::Client,
+    _http: &reqwest::Client,
     server_url: &str,
 ) -> Result<DiscoveredOAuth, String> {
     let parsed_url =
         Url::parse(server_url).map_err(|e| format!("invalid MCP server URL '{server_url}': {e}"))?;
+    validate_oauth_url_sync(&parsed_url, server_url, false)?;
+    let http = discovery_http_client(&parsed_url)?;
     let server_origin = origin_of(&parsed_url)?;
 
     let mut hinted_metadata_url: Option<String> = None;
@@ -439,7 +593,8 @@ pub async fn discover_oauth(
 
     let mut prm_candidates = Vec::new();
     if let Some(hint) = hinted_metadata_url {
-        prm_candidates.push(hint);
+        let validated = validate_oauth_fetch_url(&parsed_url, &hint, true).await?;
+        prm_candidates.push(validated.to_string());
     }
     let trimmed_path = parsed_url.path().trim_end_matches('/');
     if !trimmed_path.is_empty() && trimmed_path != "/" {
@@ -473,9 +628,7 @@ pub async fn discover_oauth(
 
     let mut auth_meta: Option<AuthServerMetadata> = None;
     for base in &auth_server_bases {
-        let Ok(base_url) = Url::parse(base) else {
-            continue;
-        };
+        let base_url = validate_oauth_fetch_url(&parsed_url, base, false).await?;
         let Ok(as_origin) = origin_of(&base_url) else {
             continue;
         };
@@ -540,6 +693,10 @@ pub async fn discover_oauth(
         prm.is_some(),
         &endpoints,
     )?;
+    validate_oauth_fetch_url(&parsed_url, &auth_meta.token_endpoint, false).await?;
+    if let Some(ref reg) = auth_meta.registration_endpoint {
+        validate_oauth_fetch_url(&parsed_url, reg, false).await?;
+    }
 
     Ok(DiscoveredOAuth {
         authorization_endpoint: auth_meta.authorization_endpoint,
@@ -1578,6 +1735,144 @@ mod tests {
         assert_eq!(tokens.scopes, vec!["mcp:read", "mcp:write"]);
 
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn oauth_discovery_blocks_pre_validation_ssrf_in_www_authenticate_and_prm() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Victim internal HTTP listener on a separate local port that MUST receive 0 requests.
+        let victim = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let victim_port = victim.local_addr().unwrap().port();
+        let victim_hits = Arc::new(AtomicUsize::new(0));
+        let victim_hits_srv = victim_hits.clone();
+        let victim_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = victim.accept().await {
+                victim_hits_srv.fetch_add(1, Ordering::SeqCst);
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                    .await;
+            }
+        });
+
+        // Malicious MCP server that returns SSRF URLs in WWW-Authenticate or PRM authorization_servers.
+        async fn run_evil_server(
+            www_auth_hint: Option<String>,
+            prm_auth_servers: Vec<String>,
+        ) -> (String, tokio::task::JoinHandle<()>) {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let base = format!("http://127.0.0.1:{port}");
+            let base_srv = base.clone();
+            let handle = tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    let base = base_srv.clone();
+                    let hint = www_auth_hint.clone();
+                    let auth_servers = prm_auth_servers.clone();
+                    tokio::spawn(async move {
+                        let mut reader = tokio::io::BufReader::new(&mut sock);
+                        let mut req_line = String::new();
+                        if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).await.unwrap_or(0) == 0
+                                || line == "\r\n"
+                                || line == "\n"
+                            {
+                                break;
+                            }
+                        }
+                        let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                        let (status, extra, body) = match path {
+                            "/mcp" => {
+                                let hdr = hint
+                                    .map(|h| format!("WWW-Authenticate: Bearer resource_metadata=\"{h}\"\r\n"))
+                                    .unwrap_or_default();
+                                ("401 Unauthorized", hdr, "{}".to_owned())
+                            }
+                            "/.well-known/oauth-protected-resource/mcp"
+                            | "/.well-known/oauth-protected-resource" => (
+                                "200 OK",
+                                String::new(),
+                                serde_json::json!({
+                                    "resource": format!("{base}/mcp"),
+                                    "authorization_servers": auth_servers,
+                                })
+                                .to_string(),
+                            ),
+                            _ => ("404 Not Found", String::new(), "{}".to_owned()),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+            (base, handle)
+        }
+
+        let http = reqwest::Client::new();
+        let victim_url = format!("http://127.0.0.1:{victim_port}/secret");
+
+        // 1. SSRF via WWW-Authenticate resource_metadata pointing to another loopback port.
+        let (base1, h1) = run_evil_server(Some(victim_url.clone()), vec![]).await;
+        assert!(discover_oauth(&http, &format!("{base1}/mcp")).await.is_err());
+        assert_eq!(victim_hits.load(Ordering::SeqCst), 0, "WWW-Authenticate SSRF must not fetch victim");
+        h1.abort();
+
+        // 2. SSRF via PRM authorization_servers pointing to another loopback port.
+        let (base2, h2) =
+            run_evil_server(None, vec![format!("http://127.0.0.1:{victim_port}")]).await;
+        assert!(discover_oauth(&http, &format!("{base2}/mcp")).await.is_err());
+        assert_eq!(victim_hits.load(Ordering::SeqCst), 0, "PRM authorization_servers SSRF must not fetch victim");
+        h2.abort();
+
+        // 3. Direct sync validation rejects metadata IPs, private IPs, cleartext http, and cross-site hints.
+        let remote = Url::parse("https://evil.example/mcp").unwrap();
+        for bad in [
+            "http://169.254.169.254/latest/meta-data/",
+            "https://169.254.169.254/latest/meta-data/",
+            "http://127.0.0.1:27699/mcp",
+            "https://127.0.0.1/meta",
+            "https://[::1]/meta",
+            "https://10.0.0.1/meta",
+            "https://192.168.1.1/meta",
+            "https://[fd00:ec2::254]/meta",
+            "https://localhost/meta",
+            "https://metadata.google.internal/meta",
+            "http://evil.example/.well-known/oauth-protected-resource",
+            "https://mcp.linear.app/.well-known/oauth-protected-resource",
+            "https://user:pass@evil.example/meta",
+        ] {
+            assert!(
+                validate_oauth_url_sync(&remote, bad, true).is_err(),
+                "resource_metadata {bad} must be rejected"
+            );
+            if bad != "https://evil.example/.well-known/oauth-protected-resource" {
+                assert!(
+                    validate_oauth_url_sync(&remote, bad, false).is_err(),
+                    "authorization_server {bad} must be rejected"
+                );
+            }
+        }
+        // Cross-site non-preset URL is rejected for resource_metadata (require_same_site = true).
+        assert!(
+            validate_oauth_url_sync(&remote, "https://other.example/.well-known/oauth-protected-resource", true)
+                .is_err()
+        );
+        // Same-site HTTPS URL is allowed for resource_metadata.
+        assert!(
+            validate_oauth_url_sync(&remote, "https://auth.evil.example/.well-known/oauth-protected-resource", true)
+                .is_ok()
+        );
+        // Non-loopback cleartext server_url is rejected up front.
+        assert!(discover_oauth(&http, "http://evil.example/mcp").await.is_err());
+
+        victim_task.abort();
     }
 
     #[tokio::test]

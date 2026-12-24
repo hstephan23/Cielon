@@ -64,10 +64,30 @@ pub fn fold(rel: &str) -> String {
         .collect();
     unified
         .split('/')
-        .map(|part| part.trim_end_matches(['.', ' ']))
-        .filter(|part| !part.is_empty() && *part != ".")
+        .filter_map(|part| {
+            let trimmed_spaces = part.trim_matches(' ');
+            if !trimmed_spaces.is_empty()
+                && trimmed_spaces.bytes().all(|b| b == b'.' || b == b' ')
+                && trimmed_spaces.bytes().filter(|&b| b == b'.').count() >= 2
+            {
+                return Some("..");
+            }
+            let trimmed = part.trim_end_matches(['.', ' ']);
+            (!trimmed.is_empty() && trimmed != ".").then_some(trimmed)
+        })
         .collect::<Vec<_>>()
         .join("/")
+}
+
+pub fn fold_checked(rel: &str) -> Result<String, String> {
+    if let Some(err) = problem(rel) {
+        return Err(err);
+    }
+    let folded = fold(rel);
+    if folded.split('/').any(|part| part == "..") {
+        return Err(format!("\"{rel}\" contains a parent traversal segment"));
+    }
+    Ok(folded)
 }
 
 #[cfg(test)]
@@ -148,5 +168,31 @@ mod tests {
         assert_eq!(fold("screens/. /plugins/page.luau"), "screens/plugins/page.luau");
         assert_eq!(fold("   /a"), "a");
         assert_eq!(fold(".luaurc."), ".luaurc");
+    }
+
+    #[test]
+    fn folding_never_erases_parent_traversal_segments() {
+        for (input, expected) in [
+            ("..", ".."),
+            ("../a", "../a"),
+            ("a/../b", "a/../b"),
+            ("a/..", "a/.."),
+            (".. /a", "../a"),
+            (" .. /a", "../a"),
+            ("a/.. /b", "a/../b"),
+            (".../a", "../a"),
+            ("..\\a", "../a"),
+            ("screens/plugins/../other.luau", "screens/plugins/../other.luau"),
+            ("foo/../../account/secret.luau", "foo/../../account/secret.luau"),
+        ] {
+            let folded = fold(input);
+            assert_eq!(folded, expected, "{input:?}");
+            assert!(!is_safe(&folded), "folded {input:?} -> {folded:?} must remain unsafe");
+            assert!(problem(&folded).is_some(), "folded {input:?} -> {folded:?} must fail problem()");
+            assert!(fold_checked(input).is_err(), "fold_checked({input:?}) must fail");
+        }
+        assert_ne!(fold("../a"), fold("a"));
+        assert_ne!(fold("a/../b"), fold("a/b"));
+        assert_eq!(fold_checked("screens/plugins/page.luau").unwrap(), "screens/plugins/page.luau");
     }
 }

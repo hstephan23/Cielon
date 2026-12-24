@@ -794,7 +794,7 @@ impl Ops for PluginOps {
 
 impl PluginOps {
     fn policy(&self) -> net::Policy {
-        net::Policy::new(&self.plan.hosts).unwrap_or_default()
+        net::Policy::new(&self.plan.hosts).unwrap_or_else(|_| net::Policy::deny_all())
     }
 }
 
@@ -912,3 +912,54 @@ async fn fetch(http: &reqwest::Client, policy: &net::Policy, args: &Json) -> Res
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod policy_fail_closed_tests {
+    use super::*;
+
+    struct DummyHooks;
+    impl Hooks for DummyHooks {
+        fn emit(&self, _plugin: &str, _event: &str, _data: Json) {}
+        fn notify(&self, _plugin: &str, _title: &str, _body: &str, _session: Option<&str>) -> String {
+            String::new()
+        }
+        fn device(&self) -> Json {
+            json!({})
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_plan_hosts_produces_deny_all_policy() {
+        let plan = Plan {
+            plugin: "bad".into(),
+            name: "Bad".into(),
+            version: "1.0.0".into(),
+            hash: "h".into(),
+            dir: PathBuf::from("/tmp"),
+            entry: "service.luau".into(),
+            allowed: vec!["network".into()],
+            commands: Vec::new(),
+            hosts: vec!["http://not-a-valid-host/path".into()],
+        };
+        let ops = PluginOps {
+            plan,
+            hooks: Arc::new(DummyHooks),
+            http: reqwest::Client::new(),
+            runtime: tokio::runtime::Handle::current(),
+            slot: Weak::new(),
+        };
+        let policy = ops.policy();
+        assert!(policy.host("example.com", 443).is_err());
+        assert!(
+            policy
+                .address("example.com", 443, "93.184.216.34".parse().unwrap())
+                .is_err()
+        );
+        assert!(
+            policy
+                .resolved("example.com", "93.184.216.34".parse().unwrap())
+                .is_err()
+        );
+        assert!(policy.header("example.com", 443, "Accept").is_err());
+    }
+}

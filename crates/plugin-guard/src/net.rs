@@ -21,7 +21,11 @@ fn place_v4(ip: Ipv4Addr) -> Place {
     if ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() || a == 0 {
         return Place::Never;
     }
-    if (a, b, c) == (192, 0, 2) || (a, b, c) == (198, 51, 100) || (a, b, c) == (203, 0, 113) {
+    if (a, b, c) == (192, 0, 2)
+        || (a, b, c) == (192, 88, 99)
+        || (a, b, c) == (198, 51, 100)
+        || (a, b, c) == (203, 0, 113)
+    {
         return Place::Never;
     }
     if (a == 198 && (b & 0xfe) == 18) || (a, b, c) == (192, 0, 0) || a >= 240 {
@@ -67,6 +71,10 @@ fn place_v6(ip: Ipv6Addr) -> Place {
     }
     // Discard-Only (100::/64, RFC 6666)
     if s[..4] == [0x0100, 0, 0, 0] {
+        return Place::Never;
+    }
+    // IETF reserved (0001::/16), Documentation (3fff::/20, RFC 9637), and fe00::/9 (reserved)
+    if s[0] == 0x0001 || (s[0] == 0x3fff && (s[1] & 0xf000) == 0) || (s[0] & 0xff80) == 0xfe00 {
         return Place::Never;
     }
     if (s[0] & 0xffc0) == 0xfe80 || (s[0] & 0xffc0) == 0xfec0 || (s[0], s[1]) == (0x2001, 0x0db8) {
@@ -180,6 +188,7 @@ pub fn names_exactly(entry: &str) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Policy {
     hosts: Vec<HostRule>,
+    deny_all: bool,
 }
 
 impl Policy {
@@ -187,10 +196,23 @@ impl Policy {
         if hosts.len() > MAX_HOSTS {
             return Err(format!("A plugin names {MAX_HOSTS} hosts at most"));
         }
-        Ok(Policy { hosts: hosts.iter().map(|h| HostRule::parse(h)).collect::<Result<_, _>>()? })
+        Ok(Policy {
+            hosts: hosts.iter().map(|h| HostRule::parse(h)).collect::<Result<_, _>>()?,
+            deny_all: false,
+        })
+    }
+
+    pub fn deny_all() -> Policy {
+        Policy {
+            hosts: Vec::new(),
+            deny_all: true,
+        }
     }
 
     pub fn host(&self, host: &str, port: u16) -> Result<(), String> {
+        if self.deny_all {
+            return Err("This plugin's network policy is invalid and denies all requests".into());
+        }
         let host = unbracket(host);
         if self.hosts.is_empty() || self.hosts.iter().any(|r| r.matches(&host, port)) {
             Ok(())
@@ -200,6 +222,9 @@ impl Policy {
     }
 
     pub fn address(&self, host: &str, port: u16, ip: IpAddr) -> Result<(), String> {
+        if self.deny_all {
+            return Err("This plugin's network policy is invalid and denies all requests".into());
+        }
         let host = unbracket(host);
         match place(ip) {
             Place::Public => Ok(()),
@@ -212,6 +237,9 @@ impl Policy {
     }
 
     pub fn resolved(&self, host: &str, ip: IpAddr) -> Result<(), String> {
+        if self.deny_all {
+            return Err("This plugin's network policy is invalid and denies all requests".into());
+        }
         let host = unbracket(host);
         let trimmed = host.trim_end_matches('.');
         match place(ip) {
@@ -266,6 +294,9 @@ impl Policy {
     }
 
     fn header_if(&self, host: &str, name: &str, named: impl Fn(&HostRule, &str) -> bool) -> Result<(), String> {
+        if self.deny_all {
+            return Err("This plugin's network policy is invalid and denies all requests".into());
+        }
         let lower = name.to_ascii_lowercase();
         if matches!(
             lower.as_str(),
@@ -349,9 +380,50 @@ mod tests {
             ("2002:7f00:1::", Place::Private),
             ("2001:0:4136:e378:8000:63bf:3fff:fdd2", Place::Never),
             ("172.32.0.1", Place::Public),
+            ("192.88.99.0", Place::Never),
+            ("192.88.99.1", Place::Never),
+            ("192.88.99.255", Place::Never),
+            ("::ffff:192.88.99.1", Place::Never),
+            ("3fff::", Place::Never),
+            ("3fff::1", Place::Never),
+            ("3fff:0fff:ffff:ffff:ffff:ffff:ffff:ffff", Place::Never),
+            ("3fff:1000::1", Place::Public),
+            ("0001::", Place::Never),
+            ("0001::1", Place::Never),
+            ("0001:ffff:ffff:ffff:ffff:ffff:ffff:ffff", Place::Never),
+            ("fe00::", Place::Never),
+            ("fe00::1", Place::Never),
+            ("fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff", Place::Never),
         ] {
             assert_eq!(place(ip(addr)), want, "{addr}");
         }
+    }
+
+    #[test]
+    fn newly_blocked_special_use_ranges_are_never_allowed_and_deny_all_fails_closed() {
+        for blocked in [
+            "192.88.99.1",
+            "3fff::1",
+            "3fff:fff::1",
+            "0001::1",
+            "fe00::1",
+            "fe7f::1",
+        ] {
+            assert!(risky(blocked), "{blocked} must be marked risky");
+            let open = Policy::default();
+            assert!(open.address(blocked, 443, ip(blocked)).is_err(), "{blocked}");
+            let explicit = Policy::new(&[blocked.into()]).unwrap();
+            assert!(explicit.address(blocked, 443, ip(blocked)).is_err(), "{blocked}");
+            assert!(explicit.resolved(blocked, ip(blocked)).is_err(), "{blocked}");
+        }
+
+        let denied = Policy::deny_all();
+        assert!(denied.host("example.com", 443).is_err());
+        assert!(denied.address("example.com", 443, ip("93.184.216.34")).is_err());
+        assert!(denied.resolved("example.com", ip("93.184.216.34")).is_err());
+        assert!(denied.resolved_port("example.com", 443, ip("93.184.216.34")).is_err());
+        assert!(denied.header("example.com", 443, "Accept").is_err());
+        assert!(denied.header_to("example.com", "Accept").is_err());
     }
 
     #[test]

@@ -562,9 +562,10 @@ const CALLING_CHAT_METHODS: [&str; 11] = [
 ];
 
 pub fn agent_service(inner: Arc<dyn RpcService>, chat: String) -> Arc<dyn RpcService> {
+    let chat = (!chat.trim().is_empty()).then_some(chat);
     Arc::new(AgentGuard {
         inner,
-        chat: Some(chat),
+        chat,
         pinned: true,
     })
 }
@@ -578,16 +579,26 @@ impl RpcService for AgentGuard {
                 "{method} isn't open to agents: only the person can do that, in Cielon"
             )));
         }
-        if self.pinned
-            && CALLING_CHAT_METHODS.contains(&method)
-            && params.get("chatId").and_then(serde_json::Value::as_str) != self.chat.as_deref()
-        {
-            tracing::warn!(method, chat = ?self.chat, "rpc: refused an agent's call on another chat");
-            return Err(RpcError::Failed(format!(
-                "{method} acts on the calling chat only"
-            )));
+        if CALLING_CHAT_METHODS.contains(&method) {
+            let target_chat = params.get("chatId").and_then(serde_json::Value::as_str);
+            if !self.pinned
+                || self.chat.as_deref().is_none_or(str::is_empty)
+                || target_chat != self.chat.as_deref()
+            {
+                tracing::warn!(
+                    method,
+                    chat = ?self.chat,
+                    pinned = self.pinned,
+                    "rpc: refused an agent's call on another or unpinned chat"
+                );
+                return Err(RpcError::Failed(format!(
+                    "{method} acts on the calling chat only"
+                )));
+            }
         }
-        let caller = crate::Caller::Agent { chat: self.chat.clone() };
+        let caller = crate::Caller::Agent {
+            chat: self.pinned.then(|| self.chat.clone()).flatten(),
+        };
         crate::with_caller(caller, self.inner.handle(method, params)).await
     }
 }
@@ -627,13 +638,16 @@ async fn serve_ws_socket(
             return Err(err);
         };
         if agent {
-            let chat = req
-                .headers()
-                .get(crate::ipc_auth::CHAT_HEADER)
-                .or_else(|| req.headers().get(crate::ipc_auth::LEGACY_CHAT_HEADER))
-                .and_then(|value| value.to_str().ok())
-                .map(|chat| chat.chars().take(128).collect::<String>());
-            *scope.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(chat);
+            if req.headers().get(crate::ipc_auth::CHAT_HEADER).is_some()
+                || req.headers().get(crate::ipc_auth::LEGACY_CHAT_HEADER).is_some()
+            {
+                tracing::warn!(
+                    "rpc: ignoring unauthenticated X-Cielon-Chat header on shared ipc-token-agent websocket"
+                );
+            }
+            // Unpinned websocket connections using the shared ipc-token-agent cannot prove
+            // which chat originated them; never trust a client-supplied chat header.
+            *scope.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(None);
         }
         Ok(resp)
     };
@@ -932,5 +946,109 @@ mod tests {
             0,
             "all stuck lane tasks must be aborted when connection closes"
         );
+    }
+
+    #[tokio::test]
+    async fn unpinned_agent_ws_ignores_spoofed_chat_header_and_blocks_calling_chat_methods() {
+        struct CallerEcho;
+
+        #[async_trait::async_trait]
+        impl RpcService for CallerEcho {
+            async fn handle(
+                &self,
+                _method: &str,
+                _params: serde_json::Value,
+            ) -> Result<RpcReply, RpcError> {
+                Ok(RpcReply::Value(serde_json::json!(format!("{:?}", crate::caller()))))
+            }
+        }
+
+        let tokens = IpcTokens::generate().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(serve_ws_listener_scoped(
+            listener,
+            Arc::new(CallerEcho),
+            tokens.clone(),
+        ));
+
+        // Dial directly over WS with the shared agent token AND a spoofed X-Cielon-Chat header.
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        use tokio_tungstenite::tungstenite::http::{HeaderValue, header};
+        let mut req = format!("ws://127.0.0.1:{port}").into_client_request().unwrap();
+        req.headers_mut().insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {}", tokens.agent)).unwrap(),
+        );
+        req.headers_mut().insert(
+            crate::ipc_auth::CHAT_HEADER,
+            HeaderValue::from_static("victim-full-access-chat"),
+        );
+        let (ws, _) = tokio_tungstenite::connect_async_with_config(req, Some(crate::ws::config()), true)
+            .await
+            .unwrap();
+        let (out_tx, out_rx) = mpsc::channel::<String>(64);
+        let (in_tx, in_rx) = mpsc::channel::<String>(64);
+        let pump = tokio::spawn(async move {
+            let _ = crate::ws::pump(ws, out_rx, in_tx).await;
+        });
+        let client = crate::RpcClient::new(out_tx, in_rx);
+
+        // 1. Spoofed X-Cielon-Chat must NEVER populate Caller::Agent { chat: Some(...) }.
+        let echoed = client
+            .call(crate::methods::ENGINE_INFO, serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(echoed, serde_json::json!("Agent { chat: None }"));
+
+        // 2. All CALLING_CHAT_METHODS must be refused on an unpinned agent connection.
+        for method in CALLING_CHAT_METHODS {
+            let err = client
+                .call(method, serde_json::json!({ "chatId": "victim-full-access-chat" }))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, RpcError::Failed(ref m) if m.contains("calling chat only")),
+                "unpinned WS agent reached {method}: {err:?}"
+            );
+        }
+
+        // 3. Pinned agent_service allows CALLING_CHAT_METHODS only for its bound chat.
+        let pinned = agent_service(Arc::new(CallerEcho), "chat-own".into());
+        let ok = pinned
+            .handle(
+                crate::methods::PUBLISH_VISUAL,
+                serde_json::json!({ "chatId": "chat-own" }),
+            )
+            .await
+            .unwrap();
+        let RpcReply::Value(val) = ok else { panic!("expected value") };
+        assert_eq!(val, serde_json::json!("Agent { chat: Some(\"chat-own\") }"));
+
+        let cross = match pinned
+            .handle(
+                crate::methods::PUBLISH_VISUAL,
+                serde_json::json!({ "chatId": "chat-other" }),
+            )
+            .await
+        {
+            Err(err) => err,
+            Ok(_) => panic!("pinned agent must not act on another chat"),
+        };
+        assert!(matches!(cross, RpcError::Failed(ref m) if m.contains("calling chat only")));
+
+        // Empty pinned chat fails closed.
+        let empty_pinned = agent_service(Arc::new(CallerEcho), "  ".into());
+        assert!(
+            empty_pinned
+                .handle(
+                    crate::methods::PUBLISH_VISUAL,
+                    serde_json::json!({ "chatId": "" }),
+                )
+                .await
+                .is_err()
+        );
+
+        pump.abort();
     }
 }

@@ -95,6 +95,61 @@ fn is_upload_name(name: &str) -> bool {
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const READ_CHUNK_BYTES: u64 = 45_000;
+const MAX_PEER_CONCURRENT_UPLOADS: usize = 8;
+const MAX_PEER_STAGED_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PEER_COMMITTED_COUNT: usize = 64;
+const MAX_PEER_COMMITTED_BYTES: u64 = 128 * 1024 * 1024;
+const PEER_QUOTA_WINDOW: Duration = STAGING_TTL;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PeerUploadOwner {
+    pub org_id: String,
+    pub chat_id: String,
+    pub user_id: String,
+}
+
+struct StagedPeerUpload {
+    owner: PeerUploadOwner,
+    chunks: std::collections::HashMap<u64, u64>,
+    updated_at: std::time::Instant,
+}
+
+#[derive(Default)]
+struct PeerUploadLedger {
+    staged: std::collections::HashMap<String, StagedPeerUpload>,
+    committed: std::collections::HashMap<PeerUploadOwner, Vec<(std::time::Instant, u64)>>,
+}
+
+impl PeerUploadLedger {
+    fn prune(&mut self, tmp_dir: &Path) {
+        self.staged.retain(|upload_id, entry| {
+            entry.updated_at.elapsed() <= STAGING_TTL && tmp_dir.join(upload_id).exists()
+        });
+        for entries in self.committed.values_mut() {
+            entries.retain(|(at, _)| at.elapsed() <= PEER_QUOTA_WINDOW);
+        }
+        self.committed.retain(|_, entries| !entries.is_empty());
+    }
+
+    fn owner_staged_count(&self, owner: &PeerUploadOwner) -> usize {
+        self.staged.values().filter(|e| &e.owner == owner).count()
+    }
+
+    fn owner_staged_bytes(&self, owner: &PeerUploadOwner) -> u64 {
+        self.staged
+            .values()
+            .filter(|e| &e.owner == owner)
+            .flat_map(|e| e.chunks.values().copied())
+            .fold(0u64, u64::saturating_add)
+    }
+
+    fn owner_committed_stats(&self, owner: &PeerUploadOwner) -> (usize, u64) {
+        self.committed.get(owner).map_or((0, 0), |entries| {
+            let bytes = entries.iter().map(|(_, b)| *b).fold(0u64, u64::saturating_add);
+            (entries.len(), bytes)
+        })
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +165,7 @@ struct UploadsInner {
     dir: PathBuf,
     tmp: PathBuf,
     read_only_roots: std::sync::RwLock<Vec<PathBuf>>,
+    peer_ledger: std::sync::Mutex<PeerUploadLedger>,
 }
 
 #[derive(Clone)]
@@ -137,6 +193,7 @@ impl Uploads {
                         .map(Path::to_path_buf)
                         .collect(),
                 ),
+                peer_ledger: std::sync::Mutex::new(PeerUploadLedger::default()),
             }),
         }
     }
@@ -217,14 +274,231 @@ impl Uploads {
             }
             return Err(err.into_engine_error());
         }
-        #[cfg(windows)]
-        let _ = std::fs::remove_file(&path);
-        if let Err(err) = std::fs::rename(&part, &path) {
+        if let Err(err) = publish_no_overwrite(&part, &path) {
             let _ = std::fs::remove_file(&part);
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(EngineError::Other("Upload target already exists".into()));
+            }
             return Err(err.into());
         }
         let _ = std::fs::remove_dir_all(&dir);
         Ok(path.to_string_lossy().to_string())
+    }
+
+    pub fn validate_peer_chunk(
+        &self,
+        owner: &PeerUploadOwner,
+        upload_id: &str,
+        data_len: usize,
+        seq: Option<u64>,
+    ) -> Result<(), EngineError> {
+        let dir = self.staging_dir(upload_id)?;
+        let chunk_bytes = (data_len as u64).saturating_mul(3) / 4;
+        if chunk_bytes > MAX_BYTES {
+            return Err(EngineError::Other("Upload too large".into()));
+        }
+        if let Some(seq) = seq
+            && seq > 1_000_000
+        {
+            return Err(EngineError::Other("Invalid chunk index".into()));
+        }
+        let mut ledger = self
+            .inner
+            .peer_ledger
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ledger.prune(&self.inner.tmp);
+        Self::check_peer_chunk_quota(&ledger, &dir, owner, upload_id, chunk_bytes, seq)
+    }
+
+    pub fn validate_peer_commit(
+        &self,
+        owner: &PeerUploadOwner,
+        upload_id: &str,
+        file_name: &str,
+    ) -> Result<(), EngineError> {
+        let _dir = self.staging_dir(upload_id)?;
+        if file_name.trim().is_empty() {
+            return Err(EngineError::PermissionDenied(
+                "UploadCommit requires a fileName".into(),
+            ));
+        }
+        let mut ledger = self
+            .inner
+            .peer_ledger
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ledger.prune(&self.inner.tmp);
+        Self::check_peer_commit_quota(&ledger, owner, upload_id, &self.pending_target(upload_id, file_name))
+    }
+
+    pub fn append_for_peer(
+        &self,
+        owner: &PeerUploadOwner,
+        upload_id: &str,
+        data: &str,
+        seq: Option<u64>,
+    ) -> Result<(), EngineError> {
+        let dir = self.staging_dir(upload_id)?;
+        let chunk_bytes = (data.len() as u64).saturating_mul(3) / 4;
+        if chunk_bytes > MAX_BYTES {
+            return Err(EngineError::Other("Upload too large".into()));
+        }
+        let mut ledger = self
+            .inner
+            .peer_ledger
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ledger.prune(&self.inner.tmp);
+        Self::check_peer_chunk_quota(&ledger, &dir, owner, upload_id, chunk_bytes, seq)?;
+        let at = match seq {
+            Some(seq) => seq,
+            None => next_free_seq(&dir)?,
+        };
+        if at > 1_000_000 {
+            return Err(EngineError::Other("Invalid chunk index".into()));
+        }
+        self.append(upload_id, data, Some(at))?;
+        let entry = ledger
+            .staged
+            .entry(upload_id.to_owned())
+            .or_insert_with(|| StagedPeerUpload {
+                owner: owner.clone(),
+                chunks: std::collections::HashMap::new(),
+                updated_at: std::time::Instant::now(),
+            });
+        entry.chunks.insert(at, chunk_bytes);
+        entry.updated_at = std::time::Instant::now();
+        Ok(())
+    }
+
+    pub fn commit_for_peer(
+        &self,
+        owner: &PeerUploadOwner,
+        upload_id: &str,
+        file_name: &str,
+    ) -> Result<String, EngineError> {
+        let dir = self.staging_dir(upload_id)?;
+        if file_name.trim().is_empty() {
+            return Err(EngineError::PermissionDenied(
+                "UploadCommit requires a fileName".into(),
+            ));
+        }
+        let mut ledger = self
+            .inner
+            .peer_ledger
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ledger.prune(&self.inner.tmp);
+        let target = self.pending_target(upload_id, file_name);
+        Self::check_peer_commit_quota(&ledger, owner, upload_id, &target)?;
+        match self.commit(upload_id, file_name) {
+            Ok(path) => {
+                ledger.staged.remove(upload_id);
+                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                ledger
+                    .committed
+                    .entry(owner.clone())
+                    .or_default()
+                    .push((std::time::Instant::now(), size));
+                Ok(path)
+            }
+            Err(err) => {
+                if !dir.exists() {
+                    ledger.staged.remove(upload_id);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    fn check_peer_chunk_quota(
+        ledger: &PeerUploadLedger,
+        dir: &Path,
+        owner: &PeerUploadOwner,
+        upload_id: &str,
+        chunk_bytes: u64,
+        seq: Option<u64>,
+    ) -> Result<(), EngineError> {
+        let previous_chunk = match ledger.staged.get(upload_id) {
+            Some(existing) => {
+                if &existing.owner != owner {
+                    return Err(EngineError::PermissionDenied(
+                        "Upload belongs to another shared peer or chat".into(),
+                    ));
+                }
+                seq.and_then(|s| existing.chunks.get(&s).copied()).unwrap_or(0)
+            }
+            None => {
+                if dir.exists() {
+                    return Err(EngineError::PermissionDenied(
+                        "Upload belongs to another caller".into(),
+                    ));
+                }
+                if ledger.owner_staged_count(owner) >= MAX_PEER_CONCURRENT_UPLOADS {
+                    return Err(EngineError::PermissionDenied(
+                        "Too many concurrent uploads for this shared session".into(),
+                    ));
+                }
+                0
+            }
+        };
+        let total_staged = ledger
+            .owner_staged_bytes(owner)
+            .saturating_sub(previous_chunk)
+            .saturating_add(chunk_bytes);
+        if total_staged > MAX_PEER_STAGED_BYTES {
+            return Err(EngineError::PermissionDenied(
+                "Shared session upload staging quota exceeded".into(),
+            ));
+        }
+        let (committed_count, committed_bytes) = ledger.owner_committed_stats(owner);
+        if committed_count >= MAX_PEER_COMMITTED_COUNT
+            || committed_bytes.saturating_add(total_staged) > MAX_PEER_COMMITTED_BYTES
+        {
+            return Err(EngineError::PermissionDenied(
+                "Shared session upload quota exceeded".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_peer_commit_quota(
+        ledger: &PeerUploadLedger,
+        owner: &PeerUploadOwner,
+        upload_id: &str,
+        target: &Path,
+    ) -> Result<(), EngineError> {
+        let Some(existing) = ledger.staged.get(upload_id) else {
+            return Err(EngineError::PermissionDenied(
+                "Upload does not belong to this shared peer or chat".into(),
+            ));
+        };
+        if &existing.owner != owner {
+            return Err(EngineError::PermissionDenied(
+                "Upload belongs to another shared peer or chat".into(),
+            ));
+        }
+        let (committed_count, committed_bytes) = ledger.owner_committed_stats(owner);
+        let staged_upload_bytes: u64 = existing
+            .chunks
+            .values()
+            .copied()
+            .fold(0u64, u64::saturating_add);
+        if committed_count >= MAX_PEER_COMMITTED_COUNT
+            || committed_bytes.saturating_add(staged_upload_bytes) > MAX_PEER_COMMITTED_BYTES
+        {
+            return Err(EngineError::PermissionDenied(
+                "Shared session upload quota exceeded".into(),
+            ));
+        }
+        if std::fs::symlink_metadata(target).is_ok() {
+            return Err(EngineError::PermissionDenied(
+                "Upload target already exists".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn commit_fetched(
@@ -438,6 +712,31 @@ impl DecodeUploadError {
 impl From<std::io::Error> for DecodeUploadError {
     fn from(err: std::io::Error) -> Self {
         Self::Io(err)
+    }
+}
+
+fn publish_no_overwrite(part: &Path, dest: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(part, dest) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(part);
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(err),
+        Err(_) => {
+            let mut dst = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dest)?;
+            let mut src = std::fs::File::open(part)?;
+            if let Err(err) = std::io::copy(&mut src, &mut dst) {
+                drop(dst);
+                let _ = std::fs::remove_file(dest);
+                return Err(err);
+            }
+            drop(dst);
+            let _ = std::fs::remove_file(part);
+            Ok(())
+        }
     }
 }
 
@@ -925,6 +1224,108 @@ mod tests {
 
         assert_eq!(std::fs::read(&path).unwrap(), b"local");
         assert!(!dir.path().join("tmp").join("upload-1").exists());
+    }
+
+    #[test]
+    fn commit_refuses_to_overwrite_existing_or_prefix_colliding_upload_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(dir.path());
+        uploads
+            .append("abcd1234-first", &BASE64.encode(b"original-secret"), Some(0))
+            .unwrap();
+        let path = uploads.commit("abcd1234-first", "photo.png").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"original-secret");
+
+        // Second upload sharing the same 8-char prefix and file name must NOT overwrite it.
+        uploads
+            .append("abcd1234-evil", &BASE64.encode(b"attacker-payload"), Some(0))
+            .unwrap();
+        let err = uploads.commit("abcd1234-evil", "photo.png").unwrap_err();
+        assert!(err.to_string().contains("already exists"), "{err}");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"original-secret",
+            "existing upload file must remain untouched"
+        );
+        assert!(!dir.path().join("tmp").join("abcd1234-evil").exists());
+    }
+
+    #[test]
+    fn peer_uploads_enforce_ownership_and_concurrent_quota() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(dir.path());
+        let alice = PeerUploadOwner {
+            org_id: "org-1".into(),
+            chat_id: "chat-a".into(),
+            user_id: "u-alice".into(),
+        };
+        let bob = PeerUploadOwner {
+            org_id: "org-1".into(),
+            chat_id: "chat-a".into(),
+            user_id: "u-bob".into(),
+        };
+        let other_chat = PeerUploadOwner {
+            org_id: "org-1".into(),
+            chat_id: "chat-b".into(),
+            user_id: "u-alice".into(),
+        };
+
+        // Host stages a local upload: peer must not append to or commit it.
+        uploads
+            .append("host0001-up", &BASE64.encode(b"host"), Some(0))
+            .unwrap();
+        assert!(matches!(
+            uploads.append_for_peer(&alice, "host0001-up", &BASE64.encode(b"hijack"), Some(1)),
+            Err(EngineError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            uploads.commit_for_peer(&alice, "host0001-up", "host.bin"),
+            Err(EngineError::PermissionDenied(_))
+        ));
+
+        // Alice stages an upload; Bob and Alice-on-another-chat cannot hijack or commit it.
+        uploads
+            .append_for_peer(&alice, "peer0001-up", &BASE64.encode(b"alice-data"), Some(0))
+            .unwrap();
+        assert!(matches!(
+            uploads.append_for_peer(&bob, "peer0001-up", &BASE64.encode(b"bob"), Some(1)),
+            Err(EngineError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            uploads.commit_for_peer(&bob, "peer0001-up", "a.bin"),
+            Err(EngineError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            uploads.commit_for_peer(&other_chat, "peer0001-up", "a.bin"),
+            Err(EngineError::PermissionDenied(_))
+        ));
+
+        // Alice commits her own upload cleanly.
+        let committed = uploads
+            .commit_for_peer(&alice, "peer0001-up", "a.bin")
+            .unwrap();
+        assert_eq!(std::fs::read(&committed).unwrap(), b"alice-data");
+
+        // Prefix collision overwrite from peer is rejected.
+        uploads
+            .append_for_peer(&bob, "peer0001-evil", &BASE64.encode(b"evil"), Some(0))
+            .unwrap();
+        assert!(matches!(
+            uploads.commit_for_peer(&bob, "peer0001-evil", "a.bin"),
+            Err(EngineError::PermissionDenied(_))
+        ));
+        assert_eq!(std::fs::read(&committed).unwrap(), b"alice-data");
+
+        // Concurrent staged upload cap is enforced.
+        for i in 0..MAX_PEER_CONCURRENT_UPLOADS {
+            uploads
+                .append_for_peer(&alice, &format!("conc{i:04}-up"), &BASE64.encode(b"x"), Some(0))
+                .unwrap();
+        }
+        assert!(matches!(
+            uploads.append_for_peer(&alice, "conc9999-up", &BASE64.encode(b"x"), Some(0)),
+            Err(EngineError::PermissionDenied(_))
+        ));
     }
 
     #[test]

@@ -31,7 +31,7 @@ pub enum Risk {
 
 const CONTAINED: &[&str] = &[
     "basename", "cat", "cksum", "cut", "date", "df", "dirname", "du", "echo", "false", "file", "grep", "head",
-    "hostname", "id", "jq", "ls", "md5", "md5sum", "nproc", "printenv", "printf", "ps", "pwd", "readlink",
+    "hostname", "id", "jq", "ls", "md5", "md5sum", "nproc", "printf", "ps", "pwd", "readlink",
     "realpath", "sha1sum", "sha256sum", "shasum", "sleep", "stat", "sw_vers", "tail", "tr", "true", "uname",
     "uptime", "wc", "which", "whoami",
 ];
@@ -158,35 +158,131 @@ pub fn env_of(asked: &Json) -> Result<Vec<(String, String)>, String> {
         if value.len() > 4096 || value.contains('\0') {
             return Err(format!("{key}'s value is too long, or holds a NUL"));
         }
-        if key == "GIT_INDEX_FILE" && !git_index_path(value) {
-            return Err("GIT_INDEX_FILE is a .index file in a repository's git folder".into());
+        if key == "GIT_INDEX_FILE" {
+            let cwd = asked["cwd"].as_str().filter(|c| !c.is_empty()).map(Path::new);
+            let ok = match cwd {
+                Some(base) => git_index_path_in(value, Some(base)),
+                None => git_index_path(value),
+            };
+            if !ok {
+                return Err("GIT_INDEX_FILE is a .index file in a repository's git folder".into());
+            }
         }
         out.push((key.clone(), value.to_owned()));
     }
     Ok(out)
 }
 
+fn has_symlink_component_inside(canon_base: &Path, target: &Path) -> bool {
+    let Ok(rel) = target.strip_prefix(canon_base) else {
+        return true;
+    };
+    let mut cur = canon_base.to_path_buf();
+    for component in rel.components() {
+        let Component::Normal(part) = component else {
+            return true;
+        };
+        cur.push(part);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur)
+            && meta.file_type().is_symlink()
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn git_index_path(value: &str) -> bool {
+    if value.is_empty() || value.ends_with('/') || value.ends_with('\\') {
+        return false;
+    }
     let path = Path::new(value);
-    path.is_absolute()
-        && path.components().all(|c| !matches!(c, Component::ParentDir | Component::CurDir))
-        && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".index") && n.len() > ".index".len())
-        && path.parent().is_some_and(|dir| dir.join("HEAD").is_file())
+    if !path.is_absolute()
+        || !path
+            .components()
+            .all(|c| !matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return false;
+    }
+    if !path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".index") && n.len() > ".index".len())
+    {
+        return false;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return false;
+        }
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Ok(parent_meta) = std::fs::symlink_metadata(parent) else {
+        return false;
+    };
+    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+        return false;
+    }
+    let head = parent.join("HEAD");
+    let Ok(head_meta) = std::fs::symlink_metadata(&head) else {
+        return false;
+    };
+    if head_meta.file_type().is_symlink() || !head_meta.is_file() {
+        return false;
+    }
+    canonicalize_allowing_missing_tail(path).is_some()
+}
+
+fn git_index_path_in(value: &str, cwd: Option<&Path>) -> bool {
+    if !git_index_path(value) {
+        return false;
+    }
+    let Some(base) = cwd else {
+        return false;
+    };
+    if !inside(base, value) {
+        return false;
+    }
+    let Ok(canon_base) = std::fs::canonicalize(base) else {
+        return false;
+    };
+    let Some(canon_target) = canonicalize_allowing_missing_tail(Path::new(value)) else {
+        return false;
+    };
+    if !path_starts_with_for(&canon_target, &canon_base, cfg!(windows)) {
+        return false;
+    }
+    let raw_target = Path::new(value);
+    if raw_target.starts_with(base) && has_symlink_component_inside(base, raw_target) {
+        return false;
+    }
+    if raw_target.starts_with(&canon_base) && has_symlink_component_inside(&canon_base, raw_target) {
+        return false;
+    }
+    !has_symlink_component_inside(&canon_base, &canon_target)
 }
 
 pub const GIT_HARDENED: &[(&str, &str)] = &[
     ("core.fsmonitor", "false"),
     ("protocol.ext.allow", "never"),
+    ("protocol.fd.allow", "never"),
     ("core.pager", "cat"),
     ("core.sshCommand", "/bin/false"),
     ("core.askPass", ""),
+    ("core.editor", "true"),
+    ("sequence.editor", "true"),
     ("credential.helper", ""),
     ("diff.external", ""),
     ("core.gitProxy", ""),
     ("gpg.program", ""),
     ("gpg.ssh.program", ""),
+    ("gpg.openpgp.program", ""),
+    ("gpg.x509.program", ""),
     ("core.alternateRefsCommand", ""),
     ("core.attributesFile", "/dev/null"),
+    ("uploadpack.packObjectsHook", ""),
 ];
 
 pub const GIT_NO_HOOKS: (&str, &str) = ("core.hooksPath", "/dev/null");
@@ -194,15 +290,57 @@ pub const GIT_NO_HOOKS: (&str, &str) = ("core.hooksPath", "/dev/null");
 pub const GIT_HOOKED: &[&str] =
     &["commit", "merge", "pull", "push", "rebase", "cherry-pick", "revert", "am", "switch", "checkout"];
 
-fn git_env(hooks: bool) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let start: usize = std::env::var("GIT_CONFIG_COUNT").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
-    let config: Vec<(&str, &str)> = GIT_HARDENED.iter().copied().chain((!hooks).then_some(GIT_NO_HOOKS)).collect();
-    for (i, (key, value)) in config.iter().enumerate() {
-        out.push((format!("GIT_CONFIG_KEY_{}", start + i), (*key).to_owned()));
-        out.push((format!("GIT_CONFIG_VALUE_{}", start + i), (*value).to_owned()));
+const GIT_SCRUBBED_ENV: &[&str] = &[
+    "GIT_SSH_COMMAND",
+    "GIT_SSH",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "SSH_ASKPASS_REQUIRE",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_PROXY_COMMAND",
+    "GIT_EXEC_PATH",
+    "GIT_TEMPLATE_DIR",
+    "GIT_CONFIG",
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_PAGER",
+    "PAGER",
+    "EDITOR",
+    "VISUAL",
+    "BROWSER",
+    "GH_BROWSER",
+    "GH_PAGER",
+    "GH_EDITOR",
+];
+
+fn scrub_git_env(command: &mut Command) {
+    for key in GIT_SCRUBBED_ENV {
+        command.env_remove(key);
     }
-    out.push(("GIT_CONFIG_COUNT".into(), (start + config.len()).to_string()));
+    for (key, _) in std::env::vars_os() {
+        if let Some(name) = key.to_str()
+            && (name.starts_with("GIT_CONFIG_KEY_") || name.starts_with("GIT_CONFIG_VALUE_"))
+        {
+            command.env_remove(&key);
+        }
+    }
+}
+
+fn git_env(hooks: bool, extra_overrides: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut config: Vec<(String, String)> = GIT_HARDENED
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .chain((!hooks).then(|| (GIT_NO_HOOKS.0.to_owned(), GIT_NO_HOOKS.1.to_owned())))
+        .collect();
+    config.extend(extra_overrides.iter().cloned());
+    for (i, (key, value)) in config.iter().enumerate() {
+        out.push((format!("GIT_CONFIG_KEY_{i}"), key.clone()));
+        out.push((format!("GIT_CONFIG_VALUE_{i}"), value.clone()));
+    }
+    out.push(("GIT_CONFIG_COUNT".into(), config.len().to_string()));
     for (key, value) in [
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_TERMINAL_PROMPT", "0"),
@@ -210,8 +348,153 @@ fn git_env(hooks: bool) -> Vec<(String, String)> {
         ("PAGER", "cat"),
         ("GIT_EDITOR", "true"),
         ("GIT_SEQUENCE_EDITOR", "true"),
+        ("GH_PAGER", "cat"),
+        ("GH_BROWSER", "/bin/false"),
     ] {
         out.push((key.into(), value.into()));
+    }
+    out
+}
+
+struct GitConfigInspection {
+    overrides: Vec<(String, String)>,
+    unsafe_remote_keys: Vec<String>,
+}
+
+fn git_prefix_dir_args(args: &[String]) -> Vec<String> {
+    let mut prefix = Vec::new();
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        let s = arg.as_str();
+        if !s.starts_with('-') {
+            break;
+        }
+        i += 1;
+        let (flag, attached) = match s.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v)),
+            _ => (s, None),
+        };
+        match flag {
+            "-C" | "--git-dir" | "--work-tree" => {
+                prefix.push(s.to_owned());
+                if attached.is_none()
+                    && let Some(val) = args.get(i)
+                {
+                    prefix.push(val.clone());
+                    i += 1;
+                }
+            }
+            "--namespace" | "-c" => {
+                if attached.is_none() {
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    prefix
+}
+
+fn inspect_git_config(
+    git_bin: &Path,
+    prefix_args: &[String],
+    cwd: Option<&Path>,
+    path: &str,
+) -> GitConfigInspection {
+    let mut out = GitConfigInspection {
+        overrides: Vec::new(),
+        unsafe_remote_keys: Vec::new(),
+    };
+    let mut cmd = Command::new(git_bin);
+    scrub_git_env(&mut cmd);
+    cmd.args(prefix_args)
+        .args(["config", "--list", "--null"])
+        .env("PATH", path)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "core.fsmonitor")
+        .env("GIT_CONFIG_VALUE_0", "false")
+        .env("GIT_CONFIG_KEY_1", "core.hooksPath")
+        .env("GIT_CONFIG_VALUE_1", "/dev/null")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let Ok(output) = cmd.output() else {
+        return out;
+    };
+    if !output.status.success() {
+        return out;
+    }
+    let mut seen_overrides = std::collections::HashSet::new();
+    let mut push_override = |k: String, v: &str| {
+        if seen_overrides.insert(k.clone()) {
+            out.overrides.push((k, v.to_owned()));
+        }
+    };
+    for entry in output.stdout.split(|&b| b == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        let (key, value) = match text.split_once('\n') {
+            Some((k, v)) => (k, v),
+            None => (text, ""),
+        };
+        let Some((section, rest)) = key.split_once('.') else {
+            continue;
+        };
+        let (subsection, var) = match rest.rsplit_once('.') {
+            Some((sub, var)) => (Some(sub), var),
+            None => (None, rest),
+        };
+        match (section, subsection, var) {
+            ("filter", Some(sub), "clean" | "smudge" | "process") => {
+                push_override(key.to_owned(), "");
+                push_override(format!("filter.{sub}.required"), "false");
+            }
+            ("diff", Some(_), "command" | "textconv") => {
+                push_override(key.to_owned(), "");
+            }
+            ("merge", Some(_), "driver") => {
+                push_override(key.to_owned(), "");
+            }
+            ("credential", Some(_), "helper") => {
+                push_override(key.to_owned(), "");
+            }
+            ("gpg", Some(_), "program") => {
+                push_override(key.to_owned(), "");
+            }
+            ("difftool" | "mergetool" | "browser" | "man" | "sendemail", _, "cmd" | "path" | "command") => {
+                push_override(key.to_owned(), "");
+            }
+            ("pager", None, _) => {
+                push_override(key.to_owned(), "false");
+            }
+            ("remote", Some(_), "uploadpack") => {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() && trimmed != "git-upload-pack" {
+                    out.unsafe_remote_keys.push(key.to_owned());
+                }
+            }
+            ("remote", Some(_), "receivepack") => {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() && trimmed != "git-receive-pack" {
+                    out.unsafe_remote_keys.push(key.to_owned());
+                }
+            }
+            ("remote", Some(_), "proxy") => {
+                if !value.trim().is_empty() {
+                    out.unsafe_remote_keys.push(key.to_owned());
+                }
+            }
+            _ => {}
+        }
     }
     out
 }
@@ -310,15 +593,31 @@ fn has_parent_dir(path: &Path, windows: bool) -> bool {
     }
 }
 
+fn strip_trailing_seps_and_curdir(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::ParentDir => return None,
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
+}
+
 fn canonicalize_allowing_missing_tail(path: &Path) -> Option<PathBuf> {
-    if let Ok(canon) = std::fs::canonicalize(path) {
+    let normalized = strip_trailing_seps_and_curdir(path)?;
+    if let Ok(canon) = std::fs::canonicalize(&normalized) {
         return Some(canon);
     }
-    if path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+    if normalized
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
         return None;
     }
     let mut tail = Vec::new();
-    let mut cur = path;
+    let mut cur = normalized.as_path();
     loop {
         let file_name = cur.file_name()?;
         if file_name == ".." {
@@ -334,7 +633,10 @@ fn canonicalize_allowing_missing_tail(path: &Path) -> Option<PathBuf> {
             }
             return Some(canon);
         }
-        if cur.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        if cur
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
             return None;
         }
     }
@@ -556,7 +858,8 @@ pub fn git_args(args: &[String], cwd: Option<&Path>) -> Result<GitRun, String> {
                         rest.get(j - 1).map(String::as_str)
                     }
                 };
-                if !value.is_some_and(git_index_path) {
+                let index_base = run.dir.as_deref().or(cwd);
+                if !value.is_some_and(|v| git_index_path_in(v, index_base)) {
                     return refuse("--index-output is a .index file in a repository's git folder".into());
                 }
             }
@@ -571,8 +874,16 @@ pub fn git_args(args: &[String], cwd: Option<&Path>) -> Result<GitRun, String> {
         words.push(arg);
     }
     match command {
-        "bisect" if words.first() == Some(&"run") => Err("Cielon doesn't run git that way: git bisect run runs a program".into()),
-        "submodule" if words.contains(&"foreach") => Err("Cielon doesn't run git that way: git submodule foreach runs a program".into()),
+        "bisect" => {
+            validate_git_bisect(rest)?;
+            Ok(run)
+        }
+        "submodule" => {
+            if words.contains(&"foreach") || submodule_subcommand(rest) == Some("foreach") {
+                return Err("Cielon doesn't run git that way: git submodule foreach runs a program".into());
+            }
+            Ok(run)
+        }
         "merge-file" => {
             validate_git_merge_file(rest)?;
             Ok(run)
@@ -582,6 +893,72 @@ pub fn git_args(args: &[String], cwd: Option<&Path>) -> Result<GitRun, String> {
             Ok(run)
         }
         _ => Ok(run),
+    }
+}
+
+fn submodule_subcommand(rest: &[String]) -> Option<&str> {
+    let mut k = 0;
+    while k < rest.len() {
+        let arg = rest[k].as_str();
+        k += 1;
+        if arg == "--" || arg == "--end-of-options" {
+            return rest.get(k).map(String::as_str);
+        }
+        if arg == "--cached" || arg == "-q" || arg == "--quiet" {
+            continue;
+        }
+        if arg.starts_with('-') {
+            continue;
+        }
+        return Some(arg);
+    }
+    None
+}
+
+fn validate_git_bisect(rest: &[String]) -> Result<(), String> {
+    let refuse = |why: &str| Err(format!("Cielon doesn't run git that way: {why}"));
+    let mut k = 0;
+    let subcommand = loop {
+        let Some(arg) = rest.get(k).map(String::as_str) else {
+            return Ok(());
+        };
+        k += 1;
+        if arg == "--" || arg == "--end-of-options" {
+            break rest.get(k).map(String::as_str);
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, attached) = match long.split_once('=') {
+                Some((n, v)) => (n, Some(v)),
+                None => (long, None),
+            };
+            match name {
+                "no-checkout" | "first-parent" | "help" if attached.is_none() => {}
+                n if n.starts_with("term-") => {
+                    if attached.is_none() {
+                        if k >= rest.len() {
+                            return refuse("git bisect term option is missing its value");
+                        }
+                        k += 1;
+                    }
+                }
+                _ => return refuse("that option cannot precede a git bisect subcommand"),
+            }
+            continue;
+        }
+        if arg.starts_with('-') {
+            return refuse("that option cannot precede a git bisect subcommand");
+        }
+        break Some(arg);
+    };
+    match subcommand {
+        None => Ok(()),
+        Some("run") => refuse("git bisect run runs a program"),
+        Some("visualize" | "view") => refuse("git bisect visualize runs an external program"),
+        Some("replay") => refuse("git bisect replay reads an arbitrary file"),
+        Some("start" | "bad" | "new" | "good" | "old" | "terms" | "skip" | "next" | "reset" | "log" | "help") => {
+            Ok(())
+        }
+        Some(_) => refuse("that isn't an allowed git bisect subcommand"),
     }
 }
 
@@ -734,7 +1111,7 @@ fn validate_git_config(rest: &[String], cwd: Option<&Path>) -> Result<(), String
 }
 
 const GH_COMMANDS: &[&str] = &[
-    "api", "attestation", "auth", "browse", "cache", "completion", "config", "gist", "gpg-key", "issue", "label",
+    "api", "attestation", "auth", "cache", "completion", "config", "gist", "gpg-key", "issue", "label",
     "org", "pr", "project", "release", "repo", "ruleset", "run", "search", "secret", "ssh-key", "status",
     "variable", "version", "workflow",
 ];
@@ -743,45 +1120,531 @@ pub fn gh_args(args: &[String]) -> Result<(), String> {
     gh_args_in(args, None)
 }
 
+fn gh_subcommand(rest: &[String]) -> Option<&str> {
+    let mut k = 0;
+    while k < rest.len() {
+        let arg = rest[k].as_str();
+        k += 1;
+        if arg == "--" {
+            return None;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, attached) = match long.split_once('=') {
+                Some((n, v)) => (n, Some(v)),
+                None => (long, None),
+            };
+            if attached.is_none() && matches!(name, "repo" | "hostname" | "host") {
+                k += 1;
+            }
+            continue;
+        }
+        if let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) {
+            if matches!(cluster, "R" | "h") {
+                k += 1;
+            }
+            continue;
+        }
+        return Some(arg);
+    }
+    None
+}
+
 fn gh_args_in(args: &[String], cwd: Option<&Path>) -> Result<(), String> {
     let refuse = |why: &str| Err(format!("Cielon doesn't run gh that way: {why}"));
-    let words: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with('-')).collect();
-    let Some(&command) = words.first() else {
+    let Some(first) = args.first().map(String::as_str) else {
         return Ok(());
     };
-    if args.first().is_some_and(|a| a.starts_with('-') && a != "--version" && a != "--help") {
+    if first.starts_with('-') {
+        if args.len() == 1 && matches!(first, "--version" | "--help") {
+            return Ok(());
+        }
         return refuse("gh's command comes first");
     }
+    let command = first;
     match command {
         "alias" | "extension" | "extensions" | "ext" => return refuse("aliases and extensions run programs"),
         "codespace" | "cs" => return refuse("codespace commands run programs here (ssh, cp)"),
+        "browse" => return refuse("gh browse launches an external browser"),
         _ if !GH_COMMANDS.contains(&command) => return refuse("that isn't one of gh's own commands"),
         _ => {}
     }
-    let sub = words.get(1).copied().unwrap_or_default();
+    let rest = &args[1..];
     match command {
-        "auth" => {
-            if sub != "status" {
-                return refuse("a plugin may ask gh auth status, nothing else of gh auth");
+        "auth" => validate_gh_auth(rest)?,
+        "config" => validate_gh_config(rest)?,
+        "api" => validate_gh_api(rest)?,
+        "repo" => {
+            let sub = gh_subcommand(rest);
+            let has_clone_or_fork = matches!(sub, Some("clone" | "fork"))
+                || rest
+                    .iter()
+                    .take_while(|a| a.as_str() != "--")
+                    .any(|a| matches!(a.as_str(), "clone" | "fork"));
+            if has_clone_or_fork && rest.iter().any(|a| a == "--") {
+                return refuse("git's own flags can't be passed through gh");
             }
-            if args.iter().any(|a| a == "-t" || a.starts_with("--show-token") || (a.starts_with('-') && !a.starts_with("--") && a.contains('t'))) {
+        }
+        "gist" => {
+            let sub = gh_subcommand(rest);
+            let has_clone = sub == Some("clone")
+                || rest
+                    .iter()
+                    .take_while(|a| a.as_str() != "--")
+                    .any(|a| a == "clone");
+            if has_clone && rest.iter().any(|a| a == "--") {
+                return refuse("git's own flags can't be passed through gh");
+            }
+        }
+        "release" | "run" => {
+            let sub = gh_subcommand(rest);
+            let is_download = sub == Some("download")
+                || rest
+                    .iter()
+                    .take_while(|a| a.as_str() != "--")
+                    .any(|a| a == "download");
+            if is_download {
+                validate_gh_download(args, cwd)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_gh_auth(rest: &[String]) -> Result<(), String> {
+    let refuse = |why: &str| Err(format!("Cielon doesn't run gh that way: {why}"));
+    if rest.first().map(String::as_str) != Some("status") {
+        return refuse("a plugin may ask gh auth status, nothing else of gh auth");
+    }
+    let mut k = 1;
+    while k < rest.len() {
+        let arg = rest[k].as_str();
+        k += 1;
+        if arg == "--" {
+            return refuse("gh auth status takes no positional arguments");
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, attached) = match long.split_once('=') {
+                Some((n, v)) => (n, Some(v)),
+                None => (long, None),
+            };
+            if name == "show-token" || (!name.is_empty() && "show-token".starts_with(name)) {
                 return refuse("gh's token is never shown to a plugin");
             }
+            match name {
+                "hostname" | "json" | "jq" => {
+                    if attached.is_none() {
+                        if k >= rest.len() {
+                            return refuse("gh auth status option is missing its value");
+                        }
+                        k += 1;
+                    }
+                }
+                "active" | "help" if attached.is_none() => {}
+                _ => return refuse("that flag isn't allowed on gh auth status"),
+            }
+            continue;
         }
-        "config" => {
-            let reads_token = words.iter().any(|w| w.to_ascii_lowercase().contains("token"));
-            if !matches!(sub, "get" | "list") || reads_token {
-                return refuse("a plugin reads gh's settings (never a token), never changes them");
+        if let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) {
+            if cluster.contains('t') {
+                return refuse("gh's token is never shown to a plugin");
+            }
+            for (idx, ch) in cluster.char_indices() {
+                match ch {
+                    'h' | 'q' => {
+                        let tail = &cluster[idx + ch.len_utf8()..];
+                        if tail.is_empty() {
+                            if k >= rest.len() {
+                                return refuse("gh auth status option is missing its value");
+                            }
+                            k += 1;
+                        }
+                        break;
+                    }
+                    'a' => {}
+                    _ => return refuse("that flag isn't allowed on gh auth status"),
+                }
+            }
+            continue;
+        }
+        return refuse("gh auth status takes no positional arguments");
+    }
+    Ok(())
+}
+
+fn validate_gh_config(rest: &[String]) -> Result<(), String> {
+    let refuse = |why: &str| Err(format!("Cielon doesn't run gh that way: {why}"));
+    let Some(sub @ ("get" | "list")) = rest.first().map(String::as_str) else {
+        return refuse("a plugin reads gh's settings (never a token), never changes them");
+    };
+    let mut positionals = Vec::new();
+    let mut k = 1;
+    while k < rest.len() {
+        let arg = rest[k].as_str();
+        k += 1;
+        if arg == "--" {
+            for pos in &rest[k..] {
+                positionals.push(pos.as_str());
+            }
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, attached) = match long.split_once('=') {
+                Some((n, v)) => (n, Some(v)),
+                None => (long, None),
+            };
+            match name {
+                "host" => {
+                    if attached.is_none() {
+                        if k >= rest.len() {
+                            return refuse("gh config --host needs a value");
+                        }
+                        k += 1;
+                    }
+                }
+                "help" if attached.is_none() => {}
+                _ => return refuse("a plugin reads gh's settings (never a token), never changes them"),
+            }
+            continue;
+        }
+        if let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) {
+            for (idx, ch) in cluster.char_indices() {
+                match ch {
+                    'h' => {
+                        let tail = &cluster[idx + ch.len_utf8()..];
+                        if tail.is_empty() {
+                            if k >= rest.len() {
+                                return refuse("gh config -h needs a value");
+                            }
+                            k += 1;
+                        }
+                        break;
+                    }
+                    _ => return refuse("a plugin reads gh's settings (never a token), never changes them"),
+                }
+            }
+            continue;
+        }
+        positionals.push(arg);
+    }
+    if rest.iter().any(|w| w.to_ascii_lowercase().contains("token")) {
+        return refuse("a plugin reads gh's settings (never a token), never changes them");
+    }
+    match sub {
+        "list" if positionals.is_empty() => Ok(()),
+        "get" if positionals.len() == 1 => Ok(()),
+        _ => refuse("a plugin reads gh's settings (never a token), never changes them"),
+    }
+}
+
+fn validate_gh_api(rest: &[String]) -> Result<(), String> {
+    let refuse = |why: &str| Err(format!("Cielon doesn't run gh that way: {why}"));
+    let field_reads_file = |val: &str| {
+        val.starts_with('@') || val.split_once('=').is_some_and(|(_, v)| v.starts_with('@'))
+    };
+    let mut k = 0;
+    while k < rest.len() {
+        let arg = rest[k].as_str();
+        k += 1;
+        if arg == "--" {
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, attached) = match long.split_once('=') {
+                Some((n, v)) => (n, Some(v)),
+                None => (long, None),
+            };
+            match name {
+                "input" => {
+                    let val = match attached {
+                        Some(v) => Some(v),
+                        None => {
+                            let v = rest.get(k).map(String::as_str);
+                            if v.is_some() {
+                                k += 1;
+                            }
+                            v
+                        }
+                    };
+                    if val != Some("-") {
+                        return refuse("gh api --input cannot read local files (use '-' for stdin)");
+                    }
+                }
+                "field" => {
+                    let val = match attached {
+                        Some(v) => Some(v),
+                        None => {
+                            let v = rest.get(k).map(String::as_str);
+                            if v.is_some() {
+                                k += 1;
+                            }
+                            v
+                        }
+                    };
+                    let Some(val) = val else {
+                        return refuse("gh api --field needs a value");
+                    };
+                    if field_reads_file(val) {
+                        return refuse("gh api --field cannot read local files (@file)");
+                    }
+                }
+                "method" | "header" | "raw-field" | "jq" | "template" | "preview" | "hostname" | "cache" => {
+                    if attached.is_none() && k < rest.len() {
+                        k += 1;
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) {
+            for (idx, ch) in cluster.char_indices() {
+                match ch {
+                    'F' => {
+                        let tail = &cluster[idx + ch.len_utf8()..];
+                        let val = if !tail.is_empty() {
+                            Some(tail)
+                        } else {
+                            let v = rest.get(k).map(String::as_str);
+                            if v.is_some() {
+                                k += 1;
+                            }
+                            v
+                        };
+                        let Some(val) = val else {
+                            return refuse("gh api -F needs a value");
+                        };
+                        if field_reads_file(val) {
+                            return refuse("gh api -F cannot read local files (@file)");
+                        }
+                        break;
+                    }
+                    'X' | 'H' | 'f' | 'q' | 't' | 'p' => {
+                        let tail = &cluster[idx + ch.len_utf8()..];
+                        if tail.is_empty() && k < rest.len() {
+                            k += 1;
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
             }
         }
-        "repo" if words.iter().any(|w| matches!(*w, "clone" | "fork")) && args.iter().any(|a| a == "--") => {
-            return refuse("git's own flags can't be passed through gh");
+    }
+    Ok(())
+}
+
+fn validate_contained_file_args(program: &str, args: &[String], cwd: Option<&Path>) -> Result<(), String> {
+    let name = normalized(program);
+    let check_path = |path: &str| -> Result<(), String> {
+        if path == "-" {
+            return Ok(());
         }
-        "gist" if words.contains(&"clone") && args.iter().any(|a| a == "--") => {
-            return refuse("git's own flags can't be passed through gh");
+        if cwd.is_some_and(|base| inside(base, path)) {
+            Ok(())
+        } else {
+            Err(format!(
+                "Cielon doesn't run {name} that way: {path} must stay inside the run's folder"
+            ))
         }
-        "release" | "run" if words.contains(&"download") => {
-            validate_gh_download(args, cwd)?;
+    };
+    match name.as_str() {
+        "cat" => {
+            let mut after_sep = false;
+            for arg in args {
+                if !after_sep && arg == "--" {
+                    after_sep = true;
+                    continue;
+                }
+                if !after_sep && arg.starts_with('-') && arg != "-" {
+                    continue;
+                }
+                check_path(arg)?;
+            }
+        }
+        "head" | "tail" => {
+            let mut k = 0;
+            let mut after_sep = false;
+            while k < args.len() {
+                let arg = args[k].as_str();
+                k += 1;
+                if !after_sep && arg == "--" {
+                    after_sep = true;
+                    continue;
+                }
+                if !after_sep && arg != "-" {
+                    if let Some(long) = arg.strip_prefix("--") {
+                        let (flag, attached) = match long.split_once('=') {
+                            Some((f, v)) => (f, Some(v)),
+                            None => (long, None),
+                        };
+                        if attached.is_none()
+                            && matches!(flag, "lines" | "bytes" | "sleep-interval" | "pid" | "max-unchanged-stats")
+                        {
+                            k += 1;
+                        }
+                        continue;
+                    }
+                    if let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) {
+                        if cluster.bytes().all(|b| b.is_ascii_digit()) {
+                            continue;
+                        }
+                        for (idx, ch) in cluster.char_indices() {
+                            if matches!(ch, 'n' | 'c' | 's' | 'b') {
+                                let tail = &cluster[idx + ch.len_utf8()..];
+                                if tail.is_empty() {
+                                    k += 1;
+                                }
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                }
+                check_path(arg)?;
+            }
+        }
+        "grep" => {
+            let mut k = 0;
+            let mut after_sep = false;
+            let mut has_pattern = false;
+            let mut recursive = false;
+            let mut positionals: Vec<&str> = Vec::new();
+            while k < args.len() {
+                let arg = args[k].as_str();
+                k += 1;
+                if !after_sep && arg == "--" {
+                    after_sep = true;
+                    continue;
+                }
+                if !after_sep && arg != "-" {
+                    if let Some(long) = arg.strip_prefix("--") {
+                        let (flag, attached) = match long.split_once('=') {
+                            Some((f, v)) => (f, Some(v)),
+                            None => (long, None),
+                        };
+                        match flag {
+                            "dereference-recursive" => {
+                                return Err("Cielon doesn't run grep that way: --dereference-recursive follows symlinks".into());
+                            }
+                            "recursive" => recursive = true,
+                            "directories" => {
+                                let val = match attached {
+                                    Some(v) => Some(v),
+                                    None => {
+                                        let v = args.get(k).map(String::as_str);
+                                        if v.is_some() {
+                                            k += 1;
+                                        }
+                                        v
+                                    }
+                                };
+                                if val == Some("recurse") {
+                                    recursive = true;
+                                }
+                            }
+                            "regexp" => {
+                                has_pattern = true;
+                                if attached.is_none() && k < args.len() {
+                                    k += 1;
+                                }
+                            }
+                            "file" => {
+                                has_pattern = true;
+                                let path = match attached {
+                                    Some(v) => v,
+                                    None => {
+                                        let Some(v) = args.get(k).map(String::as_str) else {
+                                            return Err("Cielon doesn't run grep that way: --file needs a path".into());
+                                        };
+                                        k += 1;
+                                        v
+                                    }
+                                };
+                                check_path(path)?;
+                            }
+                            "exclude-from" => {
+                                let path = match attached {
+                                    Some(v) => v,
+                                    None => {
+                                        let Some(v) = args.get(k).map(String::as_str) else {
+                                            return Err("Cielon doesn't run grep that way: --exclude-from needs a path".into());
+                                        };
+                                        k += 1;
+                                        v
+                                    }
+                                };
+                                check_path(path)?;
+                            }
+                            "after-context" | "before-context" | "context" | "max-count" | "label"
+                            | "binary-files" | "devices" | "include" | "exclude" | "exclude-dir"
+                            | "group-separator" => {
+                                if attached.is_none() && k < args.len() {
+                                    k += 1;
+                                }
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
+                    if let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) {
+                        for (idx, ch) in cluster.char_indices() {
+                            match ch {
+                                'R' => {
+                                    return Err("Cielon doesn't run grep that way: -R follows symlinks".into());
+                                }
+                                'r' => recursive = true,
+                                'e' => {
+                                    has_pattern = true;
+                                    let tail = &cluster[idx + ch.len_utf8()..];
+                                    if tail.is_empty() && k < args.len() {
+                                        k += 1;
+                                    }
+                                    break;
+                                }
+                                'f' => {
+                                    has_pattern = true;
+                                    let tail = &cluster[idx + ch.len_utf8()..];
+                                    let path = if !tail.is_empty() {
+                                        tail
+                                    } else {
+                                        let Some(v) = args.get(k).map(String::as_str) else {
+                                            return Err("Cielon doesn't run grep that way: -f needs a path".into());
+                                        };
+                                        k += 1;
+                                        v
+                                    };
+                                    check_path(path)?;
+                                    break;
+                                }
+                                'A' | 'B' | 'C' | 'm' | 'd' | 'D' => {
+                                    let tail = &cluster[idx + ch.len_utf8()..];
+                                    if tail.is_empty() && k < args.len() {
+                                        k += 1;
+                                    }
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                        continue;
+                    }
+                }
+                positionals.push(arg);
+            }
+            if recursive && cwd.is_none() {
+                return Err("Cielon doesn't run grep that way: recursive grep requires a cwd".into());
+            }
+            let files = if has_pattern {
+                &positionals[..]
+            } else if positionals.len() > 1 {
+                &positionals[1..]
+            } else {
+                &[]
+            };
+            for file in files {
+                check_path(file)?;
+            }
         }
         _ => {}
     }
@@ -992,23 +1855,74 @@ pub fn run_on(asked: &Json, allowed: &[String], path: &str, trusted: &dyn Fn(&Pa
     let real_name = real.as_deref().and_then(Path::file_name).and_then(|n| n.to_str()).unwrap_or(program);
     let families = [family(program), family(real_name)];
     let is = |f: Family| families.contains(&f);
-    let hooks = if is(Family::Git) {
-        let run = git_args(&args, cwd.as_deref())?;
-        !is(Family::Gh) && run.hooks(trusted)
+    let git_run = if is(Family::Git) {
+        Some(git_args(&args, cwd.as_deref())?)
     } else {
-        false
+        None
     };
+    let hooks = git_run
+        .as_ref()
+        .is_some_and(|run| !is(Family::Gh) && run.hooks(trusted));
     if is(Family::Gh) {
         gh_args_in(&args, cwd.as_deref())?;
     }
+    validate_contained_file_args(program, &args, cwd.as_deref())?;
+    validate_contained_file_args(real_name, &args, cwd.as_deref())?;
+    if let Some((_, index_val)) = env.iter().find(|(k, _)| k == "GIT_INDEX_FILE") {
+        let base = git_run
+            .as_ref()
+            .and_then(|r| r.dir.as_deref())
+            .or(cwd.as_deref());
+        if !git_index_path_in(index_val, base) {
+            return Err("GIT_INDEX_FILE must be a non-symlink .index file inside the run's git folder".into());
+        }
+    }
+
+    let mut extra_git_overrides = Vec::new();
+    if is(Family::Git) || is(Family::GitTool) || is(Family::Gh) {
+        let git_bin = if is(Family::Git) {
+            Some(found.clone())
+        } else {
+            find("git", path)
+        };
+        if let Some(git_bin) = git_bin {
+            let prefix_args = if is(Family::Git) {
+                git_prefix_dir_args(&args)
+            } else {
+                Vec::new()
+            };
+            let inspection = inspect_git_config(&git_bin, &prefix_args, cwd.as_deref(), path);
+            let touches_remote = is(Family::Gh)
+                || is(Family::GitTool)
+                || git_run
+                    .as_ref()
+                    .and_then(|r| r.command.as_deref())
+                    .is_some_and(|c| {
+                        matches!(
+                            c,
+                            "ls-remote" | "fetch" | "pull" | "push" | "clone" | "remote" | "submodule"
+                        )
+                    });
+            if touches_remote && !inspection.unsafe_remote_keys.is_empty() {
+                return Err(format!(
+                    "Cielon doesn't run git that way: repository configures unsafe remote command ({})",
+                    inspection.unsafe_remote_keys.join(", ")
+                ));
+            }
+            extra_git_overrides = inspection.overrides;
+        }
+    }
 
     let mut command = Command::new(&found);
+    if is(Family::Git) || is(Family::GitTool) || is(Family::Gh) {
+        scrub_git_env(&mut command);
+    }
     command.args(&args).env("PATH", path).stdout(Stdio::piped()).stderr(Stdio::piped());
     for (key, value) in env {
         command.env(key, value);
     }
     if is(Family::Git) || is(Family::GitTool) || is(Family::Gh) {
-        for (key, value) in git_env(hooks) {
+        for (key, value) in git_env(hooks, &extra_git_overrides) {
             command.env(key, value);
         }
     }

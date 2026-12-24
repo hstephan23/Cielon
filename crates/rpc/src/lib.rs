@@ -412,6 +412,15 @@ pub fn local_only(method: &str) -> bool {
             | methods::APP_QUITTING
             | methods::DELETE_ACCOUNT
             | methods::DELETE_ORG
+            | methods::LOCAL_IMPORT_STATUS
+            | methods::IMPORT_LOCAL_WORKSPACE
+            | methods::PROMOTE_LOCAL_CHAT
+            | methods::UPDATE_CHAT_SHARE
+            | methods::DELETE_CHAT_SHARE
+            | methods::ADD_CHAT_SHARE_MEMBER
+            | methods::REMOVE_CHAT_SHARE_MEMBER
+            | methods::REQUEST_CHAT_CONTROL
+            | methods::UPDATE_CHAT_CONTROL_GRANT
             | methods::REVIEW_TEMPLATE
             | methods::NEW_PLUGIN
             | methods::SIGN_PLUGIN
@@ -776,6 +785,21 @@ mod tests {
     #[test]
     fn what_a_cloud_chat_reaches_is_set_by_this_devices_app_alone() {
         for method in [methods::CLOUD_SET_REACH, methods::CLOUD_SESSION_SET_REACH] {
+            assert!(local_only(method), "{method}");
+            assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
+            assert!(!agent_allowed(method), "{method}");
+        }
+        for method in [
+            methods::LOCAL_IMPORT_STATUS,
+            methods::IMPORT_LOCAL_WORKSPACE,
+            methods::PROMOTE_LOCAL_CHAT,
+            methods::UPDATE_CHAT_SHARE,
+            methods::DELETE_CHAT_SHARE,
+            methods::ADD_CHAT_SHARE_MEMBER,
+            methods::REMOVE_CHAT_SHARE_MEMBER,
+            methods::REQUEST_CHAT_CONTROL,
+            methods::UPDATE_CHAT_CONTROL_GRANT,
+        ] {
             assert!(local_only(method), "{method}");
             assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
             assert!(!agent_allowed(method), "{method}");

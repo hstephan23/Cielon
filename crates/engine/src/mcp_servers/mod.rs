@@ -1272,6 +1272,12 @@ impl McpServers {
                 if scheme != "https" && scheme != "http" {
                     return Err("MCP server URL must use http:// or https://".into());
                 }
+                if scheme == "http" && !is_loopback_url(&parsed_url) {
+                    return Err(
+                        "remote MCP server URL must use https:// (http:// is only allowed for localhost/loopback)"
+                            .into(),
+                    );
+                }
 
                 let was = self
                     .get_vault_cached(&id)
@@ -1845,10 +1851,56 @@ fn shown_to(caller: &cielon_rpc::Caller, mut snapshot: McpServersSnapshot) -> Mc
     snapshot
 }
 
+pub(crate) fn is_loopback_url(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    bare.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
 fn build_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
         .user_agent(concat!("cielon/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("too many redirects");
+            }
+            let target = attempt.url();
+            let initial_is_loopback = attempt
+                .previous()
+                .first()
+                .is_some_and(is_loopback_url);
+            if initial_is_loopback {
+                let same_origin = attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|first| first.origin() == target.origin());
+                if same_origin && is_loopback_url(target) {
+                    return attempt.follow();
+                }
+            }
+            if target.scheme() != "https" {
+                return attempt.error("refusing redirect to non-https URL");
+            }
+            let Some(host) = target.host_str() else {
+                return attempt.error("redirect URL missing host");
+            };
+            let bare = host.trim_start_matches('[').trim_end_matches(']');
+            if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+                if cielon_plugin_guard::net::place(ip) != cielon_plugin_guard::net::Place::Public {
+                    return attempt.error("refusing redirect to non-public IP address");
+                }
+            } else if cielon_plugin_guard::net::risky(host) {
+                return attempt.error("refusing redirect to private or local host");
+            }
+            attempt.follow()
+        }))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -3950,6 +4002,60 @@ mod tests {
     impl cielon_rpc::RpcService for NoopRpc {
         async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
             Err(RpcError::UnknownMethod(method.to_owned()))
+        }
+    }
+
+    #[tokio::test]
+    async fn upsert_server_rejects_non_loopback_cleartext_http_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = EngineProfile::local(dir.path()).unwrap();
+        let mgr = McpServers::with_vault_client(&profile, dir.path(), "dev-1", None);
+        let req_for = |id: &str, url: &str| UpsertMcpServerRequest {
+            id: Some(id.into()),
+            name: id.into(),
+            preset: None,
+            transport: McpTransport::Http,
+            url: Some(url.into()),
+            command: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            auth_kind: McpAuthKind::None,
+            bearer_token: None,
+            headers: BTreeMap::new(),
+            oauth_client_id: None,
+            oauth_client_secret: None,
+            oauth_scopes: Vec::new(),
+            enabled: Some(true),
+            local_only: true,
+            account_label: None,
+        };
+
+        for bad in [
+            "http://evil.example/mcp",
+            "http://10.0.0.1/mcp",
+            "http://169.254.169.254/latest/meta-data",
+            "http://192.168.1.5:8080/mcp",
+            "http://0.0.0.0:8080/mcp",
+            "http://localhost.evil.com/mcp",
+            "http://[::ffff:127.0.0.1]:8080/mcp",
+            "ftp://example.com/mcp",
+        ] {
+            let err = mgr.upsert_server(req_for("bad", bad)).await.unwrap_err();
+            assert!(
+                err.contains("https://") || err.contains("http://"),
+                "{bad}: unexpected error {err}"
+            );
+        }
+
+        for (id, ok) in [
+            ("https-ok", "https://mcp.example.com/mcp"),
+            ("loopback-v4", "http://127.0.0.1:8080/mcp"),
+            ("loopback-name", "http://localhost:8080/mcp"),
+            ("loopback-v6", "http://[::1]:8080/mcp"),
+        ] {
+            mgr.upsert_server(req_for(id, ok))
+                .await
+                .unwrap_or_else(|e| panic!("{ok} should be allowed: {e}"));
         }
     }
 }

@@ -659,7 +659,61 @@ impl EngineRpc {
                 Ok(params)
             }
 
-            methods::UPLOAD_CHUNK | methods::UPLOAD_COMMIT => Ok(params),
+            methods::UPLOAD_CHUNK | methods::UPLOAD_COMMIT => {
+                let target_chat = match params.get("chatId") {
+                    None | Some(Value::Null) => grant.chat_id.as_str(),
+                    Some(Value::String(chat_id)) => {
+                        self.ensure_shared_chat_scope(chat_id, grant)?;
+                        chat_id.as_str()
+                    }
+                    Some(_) => return Err(denied("chatId must be a string")),
+                };
+                let share = self
+                    .org_sync
+                    .share_for(target_chat)
+                    .or_else(|| self.org_sync.share_for(&grant.root_chat_id))
+                    .ok_or_else(|| denied("Shared access has ended"))?;
+                if share.org_id != grant.org_id
+                    || share.root_chat_id != grant.root_chat_id
+                    || share.host_device_id != self.doc_host.device_id()
+                    || share.host_kind != grant.host_kind
+                    || grant.user_id.trim().is_empty()
+                    || share.frozen
+                    || share.archived
+                {
+                    return Err(denied("The shared upload grant is no longer valid"));
+                }
+                let upload_id = params
+                    .get("uploadId")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| denied(format!("{method} requires uploadId")))?;
+                let owner = crate::uploads::PeerUploadOwner {
+                    org_id: grant.org_id.clone(),
+                    chat_id: grant.root_chat_id.clone(),
+                    user_id: grant.user_id.clone(),
+                };
+                if method == methods::UPLOAD_CHUNK {
+                    let data = params
+                        .get("data")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| denied("UploadChunk requires data"))?;
+                    let seq = params.get("seq").and_then(|v| v.as_u64());
+                    self.uploads
+                        .validate_peer_chunk(&owner, upload_id, data.len(), seq)
+                        .map_err(super::engine_rpc_error)?;
+                } else {
+                    let file_name = params
+                        .get("fileName")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| denied("UploadCommit requires fileName"))?;
+                    self.uploads
+                        .validate_peer_commit(&owner, upload_id, file_name)
+                        .map_err(super::engine_rpc_error)?;
+                }
+                Ok(params)
+            }
 
             methods::FETCH_TOOL_BLOB => {
                 let blob_ref = params
@@ -1515,6 +1569,176 @@ mod tests {
                 "{method} must fail with archived PermissionDenied, got {err:?}"
             );
         }
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn shared_peer_uploads_enforce_share_binding_ownership_and_no_overwrite() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD as BASE64;
+        use cielon_rpc::{Caller, RpcReply, RpcService as _, with_caller};
+
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("repo");
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::create_dir_all(dir.path().join("engine")).unwrap();
+        std::fs::write(dir.path().join("engine/device-id"), "org-cloud-upload-test").unwrap();
+
+        let registry = Arc::new(crate::default_registry());
+        let core = crate::EngineCore::assemble(
+            &dir.path().join("engine"),
+            registry,
+            cielon_proto::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let dev_id = core.device_id.clone();
+        core.workspace
+            .create_space("sp-1", &dev_id, checkout.to_str().unwrap(), Some("Repo".into()), true)
+            .unwrap();
+        core.workspace
+            .create_chat("chat-shared", Some("sp-1"), Some(&dev_id), None, Some(checkout.to_string_lossy().into_owned()))
+            .unwrap();
+        core.workspace
+            .create_chat("chat-private", None, Some(&dev_id), None, None)
+            .unwrap();
+
+        let share = |frozen: bool| cielon_proto::ShareSummary {
+            chat_id: "chat-shared".into(),
+            root_chat_id: "chat-shared".into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-owner".into(),
+            host_device_id: dev_id.clone(),
+            host_kind: SessionHostKind::OrgCloud,
+            space_id: Some("sp-1".into()),
+            role: ShareRole::Owner,
+            frozen,
+            ..Default::default()
+        };
+        core.org_sync.seed_shares_for_test(vec![share(false)]);
+
+        // Host already committed a private upload.
+        core.uploads
+            .append("host0001-orig", &BASE64.encode(b"host-secret"), Some(0))
+            .unwrap();
+        let host_path = core.uploads.commit("host0001-orig", "doc.png").unwrap();
+        // Host has an in-progress staged upload.
+        core.uploads
+            .append("host0002-wip", &BASE64.encode(b"part0"), Some(0))
+            .unwrap();
+
+        let rpc = core.rpc_service();
+        let make_grant = |user_id: &str| SharedPeerGrant {
+            user_id: user_id.into(),
+            org_id: "org-1".into(),
+            chat_id: "chat-shared".into(),
+            root_chat_id: "chat-shared".into(),
+            space_id: Some("sp-1".into()),
+            role: ShareRole::Driver,
+            host_kind: SessionHostKind::OrgCloud,
+            allow_file_write: false,
+            allow_terminal: false,
+            owner_only_approvals: true,
+        };
+        let as_peer = |user_id: &str, method: &'static str, params: Value| {
+            let rpc = rpc.clone();
+            let caller = Caller::Peer {
+                device: Some("peer-dev".into()),
+                grant: Some(make_grant(user_id)),
+            };
+            with_caller(caller, async move { rpc.handle(method, params).await })
+        };
+
+        // 1. Out-of-scope chatId is rejected.
+        assert!(matches!(
+            as_peer(
+                "u-alice",
+                methods::UPLOAD_CHUNK,
+                json!({ "chatId": "chat-private", "uploadId": "up-bad-1", "seq": 0, "data": BASE64.encode(b"hi") })
+            )
+            .await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+
+        // 2. Peer cannot append to or commit a host-staged upload.
+        assert!(matches!(
+            as_peer(
+                "u-alice",
+                methods::UPLOAD_CHUNK,
+                json!({ "uploadId": "host0002-wip", "seq": 1, "data": BASE64.encode(b"evil") })
+            )
+            .await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            as_peer(
+                "u-alice",
+                methods::UPLOAD_COMMIT,
+                json!({ "uploadId": "host0002-wip", "fileName": "wip.png" })
+            )
+            .await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+
+        // 3. Peer cannot overwrite an existing host upload via 8-char prefix collision.
+        as_peer(
+            "u-alice",
+            methods::UPLOAD_CHUNK,
+            json!({ "uploadId": "host0001-evil", "seq": 0, "data": BASE64.encode(b"pwned") }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            as_peer(
+                "u-alice",
+                methods::UPLOAD_COMMIT,
+                json!({ "uploadId": "host0001-evil", "fileName": "doc.png" })
+            )
+            .await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+        assert_eq!(std::fs::read(&host_path).unwrap(), b"host-secret");
+
+        // 4. Alice stages an upload; Bob cannot append or commit Alice's upload; Alice can commit it.
+        as_peer(
+            "u-alice",
+            methods::UPLOAD_CHUNK,
+            json!({ "uploadId": "peer0001-alice", "seq": 0, "data": BASE64.encode(b"alice-ok") }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            as_peer(
+                "u-bob",
+                methods::UPLOAD_COMMIT,
+                json!({ "uploadId": "peer0001-alice", "fileName": "ok.png" })
+            )
+            .await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+        let RpcReply::Value(reply) = as_peer(
+            "u-alice",
+            methods::UPLOAD_COMMIT,
+            json!({ "uploadId": "peer0001-alice", "fileName": "ok.png" }),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected value");
+        };
+        assert_eq!(std::fs::read(reply["path"].as_str().unwrap()).unwrap(), b"alice-ok");
+
+        // 5. Frozen share blocks uploads.
+        core.org_sync.seed_shares_for_test(vec![share(true)]);
+        assert!(matches!(
+            as_peer(
+                "u-alice",
+                methods::UPLOAD_CHUNK,
+                json!({ "uploadId": "peer0002-frozen", "seq": 0, "data": BASE64.encode(b"no") })
+            )
+            .await,
+            Err(RpcError::PermissionDenied(_))
+        ));
 
         core.shutdown().await;
     }

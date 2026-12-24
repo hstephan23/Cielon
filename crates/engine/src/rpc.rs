@@ -6565,7 +6565,9 @@ impl RpcService for EngineRpc {
         // Capture attribution before the first await. A later owner turn must
         // never upgrade the permissions of work that a Driver already submitted.
         let agent_origin = match cielon_rpc::caller() {
-            cielon_rpc::Caller::Agent { chat: None } if method == methods::WATCH_SHARED_CHATS => {
+            cielon_rpc::Caller::Agent { chat: None }
+                if matches!(method, methods::WATCH_SHARED_CHATS | methods::GET_CHAT_SHARE) =>
+            {
                 return Err(RpcError::PermissionDenied(
                     "Cannot verify the originating chat".into(),
                 ));
@@ -6573,7 +6575,10 @@ impl RpcService for EngineRpc {
             cielon_rpc::Caller::Agent { chat: Some(chat) }
                 if matches!(
                     method,
-                    methods::QUEUE_COMMAND | methods::QUEUE_MESSAGE | methods::WATCH_SHARED_CHATS
+                    methods::QUEUE_COMMAND
+                        | methods::QUEUE_MESSAGE
+                        | methods::WATCH_SHARED_CHATS
+                        | methods::GET_CHAT_SHARE
                 ) || (method == methods::UPDATE_DELEGATED_TASK
                     && params["action"] == "enqueueSlot") =>
             {
@@ -7840,6 +7845,9 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&serde_json::json!({ "deviceId": self.doc_host.device_id() }))
             }
             methods::LOCAL_IMPORT_STATUS => {
+                if !cielon_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
                 let importer = self.local_importer()?.clone();
                 let status = tokio::task::spawn_blocking(move || importer.status())
                     .await
@@ -7870,6 +7878,9 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&promoted)
             }
             methods::IMPORT_LOCAL_WORKSPACE => {
+                if !cielon_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied("local caller required".into()));
+                }
                 let importer = self.local_importer()?.clone();
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
                 tokio::task::spawn_blocking(move || {
@@ -9644,21 +9655,39 @@ impl RpcService for EngineRpc {
             methods::UPLOAD_CHUNK => {
                 let p: UploadChunkParams = parse_params(params)?;
                 let uploads = self.uploads.clone();
-                tokio::task::spawn_blocking(move || uploads.append(&p.upload_id, &p.data, p.seq))
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let peer_owner = cielon_rpc::caller().peer_grant().map(|grant| {
+                    crate::uploads::PeerUploadOwner {
+                        org_id: grant.org_id.clone(),
+                        chat_id: grant.root_chat_id.clone(),
+                        user_id: grant.user_id.clone(),
+                    }
+                });
+                tokio::task::spawn_blocking(move || match peer_owner {
+                    Some(owner) => uploads.append_for_peer(&owner, &p.upload_id, &p.data, p.seq),
+                    None => uploads.append(&p.upload_id, &p.data, p.seq),
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+                .map_err(engine_rpc_error)?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::UPLOAD_COMMIT => {
                 let p: UploadCommitParams = parse_params(params)?;
                 let uploads = self.uploads.clone();
-                let path = tokio::task::spawn_blocking(move || {
-                    uploads.commit(&p.upload_id, &p.file_name)
+                let peer_owner = cielon_rpc::caller().peer_grant().map(|grant| {
+                    crate::uploads::PeerUploadOwner {
+                        org_id: grant.org_id.clone(),
+                        chat_id: grant.root_chat_id.clone(),
+                        user_id: grant.user_id.clone(),
+                    }
+                });
+                let path = tokio::task::spawn_blocking(move || match peer_owner {
+                    Some(owner) => uploads.commit_for_peer(&owner, &p.upload_id, &p.file_name),
+                    None => uploads.commit(&p.upload_id, &p.file_name),
                 })
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                .map_err(engine_rpc_error)?;
                 self.doc_host.kick_drains();
                 RpcReply::value(&serde_json::json!({ "path": path }))
             }
@@ -10031,7 +10060,41 @@ impl RpcService for EngineRpc {
                 }))
             }
             methods::GET_CHAT_SHARE => {
+                if matches!(cielon_rpc::caller(), cielon_rpc::Caller::Peer { .. }) {
+                    return Err(RpcError::PermissionDenied(
+                        "GetChatShare is not permitted for peers".into(),
+                    ));
+                }
                 let p: ChatParams = parse_params(params)?;
+                if let cielon_rpc::Caller::Agent { chat } = cielon_rpc::caller() {
+                    let Some(calling_chat) = chat.as_deref().filter(|c| !c.trim().is_empty()) else {
+                        return Err(RpcError::PermissionDenied(
+                            "Cannot verify the originating chat".into(),
+                        ));
+                    };
+                    if let Some(origin) = agent_origin {
+                        if p.chat_id != origin.share_chat_id {
+                            return Err(RpcError::PermissionDenied(
+                                "GetChatShare is restricted to the calling chat's share".into(),
+                            ));
+                        }
+                        let share = self.org_sync.share_for(&origin.share_chat_id).and_then(|mut s| {
+                            s.role = cielon_proto::ShareRole::Unknown;
+                            s.role = s.effective_role(Some(&origin.user_id));
+                            (s.role != cielon_proto::ShareRole::Unknown).then_some(s)
+                        });
+                        return RpcReply::value(&serde_json::json!({ "share": share }));
+                    }
+                    let chats = self.workspace.read_chats().unwrap_or_default();
+                    let in_scope = p.chat_id == calling_chat
+                        || self.chat_has_ancestor(&p.chat_id, calling_chat, &chats)
+                        || cielon_proto::voice::is_orchestrator_chat(calling_chat);
+                    if !in_scope {
+                        return Err(RpcError::PermissionDenied(
+                            "GetChatShare is restricted to the calling chat".into(),
+                        ));
+                    }
+                }
                 let share = match self.org_sync.get_share(&p.chat_id).await {
                     Ok(share) => share,
                     Err(crate::EngineError::Other(msg))
@@ -10044,6 +10107,11 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&serde_json::json!({ "share": share }))
             }
             methods::UPDATE_CHAT_SHARE => {
+                if !cielon_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied(
+                        "UpdateChatShare is not permitted for non-local callers".into(),
+                    ));
+                }
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
                 struct Params {
@@ -10233,6 +10301,11 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&serde_json::json!({ "share": share }))
             }
             methods::DELETE_CHAT_SHARE => {
+                if !cielon_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied(
+                        "DeleteChatShare is not permitted for non-local callers".into(),
+                    ));
+                }
                 let p: ChatParams = parse_params(params)?;
                 self.org_sync
                     .delete_share(&p.chat_id)
@@ -10241,6 +10314,11 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::ADD_CHAT_SHARE_MEMBER => {
+                if !cielon_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied(
+                        "AddChatShareMember is not permitted for non-local callers".into(),
+                    ));
+                }
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
                 struct Params {
@@ -10259,6 +10337,11 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&serde_json::json!({ "share": share }))
             }
             methods::REMOVE_CHAT_SHARE_MEMBER => {
+                if !cielon_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied(
+                        "RemoveChatShareMember is not permitted for non-local callers".into(),
+                    ));
+                }
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
                 struct Params {
@@ -10931,6 +11014,11 @@ impl RpcService for EngineRpc {
                 }))
             }
             methods::REQUEST_CHAT_CONTROL => {
+                if !cielon_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied(
+                        "RequestChatControl is not permitted for non-local callers".into(),
+                    ));
+                }
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
                 struct Params {
@@ -10964,6 +11052,11 @@ impl RpcService for EngineRpc {
                 }))
             }
             methods::UPDATE_CHAT_CONTROL_GRANT => {
+                if !cielon_rpc::caller().is_local() {
+                    return Err(RpcError::PermissionDenied(
+                        "UpdateChatControlGrant is not permitted for non-local callers".into(),
+                    ));
+                }
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
                 struct Params {
@@ -18331,5 +18424,186 @@ mod m3_tests {
 
         runner.shutdown().await;
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn local_import_share_mutations_control_grants_and_get_chat_share_enforce_caller_boundaries() {
+        use cielon_proto::{OrgShareRole, ShareMember, ShareRole, ShareSummary};
+        let root = tempfile::tempdir().unwrap();
+        let registry = Arc::new(crate::default_registry());
+        let core = crate::EngineCore::assemble(root.path(), registry, HarnessId::Mock, None).unwrap();
+        core.workspace
+            .create_chat("chat-own", None, Some(&core.device_id), None, None)
+            .unwrap();
+        core.workspace
+            .create_chat("chat-secret", None, Some(&core.device_id), None, None)
+            .unwrap();
+        core.workspace
+            .create_chat_with_parent(
+                "chat-child",
+                None,
+                Some(&core.device_id),
+                None,
+                None,
+                Some("chat-own".into()),
+            )
+            .unwrap();
+
+        let make_share = |id: &str, members| ShareSummary {
+            chat_id: id.into(),
+            root_chat_id: id.into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-owner".into(),
+            host_device_id: core.device_id.clone(),
+            role: ShareRole::Owner,
+            org_role: OrgShareRole::None,
+            members,
+            ..Default::default()
+        };
+        core.org_sync.seed_shares_for_test(vec![
+            make_share(
+                "chat-own",
+                vec![ShareMember {
+                    user_id: "u-driver".into(),
+                    role: ShareRole::Driver,
+                    invited_by: "u-owner".into(),
+                    created_at: 1,
+                }],
+            ),
+            make_share("chat-secret", vec![]),
+        ]);
+        let rpc = core.rpc_service();
+
+        let ungranted_peer = cielon_rpc::Caller::Peer {
+            device: Some("peer-dev".into()),
+            grant: None,
+        };
+
+        // 1. LOCAL_IMPORT_STATUS & IMPORT_LOCAL_WORKSPACE require Caller::Local.
+        for method in [methods::LOCAL_IMPORT_STATUS, methods::IMPORT_LOCAL_WORKSPACE] {
+            for caller in [
+                ungranted_peer.clone(),
+                cielon_rpc::Caller::Agent { chat: Some("chat-own".into()) },
+                cielon_rpc::Caller::Agent { chat: None },
+            ] {
+                let res = cielon_rpc::with_caller(caller.clone(), rpc.handle(method, serde_json::json!({}))).await;
+                assert!(
+                    matches!(res, Err(RpcError::PermissionDenied(_))),
+                    "{method} must deny {caller:?}"
+                );
+            }
+        }
+
+        // 2. Share & control-grant mutation RPCs must reject Caller::Peer { grant: None } and agents.
+        for (method, params) in [
+            (
+                methods::UPDATE_CHAT_SHARE,
+                serde_json::json!({ "chatId": "chat-own", "orgRole": "viewer" }),
+            ),
+            (
+                methods::DELETE_CHAT_SHARE,
+                serde_json::json!({ "chatId": "chat-own" }),
+            ),
+            (
+                methods::ADD_CHAT_SHARE_MEMBER,
+                serde_json::json!({ "chatId": "chat-own", "userId": "u-x", "role": "viewer" }),
+            ),
+            (
+                methods::REMOVE_CHAT_SHARE_MEMBER,
+                serde_json::json!({ "chatId": "chat-own", "userId": "u-x" }),
+            ),
+            (
+                methods::REQUEST_CHAT_CONTROL,
+                serde_json::json!({ "chatId": "chat-own", "scope": "drive" }),
+            ),
+            (
+                methods::UPDATE_CHAT_CONTROL_GRANT,
+                serde_json::json!({ "chatId": "chat-own", "grantId": "g1", "action": "approve" }),
+            ),
+        ] {
+            let peer_res = cielon_rpc::with_caller(
+                ungranted_peer.clone(),
+                rpc.handle(method, params.clone()),
+            )
+            .await;
+            assert!(
+                matches!(peer_res, Err(RpcError::PermissionDenied(_))),
+                "{method} must reject Caller::Peer {{ grant: None }}"
+            );
+            let agent_res = cielon_rpc::with_caller(
+                cielon_rpc::Caller::Agent { chat: Some("chat-own".into()) },
+                rpc.handle(method, params),
+            )
+            .await;
+            assert!(
+                matches!(agent_res, Err(RpcError::PermissionDenied(_))),
+                "{method} must reject Caller::Agent"
+            );
+        }
+
+        // 3. GET_CHAT_SHARE enforces caller boundaries.
+        // Peer (even grant=None) denied.
+        assert!(matches!(
+            cielon_rpc::with_caller(
+                ungranted_peer,
+                rpc.handle(methods::GET_CHAT_SHARE, serde_json::json!({ "chatId": "chat-own" })),
+            )
+            .await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+        // Unpinned agent denied.
+        assert!(matches!(
+            cielon_rpc::with_caller(
+                cielon_rpc::Caller::Agent { chat: None },
+                rpc.handle(methods::GET_CHAT_SHARE, serde_json::json!({ "chatId": "chat-own" })),
+            )
+            .await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+        // Driver turn in chat-own: cannot read chat-secret; reading chat-own returns Driver role.
+        core.doc_host
+            .record_turn_author("chat-own", Some("u-driver"), None);
+        assert!(matches!(
+            cielon_rpc::with_caller(
+                cielon_rpc::Caller::Agent { chat: Some("chat-own".into()) },
+                rpc.handle(methods::GET_CHAT_SHARE, serde_json::json!({ "chatId": "chat-secret" })),
+            )
+            .await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+        let RpcReply::Value(driver_share) = cielon_rpc::with_caller(
+            cielon_rpc::Caller::Agent { chat: Some("chat-own".into()) },
+            rpc.handle(methods::GET_CHAT_SHARE, serde_json::json!({ "chatId": "chat-own" })),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected value");
+        };
+        assert_eq!(driver_share["share"]["chatId"], "chat-own");
+        assert_eq!(driver_share["share"]["role"], "driver");
+
+        // Owner turn in chat-own: still cannot query unrelated chat-secret, can query own chat.
+        core.doc_host
+            .record_turn_author("chat-own", Some("u-owner"), None);
+        assert!(matches!(
+            cielon_rpc::with_caller(
+                cielon_rpc::Caller::Agent { chat: Some("chat-own".into()) },
+                rpc.handle(methods::GET_CHAT_SHARE, serde_json::json!({ "chatId": "chat-secret" })),
+            )
+            .await,
+            Err(RpcError::PermissionDenied(_))
+        ));
+        let RpcReply::Value(owner_share) = cielon_rpc::with_caller(
+            cielon_rpc::Caller::Agent { chat: Some("chat-own".into()) },
+            rpc.handle(methods::GET_CHAT_SHARE, serde_json::json!({ "chatId": "chat-own" })),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected value");
+        };
+        assert_eq!(owner_share["share"]["chatId"], "chat-own");
+        assert_eq!(owner_share["share"]["role"], "owner");
+
+        core.shutdown().await;
     }
 }
