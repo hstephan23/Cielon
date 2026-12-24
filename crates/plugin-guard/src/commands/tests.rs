@@ -1064,3 +1064,87 @@ fn git_index_path_enforces_containment_and_rejects_symlinks() {
         );
     }
 }
+
+fn assert_index_access(cwd: &Path, index: &Path, allowed: bool) {
+    let args = s(&["read-tree", &format!("--index-output={}", index.display()), "-m", "HEAD"]);
+    let env = json!({ "cwd": cwd, "env": { "GIT_INDEX_FILE": index } });
+    assert_eq!(git_args(&args, Some(cwd)).is_ok(), allowed, "{args:?}");
+    assert_eq!(env_of(&env).is_ok(), allowed, "{env}");
+}
+
+#[test]
+fn git_index_from_subdirectory_uses_only_the_nearest_repo() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().canonicalize().unwrap();
+    let cwd = repo.join("src/nested");
+    let git = repo.join(".git");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir(&git).unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let index = git.join("foo.index");
+    assert_index_access(&cwd, &index, true);
+    std::fs::write(repo.join("src/.git"), "invalid").unwrap();
+    assert_index_access(&cwd, &index, false);
+}
+
+#[test]
+fn git_index_requires_reciprocal_worktree_pointers_and_exact_parent() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let main = root.join("main/.git");
+    let git = main.join("worktrees/topic");
+    let tree = root.join("topic");
+    let marker = tree.join(".git");
+    let back = git.join("gitdir");
+    let index = git.join("zeron-git.index");
+    std::fs::create_dir_all(tree.join("src")).unwrap();
+    std::fs::create_dir_all(git.join("nested")).unwrap();
+    for dir in [main.clone(), git.clone(), git.join("nested")] {
+        std::fs::write(dir.join("HEAD"), "ref: refs/heads/topic\n").unwrap();
+    }
+
+    std::fs::write(&marker, format!("gitdir: {}\n", main.display())).unwrap();
+    assert_index_access(&tree, &main.join("foo.index"), false);
+    std::fs::write(&marker, format!("gitdir: {}\n", git.display())).unwrap();
+    std::fs::write(&back, format!("{}\n", main.join("HEAD").display())).unwrap();
+    assert_index_access(&tree, &index, false);
+    std::fs::write(&back, format!("{}\n", marker.display())).unwrap();
+    assert_index_access(&tree, &index, true);
+    assert_index_access(&tree.join("src"), &index, true);
+    assert_index_access(&tree, &main.join("foo.index"), false);
+    assert_index_access(&tree, &git.join("nested/foo.index"), false);
+    assert_index_access(&tree, &git.join("../../foo.index"), false);
+    assert_index_access(&tree, &git.join("./foo.index"), false);
+
+    let relative = "gitdir: ../main/.git/worktrees/topic";
+    std::fs::write(&marker, format!("{relative}\n")).unwrap();
+    std::fs::write(&back, "../../../../topic/.git\n").unwrap();
+    assert_index_access(&tree, &index, true);
+    std::fs::write(&back, format!("../../../../topic/.git{}", " ".repeat(4096))).unwrap();
+    assert_index_access(&tree, &index, false);
+    std::fs::write(&back, "../../../../topic/.git\n").unwrap();
+    for bad in [format!("{relative}\nextra\n"), format!("{relative}{}", " ".repeat(4096))] {
+        std::fs::write(&marker, bad).unwrap();
+        assert_index_access(&tree, &index, false);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        std::fs::write(&marker, relative).unwrap();
+        for path in [&marker, &back, &git.join("HEAD"), &git] {
+            let real = path.with_extension("real");
+            std::fs::rename(path, &real).unwrap();
+            symlink(&real, path).unwrap();
+            assert_index_access(&tree, &index, false);
+            std::fs::remove_file(path).unwrap();
+            std::fs::rename(real, path).unwrap();
+        }
+        symlink(&git, root.join("alias")).unwrap();
+        std::fs::write(&marker, "gitdir: ../alias/\n").unwrap();
+        assert_index_access(&tree, &index, false);
+        std::fs::write(&marker, relative).unwrap();
+        symlink(&main, root.join("other")).unwrap();
+        assert_index_access(&tree, &root.join("other/worktrees/topic/foo.index"), false);
+    }
+}
