@@ -4,7 +4,7 @@ import { getNamedStub, resolveCloudLocationHint } from "./location";
 import { parseMachine } from "./policy";
 import { activeProviderName, sandboxProvider } from "./providers";
 import { GcpProvider } from "./providers/gcp";
-import type { SandboxMachine } from "./sandbox-provider";
+import { SandboxError, type SandboxMachine } from "./sandbox-provider";
 
 export type PoolMode = "running" | "suspended";
 export type PoolVmState = "booting" | "ready" | "suspending" | "suspended";
@@ -197,6 +197,24 @@ export class CloudPool extends DurableObject<Env> {
     return this.withLock(() => this.claimLocked(machine, env, claimKey));
   }
 
+  private async deleteAndTombstone(gcp: GcpProvider, sandboxId: string): Promise<void> {
+    const sql = this.sql();
+    sql.exec("DELETE FROM pool_vms WHERE sandbox_id = ?", sandboxId);
+    sql.exec(
+      "INSERT OR REPLACE INTO pool_tombstones (sandbox_id, created_at) VALUES (?, ?)",
+      sandboxId,
+      Date.now()
+    );
+    try {
+      const res = await gcp.delete(sandboxId);
+      if (!res.operationId) {
+        sql.exec("DELETE FROM pool_tombstones WHERE sandbox_id = ?", sandboxId);
+      }
+    } catch (e) {
+      console.warn("cloud pool: deleting discarded candidate failed; tombstone retained", sandboxId, String(e));
+    }
+  }
+
   private async claimLocked(
     machine: SandboxMachine,
     env: Record<string, string>,
@@ -209,16 +227,44 @@ export class CloudPool extends DurableObject<Env> {
     if (claimKey) {
       const existing = [
         ...sql.exec(
-          "SELECT sandbox_id, created_at FROM pool_claims WHERE claim_key = ? AND status = 'claimed' LIMIT 1",
+          "SELECT sandbox_id, status, created_at FROM pool_claims WHERE claim_key = ? LIMIT 1",
           claimKey
         )
-      ] as unknown as { sandbox_id: string; created_at: number }[];
+      ] as unknown as { sandbox_id: string; status: string; created_at: number }[];
       if (existing[0]) {
-        return {
-          sandboxId: existing[0].sandbox_id,
-          createdAt: existing[0].created_at,
-          poolHit: true
-        };
+        if (existing[0].status === "claimed") {
+          return {
+            sandboxId: existing[0].sandbox_id,
+            createdAt: existing[0].created_at,
+            poolHit: true
+          };
+        }
+        if (existing[0].status === "claiming") {
+          const priorId = existing[0].sandbox_id;
+          try {
+            await gcp.claimStandby(priorId, env, machine, { allowResumeClaim: true });
+            const claimedAt = Date.now();
+            sql.exec(
+              "UPDATE pool_claims SET status = 'claimed', created_at = ? WHERE claim_key = ? AND sandbox_id = ?",
+              claimedAt,
+              claimKey,
+              priorId
+            );
+            await this.scheduleAlarm(REFILL_ALARM_MS);
+            return {
+              sandboxId: priorId,
+              createdAt: claimedAt,
+              poolHit: true
+            };
+          } catch (e) {
+            console.warn("cloud pool: resuming interrupted claim failed; discarding candidate", priorId, String(e));
+            sql.exec("DELETE FROM pool_claims WHERE claim_key = ? AND sandbox_id = ?", claimKey, priorId);
+            const ownedByOther = e instanceof SandboxError && e.providerCode === "already_claimed_other";
+            if (!ownedByOther) {
+              await this.deleteAndTombstone(gcp, priorId);
+            }
+          }
+        }
       }
     }
 
@@ -299,12 +345,14 @@ export class CloudPool extends DurableObject<Env> {
     sql.exec("DELETE FROM pool_tombstones WHERE created_at < ?", cutoff);
 
     // Since reconcileLocked holds `this.gate`, any leftover 'claiming' row is from
-    // an evicted/crashed claim and must be tombstoned rather than handed to another user.
+    // an evicted/crashed claim and must be tombstoned and deleted explicitly
+    // (claimStandby may already have relabeled managed-by away from cielon-cloud-pool).
     const abandonedClaims = [
       ...sql.exec("SELECT claim_key, sandbox_id FROM pool_claims WHERE status = 'claiming'")
     ] as unknown as { claim_key: string; sandbox_id: string }[];
     for (const row of abandonedClaims) {
       sql.exec("DELETE FROM pool_claims WHERE claim_key = ?", row.claim_key);
+      sql.exec("DELETE FROM pool_vms WHERE sandbox_id = ?", row.sandbox_id);
       sql.exec("INSERT OR REPLACE INTO pool_tombstones (sandbox_id, created_at) VALUES (?, ?)", row.sandbox_id, now);
     }
 
@@ -328,6 +376,26 @@ export class CloudPool extends DurableObject<Env> {
     }
 
     let reaped = 0;
+    // Explicitly delete tombstoned VMs that no longer appear in listStandby()
+    // (e.g., relabeled to cielon-cloud before an interrupted/failed claimStandby).
+    for (const sandboxId of tombstonedIds) {
+      if (claimedIds.has(sandboxId)) {
+        sql.exec("DELETE FROM pool_tombstones WHERE sandbox_id = ?", sandboxId);
+        continue;
+      }
+      if (liveIds.has(sandboxId)) continue;
+      try {
+        const res = await gcp.delete(sandboxId);
+        if (res.operationId) {
+          reaped++;
+        } else {
+          sql.exec("DELETE FROM pool_tombstones WHERE sandbox_id = ?", sandboxId);
+        }
+      } catch (e) {
+        console.warn("cloud pool: reap tombstoned VM failed", sandboxId, String(e));
+      }
+    }
+
     let keptForTarget = 0;
     const preferSuspend = mode === "suspended" && gcp.capabilities.supportsSuspend === true;
 
@@ -429,9 +497,14 @@ export class CloudPool extends DurableObject<Env> {
     }
 
     const st = this.status();
+    const pendingTombstones =
+      ([...sql.exec("SELECT COUNT(*) AS cnt FROM pool_tombstones")] as unknown as { cnt: number }[])[0]?.cnt ?? 0;
     if (target > 0) {
-      const needsFastTick = st.booting > 0 || st.suspending > 0 || st.ready + st.suspended < target;
+      const needsFastTick =
+        st.booting > 0 || st.suspending > 0 || st.ready + st.suspended < target || pendingTombstones > 0;
       await this.scheduleAlarm(needsFastTick ? SETTLE_ALARM_MS : STEADY_ALARM_MS);
+    } else if (pendingTombstones > 0) {
+      await this.scheduleAlarm(SETTLE_ALARM_MS);
     }
     return { ...st, created, reaped };
   }

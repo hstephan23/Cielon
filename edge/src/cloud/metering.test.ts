@@ -73,8 +73,31 @@ describe("planReconcile", () => {
     const now = at("2026-09-30T00:30:00Z");
     const tasks = planReconcile([sandbox], [], now);
     expect(tasks).toEqual([
-      { day: "2026-09-29", provider: "boat", sandboxId: "bx_a", sandboxType: "default", since: at("2026-09-29T00:00:00Z"), until: at("2026-09-30T00:00:00Z"), fetch: true, close: false, deleted: false },
+      { day: "2026-09-29", provider: "boat", sandboxId: "bx_a", sandboxType: "default", since: at("2026-09-29T22:00:00Z"), until: at("2026-09-30T00:00:00Z"), fetch: true, close: false, deleted: false },
       { day: "2026-09-30", provider: "boat", sandboxId: "bx_a", sandboxType: "default", since: at("2026-09-30T00:00:00Z"), until: now, fetch: true, close: false, deleted: false }
+    ]);
+  });
+
+  it("clamps the first day window since to sandbox.createdAt so warm-pool standby time is never billed", () => {
+    const warmPoolClaimed: SandboxRecord = {
+      provider: "gcp",
+      sandboxId: "cielon-pool-warm1",
+      type: "default",
+      createdAt: at("2026-12-20T14:00:00Z")
+    };
+    const tasks = planReconcile([warmPoolClaimed], [], at("2026-12-20T15:00:00Z"));
+    expect(tasks).toEqual([
+      {
+        day: "2026-12-20",
+        provider: "gcp",
+        sandboxId: "cielon-pool-warm1",
+        sandboxType: "default",
+        since: at("2026-12-20T14:00:00Z"),
+        until: at("2026-12-20T15:00:00Z"),
+        fetch: true,
+        close: false,
+        deleted: false
+      }
     ]);
   });
 

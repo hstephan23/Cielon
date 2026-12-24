@@ -14,7 +14,7 @@ import {
 import { orgCloudAccountName } from "../../src/cloud/policy";
 import type { OrgCloudAccount } from "../../src/cloud/org-cloud-account";
 import type { SessionRecord } from "../../src/cloud/cloud-account";
-import { call, enroll, enrollCodeFor, REPO, runnerKey } from "./cloud-helpers";
+import { boatControl, boatState, call, CURRENT_CLIENT, enroll, enrollCodeFor, REPO, runnerKey, runnerToken } from "./cloud-helpers";
 
 const newId = (prefix: string) => `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
 const DAY = 86_400_000;
@@ -438,5 +438,126 @@ describe("Org Cloud transfer resumability, needsAdmin freeze, and usage attribut
       error: "member_spend_cap_exceeded"
     });
     expect(await orgStub(orgId).autoWake({ orgId, userId: bob }, deviceId, "https://edge.test")).toBe(false);
+  });
+
+  it("allows beginFresh/retry on a data_expired OrgCloud session to re-enroll a new Ed25519 key in Vault (isAdmin: true)", async () => {
+    const orgId = newId("org_fresh");
+    const admin = newId("user_admin");
+    const member = newId("user_member");
+    const adminTok = `Bearer ${admin}@${orgId}`;
+    const memberTok = `Bearer ${member}@${orgId}`;
+    const chatId = newId("chat_fresh");
+    await seedMember(orgId, admin, "admin");
+    await seedMember(orgId, member, "member");
+
+    await runInDurableObject(orgStub(orgId), (instance) => {
+      const sql = (instance as unknown as { sql(): SqlStorage }).sql();
+      ensureMeteringTables(sql);
+      addCredits(sql, { at: Date.now(), credits: 500, reason: "seed" });
+    });
+    expect((await call("POST", `/cloud/org/${orgId}/enable`, adminTok, {})).status).toBe(200);
+
+    // Non-admin org member creates an org cloud session and enrolls key K1.
+    const createRes = await call("POST", `/cloud/org/${orgId}/sessions`, memberTok, {
+      chatId,
+      spaceId: "sp1",
+      repo: REPO
+    });
+    expect(createRes.status).toBe(200);
+    const { deviceId } = (await createRes.json()) as { deviceId: string };
+    const code1 = await enrollCodeFor(deviceId);
+    const key1 = await runnerKey();
+    expect((await enroll({ orgId, userId: member }, deviceId, code1, key1.publicKey)).status).toBe(200);
+
+    const readSession = async () =>
+      (
+        (await (await call("GET", `/cloud/org/${orgId}/sessions`, memberTok, undefined, CURRENT_CLIENT)).json()) as {
+          sessions: { chatId: string; state: string; sandbox?: { id: string } }[];
+        }
+      ).sessions.find((s) => s.chatId === chatId);
+
+    await expect.poll(async () => (await readSession())?.state, { timeout: 15_000, interval: 50 }).toBe("ready");
+    const firstSandboxId = (await readSession())!.sandbox!.id;
+
+    // Sleep and expire the sandbox snapshot so waking transitions the session to data_expired.
+    expect((await call("POST", `/cloud/org/${orgId}/sessions/${chatId}/sleep`, memberTok, {})).status).toBe(200);
+    await expect.poll(async () => (await readSession())?.state, { timeout: 15_000, interval: 50 }).toBe("sleeping");
+    await boatControl("__set", { sandboxId: firstSandboxId, dataExpiredAt: new Date(Date.now() - 60_000).toISOString() });
+    expect((await call("POST", `/cloud/org/${orgId}/sessions/${chatId}/wake`, memberTok, {})).status).toBe(200);
+    await expect.poll(async () => (await readSession())?.state, { timeout: 15_000, interval: 50 }).toBe("data_expired");
+
+    // Retry triggers beginFresh() preserving the same deviceId with a replacement VM and new Ed25519 key K2.
+    const retryRes = await call("POST", `/cloud/org/${orgId}/sessions/${chatId}/retry`, memberTok, {});
+    expect(retryRes.status).toBe(200);
+
+    let secondSandboxId: string | undefined;
+    await expect
+      .poll(async () => {
+        const s = await readSession();
+        secondSandboxId = s?.sandbox?.id && s.sandbox.id !== firstSandboxId ? s.sandbox.id : undefined;
+        return secondSandboxId;
+      }, { timeout: 15_000, interval: 50 })
+      .toBeTruthy();
+
+    const replacementSandbox = (await boatState()).sandboxes.find((s) => s.id === secondSandboxId)!;
+    const code2 = replacementSandbox.env.ZERON_RUNNER_ENROLL!.split(".").at(-1)!;
+    expect(code2).not.toBe(code1);
+    const key2 = await runnerKey();
+
+    // Enforce real VaultDevices.enroll semantics directly on OrgCloudAccount's VAULT binding:
+    // an already-enrolled unowned (ownerUserId == null) org cloud device MUST reject key rotation
+    // with 403 forbidden unless caller.isAdmin === true!
+    const enrollResult = await runInDurableObject(orgStub(orgId), async (instance) => {
+      const acct = instance as unknown as OrgCloudAccount & { env: Env };
+      const origEnv = acct.env;
+      const recordedCallers: unknown[] = [];
+      const strictVault = {
+        enrollDevice: async (
+          caller: { userId: string; orgId: string; kind: string; scope?: string; isAdmin?: boolean },
+          req: { deviceId: string; kind: string; publicKey: string; ownerUserId?: string }
+        ) => {
+          recordedCallers.push(caller);
+          const isAdmin = caller.scope === "personal" ? true : caller.isAdmin === true;
+          // Device was previously enrolled with owner_user_id = NULL and public_key = key1.publicKey
+          if (!isAdmin && req.publicKey !== key1.publicKey) {
+            return {
+              ok: false as const,
+              error: "forbidden" as const,
+              message: "cannot modify or claim an unowned device",
+              status: 403
+            };
+          }
+          return origEnv.VAULT!.enrollDevice(caller as never, req as never);
+        }
+      };
+      acct.env = new Proxy(origEnv, {
+        get(target, prop, receiver) {
+          if (prop === "VAULT") return strictVault;
+          return Reflect.get(target, prop, receiver);
+        }
+      });
+      try {
+        const res = await acct.enroll({
+          orgId,
+          userId: member,
+          deviceId,
+          code: code2,
+          publicKey: key2.publicKey
+        });
+        return { res, recordedCallers };
+      } finally {
+        acct.env = origEnv;
+      }
+    });
+
+    expect(enrollResult.res.ok).toBe(true);
+    expect(enrollResult.recordedCallers).toEqual([
+      { userId: member, orgId, kind: "user", scope: "org", isAdmin: true }
+    ]);
+
+    await expect.poll(async () => (await readSession())?.state, { timeout: 15_000, interval: 50 }).toBe("ready");
+    // New Ed25519 key K2 mints a valid runner JWT on the recovered deviceId.
+    const tok = await runnerToken({ orgId, userId: member }, deviceId, key2);
+    expect(tok).toBeTruthy();
   });
 });

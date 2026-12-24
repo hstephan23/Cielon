@@ -816,4 +816,36 @@ describe("a machine that goes dark during a turn", () => {
     const failed = (await waitForSession(u, s.chatId, "error"))!;
     expect(failed.error).toBeTruthy();
   });
+
+  it("waking an errored un-enrolled session uses url.origin when CLOUD_EDGE_URL is unset and rejects empty edgeUrl cleanly", async () => {
+    const u = newUser("wake-edgeurl");
+    const { spaceId } = await enableCloud(u);
+    const chatId = `chat-un-enrolled-${crypto.randomUUID().slice(0, 8)}`;
+
+    // Fail the first sandbox creation with a non-retryable 400 so the session enters error without runnerKey.
+    await boatControl("__fail", { op: "create", status: 400, code: "bad_request", message: "transient bad create" });
+    const created = await createSession(u, chatId, spaceId);
+    expect(created.status).toBe(200);
+    const { deviceId } = (await created.json()) as SessionView;
+    await waitForSession(u, chatId, "error");
+
+    // Direct DO wakeSession without options.edgeUrl when CLOUD_EDGE_URL is unset must fail with 500 misconfigured
+    // rather than launching ProvisionWorkflow with CIELON_EDGE_URL="".
+    const directRes = await accountStub(u).wakeSession({ orgId: u.orgId, userId: u.userId }, chatId, {});
+    expect(directRes).toMatchObject({ ok: false, status: 500, error: "misconfigured" });
+
+    // HTTP POST /cloud/org1/sessions/:chatId/wake passes url.origin ("https://edge.test") as edgeUrl!
+    const wakeRes = await wake(u, chatId);
+    expect(wakeRes.status).toBe(200);
+
+    // Wait for the retried sandbox creation and verify CIELON_EDGE_URL is "https://edge.test" (NOT "").
+    const sb = await sandboxFor(deviceId);
+    expect(sb.env.CIELON_EDGE_URL).toBe("https://edge.test");
+
+    // Complete enrollment so the workflow finishes cleanly.
+    const code = await enrollCodeFor(deviceId);
+    const key = await runnerKey();
+    expect((await enroll(u, deviceId, code, key.publicKey)).status).toBe(200);
+    await waitForSession(u, chatId, "ready");
+  });
 });

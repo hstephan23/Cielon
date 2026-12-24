@@ -10,6 +10,7 @@
  */
 import {
   checkAdminCsrf,
+  randomToken,
   resolveAdminAuth,
   signCookiePayload,
   signingSecret,
@@ -17,11 +18,76 @@ import {
   type AdminActor
 } from "./admin-auth";
 import { openAdminSecret, sealAdminSecret } from "./admin-crypto";
+import { assertAdminHardeningSchemaReady } from "./admin-schema";
 import type { Env } from "./env";
 import type { PrFileSummary } from "./pr-review-grade";
 
 export const GITHUB_API = "https://api.github.com";
 const USER_GH_REFRESH_SKEW_MS = 10 * 60_000;
+const GITHUB_REFRESH_LEASE_MS = 30_000;
+const GITHUB_REFRESH_UNKNOWN_HOLD_MS = 5_000;
+const GITHUB_REFRESH_WAIT_POLL_MS = 100;
+const GITHUB_REFRESH_WAIT_MAX_ATTEMPTS = 40;
+
+const waitMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+const tryAcquireGithubRefreshLease = async (
+  db: D1Database,
+  connectionId: string,
+  ownerId: string,
+  nowMs: number,
+  leaseMs = GITHUB_REFRESH_LEASE_MS
+): Promise<boolean> => {
+  const res = await db
+    .prepare(
+      `INSERT INTO admin_refresh_locks (connection_id, owner_id, expires_at)
+       VALUES (?1, ?2, ?3)
+       ON CONFLICT(connection_id) DO UPDATE SET
+         owner_id = excluded.owner_id,
+         expires_at = excluded.expires_at
+       WHERE admin_refresh_locks.expires_at <= ?4`
+    )
+    .bind(connectionId, ownerId, nowMs + leaseMs, nowMs)
+    .run();
+  if ((res.meta?.changes ?? 0) < 1) return false;
+  const check = await db
+    .prepare(`SELECT owner_id FROM admin_refresh_locks WHERE connection_id = ?1`)
+    .bind(connectionId)
+    .first<{ owner_id: string }>();
+  return check?.owner_id === ownerId;
+};
+
+const renewGithubRefreshLease = async (
+  db: D1Database,
+  connectionId: string,
+  ownerId: string,
+  nowMs: number,
+  leaseMs = GITHUB_REFRESH_LEASE_MS
+): Promise<boolean> => {
+  const res = await db
+    .prepare(
+      `UPDATE admin_refresh_locks
+       SET expires_at = ?1
+       WHERE connection_id = ?2 AND owner_id = ?3 AND expires_at > ?4`
+    )
+    .bind(nowMs + leaseMs, connectionId, ownerId, nowMs)
+    .run();
+  return (res.meta?.changes ?? 0) === 1;
+};
+
+const releaseGithubRefreshLease = async (db: D1Database, connectionId: string, ownerId: string): Promise<void> => {
+  await db
+    .prepare(`DELETE FROM admin_refresh_locks WHERE connection_id = ?1 AND owner_id = ?2`)
+    .bind(connectionId, ownerId)
+    .run()
+    .catch(() => undefined);
+};
+
+const needsGithubRefresh = (payload: AdminGithubSealedPayload, refNowMs: number): boolean =>
+  payload.kind === "device_oauth" &&
+  payload.expiresAt !== undefined &&
+  payload.expiresAt - refNowMs < USER_GH_REFRESH_SKEW_MS &&
+  Boolean(payload.refreshToken);
 
 export interface AdminGithubSealedPayload {
   readonly kind: "device_oauth" | "pat";
@@ -742,6 +808,10 @@ export const disconnectAdminGithubAccount = async (
   const target = login?.trim().toLowerCase();
   if (target) {
     const accountRowId = userGithubAccountRowId(userId, target);
+    const existingBefore = await listUserGithubConnectionRows(env, userId);
+    const matchingIds = existingBefore
+      .filter((r) => r.id === accountRowId || (r.account_label ?? "").trim().toLowerCase() === target)
+      .map((r) => r.id);
     await env.ERRORS_DB.prepare(
       `DELETE FROM admin_connections
        WHERE scope = 'user' AND provider = 'github' AND owner_user_id = ?
@@ -749,6 +819,12 @@ export const disconnectAdminGithubAccount = async (
     )
       .bind(userId, accountRowId, target)
       .run();
+    for (const id of new Set([accountRowId, ...matchingIds])) {
+      await env.ERRORS_DB.prepare(`DELETE FROM admin_refresh_locks WHERE connection_id = ?`)
+        .bind(id)
+        .run()
+        .catch(() => undefined);
+    }
 
     // Ensure one remaining connected account is promoted to default
     const remaining = await listUserGithubConnectionRows(env, userId);
@@ -761,12 +837,19 @@ export const disconnectAdminGithubAccount = async (
     }
   } else {
     // Disconnect all GitHub accounts for this admin (preserves backward compatibility with legacy DELETE)
+    const existingBefore = await listUserGithubConnectionRows(env, userId);
     await env.ERRORS_DB.prepare(
       `DELETE FROM admin_connections
        WHERE scope = 'user' AND provider = 'github' AND owner_user_id = ?`
     )
       .bind(userId)
       .run();
+    for (const r of existingBefore) {
+      await env.ERRORS_DB.prepare(`DELETE FROM admin_refresh_locks WHERE connection_id = ?`)
+        .bind(r.id)
+        .run()
+        .catch(() => undefined);
+    }
   }
   return getAdminGithubConnectionStatus(env, userId);
 };
@@ -790,77 +873,223 @@ const resolveGithubRowToken = async (
     return { ok: false, error: "Stored GitHub credentials could not be read. Reconnect GitHub." };
   }
 
-  if (
-    payload.kind === "device_oauth" &&
-    payload.expiresAt !== undefined &&
-    payload.expiresAt - nowMs < USER_GH_REFRESH_SKEW_MS &&
-    payload.refreshToken &&
-    env.VAULT
-  ) {
-    const refreshed = await env.VAULT.adminGithubRefreshUserToken(payload.refreshToken);
-    const nextUpdatedAt = Math.max(nowMs, row.updated_at + 1);
-    if (refreshed.ok) {
-      payload = {
-        ...payload,
-        accessToken: refreshed.value.accessToken,
-        ...(refreshed.value.expiresAt !== undefined ? { expiresAt: refreshed.value.expiresAt } : {}),
-        ...(refreshed.value.refreshToken ? { refreshToken: refreshed.value.refreshToken } : {}),
-        ...(refreshed.value.refreshTokenExpiresAt !== undefined
-          ? { refreshTokenExpiresAt: refreshed.value.refreshTokenExpiresAt }
-          : {}),
-        updatedAt: nextUpdatedAt
-      };
-      const sealed = await sealAdminSecret(env, aad, payload);
-      const updated = await env.ERRORS_DB.prepare(
-        `UPDATE admin_connections
-         SET account_label = ?1,
-             avatar_url = ?2,
-             plan = ?3,
-             encrypted_payload = ?4,
-             expires_at = ?5,
-             last_refresh_at = ?6,
-             last_error = NULL,
-             updated_at = ?7
-         WHERE id = ?8 AND status = 'connected' AND updated_at = ?9`
-      )
-        .bind(
-          payload.login,
-          payload.avatarUrl ?? null,
-          payload.kind,
-          sealed,
-          payload.expiresAt ?? null,
-          nextUpdatedAt,
-          nextUpdatedAt,
-          row.id,
-          row.updated_at
+  if (needsGithubRefresh(payload, nowMs) && env.VAULT) {
+    await assertAdminHardeningSchemaReady(env.ERRORS_DB);
+    const db = env.ERRORS_DB;
+    const readLatestRow = () =>
+      db
+        .prepare(
+          `SELECT id, status, account_label, account_id, avatar_url, plan, encrypted_payload, expires_at, last_error, updated_at
+           FROM admin_connections WHERE id = ?1`
         )
-        .run();
+        .bind(row.id)
+        .first<GithubConnectionDbRow>();
 
-      if ((updated.meta?.changes ?? 0) === 0) {
-        // Row was either disconnected or updated concurrently while refreshing; never resurrect it.
-        const latest = await env.ERRORS_DB.prepare(
-          `SELECT status, encrypted_payload FROM admin_connections WHERE id = ?`
-        )
-          .bind(row.id)
-          .first<{ status: string; encrypted_payload: string }>()
-          .catch(() => null);
+    const formatOk = (p: AdminGithubSealedPayload, isDefault: boolean) => ({
+      ok: true as const,
+      token: p.accessToken,
+      login: p.login,
+      ...(p.avatarUrl ? { avatarUrl: p.avatarUrl } : {}),
+      isDefault
+    });
+
+    const ownerId = randomToken(16);
+    const startedRealMs = Date.now();
+    const currentNowMs = () => nowMs + Math.max(0, Date.now() - startedRealMs);
+
+    let leaseAcquired = await tryAcquireGithubRefreshLease(db, row.id, ownerId, currentNowMs());
+    if (!leaseAcquired) {
+      // Another worker holds the refresh lease for this connection; wait for its commit
+      // instead of sending the same rotating single-use refresh token to GitHub.
+      for (let attempt = 0; attempt < GITHUB_REFRESH_WAIT_MAX_ATTEMPTS; attempt++) {
+        await waitMs(GITHUB_REFRESH_WAIT_POLL_MS);
+        const latest = await readLatestRow();
+        if (!latest) {
+          return { ok: false, error: "GitHub account was disconnected." };
+        }
+        if (latest.status !== "connected") {
+          return { ok: false, error: "Your GitHub authorization expired. Reconnect in Settings." };
+        }
+        const tickNow = currentNowMs();
+        if (latest.updated_at !== row.updated_at) {
+          const latestAad = aadForGithubRow(userId, latest.id, latest.account_label);
+          const latestPayload = await openAdminSecret<AdminGithubSealedPayload>(env, latestAad, latest.encrypted_payload);
+          if (latestPayload?.accessToken && !needsGithubRefresh(latestPayload, tickNow)) {
+            return formatOk(latestPayload, latest.account_id === "default");
+          }
+        }
+        leaseAcquired = await tryAcquireGithubRefreshLease(db, row.id, ownerId, tickNow);
+        if (leaseAcquired) break;
+      }
+    }
+
+    if (!leaseAcquired) {
+      const latest = await readLatestRow();
+      if (!latest) return { ok: false, error: "GitHub account was disconnected." };
+      if (latest.status !== "connected") {
+        return { ok: false, error: "Your GitHub authorization expired. Reconnect in Settings." };
+      }
+      const tickNow = currentNowMs();
+      if (latest.updated_at !== row.updated_at) {
+        const latestAad = aadForGithubRow(userId, latest.id, latest.account_label);
+        const latestPayload = await openAdminSecret<AdminGithubSealedPayload>(env, latestAad, latest.encrypted_payload);
+        if (latestPayload?.accessToken && !needsGithubRefresh(latestPayload, tickNow)) {
+          return formatOk(latestPayload, latest.account_id === "default");
+        }
+      }
+      if (payload.expiresAt !== undefined && payload.expiresAt > tickNow) {
+        return formatOk(payload, row.account_id === "default");
+      }
+      return { ok: false, error: "GitHub token refresh is already in progress; please retry." };
+    }
+
+    let holdLeaseOnUnknownOutcome = false;
+    try {
+      // Re-read authoritative row under the per-connection lease and return early if another
+      // concurrent request already refreshed the token before we acquired the lock.
+      const currentRow = await readLatestRow();
+      if (!currentRow) {
+        return { ok: false, error: "GitHub account was disconnected." };
+      }
+      if (currentRow.status !== "connected") {
+        return { ok: false, error: "Your GitHub authorization expired. Reconnect in Settings." };
+      }
+      const currentAad = aadForGithubRow(userId, currentRow.id, currentRow.account_label);
+      const currentPayload = await openAdminSecret<AdminGithubSealedPayload>(env, currentAad, currentRow.encrypted_payload);
+      if (!currentPayload?.accessToken) {
+        return { ok: false, error: "Stored GitHub credentials could not be read. Reconnect GitHub." };
+      }
+      const checkNow = currentNowMs();
+      if (!needsGithubRefresh(currentPayload, checkNow) || !currentPayload.refreshToken) {
+        return formatOk(currentPayload, currentRow.account_id === "default");
+      }
+
+      if (!(await renewGithubRefreshLease(db, currentRow.id, ownerId, checkNow, GITHUB_REFRESH_LEASE_MS))) {
+        return { ok: false, error: "GitHub refresh lease expired before token exchange; please retry." };
+      }
+
+      let refreshed: Awaited<ReturnType<NonNullable<Env["VAULT"]>["adminGithubRefreshUserToken"]>>;
+      try {
+        refreshed = await env.VAULT.adminGithubRefreshUserToken(currentPayload.refreshToken);
+      } catch {
+        // Provider outcome is unknown (timeout / transport reset); hold lease briefly so
+        // concurrent callers don't immediately re-submit the rotating refresh token.
+        holdLeaseOnUnknownOutcome = true;
+        await renewGithubRefreshLease(
+          db,
+          currentRow.id,
+          ownerId,
+          currentNowMs(),
+          GITHUB_REFRESH_UNKNOWN_HOLD_MS
+        ).catch(() => undefined);
+        if (currentPayload.expiresAt !== undefined && currentPayload.expiresAt > currentNowMs()) {
+          return formatOk(currentPayload, currentRow.account_id === "default");
+        }
+        return { ok: false, error: "GitHub token refresh failed temporarily; please retry." };
+      }
+
+      const commitNow = currentNowMs();
+      const stillOwnsLease = await renewGithubRefreshLease(
+        db,
+        currentRow.id,
+        ownerId,
+        commitNow,
+        GITHUB_REFRESH_LEASE_MS
+      );
+      if (!stillOwnsLease) {
+        const latest = await readLatestRow();
         if (!latest || latest.status !== "connected") {
           return { ok: false, error: "GitHub account was disconnected." };
         }
-        const latestPayload = await openAdminSecret<AdminGithubSealedPayload>(env, aad, latest.encrypted_payload);
-        if (latestPayload?.accessToken) {
-          payload = latestPayload;
+        if (latest.updated_at !== currentRow.updated_at) {
+          const latestAad = aadForGithubRow(userId, latest.id, latest.account_label);
+          const latestPayload = await openAdminSecret<AdminGithubSealedPayload>(env, latestAad, latest.encrypted_payload);
+          if (latestPayload?.accessToken && !needsGithubRefresh(latestPayload, commitNow)) {
+            return formatOk(latestPayload, latest.account_id === "default");
+          }
         }
+        return { ok: false, error: "GitHub refresh lease was superseded; please retry." };
       }
-    } else if (refreshed.error === "needs_reconnect") {
-      await env.ERRORS_DB.prepare(
-        `UPDATE admin_connections
-         SET status = 'needs_reconnect', last_error = ?1, updated_at = ?2
-         WHERE id = ?3 AND status = 'connected' AND updated_at = ?4`
-      )
-        .bind(refreshed.message, nextUpdatedAt, row.id, row.updated_at)
-        .run();
-      return { ok: false, error: "Your GitHub authorization expired. Reconnect in Settings." };
+
+      const nextUpdatedAt = Math.max(commitNow, currentRow.updated_at + 1);
+      if (refreshed.ok) {
+        payload = {
+          ...currentPayload,
+          accessToken: refreshed.value.accessToken,
+          ...(refreshed.value.expiresAt !== undefined ? { expiresAt: refreshed.value.expiresAt } : {}),
+          ...(refreshed.value.refreshToken ? { refreshToken: refreshed.value.refreshToken } : {}),
+          ...(refreshed.value.refreshTokenExpiresAt !== undefined
+            ? { refreshTokenExpiresAt: refreshed.value.refreshTokenExpiresAt }
+            : {}),
+          updatedAt: nextUpdatedAt
+        };
+        const sealed = await sealAdminSecret(env, currentAad, payload);
+        const updated = await db
+          .prepare(
+            `UPDATE admin_connections
+             SET account_label = ?1,
+                 avatar_url = ?2,
+                 plan = ?3,
+                 encrypted_payload = ?4,
+                 expires_at = ?5,
+                 last_refresh_at = ?6,
+                 last_error = NULL,
+                 updated_at = ?7
+             WHERE id = ?8 AND status = 'connected' AND updated_at = ?9
+               AND EXISTS (
+                 SELECT 1 FROM admin_refresh_locks
+                 WHERE connection_id = ?8 AND owner_id = ?10 AND expires_at > ?11
+               )`
+          )
+          .bind(
+            payload.login,
+            payload.avatarUrl ?? null,
+            payload.kind,
+            sealed,
+            payload.expiresAt ?? null,
+            nextUpdatedAt,
+            nextUpdatedAt,
+            currentRow.id,
+            currentRow.updated_at,
+            ownerId,
+            commitNow
+          )
+          .run();
+
+        if ((updated.meta?.changes ?? 0) === 0) {
+          // Row was either disconnected or updated concurrently while refreshing; never resurrect it.
+          const latest = await readLatestRow().catch(() => null);
+          if (!latest || latest.status !== "connected") {
+            return { ok: false, error: "GitHub account was disconnected." };
+          }
+          const latestAad = aadForGithubRow(userId, latest.id, latest.account_label);
+          const latestPayload = await openAdminSecret<AdminGithubSealedPayload>(env, latestAad, latest.encrypted_payload);
+          if (latestPayload?.accessToken) {
+            payload = latestPayload;
+          }
+        }
+      } else if (refreshed.error === "needs_reconnect") {
+        await db
+          .prepare(
+            `UPDATE admin_connections
+             SET status = 'needs_reconnect', last_error = ?1, updated_at = ?2
+             WHERE id = ?3 AND status = 'connected' AND updated_at = ?4
+               AND EXISTS (
+                 SELECT 1 FROM admin_refresh_locks
+                 WHERE connection_id = ?3 AND owner_id = ?5 AND expires_at > ?6
+               )`
+          )
+          .bind(refreshed.message, nextUpdatedAt, currentRow.id, currentRow.updated_at, ownerId, commitNow)
+          .run();
+        return { ok: false, error: "Your GitHub authorization expired. Reconnect in Settings." };
+      } else {
+        payload = currentPayload;
+      }
+      return formatOk(payload, currentRow.account_id === "default");
+    } finally {
+      if (!holdLeaseOnUnknownOutcome) {
+        await releaseGithubRefreshLease(db, row.id, ownerId);
+      }
     }
   }
 
