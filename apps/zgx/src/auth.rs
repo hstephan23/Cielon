@@ -265,6 +265,41 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         auth.clone().follow();
         cx.tasks.spawn(auth.clone().restore_deadline());
     }
+    install_actions(auth, host);
+}
+
+#[cfg(test)]
+pub(crate) fn install_headless(host: &ScriptHost) {
+    let auth = AUTH.with(Rc::clone);
+    auth.accounts
+        .borrow_mut()
+        .push(host.shared("account", auth.value()));
+    if !auth.endpoint.local_only() && !auth.started.get() {
+        auth.started.set(true);
+        auth.clone().follow();
+    }
+    install_actions(auth, host);
+}
+
+#[cfg(test)]
+pub(crate) fn reset_for_test() {
+    AUTH.with(|a| {
+        a.watch.borrow_mut().take();
+        a.accounts.borrow_mut().clear();
+        *a.session.borrow_mut() = Session::Unknown;
+        a.waiting.set(false);
+        a.failure.set(None);
+        a.gave_up.set(a.endpoint.local_only());
+        a.access.borrow_mut().take();
+        a.generation.set(0);
+        a.signed_out_here.set(false);
+        a.started.set(false);
+        a.restored_workspace.set(false);
+        a.set_up_waiters.borrow_mut().clear();
+    });
+}
+
+fn install_actions(auth: Rc<Auth>, host: &ScriptHost) {
 
     let a = auth.clone();
     host.async_action("account.sign_in", move |kind| {

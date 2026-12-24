@@ -1019,13 +1019,63 @@ struct Open {
 }
 
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
+    install_with_runtime(&cx.ui.runtime, host);
+}
+
+#[cfg(test)]
+pub(crate) fn reset_for_test() {
+    CHATS.with(|c| {
+        c.listening.borrow_mut().clear();
+        c.held_watch.borrow_mut().take();
+        c.ask_looks.borrow_mut().clear();
+        c.rpc.borrow_mut().take();
+        c.views.borrow_mut().clear();
+        c.installed.set(false);
+        c.held.borrow_mut().clear();
+        c.chats.borrow_mut().clear();
+        c.chats_heard.set(false);
+        c.sessions.borrow_mut().clear();
+        c.sessions_heard.set(false);
+        c.session_heard.borrow_mut().clear();
+        c.here.borrow_mut().take();
+        c.harnesses.borrow_mut().clear();
+        c.models.borrow_mut().clear();
+        c.harness_revisions.borrow_mut().clear();
+        c.preserved_inconclusive.borrow_mut().clear();
+        c.catalog.borrow_mut().clear();
+        c.catalog_state.set(CatalogState::default());
+        c.catalog_turn.set(0);
+        c.connect_turn.set(0);
+        c.made_here.borrow_mut().clear();
+        c.creating.borrow_mut().clear();
+        c.made_hosts.borrow_mut().clear();
+        c.starting.borrow_mut().clear();
+        c.after_create.borrow_mut().clear();
+        c.asks.borrow_mut().clear();
+        c.asks_shared.borrow_mut().clear();
+        c.ask_parts.borrow_mut().clear();
+        c.ask_tries.borrow_mut().clear();
+        c.answered.borrow_mut().clear();
+        c.ask_parts_shared.borrow_mut().clear();
+        c.let_go.borrow_mut().clear();
+        c.let_go_turn.set(0);
+        c.pending_switches.borrow_mut().clear();
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn let_go_ids() -> Vec<String> {
+    CHATS.with(|c| c.let_go.borrow().iter().map(|h| h.id.clone()).collect())
+}
+
+pub(crate) fn install_with_runtime(runtime: &zgx::reactive::Runtime, host: &ScriptHost) {
     let chats = CHATS.with(Rc::clone);
     chats.catalog.borrow_mut().push(host.shared("chat.catalog", chats.catalog_value()));
     chats.asks_shared.borrow_mut().push(host.shared("chat.asks", chats.asks_value()));
     chats.ask_parts_shared.borrow_mut().push(host.shared("chat.ask_details", chats.ask_details_value()));
     let view = Rc::new(View {
         is_main: true,
-        runtime: Some(cx.ui.runtime.clone()),
+        runtime: Some(runtime.clone()),
         session: host.shared("chat.session", Value::Nil),
         messages: host.shared("chat.messages", Value::List(Rc::from([]))),
         subagents: host.shared("chat.subagents", Value::List(Rc::from([]))),
@@ -1052,7 +1102,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
     let lanes: Rc<RefCell<HashMap<String, Rc<View>>>> = Rc::default();
     {
-        let (lanes, host, runtime) = (lanes.clone(), host.clone(), cx.ui.runtime.clone());
+        let (lanes, host, runtime) = (lanes.clone(), host.clone(), runtime.clone());
         host.clone().action("chat.open_lane", move |args| {
             let slot = args.field("slot").map(text).unwrap_or_default();
             if slot.is_empty() {
@@ -1086,7 +1136,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     };
     let compact = host.shared("chat.compact", Value::Bool(false)).signal();
     let c = chats.clone();
-    std::mem::forget(cx.ui.runtime.effect(move || {
+    std::mem::forget(runtime.effect(move || {
         let on = compact.get().truthy();
         c.compact_shown(on);
     }));

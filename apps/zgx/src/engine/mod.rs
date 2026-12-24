@@ -135,6 +135,12 @@ pub struct Engine {
     down_since: Cell<Instant>,
     unreachable_listeners: RefCell<Vec<Rc<dyn Fn()>>>,
     tasks: RefCell<Option<TaskSpawner>>,
+    #[cfg(test)]
+    test_tasks_enabled: Cell<bool>,
+    #[cfg(test)]
+    test_pending: RefCell<std::collections::VecDeque<std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>>>,
+    #[cfg(test)]
+    test_data_dir: RefCell<Option<PathBuf>>,
     supervising: Cell<bool>,
     supervisor_seq: Cell<u64>,
     supervisor_waker: RefCell<Option<Waker>>,
@@ -204,6 +210,12 @@ impl Engine {
             down_since: Cell::new(Instant::now()),
             unreachable_listeners: RefCell::default(),
             tasks: RefCell::default(),
+            #[cfg(test)]
+            test_tasks_enabled: Cell::new(false),
+            #[cfg(test)]
+            test_pending: RefCell::default(),
+            #[cfg(test)]
+            test_data_dir: RefCell::default(),
             supervising: Cell::new(false),
             supervisor_seq: Cell::new(0),
             supervisor_waker: RefCell::default(),
@@ -228,6 +240,12 @@ impl Engine {
             down_since: Cell::new(Instant::now()),
             unreachable_listeners: RefCell::default(),
             tasks: RefCell::default(),
+            #[cfg(test)]
+            test_tasks_enabled: Cell::new(false),
+            #[cfg(test)]
+            test_pending: RefCell::default(),
+            #[cfg(test)]
+            test_data_dir: RefCell::default(),
             supervising: Cell::new(false),
             supervisor_seq: Cell::new(0),
             supervisor_waker: RefCell::default(),
@@ -290,13 +308,123 @@ impl Engine {
     }
 
     pub fn data_dir(&self) -> Option<std::path::PathBuf> {
+        #[cfg(test)]
+        if let Some(dir) = self.test_data_dir.borrow().clone() {
+            return Some(dir);
+        }
         self.config.as_ref().ok().map(|c| c.data_dir.clone())
+    }
+
+    fn has_tasks(&self) -> bool {
+        if self.tasks.borrow().is_some() {
+            return true;
+        }
+        #[cfg(test)]
+        if self.test_tasks_enabled.get() {
+            return true;
+        }
+        false
     }
 
     pub fn spawn(&self, work: impl std::future::Future<Output = ()> + 'static) {
         if let Some(tasks) = &*self.tasks.borrow() {
             tasks.spawn(work);
+            return;
         }
+        #[cfg(test)]
+        if self.test_tasks_enabled.get() {
+            self.test_pending.borrow_mut().push_back(Box::pin(work));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enable_test_tasks(&self) {
+        self.test_tasks_enabled.set(true);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain_test_tasks(&self, exec: &RefCell<zgx::task::LocalExecutor>) {
+        loop {
+            let next = self.test_pending.borrow_mut().pop_front();
+            let Some(task) = next else { break };
+            exec.borrow_mut().spawn(task);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_data_dir(&self, dir: Option<PathBuf>) {
+        *self.test_data_dir.borrow_mut() = dir;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_rpc(self: &Rc<Self>, rpc: Rpc) {
+        self.attach_rpc(rpc);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_for_test(&self) {
+        self.target_gen.set(self.target_gen.get().wrapping_add(1));
+        self.conn_gen.set(self.conn_gen.get().wrapping_add(1));
+        if let Some(old) = self.rpc.borrow_mut().take() {
+            old.close();
+        }
+        self.scope.borrow_mut().take();
+        self.target.borrow_mut().take();
+        self.observed_org.borrow_mut().take();
+        self.signed_in.set(false);
+        self.restarting.set(false);
+        self.listeners.borrow_mut().clear();
+        self.unreachable_listeners.borrow_mut().clear();
+        self.answered.set(false);
+        self.supervising.set(false);
+        self.supervisor_waker.borrow_mut().take();
+        self.test_tasks_enabled.set(false);
+        self.test_pending.borrow_mut().clear();
+        self.test_data_dir.borrow_mut().take();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_org_target(
+        &self,
+        org_id: &str,
+        user_id: &str,
+        profile_root: PathBuf,
+        port: u16,
+        token_file: PathBuf,
+    ) {
+        *self.target.borrow_mut() = Some(OrgTarget {
+            org_id: org_id.to_owned(),
+            user_id: user_id.to_owned(),
+            profile_root,
+            port,
+            token_file,
+        });
+        *self.observed_org.borrow_mut() = Some(org_id.to_owned());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_scope(&self, scope: Option<String>) {
+        *self.scope.borrow_mut() = scope;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_restarting(&self) -> bool {
+        self.restarting.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_target(&self) -> bool {
+        self.target.borrow().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_conn_gen(&self) -> u64 {
+        self.conn_gen.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_target_gen(&self) -> u64 {
+        self.target_gen.get()
     }
 
     pub fn on_connect(&self, listener: impl Fn(&Rpc) + 'static) {
@@ -459,7 +587,7 @@ impl Engine {
 
     async fn validate_select_org(&self, rpc: &Rpc, org_id: &str, already_attached: bool) -> Result<(), String> {
         let params = json!({ "organizationId": org_id });
-        if already_attached && self.tasks.borrow().is_some() {
+        if already_attached && self.has_tasks() {
             rpc.call_with_timeout("SelectOrg", params, SWITCH_WAIT).await?;
         } else {
             call_while_pumping(rpc, "SelectOrg", params, SWITCH_WAIT).await?;
@@ -686,7 +814,7 @@ impl Engine {
         if self.restarting.get() || !manager::needs_restart(scope.as_deref(), self.signed_in.get(), keep_local) {
             return;
         }
-        if self.tasks.borrow().is_none() {
+        if !self.has_tasks() {
             return;
         }
         let Some(rpc) = self.rpc.borrow().clone() else {
