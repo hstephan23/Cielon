@@ -52,6 +52,8 @@ pub enum LandMode {
     Squash,
 }
 
+pub const NAVIGATOR_NAME_MAX_CHARS: usize = 48;
+
 pub const NAVIGATOR_AVATARS: &[(&str, &str)] = &[
     ("navigator_agent_01_glacier_blue", "Glacier Blue"),
     ("navigator_agent_02_golden_amber", "Golden Amber"),
@@ -70,6 +72,72 @@ pub const NAVIGATOR_AVATARS: &[(&str, &str)] = &[
     ("navigator_agent_15_autumn_amber", "Autumn Amber"),
     ("navigator_agent_16_matrix_green", "Matrix Green"),
 ];
+
+/// Normalizes a custom Navigator name: trims surrounding whitespace, collapses runs of
+/// whitespace/newlines/control characters to single ASCII spaces, truncates cleanly to
+/// `NAVIGATOR_NAME_MAX_CHARS` Unicode scalar values (re-trimming any trailing space),
+/// and returns `None` when empty.
+pub fn normalize_navigator_name(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    let mut out = String::new();
+    let mut char_count = 0usize;
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if ch.is_whitespace() || ch.is_control() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            if char_count + 1 >= NAVIGATOR_NAME_MAX_CHARS {
+                break;
+            }
+            out.push(' ');
+            char_count += 1;
+            pending_space = false;
+        }
+        if char_count >= NAVIGATOR_NAME_MAX_CHARS {
+            break;
+        }
+        out.push(ch);
+        char_count += 1;
+    }
+    let trimmed = out.trim_end();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+/// Normalizes a Navigator accent hue into `0..360` degrees.
+pub fn normalize_navigator_hue(raw: Option<u16>) -> Option<u16> {
+    raw.map(|h| h % 360)
+}
+
+/// Canonical default display name for each built-in `NAVIGATOR_AVATARS` slug.
+pub fn default_navigator_name(avatar_id: &str) -> &'static str {
+    match avatar_id {
+        "navigator_agent_01_glacier_blue" => "Atlas",
+        "navigator_agent_02_golden_amber" => "Aurelia",
+        "navigator_agent_03_lime_mint" => "Mint",
+        "navigator_agent_04_cyberpunk_violet" => "Iris",
+        "navigator_agent_05_sakura_pink" => "Sakura",
+        "navigator_agent_06_coral_sunset" => "Sol",
+        "navigator_agent_07_volcanic_ruby" => "Ember",
+        "navigator_agent_08_ocean_teal" => "Reef",
+        "navigator_agent_09_cyber_charcoal" => "Onyx",
+        "navigator_agent_10_steampunk_bronze" => "Brass",
+        "navigator_agent_11_lavender_sky" => "Luna",
+        "navigator_agent_12_forest_moss" => "Fern",
+        "navigator_agent_13_snow_white" => "Polar",
+        "navigator_agent_14_cosmic_navy" => "Vega",
+        "navigator_agent_15_autumn_amber" => "Maple",
+        "navigator_agent_16_matrix_green" => "Neo",
+        _ => "Navigator",
+    }
+}
 
 pub fn valid_navigator_avatar(id: &str) -> Option<&'static str> {
     NAVIGATOR_AVATARS
@@ -188,6 +256,12 @@ impl NavigatorWritePolicy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct NavigatorConfig {
+    /// Optional custom Navigator name (`None` falls back to the avatar's canonical default name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Optional custom accent hue in degrees (`0..=359`; `None` uses the portrait's original palette).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent_hue: Option<u16>,
     /// Selected Fleet Preset ID (`None` uses the profile default / Auto Fleet).
     #[serde(default, alias = "fleetPresetId", skip_serializing_if = "Option::is_none")]
     pub crew_preset_id: Option<String>,
@@ -227,6 +301,8 @@ fn default_true() -> bool {
 impl Default for NavigatorConfig {
     fn default() -> Self {
         Self {
+            name: None,
+            accent_hue: None,
             crew_preset_id: None,
             avatar: None,
             worker_access: None,
@@ -1573,5 +1649,114 @@ mod tests {
         let settings_wire = serde_json::to_value(&settings_alias).unwrap();
         assert_eq!(settings_wire["defaultCrewPresetId"], "cloud-parallel");
         assert!(settings_wire.get("defaultFleetPresetId").is_none());
+    }
+
+    #[test]
+    fn navigator_config_name_backwards_compat_and_roundtrip() {
+        let legacy: NavigatorConfig =
+            serde_json::from_str(r#"{"avatar":"navigator_agent_01_glacier_blue"}"#).unwrap();
+        assert_eq!(legacy.name, None);
+        let legacy_wire = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_wire.get("name").is_none());
+
+        let named: NavigatorConfig = serde_json::from_str(
+            r#"{"name":"Captain Nova","avatar":"navigator_agent_14_cosmic_navy"}"#,
+        )
+        .unwrap();
+        assert_eq!(named.name.as_deref(), Some("Captain Nova"));
+        let named_wire = serde_json::to_value(&named).unwrap();
+        assert_eq!(named_wire["name"], "Captain Nova");
+        let roundtrip: NavigatorConfig = serde_json::from_value(named_wire).unwrap();
+        assert_eq!(roundtrip, named);
+    }
+
+    #[test]
+    fn normalize_navigator_name_handles_empty_multiline_control_and_utf8_truncation() {
+        assert_eq!(normalize_navigator_name(None), None);
+        assert_eq!(normalize_navigator_name(Some("")), None);
+        assert_eq!(normalize_navigator_name(Some("   \t\n\r\x07\x1b  ")), None);
+        assert_eq!(
+            normalize_navigator_name(Some("  Captain\n\t  Nova \r\n\x00 Prime  ")),
+            Some("Captain Nova Prime".to_string())
+        );
+
+        // Multi-byte UTF-8 truncation at exact character boundary (48 chars).
+        let accented = "é".repeat(60);
+        let norm_accented = normalize_navigator_name(Some(&accented)).unwrap();
+        assert_eq!(norm_accented.chars().count(), NAVIGATOR_NAME_MAX_CHARS);
+        assert_eq!(norm_accented, "é".repeat(NAVIGATOR_NAME_MAX_CHARS));
+
+        let emoji = "🚀".repeat(52);
+        let norm_emoji = normalize_navigator_name(Some(&emoji)).unwrap();
+        assert_eq!(norm_emoji.chars().count(), NAVIGATOR_NAME_MAX_CHARS);
+        assert_eq!(norm_emoji, "🚀".repeat(NAVIGATOR_NAME_MAX_CHARS));
+
+        // When truncation lands directly on a collapsed space at char #48, trailing space is trimmed.
+        let boundary = format!("{} world", "a".repeat(NAVIGATOR_NAME_MAX_CHARS - 1));
+        assert_eq!(
+            normalize_navigator_name(Some(&boundary)),
+            Some("a".repeat(NAVIGATOR_NAME_MAX_CHARS - 1))
+        );
+
+        // When truncation leaves room for space + 1 char, both are retained.
+        let one_more = format!("{} world", "a".repeat(NAVIGATOR_NAME_MAX_CHARS - 2));
+        assert_eq!(
+            normalize_navigator_name(Some(&one_more)),
+            Some(format!("{} w", "a".repeat(NAVIGATOR_NAME_MAX_CHARS - 2)))
+        );
+    }
+
+    #[test]
+    fn default_navigator_name_maps_all_sixteen_avatars_and_fallback() {
+        let expected = [
+            ("navigator_agent_01_glacier_blue", "Atlas"),
+            ("navigator_agent_02_golden_amber", "Aurelia"),
+            ("navigator_agent_03_lime_mint", "Mint"),
+            ("navigator_agent_04_cyberpunk_violet", "Iris"),
+            ("navigator_agent_05_sakura_pink", "Sakura"),
+            ("navigator_agent_06_coral_sunset", "Sol"),
+            ("navigator_agent_07_volcanic_ruby", "Ember"),
+            ("navigator_agent_08_ocean_teal", "Reef"),
+            ("navigator_agent_09_cyber_charcoal", "Onyx"),
+            ("navigator_agent_10_steampunk_bronze", "Brass"),
+            ("navigator_agent_11_lavender_sky", "Luna"),
+            ("navigator_agent_12_forest_moss", "Fern"),
+            ("navigator_agent_13_snow_white", "Polar"),
+            ("navigator_agent_14_cosmic_navy", "Vega"),
+            ("navigator_agent_15_autumn_amber", "Maple"),
+            ("navigator_agent_16_matrix_green", "Neo"),
+        ];
+        assert_eq!(NAVIGATOR_AVATARS.len(), expected.len());
+        for ((slug, _), (expected_slug, expected_name)) in NAVIGATOR_AVATARS.iter().zip(expected) {
+            assert_eq!(*slug, expected_slug);
+            assert_eq!(default_navigator_name(slug), expected_name);
+        }
+        assert_eq!(default_navigator_name(""), "Navigator");
+        assert_eq!(default_navigator_name("unknown_avatar"), "Navigator");
+    }
+
+    #[test]
+    fn navigator_config_accent_hue_backwards_compat_roundtrip_and_normalize() {
+        let legacy: NavigatorConfig =
+            serde_json::from_str(r#"{"avatar":"navigator_agent_01_glacier_blue"}"#).unwrap();
+        assert_eq!(legacy.accent_hue, None);
+        let legacy_wire = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_wire.get("accentHue").is_none());
+
+        let tinted: NavigatorConfig = serde_json::from_str(
+            r#"{"name":"Captain Nova","accentHue":215,"avatar":"navigator_agent_14_cosmic_navy"}"#,
+        )
+        .unwrap();
+        assert_eq!(tinted.accent_hue, Some(215));
+        let tinted_wire = serde_json::to_value(&tinted).unwrap();
+        assert_eq!(tinted_wire["accentHue"], 215);
+        let roundtrip: NavigatorConfig = serde_json::from_value(tinted_wire).unwrap();
+        assert_eq!(roundtrip, tinted);
+
+        assert_eq!(normalize_navigator_hue(None), None);
+        assert_eq!(normalize_navigator_hue(Some(0)), Some(0));
+        assert_eq!(normalize_navigator_hue(Some(359)), Some(359));
+        assert_eq!(normalize_navigator_hue(Some(360)), Some(0));
+        assert_eq!(normalize_navigator_hue(Some(725)), Some(5));
     }
 }

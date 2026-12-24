@@ -28,6 +28,8 @@ export type Chat = {
 	turn_fresh: boolean?,
 	kind: string?,
 	navigator_avatar: string?,
+	navigator_name: string?,
+	navigator_accent_hue: number?,
 	navigator: any?,
 }
 export type WaitingOn = { id: string, kind: string, label: string, chat: string?, device: string?, harness_name: string?, since: number? }
