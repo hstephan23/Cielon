@@ -10,11 +10,13 @@ use tokio_tungstenite::tungstenite::protocol::frame::{
     coding::{Data, OpCode},
 };
 
+use crate::env::SyncEnv;
+
 mod progress;
 pub use progress::{Connection, Progress, ProgressIo};
 
-const PING_INTERVAL: Duration = Duration::from_secs(15);
-const SILENCE_LEASE: Duration = Duration::from_secs(45);
+pub(crate) const PING_INTERVAL: Duration = Duration::from_secs(15);
+pub(crate) const SILENCE_LEASE: Duration = Duration::from_secs(45);
 
 const FRAGMENT_BYTES: usize = 4096;
 
@@ -65,6 +67,7 @@ pub(crate) async fn pump<S, T>(
         PING_INTERVAL,
         SILENCE_LEASE,
         None,
+        None,
     )
     .await;
 }
@@ -88,6 +91,32 @@ pub(crate) async fn pump_with_close<S, T>(
         PING_INTERVAL,
         SILENCE_LEASE,
         Some(close_tx),
+        None,
+    )
+    .await;
+}
+
+pub(crate) async fn pump_with_close_env<S, T>(
+    ws: Connection<S>,
+    out_rx: mpsc::Receiver<T>,
+    in_tx: mpsc::Sender<T>,
+    encode: fn(T) -> WsMessage,
+    decode: fn(WsMessage) -> Option<T>,
+    close_tx: oneshot::Sender<CloseInfo>,
+    env: SyncEnv,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    pump_inner(
+        ws,
+        out_rx,
+        in_tx,
+        encode,
+        decode,
+        PING_INTERVAL,
+        SILENCE_LEASE,
+        Some(close_tx),
+        Some(env),
     )
     .await;
 }
@@ -112,6 +141,7 @@ pub async fn pump_with_timing<S, T>(
         ping_interval,
         lease,
         None,
+        None,
     )
     .await;
 }
@@ -126,13 +156,17 @@ async fn pump_inner<S, T>(
     ping_interval: Duration,
     lease: Duration,
     mut close_tx: Option<oneshot::Sender<CloseInfo>>,
+    env: Option<SyncEnv>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let progress = ws.progress;
     let (mut sink, mut stream) = ws.socket.split();
     let writer = async {
-        let mut ping = crate::wake::beat_interval(ping_interval);
+        let mut ping = match env.as_ref() {
+            Some(env) => env.beat_interval(ping_interval),
+            None => crate::wake::beat_interval(ping_interval),
+        };
         loop {
             let frame = tokio::select! {
                 frame = out_rx.recv() => match frame {

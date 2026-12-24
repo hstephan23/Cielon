@@ -124,8 +124,9 @@ impl SessionDoc {
     }
 
     pub fn set_queued_text(&self, id: &str, text: &str, now_ms: i64) -> Result<bool, DocError> {
+        let _row = self.queue_row_guard();
         if text.trim().is_empty() {
-            return self.remove_queued(id);
+            return self.remove_queued_locked(id);
         }
         let queue = self.doc().get_movable_list("queue");
         let Some(index) = index_of(&queue, id) else {
@@ -153,6 +154,7 @@ impl SessionDoc {
         id: &str,
         gate: Option<&QueueDeliveryGate>,
     ) -> Result<bool, DocError> {
+        let _row = self.queue_row_guard();
         let queue = self.doc().get_movable_list("queue");
         let Some(index) = index_of(&queue, id) else {
             return Ok(false);
@@ -190,8 +192,9 @@ impl SessionDoc {
         attachments: Option<&[String]>,
         now_ms: i64,
     ) -> Result<bool, DocError> {
+        let _row = self.queue_row_guard();
         if replacement.is_some_and(|text| text.trim().is_empty()) {
-            return self.remove_queued(id);
+            return self.remove_queued_locked(id);
         }
         let queue = self.doc().get_movable_list("queue");
         let Some(index) = index_of(&queue, id) else {
@@ -225,6 +228,7 @@ impl SessionDoc {
     }
 
     pub fn move_queued(&self, id: &str, to: usize) -> Result<bool, DocError> {
+        let _row = self.queue_row_guard();
         let queue = self.doc().get_movable_list("queue");
         let Some(from) = index_of(&queue, id) else {
             return Ok(false);
@@ -239,6 +243,11 @@ impl SessionDoc {
     }
 
     pub fn remove_queued(&self, id: &str) -> Result<bool, DocError> {
+        let _row = self.queue_row_guard();
+        self.remove_queued_locked(id)
+    }
+
+    fn remove_queued_locked(&self, id: &str) -> Result<bool, DocError> {
         let queue = self.doc().get_movable_list("queue");
         let Some(index) = index_of(&queue, id) else {
             return Ok(false);
@@ -251,6 +260,10 @@ impl SessionDoc {
 
     pub fn take_queued(&self, id: &str) -> Result<Option<QueuedMessage>, DocError> {
         let _row = self.queue_row_guard();
+        self.take_queued_locked(id)
+    }
+
+    fn take_queued_locked(&self, id: &str) -> Result<Option<QueuedMessage>, DocError> {
         let queue = self.doc().get_movable_list("queue");
         let Some(index) = index_of(&queue, id) else {
             return Ok(None);
@@ -268,10 +281,11 @@ impl SessionDoc {
     }
 
     pub fn take_queue_head(&self) -> Result<Option<QueuedMessage>, DocError> {
+        let _row = self.queue_row_guard();
         let Some(head) = self.read_queue()?.into_iter().next() else {
             return Ok(None);
         };
-        self.take_queued(&head.id)
+        self.take_queued_locked(&head.id)
     }
 }
 
@@ -727,5 +741,235 @@ mod tests {
 
         let taken = d.take_queued("q-switch").unwrap().unwrap();
         assert_eq!(taken.config.as_ref(), Some(&cfg));
+    }
+
+    #[test]
+    fn concurrent_queue_mutations_never_delete_wrong_row_or_pop_gated_row() {
+        use std::collections::HashSet;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Barrier, Mutex};
+
+        let doc = doc();
+        let gate = QueueDeliveryGate::Editing {
+            lease_id: "lease-stress".into(),
+            owner_device_id: "dev-a".into(),
+            owner_instance_id: "win-1".into(),
+            acquired_at_ms: 1_000,
+            expires_at_ms: 61_000,
+            base_text_hash: "hash".into(),
+        };
+
+        let mut all_ids = HashSet::new();
+        let mut pinned_ids = Vec::new();
+        let mut protected_ids = Vec::new();
+        let mut removable_ids = Vec::new();
+        let mut takeable_ids = Vec::new();
+
+        for i in 0..8 {
+            let id = format!("pinned-{i}");
+            let mut row = item(&id, &format!("pinned text {i}"));
+            row.delivery_gate = Some(gate.clone());
+            doc.push_queued(&row).unwrap();
+            pinned_ids.push(id.clone());
+            all_ids.insert(id);
+        }
+        for i in 0..40 {
+            let id = format!("prot-{i}");
+            doc.push_queued(&item(&id, &format!("protected text {i}")))
+                .unwrap();
+            protected_ids.push(id.clone());
+            all_ids.insert(id);
+        }
+        for i in 0..80 {
+            let id = format!("rem-{i}");
+            doc.push_queued(&item(&id, &format!("removable text {i}")))
+                .unwrap();
+            removable_ids.push(id.clone());
+            all_ids.insert(id);
+        }
+        for i in 0..80 {
+            let id = format!("take-{i}");
+            doc.push_queued(&item(&id, &format!("takeable text {i}")))
+                .unwrap();
+            takeable_ids.push(id.clone());
+            all_ids.insert(id);
+        }
+
+        let taken_ids = Mutex::new(Vec::<String>::new());
+        let removed_ids = Mutex::new(Vec::<String>::new());
+        let gated_ids = Mutex::new(HashSet::<String>::new());
+        let done = AtomicBool::new(false);
+        let start = Barrier::new(6);
+
+        let mover_ids: Vec<String> = all_ids.iter().cloned().collect();
+
+        std::thread::scope(|scope| {
+            // Thread 1: continuously reorder rows while other threads mutate/pop.
+            scope.spawn(|| {
+                start.wait();
+                let mut step = 0usize;
+                while !done.load(Ordering::Acquire) {
+                    let id = &mover_ids[step % mover_ids.len()];
+                    let target = (step * 7) % 17;
+                    let _ = doc.move_queued(id, target).unwrap();
+                    step += 1;
+                }
+            });
+
+            // Thread 2: apply delivery gates to `prot-*` rows.
+            let gater = scope.spawn(|| {
+                start.wait();
+                for id in &protected_ids {
+                    if doc.set_queued_delivery_gate(id, Some(&gate)).unwrap() {
+                        gated_ids.lock().unwrap().insert(id.clone());
+                    }
+                }
+            });
+
+            // Thread 3: remove `rem-*` rows (including via empty-text edit paths).
+            let remover = scope.spawn(|| {
+                start.wait();
+                for (idx, id) in removable_ids.iter().enumerate() {
+                    let deleted = match idx % 3 {
+                        0 => doc.remove_queued(id).unwrap(),
+                        1 => doc.set_queued_text(id, "   ", 2_000 + idx as i64).unwrap(),
+                        _ => doc
+                            .finish_queued_edit(id, Some("  "), 2_000 + idx as i64)
+                            .unwrap(),
+                    };
+                    if deleted {
+                        removed_ids.lock().unwrap().push(id.clone());
+                    }
+                }
+            });
+
+            // Thread 4: take specific IDs across takeable, protected, and pinned sets.
+            let taker_by_id = scope.spawn(|| {
+                start.wait();
+                for i in 0..80 {
+                    let candidates = [
+                        takeable_ids[i].as_str(),
+                        protected_ids[i % protected_ids.len()].as_str(),
+                        pinned_ids[i % pinned_ids.len()].as_str(),
+                    ];
+                    for id in candidates {
+                        if let Some(msg) = doc.take_queued(id).unwrap() {
+                            assert_eq!(msg.id, id, "take_queued returned mismatched id");
+                            assert!(
+                                msg.delivery_gate.is_none(),
+                                "take_queued popped edit-gated row: {msg:?}"
+                            );
+                            taken_ids.lock().unwrap().push(msg.id);
+                        }
+                    }
+                }
+            });
+
+            // Thread 5: repeatedly pop from the head with `take_queue_head`.
+            let taker_head = scope.spawn(|| {
+                start.wait();
+                for _ in 0..160 {
+                    if let Some(msg) = doc.take_queue_head().unwrap() {
+                        assert!(
+                            msg.delivery_gate.is_none(),
+                            "take_queue_head popped edit-gated row: {msg:?}"
+                        );
+                        taken_ids.lock().unwrap().push(msg.id);
+                    }
+                }
+            });
+
+            // Thread 6: concurrently edit text on pinned rows (non-empty) to cover set_queued_text.
+            let editor = scope.spawn(|| {
+                start.wait();
+                for round in 0..40 {
+                    let id = &pinned_ids[round % pinned_ids.len()];
+                    let _ = doc
+                        .set_queued_text(id, &format!("pinned edit {round}"), 3_000 + round as i64)
+                        .unwrap();
+                }
+            });
+
+            gater.join().unwrap();
+            remover.join().unwrap();
+            taker_by_id.join().unwrap();
+            taker_head.join().unwrap();
+            editor.join().unwrap();
+            done.store(true, Ordering::Release);
+        });
+
+        let taken_vec = taken_ids.into_inner().unwrap();
+        let removed_vec = removed_ids.into_inner().unwrap();
+        let gated_set = gated_ids.into_inner().unwrap();
+        let remaining = doc.read_queue().unwrap();
+
+        let mut taken_set = HashSet::new();
+        for id in &taken_vec {
+            assert!(taken_set.insert(id.clone()), "row {id} was taken twice");
+        }
+        let mut removed_set = HashSet::new();
+        for id in &removed_vec {
+            assert!(removed_set.insert(id.clone()), "row {id} was removed twice");
+        }
+        let mut remaining_set = HashSet::new();
+        for row in &remaining {
+            assert!(
+                remaining_set.insert(row.id.clone()),
+                "duplicate remaining row {}",
+                row.id
+            );
+        }
+
+        // Pairwise disjointness across taken, removed, and remaining.
+        assert!(
+            taken_set.is_disjoint(&removed_set),
+            "rows both taken and removed: {:?}",
+            taken_set.intersection(&removed_set).collect::<Vec<_>>()
+        );
+        assert!(
+            taken_set.is_disjoint(&remaining_set),
+            "taken rows still present in queue: {:?}",
+            taken_set.intersection(&remaining_set).collect::<Vec<_>>()
+        );
+        assert!(
+            removed_set.is_disjoint(&remaining_set),
+            "removed rows still present in queue: {:?}",
+            removed_set.intersection(&remaining_set).collect::<Vec<_>>()
+        );
+
+        // Exact conservation: no wrong message was ever deleted.
+        let mut accounted = HashSet::new();
+        accounted.extend(taken_set.iter().cloned());
+        accounted.extend(removed_set.iter().cloned());
+        accounted.extend(remaining_set.iter().cloned());
+        assert_eq!(
+            accounted, all_ids,
+            "row conservation violated (missing or wrong row deleted)"
+        );
+
+        // No initially gated (pinned) row was ever popped or deleted.
+        for id in &pinned_ids {
+            assert!(!taken_set.contains(id), "pinned gated row {id} was popped");
+            assert!(
+                remaining_set.contains(id),
+                "pinned gated row {id} disappeared"
+            );
+        }
+
+        // Every dynamically gated row whose gate succeeded must never have been popped.
+        for id in &gated_set {
+            assert!(
+                !taken_set.contains(id),
+                "dynamically gated row {id} was popped after gate succeeded"
+            );
+            let row = remaining
+                .iter()
+                .find(|r| &r.id == id)
+                .unwrap_or_else(|| panic!("dynamically gated row {id} disappeared"));
+            assert!(
+                row.delivery_gate.is_some(),
+                "dynamically gated row {id} lost its gate"
+            );
+        }
     }
 }
