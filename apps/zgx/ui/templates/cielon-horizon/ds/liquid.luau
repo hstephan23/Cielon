@@ -257,7 +257,6 @@ function M.effective(key: string): number?
 end
 
 local SOLID_DARK: { [string]: any } = {
-	["zeron.window"] = "#0a0a09",
 	["zeron.inset.radius"] = 16,
 	["zeron.inset.inner_radius"] = 15,
 	["zeron.inset.bg"] = "#131312",
@@ -289,7 +288,6 @@ local SOLID_DARK: { [string]: any } = {
 }
 
 local SOLID_LIGHT: { [string]: any } = {
-	["zeron.window"] = "#f4f5f8",
 	["zeron.inset.radius"] = 16,
 	["zeron.inset.inner_radius"] = 15,
 	["zeron.inset.bg"] = "#ffffff",
@@ -329,6 +327,8 @@ function M.theme(base: { [string]: any }?): { [string]: any }?
 		local t = if base then table.clone(base) else {}
 		local palette = if kind == "light" then SOLID_LIGHT else SOLID_DARK
 		for k, v in palette do t[k] = v end
+		-- The title bar and margin continue the same paper as the solo chat.
+		t["zeron.window"] = palette["zeron.inset.bg"]
 		return t
 	end
 	local t = base or {}

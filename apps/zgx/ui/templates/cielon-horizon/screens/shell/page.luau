@@ -134,17 +134,7 @@ return function(props: Props): Node
 	splits.place(pane, function(): any
 		return if grouped() then box_of(splits.focused:get()) else splits.WHOLE
 	end)
-	local function deck_fuses_top(): boolean
-		return false
-	end
-	pane.rounded_tl = function(): any
-		return if deck_fuses_top() then 0 else "$zeron.inset.radius"
-	end
-	pane.rounded_tr = function(): any
-		return if deck_fuses_top() then 0 else "$zeron.inset.radius"
-	end
-	pane.rounded_bl = "$zeron.inset.radius"
-	pane.rounded_br = "$zeron.inset.radius"
+	pane.rounded = "$zeron.inset.radius"
 	pane.border = 1
 	pane.border_color = "#00000000"
 	local card_shown = motion.tween(ui.computed(function(): number
@@ -169,14 +159,7 @@ return function(props: Props): Node
 		end,
 		border = 0,
 		border_color = "#00000000",
-		rounded_tl = function(): any
-			return if deck_fuses_top() then 0 else "$zeron.inset.radius"
-		end,
-		rounded_tr = function(): any
-			return if deck_fuses_top() then 0 else "$zeron.inset.radius"
-		end,
-		rounded_bl = "$zeron.inset.radius",
-		rounded_br = "$zeron.inset.radius",
+		rounded = "$zeron.inset.radius",
 		opacity = card_shown,
 	}
 	pane.pointer_events = function(): any

@@ -1,9 +1,5 @@
--- Cielon Horizon: Full-Page Live 3D Fleet Observatory ↔ Full-Height Chat.
--- Each Navigator owns a dedicated full-canvas 3D Fleet Observatory with a
--- counter-rotating 3D Polaris Captain gyroscope and live Bezier telemetry
--- filaments to orbiting worker cards. Clicking Captain or any worker enters a
--- distraction-free full-height chat with a two-part breadcrumb to hop between
--- sibling workers or return to the Observatory in one click.
+-- Horizon Fleet Observatory. A Navigator sits at the center of the fleet.
+-- Its portrait and each worker card open their respective full-height chats.
 
 local ds = require("@ds")
 local Menu = require("@ds/menu")
@@ -12,7 +8,7 @@ local toast = require("@ds/toast")
 local control = require("@ds/control")
 local field = require("@ds/field")
 local motion = require("@ds/motion")
-local HorizonArc = require("@app/screens/chat/horizon_arc")
+local Orbits = require("@app/screens/chat/horizon_orbits")
 local chat_store = require("@app/screens/chat/store")
 local sessions = require("@account/sessions")
 local navigator = require("@account/navigator")
@@ -30,7 +26,6 @@ ui.state("horizon_chrome_active", false):set(true)
 ui.state("horizon_deck_docked", false):set(false)
 
 local startup_nonce = ui.state("horizon_startup_nonce", 0)
-local dispatch_nonce = ui.state("horizon_dispatch_nonce", 0)
 
 local child_asks = ui.shared("chat.asks", {} :: { [string]: string })
 local child_ask_details = ui.shared("chat.ask_details", {} :: { [string]: any })
@@ -41,355 +36,6 @@ local nav_cache: { [string]: { navigator: any?, mission: any?, title: string?, a
 local last_chat_by_nav: { [string]: string } = {}
 local worker_to_nav: { [string]: string } = {}
 local seen_navs: { [string]: boolean } = {}
-
--- =============================================================================
--- GPU WGSL Shaders: Full-Page 3D Observatory Canvas + 3D Captain Gyroscope
--- =============================================================================
-
-local OBSERVATORY_WGSL = HorizonArc.POLARIS .. [[
-fn rot3(v: vec3<f32>, ax: f32, ay: f32, az: f32) -> vec3<f32> {
-	let cx = cos(ax); let sx = sin(ax);
-	let y1 = v.y * cx - v.z * sx;
-	let z1 = v.y * sx + v.z * cx;
-	let cy = cos(ay); let sy = sin(ay);
-	let x2 = v.x * cy + z1 * sy;
-	let z2 = -v.x * sy + z1 * cy;
-	let cz = cos(az); let sz = sin(az);
-	let x3 = x2 * cz - y1 * sz;
-	let y3 = x2 * sz + y1 * cz;
-	return vec3<f32>(x3, y3, z2);
-}
-
-fn slot_color(mode: f32, glow: vec3<f32>, is_light: f32) -> vec3<f32> {
-	let m = mode - select(0.0, 3.0, mode > 3.5);
-	let col_work = mix(glow, vec3<f32>(0.145, 0.388, 0.922), is_light * 0.7);
-	let col_done = mix(vec3<f32>(0.204, 0.827, 0.600), vec3<f32>(0.020, 0.588, 0.412), is_light);
-	let col_warn = mix(vec3<f32>(0.961, 0.725, 0.259), vec3<f32>(0.851, 0.467, 0.024), is_light);
-	if m > 2.5 {
-		return col_warn;
-	}
-	if m > 1.5 {
-		return col_done;
-	}
-	return col_work;
-}
-
-fn eval_filament(
-	p: vec2<f32>,
-	a: vec2<f32>,
-	ctrl: vec2<f32>,
-	b: vec2<f32>,
-	t: f32,
-	phase: f32,
-	col: vec3<f32>,
-	is_light: f32
-) -> vec4<f32> {
-	var min_d = 1e6;
-	var prev = a;
-	for (var i = 1; i <= 14; i = i + 1) {
-		let u = f32(i) / 14.0;
-		let iu = 1.0 - u;
-		let cur = iu * iu * a + 2.0 * iu * u * ctrl + u * u * b;
-		let pa = p - prev;
-		let ba = cur - prev;
-		let h = clamp(dot(pa, ba) / max(dot(ba, ba), 0.0001), 0.0, 1.0);
-		let d = length(pa - ba * h);
-		min_d = min(min_d, d);
-		prev = cur;
-	}
-
-	let line_col = mix(vec3<f32>(0.88, 0.92, 1.0), vec3<f32>(0.12, 0.17, 0.30), is_light);
-	let line_a = (1.0 - smoothstep(0.55, 1.55, min_d)) * mix(0.14, 0.19, is_light);
-	var pm = mix(line_col, col, 0.28) * line_a;
-	var alpha = line_a;
-
-	// Two luminous telemetry pulse packets streaming from Captain to worker
-	for (var k = 0; k < 2; k = k + 1) {
-		let u = fract(t * 0.28 + phase + f32(k) * 0.5);
-		let iu = 1.0 - u;
-		let pt = iu * iu * a + 2.0 * iu * u * ctrl + u * u * b;
-		let pd = length(p - pt);
-		let core_r = select(2.3, 3.4, k == 0);
-		let core = 1.0 - smoothstep(core_r * 0.45, core_r, pd);
-		let halo = exp(-pd * pd / (core_r * core_r * 4.5)) * mix(0.45, 0.36, is_light);
-		let edge_fade = smoothstep(0.0, 0.10, u) * smoothstep(0.0, 0.08, 1.0 - u);
-		let pa = clamp((core * 0.92 + halo) * edge_fade, 0.0, 1.0);
-		let p_col = mix(col, vec3<f32>(1.0, 1.0, 1.0), core * select(0.22, 0.08, is_light > 0.5));
-		pm = p_col * pa + pm * (1.0 - pa);
-		alpha = pa + alpha * (1.0 - pa);
-	}
-	return vec4<f32>(pm, alpha);
-}
-
-fn fill(input: FillInput) -> vec4<f32> {
-	let p = input.p;
-	let sz = input.size;
-	let glow = input.params[0].rgb;
-	let is_live = input.params[0].w;
-	let ink = input.params[1].rgb;
-	let alert = input.params[1].w;
-	let slots = input.params[2];
-	let startup_t = input.params[3].x;
-	let dispatch_t = input.params[3].y;
-	let still = input.params[3].z;
-
-	let ink_luma = dot(ink, vec3<f32>(0.2126, 0.7152, 0.0722));
-	let is_light = step(ink_luma, 0.5);
-	let t = select(input.time, 0.6, still > 0.5);
-
-	let center = vec2<f32>(sz.x * 0.5, sz.y * 0.48);
-	let dp = p - center;
-
-	var pm = vec3<f32>(0.0);
-	var alpha = 0.0;
-
-	// 1. Subtle perspective orbital ellipses + radial drafting grid
-	let grid_col = mix(vec3<f32>(0.44, 0.66, 1.0), vec3<f32>(0.145, 0.388, 0.922), is_light);
-	let ell_r = length(vec2<f32>(dp.x / max(sz.x * 0.14, 70.0), dp.y / max(sz.y * 0.13, 44.0)));
-	let ring_idx = round(clamp(ell_r, 1.0, 4.0));
-	let d_ell = abs(ell_r - ring_idx) * max(sz.y * 0.13, 44.0);
-	let ell_mask = (1.0 - smoothstep(0.45, 1.45, d_ell)) * (1.0 - smoothstep(3.6, 4.5, ell_r));
-	let ell_a = ell_mask * mix(0.055, 0.068, is_light);
-	pm = grid_col * ell_a;
-	alpha = ell_a;
-
-	// Subtle perspective vertical meridians fanning from top toward bottom
-	let fan_x = dp.x / max(0.55 + (p.y / max(sz.y, 1.0)) * 0.75, 0.3);
-	let col_step = max(sz.x / 12.0, 56.0);
-	let d_mer = abs(fan_x - round(fan_x / col_step) * col_step);
-	let mer_mask = (1.0 - smoothstep(0.4, 1.25, d_mer)) * (1.0 - smoothstep(0.0, sz.x * 0.48, abs(dp.x)));
-	let mer_a = mer_mask * mix(0.036, 0.045, is_light);
-	pm = grid_col * mer_a + pm * (1.0 - mer_a);
-	alpha = mer_a + alpha * (1.0 - mer_a);
-
-	// 2. Soft zenith ambient glow behind Captain
-	let aura_r = select(min(sz.x, sz.y) * 0.34, min(sz.x, sz.y) * 0.42, startup_t > 0.001);
-	let ad = length(dp) / max(aura_r, 60.0);
-	let aura_col = mix(glow, vec3<f32>(0.96, 0.70, 0.24), alert * 0.65);
-	let aura_a = exp(-ad * ad * 2.2) * mix(0.16, 0.10, is_light);
-	pm = aura_col * aura_a + pm * (1.0 - aura_a);
-	alpha = aura_a + alpha * (1.0 - aura_a);
-
-	// 3. Expanding 3D sonar pulse wave when dispatching a command from Observatory
-	if dispatch_t > 0.001 && dispatch_t < 0.999 {
-		let max_r = min(sz.x, sz.y) * 0.56;
-		let wave_r = 38.0 + dispatch_t * max_r;
-		let d_wave = abs(length(dp) - wave_r);
-		let w_line = 1.0 - smoothstep(0.8, 3.2, d_wave);
-		let w_glow = exp(-d_wave * d_wave / 180.0) * 0.35;
-		let fade = (1.0 - dispatch_t) * (1.0 - dispatch_t);
-		let wa = clamp((w_line * 0.72 + w_glow) * fade * mix(0.85, 0.70, is_light), 0.0, 1.0);
-		pm = glow * wa + pm * (1.0 - wa);
-		alpha = wa + alpha * (1.0 - wa);
-	}
-
-	// 4. Brand-new Navigator 3D Polaris Startup animation (rotating Fibonacci sphere + 3 gimbal rings)
-	if startup_t > 0.001 {
-		let sp = t * 2.1 + startup_t * 3.0;
-		let R = min(sz.x, sz.y) * (0.14 + 0.07 * startup_t);
-		let fade_s = smoothstep(0.0, 0.12, startup_t) * (1.0 - smoothstep(0.84, 1.0, startup_t));
-
-		// 3D dotted Polaris Fibonacci sphere core (36 depth-shaded points)
-		for (var i = 0; i < 36; i = i + 1) {
-			let fi = f32(i);
-			let y = 1.0 - (fi / 35.0) * 2.0;
-			let r_lat = sqrt(max(0.0, 1.0 - y * y));
-			let th = fi * 2.39996323;
-			let pt3 = rot3(vec3<f32>(cos(th) * r_lat, y, sin(th) * r_lat), sp * 0.55, sp * 0.95, 0.25);
-			let persp = 3.2 / (3.2 - pt3.z);
-			let proj = center + pt3.xy * (R * 0.55 * persp);
-			let d_pt = length(p - proj);
-			let dot_r = (1.35 + max(0.0, pt3.z + 0.5) * 1.15) * persp;
-			let dot_m = 1.0 - smoothstep(dot_r * 0.4, dot_r, d_pt);
-			let depth_a = (0.20 + max(0.0, (pt3.z + 1.0) * 0.42)) * fade_s;
-			let da = dot_m * depth_a;
-			let d_col = mix(glow, vec3<f32>(1.0, 0.98, 0.94), select(0.45, 0.0, is_light > 0.5));
-			pm = d_col * da + pm * (1.0 - da);
-			alpha = da + alpha * (1.0 - da);
-		}
-
-		// 3 counter-rotating 3D startup gimbal rings
-		for (var ring = 0; ring < 3; ring = ring + 1) {
-			let rad = R * select(select(1.22, 0.96, ring == 1), 0.72, ring == 2);
-			let ax = select(select(1.05 + sp * 0.42, 0.42 - sp * 0.52, ring == 1), 1.38 + sp * 0.65, ring == 2);
-			let ay = select(select(sp * 0.62, 0.8 + sp * 0.48, ring == 1), -sp * 0.38, ring == 2);
-			let az = select(select(0.2, 0.45, ring == 1), 0.1, ring == 2);
-			var best_d = 1e6;
-			var best_z = 0.0;
-			for (var s = 0; s < 28; s = s + 1) {
-				let a0 = (f32(s) / 28.0) * 6.2831853;
-				let a1 = (f32(s + 1) / 28.0) * 6.2831853;
-				let q0 = rot3(vec3<f32>(cos(a0), sin(a0), 0.0), ax, ay, az);
-				let q1 = rot3(vec3<f32>(cos(a1), sin(a1), 0.0), ax, ay, az);
-				let p0 = center + q0.xy * (rad * (3.6 / (3.6 - q0.z)));
-				let p1 = center + q1.xy * (rad * (3.6 / (3.6 - q1.z)));
-				let pa = p - p0;
-				let ba = p1 - p0;
-				let h = clamp(dot(pa, ba) / max(dot(ba, ba), 0.0001), 0.0, 1.0);
-				let d = length(pa - ba * h);
-				if d < best_d {
-					best_d = d;
-					best_z = mix(q0.z, q1.z, h);
-				}
-			}
-			let rm = 1.0 - smoothstep(0.6, 1.8, best_d);
-			let ra = rm * (0.25 + 0.50 * clamp((best_z + 1.0) * 0.5, 0.0, 1.0)) * fade_s;
-			let rcol = select(select(ink, glow, ring == 1), vec3<f32>(0.20, 0.83, 0.60), ring == 2);
-			pm = rcol * ra + pm * (1.0 - ra);
-			alpha = ra + alpha * (1.0 - ra);
-		}
-	} else {
-		// 5. Live curved Bezier filaments + dual traveling telemetry pulses to occupied worker slots
-		let left_x = sz.x * 0.27;
-		let right_x = sz.x * 0.73;
-
-		if slots.x > 0.5 {
-			let y_pos = select(sz.y * 0.34, sz.y * 0.48, slots.x > 3.5);
-			let dst_pt = vec2<f32>(left_x, y_pos);
-			let ctrl = vec2<f32>((center.x + dst_pt.x) * 0.5, (center.y + dst_pt.y) * 0.5 - select(36.0, 22.0, slots.x > 3.5));
-			let f0 = eval_filament(p, center, ctrl, dst_pt, t, 0.0, slot_color(slots.x, glow, is_light), is_light);
-			pm = f0.rgb + pm * (1.0 - f0.a);
-			alpha = f0.a + alpha * (1.0 - f0.a);
-		}
-		if slots.y > 0.5 {
-			let dst_pt = vec2<f32>(left_x, sz.y * 0.64);
-			let ctrl = vec2<f32>((center.x + dst_pt.x) * 0.5, (center.y + dst_pt.y) * 0.5 + 34.0);
-			let f1 = eval_filament(p, center, ctrl, dst_pt, t, 0.25, slot_color(slots.y, glow, is_light), is_light);
-			pm = f1.rgb + pm * (1.0 - f1.a);
-			alpha = f1.a + alpha * (1.0 - f1.a);
-		}
-		if slots.z > 0.5 {
-			let y_pos = select(sz.y * 0.34, sz.y * 0.48, slots.z > 3.5);
-			let dst_pt = vec2<f32>(right_x, y_pos);
-			let ctrl = vec2<f32>((center.x + dst_pt.x) * 0.5, (center.y + dst_pt.y) * 0.5 - select(36.0, 22.0, slots.z > 3.5));
-			let f2 = eval_filament(p, center, ctrl, dst_pt, t, 0.50, slot_color(slots.z, glow, is_light), is_light);
-			pm = f2.rgb + pm * (1.0 - f2.a);
-			alpha = f2.a + alpha * (1.0 - f2.a);
-		}
-		if slots.w > 0.5 {
-			let dst_pt = vec2<f32>(right_x, sz.y * 0.64);
-			let ctrl = vec2<f32>((center.x + dst_pt.x) * 0.5, (center.y + dst_pt.y) * 0.5 + 34.0);
-			let f3 = eval_filament(p, center, ctrl, dst_pt, t, 0.75, slot_color(slots.w, glow, is_light), is_light);
-			pm = f3.rgb + pm * (1.0 - f3.a);
-			alpha = f3.a + alpha * (1.0 - f3.a);
-		}
-	}
-
-	let out_a = clamp(alpha, 0.0, 1.0);
-	let out_rgb = select(vec3<f32>(0.0), clamp(pm / max(out_a, 0.0001), vec3<f32>(0.0), vec3<f32>(1.0)), out_a > 0.0001);
-	return vec4<f32>(out_rgb, out_a);
-}
-]]
-
-local OBSERVATORY_SHADER_LIVE = ui.shader(OBSERVATORY_WGSL, { fps = 60 })
-local OBSERVATORY_SHADER_STILL = ui.shader(OBSERVATORY_WGSL)
-
--- 3D Polaris Gyroscope & orbiting telemetry satellites framing Captain's center beacon
-local CAPTAIN_3D_WGSL = HorizonArc.POLARIS .. [[
-fn rot3c(v: vec3<f32>, ax: f32, ay: f32, az: f32) -> vec3<f32> {
-	let cx = cos(ax); let sx = sin(ax);
-	let y1 = v.y * cx - v.z * sx;
-	let z1 = v.y * sx + v.z * cx;
-	let cy = cos(ay); let sy = sin(ay);
-	let x2 = v.x * cy + z1 * sy;
-	let z2 = -v.x * sy + z1 * cy;
-	let cz = cos(az); let sz = sin(az);
-	let x3 = x2 * cz - y1 * sz;
-	let y3 = x2 * sz + y1 * cz;
-	return vec3<f32>(x3, y3, z2);
-}
-
-fn fill(input: FillInput) -> vec4<f32> {
-	let p = input.p;
-	let sz = input.size;
-	let glow = input.params[0].rgb;
-	let energy = max(input.params[0].w, 0.35);
-	let ink = input.params[1].rgb;
-	let alert = input.params[1].w;
-	let hov = input.params[2].x;
-	let still = input.params[2].y;
-
-	let ink_luma = dot(ink, vec3<f32>(0.2126, 0.7152, 0.0722));
-	let is_light = step(ink_luma, 0.5);
-	let t = select(input.time, 0.85, still > 0.5) * energy;
-
-	let center = sz * 0.5;
-	let r_base = min(sz.x, sz.y) * 0.42;
-	let accent = mix(glow, vec3<f32>(0.96, 0.70, 0.24), alert * 0.78);
-	let ring_ink = mix(vec3<f32>(0.90, 0.94, 1.0), vec3<f32>(0.12, 0.17, 0.30), is_light);
-
-	var pm = vec3<f32>(0.0);
-	var alpha = 0.0;
-
-	// Soft volumetric halo pulsing around Captain's core
-	let breath = 0.5 + 0.5 * sin(t * 1.9);
-	let d_core = length(p - center) / max(r_base * (1.08 + hov * 0.10), 20.0);
-	let core_a = exp(-d_core * d_core * 2.5) * mix(0.24 + breath * 0.06, 0.15 + breath * 0.04, is_light) * (1.0 + hov * 0.35);
-	pm = accent * core_a;
-	alpha = core_a;
-
-	// Three tilted, counter-rotating 3D orbital gyroscope rings with perspective depth shading
-	for (var ring = 0; ring < 3; ring = ring + 1) {
-		let rad = r_base * select(select(1.02, 0.84, ring == 1), 0.68, ring == 2) * (1.0 + hov * 0.05);
-		let ax = select(select(1.16 + sin(t * 0.38) * 0.14, 0.74 + cos(t * 0.45) * 0.18, ring == 1), 1.32 - sin(t * 0.52) * 0.16, ring == 2);
-		let ay = select(select(t * 0.46, -t * 0.62, ring == 1), t * 0.82, ring == 2);
-		let az = select(select(0.18, -0.34, ring == 1), 0.52, ring == 2);
-
-		var best_d = 1e6;
-		var best_z = 0.0;
-		for (var s = 0; s < 28; s = s + 1) {
-			let a0 = (f32(s) / 28.0) * 6.2831853;
-			let a1 = (f32(s + 1) / 28.0) * 6.2831853;
-			let q0 = rot3c(vec3<f32>(cos(a0), sin(a0), 0.0), ax, ay, az);
-			let q1 = rot3c(vec3<f32>(cos(a1), sin(a1), 0.0), ax, ay, az);
-			let p0 = center + q0.xy * (rad * (3.6 / (3.6 - q0.z)));
-			let p1 = center + q1.xy * (rad * (3.6 / (3.6 - q1.z)));
-			let pa = p - p0;
-			let ba = p1 - p0;
-			let h = clamp(dot(pa, ba) / max(dot(ba, ba), 0.0001), 0.0, 1.0);
-			let d = length(pa - ba * h);
-			if d < best_d {
-				best_d = d;
-				best_z = mix(q0.z, q1.z, h);
-			}
-		}
-
-		let depth = clamp((best_z + 1.0) * 0.5, 0.0, 1.0);
-		let line_m = 1.0 - smoothstep(0.55, 1.65, best_d);
-		let r_col = select(ring_ink, accent, ring == 0 || alert > 0.5);
-		let base_op = select(select(0.58, 0.38, ring == 1), 0.28, ring == 2);
-		let ra = line_m * (0.28 + 0.72 * depth) * base_op * (1.0 + hov * 0.30);
-		pm = r_col * ra + pm * (1.0 - ra);
-		alpha = ra + alpha * (1.0 - ra);
-
-		// Orbiting 3D telemetry satellite riding each inclined ring
-		let sat_ang = t * select(select(1.15, -1.45, ring == 1), 1.85, ring == 2) + f32(ring) * 2.1;
-		let sq = rot3c(vec3<f32>(cos(sat_ang), sin(sat_ang), 0.0), ax, ay, az);
-		let sp = center + sq.xy * (rad * (3.6 / (3.6 - sq.z)));
-		let sd = length(p - sp);
-		let s_depth = clamp((sq.z + 1.0) * 0.5, 0.0, 1.0);
-		let s_rad = 1.8 + s_depth * 1.9;
-		let s_core = 1.0 - smoothstep(s_rad * 0.4, s_rad, sd);
-		let s_halo = exp(-sd * sd / (s_rad * s_rad * 5.0)) * 0.42;
-		let sa = clamp((s_core * 0.92 + s_halo) * (0.35 + 0.65 * s_depth), 0.0, 1.0);
-		let s_col = mix(accent, vec3<f32>(1.0, 1.0, 1.0), s_core * select(0.45, 0.12, is_light > 0.5));
-		pm = s_col * sa + pm * (1.0 - sa);
-		alpha = sa + alpha * (1.0 - sa);
-	}
-
-	// Polaris eight-point star glint perched at Captain's northern zenith
-	let star = polaris(p - vec2<f32>(center.x, center.y - r_base * 0.96), 6.2 + hov * 1.4, is_light, breath);
-	pm = star.rgb + pm * (1.0 - star.a);
-	alpha = star.a + alpha * (1.0 - star.a);
-
-	let out_a = clamp(alpha, 0.0, 1.0);
-	let out_rgb = select(vec3<f32>(0.0), clamp(pm / max(out_a, 0.0001), vec3<f32>(0.0), vec3<f32>(1.0)), out_a > 0.0001);
-	return vec4<f32>(out_rgb, out_a);
-}
-]]
-
-local CAPTAIN_3D_LIVE = ui.shader(CAPTAIN_3D_WGSL, { fps = 60 })
-local CAPTAIN_3D_STILL = ui.shader(CAPTAIN_3D_WGSL)
 
 -- =============================================================================
 -- Data Normalization & Helpers
@@ -966,19 +612,14 @@ local function station_text_color(st: string): string
 	return "$text.tertiary"
 end
 
-local function station_slot_mode(vm: StationVM?, centered: boolean): number
-	if not vm then
-		return 0
-	end
-	local base = 1
-	if vm.state == "approval" then
-		base = 3
-	elseif vm.can_land or vm.state == "done" then
-		base = 2
-	else
-		base = 1
-	end
-	return if centered then base + 3 else base
+-- Ordered as the four ports in Orbits.Links. Only live paths carry signals.
+local function station_slot_mode(vm: StationVM?): number
+	if not vm then return 0 end
+	if vm.state == "approval" then return 3 end
+	if vm.state == "planned" then return 4 end
+	if vm.state == "failed" then return 5 end
+	if vm.can_land then return 2 end
+	return 1
 end
 
 -- =============================================================================
@@ -1109,6 +750,7 @@ end)
 -- =============================================================================
 
 local WorkerCard = ui.component(function(props: {
+	pin: Ref,
 	vm: () -> StationVM?,
 	nav_id: () -> string,
 	on_open_approval: () -> (),
@@ -1123,7 +765,8 @@ local WorkerCard = ui.component(function(props: {
 		return if vm then vm.id else ""
 	end, function(tid: string): Node
 		if tid == "" then
-			return ui.div {}
+			-- Don't count an absent worker when spacing the column.
+			return ui.div { absolute = true }
 		end
 		local function do_land()
 			local vm = cur()
@@ -1134,10 +777,10 @@ local WorkerCard = ui.component(function(props: {
 			busy:set(true)
 			navigator.mission_land(nid, vm.id):after(function()
 				busy:set(false)
-				toast.show(`Landed {vm.title}`, "success")
+				toast.show { title = `Landed {vm.title}`, tone = "success" }
 			end, function(err: any)
 				busy:set(false)
-				toast.show(`Could not land: {err_message(err)}`, "error")
+				toast.show { title = `Could not land: {err_message(err)}`, tone = "danger" }
 			end)
 		end
 
@@ -1150,15 +793,16 @@ local WorkerCard = ui.component(function(props: {
 			busy:set(true)
 			navigator.mission_cancel(nid, vm.id):after(function()
 				busy:set(false)
-				toast.show(`Discarded {vm.title}`, "info")
+				toast.show { title = `Discarded {vm.title}`, tone = "info" }
 			end, function(err: any)
 				busy:set(false)
-				toast.show(`Could not discard: {err_message(err)}`, "error")
+				toast.show { title = `Could not discard: {err_message(err)}`, tone = "danger" }
 			end)
 		end
 
 		local card_body = ui.column {
 			id = `horizon-station-{tid}`,
+			ref = props.pin,
 			w_full = true,
 			max_w = ui.raw(264, "observatory worker card max width"),
 			p = "$space.3",
@@ -1402,9 +1046,11 @@ local WorkerCard = ui.component(function(props: {
 end)
 
 M.Observatory = ui.component(function(): Node
-	local canvas_ref = ui.ref()
+	local field_ref = ui.ref()
+	local pins = { ui.ref(), ui.ref(), ui.ref(), ui.ref() }
 	local cap_shader_ref = ui.ref()
-	local composer_input_ref = ui.ref()
+	local cap_visible = Orbits.clock(cap_shader_ref, 60)
+	local input_focused = ui.use_state(false)
 
 	local alert_pop_open = ui.use_state(false)
 	local landed_pop_open = ui.use_state(false)
@@ -1413,12 +1059,9 @@ M.Observatory = ui.component(function(): Node
 	local draft = ui.use_state("")
 	local busy = ui.use_state(false)
 
-	local startup_t = ui.use_state(0)
-	local dispatch_t = ui.use_state(0)
 	local last_nav_seen: string? = nil
 
-	-- Track Navigator switches: open Observatory instantly for existing Navigators,
-	-- and play the ~1.4s 3D Polaris Startup animation for brand-new Navigators.
+	-- A fresh Navigator gets a longer opening sweep. Controls stay available.
 	ui.effect(function()
 		local nav_id = M.active_nav_id:get()
 		local sid = route.chat:get().session
@@ -1448,57 +1091,42 @@ M.Observatory = ui.component(function(): Node
 		end
 	end)
 
-	-- Animate 3D Polaris Startup whenever startup_nonce bumps
-	local seen_startup = startup_nonce:peek()
+	local startup_seen = startup_nonce:peek()
+	local shown_nav: string? = nil
 	ui.effect(function()
 		local n = startup_nonce:get()
-		if n == seen_startup then
+		local el = cap_shader_ref:get()
+		local nav = M.active_nav_id:get()
+		if not el or not nav then
+			shown_nav = nil
+			cap_hovered:set(false)
 			return
 		end
-		seen_startup = n
 		if motion.reduced() then
-			startup_t:set(0)
-			return
+			anime.utils.set(el, { shaderParam10 = 1, shaderParam11 = 0 })
+			local chart = field_ref:get()
+			if chart then anime.utils.set(chart, { shaderParam3 = 0 }) end
+		elseif shown_nav ~= nav or n ~= startup_seen then
+			anime.animate(el, {
+				shaderParam10 = { 0, 1 },
+				duration = if n ~= startup_seen then 1200 else 840,
+				ease = "linear",
+			})
 		end
-		startup_t:set(0.01)
-		anime.utils.remove(startup_t)
-		anime.animate(startup_t, {
-			value = 1,
-			duration = 1400,
-			ease = "outCubic",
-			onComplete = function()
-				startup_t:set(0)
-			end,
-		} :: any)
+		shown_nav = nav
+		startup_seen = n
 	end)
 
-	-- Animate expanding Captain sonar wave whenever user dispatches from Observatory
-	local seen_dispatch = dispatch_nonce:peek()
-	ui.effect(function()
-		local n = dispatch_nonce:get()
-		if n == seen_dispatch then
-			return
+	local function dispatch_wave()
+		if motion.reduced_now() then return end
+		local chart, hub = field_ref:peek(), cap_shader_ref:peek()
+		if chart then
+			anime.animate(chart, { shaderParam3 = { 0, 1 }, duration = 980, ease = "linear" })
 		end
-		seen_dispatch = n
-		if motion.reduced() then
-			return
+		if hub then
+			anime.animate(hub, { shaderParam11 = { 0, 1 }, duration = 620, ease = "outQuad" })
 		end
-		dispatch_t:set(0.01)
-		anime.utils.remove(dispatch_t)
-		anime.animate(dispatch_t, {
-			value = 1,
-			duration = 820,
-			ease = "outCubic",
-			onComplete = function()
-				dispatch_t:set(0)
-			end,
-		} :: any)
-	end)
-
-	ui.on_cleanup(function()
-		anime.utils.remove(startup_t)
-		anime.utils.remove(dispatch_t)
-	end)
+	end
 
 	-- Close approval popover automatically when alerts clear
 	ui.effect(function()
@@ -1517,8 +1145,6 @@ M.Observatory = ui.component(function(): Node
 		left_bot: StationVM?,
 		right_top: StationVM?,
 		right_bot: StationVM?,
-		left_centered: boolean,
-		right_centered: boolean,
 	}
 		local st = nav_snapshot:get()
 		local live: { StationVM } = {}
@@ -1541,15 +1167,13 @@ M.Observatory = ui.component(function(): Node
 		local lb: StationVM? = nil
 		local rt: StationVM? = nil
 		local rb: StationVM? = nil
-		local lc = false
-		local rc = false
 		if n == 1 then
-			rt, rc = live[1], true
+			rt = live[1]
 		elseif n == 2 then
-			lt, lc = live[1], true
-			rt, rc = live[2], true
+			lt = live[1]
+			rt = live[2]
 		elseif n == 3 then
-			lt, lc = live[1], true
+			lt = live[1]
 			rt, rb = live[2], live[3]
 		elseif n >= 4 then
 			lt, lb = live[1], live[2]
@@ -1563,58 +1187,49 @@ M.Observatory = ui.component(function(): Node
 			left_bot = lb,
 			right_top = rt,
 			right_bot = rb,
-			left_centered = lc,
-			right_centered = rc,
 		}
 	end)
 
-	-- Keep GPU Observatory backdrop uniforms synced
-	ui.effect(function()
-		local st = nav_snapshot:get()
-		local vm = layout_vm:get()
-		local st_t = startup_t:get()
-		local dp_t = dispatch_t:get()
-		local node = canvas_ref:peek()
-		if not node or not st then
-			return
-		end
-		local g = st.glow or { 0.43, 0.66, 1.0 }
-		anime.utils.set(node, {
-			shaderParam0 = g[1],
-			shaderParam1 = g[2],
-			shaderParam2 = g[3],
-			shaderParam3 = if st.active_count > 0 then 1 else 0,
-			shaderParam7 = if st.has_alert then 1 else 0,
-			shaderParam8 = station_slot_mode(vm.left_top, vm.left_centered),
-			shaderParam9 = station_slot_mode(vm.left_bot, false),
-			shaderParam10 = station_slot_mode(vm.right_top, vm.right_centered),
-			shaderParam11 = station_slot_mode(vm.right_bot, false),
-			shaderParam12 = st_t,
-			shaderParam13 = dp_t,
-			shaderParam14 = if motion.reduced() then 1 else 0,
-		})
+	-- Leave room for the two worker columns and the label below the dial.
+	local diameter = ui.computed(function(): number
+		local w = field_ref.width or 900
+		local h = field_ref.height or 500
+		return math.floor(math.clamp(math.min(w * 0.285, h - 64), 172, 304))
 	end)
+	local function hub_size(): number
+		return ui.raw(diameter:get(), "Navigator compass diameter")
+	end
+	local function portrait_size(): number
+		return ui.raw(diameter:get() * 90 / 256, "portrait under the instrument bezel")
+	end
 
-	-- Keep Captain 3D Polaris Gyroscope shader uniforms synced
+	-- Leave the theme's entire RGBA vector to the theme resolver. The
+	-- Navigator's status occupies separate slots, including on initial mount.
 	ui.effect(function()
 		local st = nav_snapshot:get()
-		local hov = cap_hovered:get()
-		local dp_t = dispatch_t:get()
-		local node = cap_shader_ref:peek()
-		if not node or not st then
-			return
+		local chart, hub = field_ref:get(), cap_shader_ref:get()
+		if not st then return end
+		local g = st.glow
+		if chart then
+			anime.utils.set(chart, { shaderParam0 = g[1], shaderParam1 = g[2], shaderParam2 = g[3] })
 		end
-		local g = st.glow or { 0.43, 0.66, 1.0 }
-		local energy = if dp_t > 0.01 then 1.8 elseif st.active_count > 0 then 1.05 else 0.45
-		anime.utils.set(node, {
-			shaderParam0 = g[1],
-			shaderParam1 = g[2],
-			shaderParam2 = g[3],
-			shaderParam3 = energy,
-			shaderParam7 = if st.has_alert then 1 else 0,
-			shaderParam8 = if hov then 1 else 0,
-			shaderParam9 = if motion.reduced() then 1 else 0,
-		})
+		if hub then
+			anime.utils.set(hub, {
+				shaderParam0 = g[1], shaderParam1 = g[2], shaderParam2 = g[3],
+				shaderParam3 = if st.active_count > 0 then 1 else 0,
+				shaderParam9 = if st.has_alert then 1 else 0,
+			})
+		end
+	end)
+	ui.effect(function()
+		local hub = cap_shader_ref:get()
+		local over = cap_hovered:get()
+		if not hub then return end
+		if motion.reduced() then
+			anime.utils.set(hub, { shaderParam8 = 0 })
+		else
+			anime.animate(hub, { shaderParam8 = if over then 1 else 0, duration = 220, ease = "outCubic" })
+		end
 	end)
 
 	local function approve_primary()
@@ -1628,10 +1243,10 @@ M.Observatory = ui.component(function(): Node
 			navigator.mission_resume(st.nav_id, patch):after(function()
 				busy:set(false)
 				alert_pop_open:set(false)
-				toast.show("Mission resumed", "success")
+				toast.show { title = "Mission resumed", tone = "success" }
 			end, function(err: any)
 				busy:set(false)
-				toast.show(`Could not resume: {err_message(err)}`, "error")
+				toast.show { title = `Could not resume: {err_message(err)}`, tone = "danger" }
 			end)
 			return
 		end
@@ -1642,7 +1257,7 @@ M.Observatory = ui.component(function(): Node
 		if first.is_approval and first.req_id ~= "" then
 			chat_store.approve(first.child_id, first.req_id, "once")
 			alert_pop_open:set(false)
-			toast.show(`Approved {first.title}`, "success")
+			toast.show { title = `Approved {first.title}`, tone = "success" }
 		else
 			alert_pop_open:set(false)
 			M.open_chat(first.child_id, st.nav_id)
@@ -1659,10 +1274,10 @@ M.Observatory = ui.component(function(): Node
 			navigator.mission_stop(st.nav_id):after(function()
 				busy:set(false)
 				alert_pop_open:set(false)
-				toast.show("Mission stopped", "info")
+				toast.show { title = "Mission stopped", tone = "info" }
 			end, function(err: any)
 				busy:set(false)
-				toast.show(`Could not stop: {err_message(err)}`, "error")
+				toast.show { title = `Could not stop: {err_message(err)}`, tone = "danger" }
 			end)
 			return
 		end
@@ -1673,7 +1288,7 @@ M.Observatory = ui.component(function(): Node
 		if first.is_approval and first.req_id ~= "" then
 			chat_store.deny(first.child_id, first.req_id)
 			alert_pop_open:set(false)
-			toast.show(`Denied {first.title}`, "info")
+			toast.show { title = `Denied {first.title}`, tone = "info" }
 		else
 			alert_pop_open:set(false)
 			M.open_chat(first.child_id, st.nav_id)
@@ -1691,14 +1306,14 @@ M.Observatory = ui.component(function(): Node
 			return
 		end
 		draft:set("")
-		dispatch_nonce:set(dispatch_nonce:peek() + 1)
+		dispatch_wave()
 		chat_store.send({
 			session = st.nav_id,
 			text = text,
 		}):after(function()
-			toast.show("Sent to Navigator", "success")
+			toast.show { title = "Sent to Navigator", tone = "success" }
 		end, function(err: any)
-			toast.show(`Could not send: {err_message(err)}`, "error")
+			toast.show { title = `Could not send: {err_message(err)}`, tone = "danger" }
 		end)
 	end
 
@@ -1845,7 +1460,6 @@ M.Observatory = ui.component(function(): Node
 	return ui.show(M.is_observatory_open, function(): Node
 		return ui.div {
 			id = "horizon-observatory",
-			ref = canvas_ref,
 			w_full = true,
 			grow = 1,
 			min_w = 0,
@@ -1856,35 +1470,6 @@ M.Observatory = ui.component(function(): Node
 			bg = "$zeron.inset.bg",
 			border = 1,
 			border_color = "$border.subtle",
-			bg_shader = if motion.reduced() then OBSERVATORY_SHADER_STILL else OBSERVATORY_SHADER_LIVE,
-			shader_params = {
-				{ 0.43, 0.66, 1.0, 0 },
-				"$text.primary",
-				{ 0, 0, 0, 0 },
-				{ 0, 0, if motion.reduced() then 1 else 0, 0 },
-			},
-			on_mount = function(el: Element)
-				local st = nav_snapshot:peek()
-				local vm = layout_vm:peek()
-				if st then
-					local g = st.glow or { 0.43, 0.66, 1.0 }
-					anime.utils.set(el, {
-						shaderParam0 = g[1],
-						shaderParam1 = g[2],
-						shaderParam2 = g[3],
-						shaderParam3 = if st.active_count > 0 then 1 else 0,
-						shaderParam7 = if st.has_alert then 1 else 0,
-						shaderParam8 = station_slot_mode(vm.left_top, vm.left_centered),
-						shaderParam9 = station_slot_mode(vm.left_bot, false),
-						shaderParam10 = station_slot_mode(vm.right_top, vm.right_centered),
-						shaderParam11 = station_slot_mode(vm.right_bot, false),
-						shaderParam12 = startup_t:peek(),
-						shaderParam13 = dispatch_t:peek(),
-						shaderParam14 = if motion.reduced() then 1 else 0,
-					})
-				end
-			end,
-
 			ui.column {
 				w_full = true,
 				h_full = true,
@@ -1897,9 +1482,6 @@ M.Observatory = ui.component(function(): Node
 					items = "center",
 					justify = "between",
 					gap = "$space.3",
-					opacity = function(): number
-						return if startup_t:get() > 0.01 then 0 else 1
-					end,
 					-- Mission goal chip
 					ui.row {
 						id = "horizon-obs-mission-pill",
@@ -2143,8 +1725,14 @@ M.Observatory = ui.component(function(): Node
 					},
 				},
 
-				-- 2. Center 3D Spatial Fleet Field (Left Workers | 3D Captain Beacon | Right Workers)
+				-- Both sides get the same space, independent of the workers' titles.
 				ui.row {
+					id = "horizon-chart",
+					ref = field_ref,
+					relative = true,
+					bg_shader = Orbits.chart,
+					shader_params = { { 0.24, 0.85, 1, 0 }, "$text.primary" },
+					mb = ui.raw(64, "room for the Navigator caption"),
 					w_full = true,
 					grow = 1,
 					min_h = 0,
@@ -2152,12 +1740,21 @@ M.Observatory = ui.component(function(): Node
 					gap = "$space.4",
 					items = "center",
 					justify = "center",
-					opacity = function(): number
-						return if startup_t:get() > 0.01 then 0 else 1
-					end,
 
-					-- Left Filament Column (up to 2 worker cards, overlap-free!)
+					Orbits.Links {
+						pins = pins,
+						modes = function(): { number }
+							local vm = layout_vm:get()
+							return {
+								station_slot_mode(vm.left_top), station_slot_mode(vm.left_bot),
+								station_slot_mode(vm.right_top), station_slot_mode(vm.right_bot),
+							}
+						end,
+					},
+
+					-- Left workers
 					ui.column {
+						basis = 0,
 						grow = 1,
 						min_w = 0,
 						h_full = true,
@@ -2165,6 +1762,7 @@ M.Observatory = ui.component(function(): Node
 						justify = "center",
 						gap = "$space.6",
 						WorkerCard {
+							pin = pins[1],
 							vm = function(): StationVM?
 								return layout_vm:get().left_top
 							end,
@@ -2174,6 +1772,7 @@ M.Observatory = ui.component(function(): Node
 							end,
 						},
 						WorkerCard {
+							pin = pins[2],
 							vm = function(): StationVM?
 								return layout_vm:get().left_bot
 							end,
@@ -2184,17 +1783,13 @@ M.Observatory = ui.component(function(): Node
 						},
 					},
 
-					-- Center 3D Polaris Captain Beacon (clickable to enter Captain full-height chat)
+					-- Anchor the label outside the dial so counts never move its center.
 					ui.column {
-						w = ui.raw(220, "center 3D captain gyroscope column"),
-						shrink = 0,
-						items = "center",
-						justify = "center",
-						gap = "$space.2",
+						w = hub_size, h = hub_size,
+						shrink = 0, relative = true,
 						ui.button {
 							id = "horizon-obs-captain",
-							w = ui.raw(188, "3D captain gyroscope diameter"),
-							h = ui.raw(188, "3D captain gyroscope diameter"),
+							w = hub_size, h = hub_size, shrink = 0,
 							relative = true,
 							items = "center",
 							justify = "center",
@@ -2214,162 +1809,128 @@ M.Observatory = ui.component(function(): Node
 									M.open_chat(st.nav_id, st.nav_id)
 								end
 							end,
-							-- GPU 60fps 3D Polaris Gyroscope & orbiting satellites around Captain
+							ui.presence(function(): string
+								local st = nav_snapshot:get()
+								return if st then st.avatar_src else ""
+							end, function(src: string): Node
+								if src == "" then
+									return ds.Icon { name = "star", size = 24, color = "$accent" }
+								end
+								return ui.image {
+									src = src, fit = "cover", rounded = "$radius.full",
+									w = portrait_size, h = portrait_size,
+								}
+							end),
 							ui.div {
+								id = "horizon-instrument",
 								ref = cap_shader_ref,
-								absolute = true,
-								left = 0,
-								right = 0,
-								top = 0,
-								bottom = 0,
-								pointer_events = "none",
-								bg_shader = if motion.reduced() then CAPTAIN_3D_STILL else CAPTAIN_3D_LIVE,
-								shader_params = {
-									{ 0.43, 0.66, 1.0, 0.6 },
-									"$text.primary",
-									{ 0, if motion.reduced() then 1 else 0, 0, 0 },
-								},
-								on_mount = function(el: Element)
+								absolute = true, left = 0, right = 0, top = 0, bottom = 0,
+								pointer_events = "none", aria_hidden = true,
+								bg_shader = Orbits.instrument,
+								shader_params = { { 0.24, 0.85, 1, 0 }, "$text.primary", { 0, 0, 1, 0 } },
+								on_visible = cap_visible,
+							},
+						},
+						ui.column {
+							absolute = true, left = 0, right = 0, top = "100%",
+							pt = "$space.2", items = "center", gap = "$space.2",
+							ui.button {
+								id = "horizon-obs-captain-label",
+								px = "$space.3",
+								py = "$space.1",
+								rounded = "$radius.lg",
+								bg = "$surface.overlay",
+								border = 1,
+								border_color = "$border.subtle",
+								cursor = "pointer",
+								hover = { bg = "$hover", border_color = "$accent" },
+								on_click = function()
 									local st = nav_snapshot:peek()
 									if st then
-										local g = st.glow or { 0.43, 0.66, 1.0 }
-										anime.utils.set(el, {
-											shaderParam0 = g[1],
-											shaderParam1 = g[2],
-											shaderParam2 = g[3],
-											shaderParam3 = if st.active_count > 0 then 1.05 else 0.45,
-											shaderParam7 = if st.has_alert then 1 else 0,
-											shaderParam8 = 0,
-											shaderParam9 = if motion.reduced() then 1 else 0,
-										})
+										M.open_chat(st.nav_id, st.nav_id)
 									end
 								end,
+								ui.column {
+									items = "center",
+									gap = ui.raw(1, "captain title to subtitle gap"),
+									ui.text {
+										function(): string
+											local st = nav_snapshot:get()
+											return if st then `Navigator · {st.preset_label}` else "Navigator"
+										end,
+										literal = true,
+										text_size = "$font.size.xs",
+										weight = "$font.weight.semibold",
+										color = "$text.primary",
+									},
+									ui.text {
+										function(): string
+											local st = nav_snapshot:get()
+											if st and st.active_count > 0 then
+												return `Open chat · {st.active_count} active →`
+											end
+											return "Open Navigator chat →"
+										end,
+										literal = true,
+										text_size = ui.raw(10.5, "captain open hint"),
+										color = "$accent",
+									},
+								},
 							},
-							-- Captain Circular Portrait Ring
-							ui.div {
-								w = ui.raw(74, "captain central portrait ring"),
-								h = ui.raw(74, "captain central portrait ring"),
-								p = ui.raw(3, "captain portrait bezel"),
-								rounded = "$radius.full",
-								bg = "$zeron.inset.bg",
-								border = 1.5,
-								border_color = function(): string
-									local st = nav_snapshot:get()
-									return if st and st.has_alert then "$zeron.status.approval" else "$accent"
-								end,
-								items = "center",
-								justify = "center",
-								ui.presence(function(): string
-									local st = nav_snapshot:get()
-									return if st then st.avatar_src else ""
-								end, function(src: string): Node
-									if src == "" then
-										return ds.Icon { name = "star", size = 24, color = "$accent" }
-									end
-									return ui.image {
-										src = src,
-										w = ui.raw(64, "captain portrait image"),
-										h = ui.raw(64, "captain portrait image"),
-										fit = "cover",
-										rounded = "$radius.full",
-									}
-								end),
-							},
-						},
-						-- Captain Caption Pill
-						ui.button {
-							id = "horizon-obs-captain-label",
-							px = "$space.3",
-							py = "$space.1",
-							rounded = "$radius.lg",
-							bg = "$surface.overlay",
-							border = 1,
-							border_color = "$border.subtle",
-							cursor = "pointer",
-							hover = { bg = "$hover", border_color = "$accent" },
-							on_click = function()
-								local st = nav_snapshot:peek()
-								if st then
-									M.open_chat(st.nav_id, st.nav_id)
-								end
-							end,
-							ui.column {
-								items = "center",
-								gap = ui.raw(1, "captain title to subtitle gap"),
-								ui.text {
+							-- Planning state subtle prompt when 0 live workers
+							ui.show(function(): boolean
+								return #layout_vm:get().live == 0
+							end, function(): Node
+								return ui.text {
 									function(): string
-										local st = nav_snapshot:get()
-										return if st then `Navigator · {st.preset_label}` else "Navigator"
+										return if #layout_vm:get().landed > 0 then "No active workers" else "Send a mission to start a wave"
 									end,
 									literal = true,
+									wrap = true,
 									text_size = "$font.size.xs",
-									weight = "$font.weight.semibold",
-									color = "$text.primary",
-								},
-								ui.text {
-									function(): string
-										local st = nav_snapshot:get()
-										if st and st.active_count > 0 then
-											return `Open chat · {st.active_count} active →`
+									color = "$text.tertiary",
+								}
+							end),
+							-- Overflow cluster pill when >4 live workers exist
+							ui.show(function(): boolean
+								return #layout_vm:get().overflow > 0
+							end, function(): Node
+								return ui.popover(Menu.panel {
+									id = "horizon-overflow-popover",
+									open = overflow_pop_open,
+									anchor = overflow_anchor,
+									placement = { side = "bottom", align = "center", offset = 6 },
+									w = ui.raw(264, "overflow workers popover width"),
+									p = "$space.2",
+									build = function(): Node
+										local list = layout_vm:peek().overflow
+										local children: { Node } = {}
+										for _, vm in list do
+											table.insert(children, compact_station_row(vm))
 										end
-										return "Open Navigator chat →"
+										return ui.column {
+											w_full = true,
+											gap = "$space.1",
+											ui.text {
+												"More orbiting workers",
+												literal = true,
+												px = "$space.2",
+												pb = "$space.1",
+												text_size = "$font.size.xs",
+												weight = "$font.weight.semibold",
+												color = "$text.tertiary",
+											},
+											ui.column(children),
+										}
 									end,
-									literal = true,
-									text_size = ui.raw(10.5, "captain open hint"),
-									color = "$accent",
-								},
-							},
+								})
+							end),
 						},
-						-- Planning state subtle prompt when 0 live workers
-						ui.show(function(): boolean
-							return #layout_vm:get().live == 0
-						end, function(): Node
-							return ui.text {
-								"No active workers yet · dispatch below to launch a wave",
-								literal = true,
-								wrap = true,
-								text_size = "$font.size.xs",
-								color = "$text.tertiary",
-							}
-						end),
-						-- Overflow cluster pill when >4 live workers exist
-						ui.show(function(): boolean
-							return #layout_vm:get().overflow > 0
-						end, function(): Node
-							return ui.popover(Menu.panel {
-								id = "horizon-overflow-popover",
-								open = overflow_pop_open,
-								anchor = overflow_anchor,
-								placement = { side = "bottom", align = "center", offset = 6 },
-								w = ui.raw(264, "overflow workers popover width"),
-								p = "$space.2",
-								build = function(): Node
-									local list = layout_vm:peek().overflow
-									local children: { Node } = {}
-									for _, vm in list do
-										table.insert(children, compact_station_row(vm))
-									end
-									return ui.column {
-										w_full = true,
-										gap = "$space.1",
-										ui.text {
-											"More orbiting workers",
-											literal = true,
-											px = "$space.2",
-											pb = "$space.1",
-											text_size = "$font.size.xs",
-											weight = "$font.weight.semibold",
-											color = "$text.tertiary",
-										},
-										ui.column(children),
-									}
-								end,
-							})
-						end),
 					},
 
-					-- Right Filament Column (up to 2 worker cards, overlap-free!)
+					-- Right workers
 					ui.column {
+						basis = 0,
 						grow = 1,
 						min_w = 0,
 						h_full = true,
@@ -2377,6 +1938,7 @@ M.Observatory = ui.component(function(): Node
 						justify = "center",
 						gap = "$space.6",
 						WorkerCard {
+							pin = pins[3],
 							vm = function(): StationVM?
 								return layout_vm:get().right_top
 							end,
@@ -2386,6 +1948,7 @@ M.Observatory = ui.component(function(): Node
 							end,
 						},
 						WorkerCard {
+							pin = pins[4],
 							vm = function(): StationVM?
 								return layout_vm:get().right_bot
 							end,
@@ -2403,9 +1966,6 @@ M.Observatory = ui.component(function(): Node
 					px = "$space.6",
 					pb = "$space.4",
 					justify = "center",
-					opacity = function(): number
-						return if startup_t:get() > 0.01 then 0 else 1
-					end,
 					ui.row {
 						id = "horizon-obs-composer",
 						w_full = true,
@@ -2418,11 +1978,12 @@ M.Observatory = ui.component(function(): Node
 						rounded = "$radius.xl",
 						bg = "$surface.overlay",
 						border = 1,
-						border_color = "$border",
+						border_color = function(): string
+							return if input_focused:get() then "$accent" else "$border"
+						end,
 						ds.Icon { name = "star", size = 13, color = "$accent" },
 						ui.input(field.input({
 							id = "horizon-obs-input",
-							ref = composer_input_ref,
 							value = draft,
 							grow = 1,
 							min_w = 0,
@@ -2434,10 +1995,14 @@ M.Observatory = ui.component(function(): Node
 								end
 								return "Describe the mission to spin up Wave 1…"
 							end,
-							on_commit = function()
-								submit_observatory_prompt()
+							-- Committing an input also fires on blur. Only an explicit
+							-- Enter or Send should dispatch a mission.
+							on_key = function(e)
+								if e.key ~= "Enter" then return false end
+								if not e["repeat"] then submit_observatory_prompt() end
+								return true
 							end,
-						})),
+						}, "md", input_focused)),
 						ui.button {
 							id = "horizon-obs-send",
 							w = ui.raw(28, "observatory send button"),
@@ -2457,36 +2022,6 @@ M.Observatory = ui.component(function(): Node
 					},
 				},
 			},
-
-			-- Brand-new Navigator 3D Polaris Startup caption
-			ui.show(function(): boolean
-				return startup_t:get() > 0.01
-			end, function(): Node
-				return ui.column {
-					absolute = true,
-					left = 0,
-					right = 0,
-					bottom = ui.raw(42, "startup hud offset"),
-					items = "center",
-					gap = "$space.2",
-					pointer_events = "none",
-					ui.text {
-						function(): string
-							local t = startup_t:get()
-							if t < 0.4 then
-								return "Initializing Polaris core…"
-							elseif t < 0.8 then
-								return "Calibrating Navigator fleet…"
-							end
-							return "Opening Live Fleet Observatory…"
-						end,
-						literal = true,
-						text_size = "$font.size.xs",
-						weight = "$font.weight.medium",
-						color = "$text.secondary",
-					},
-				}
-			end),
 		}
 	end)
 end)
