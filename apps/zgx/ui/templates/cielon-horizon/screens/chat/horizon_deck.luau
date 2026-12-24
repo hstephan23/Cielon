@@ -1,5 +1,5 @@
 -- Horizon Fleet Observatory. A Navigator sits at the center of the fleet.
--- The portrait opens the captain. A station inspects on click and opens on double-click.
+-- Click the Navigator or a station to message it, double-click to open its chat.
 
 local ds = require("@ds")
 local Menu = require("@ds/menu")
@@ -32,11 +32,18 @@ M.folded = ui.state("horizon_deck_folded", false)
 ui.state("horizon_chrome_active", false):set(true)
 ui.state("horizon_deck_docked", false):set(false)
 
-local orbit_handler: ((KeyEvent) -> boolean)? = nil
+local orbit: { key: (KeyEvent) -> boolean, focus_composer: () -> () }? = nil
 
 function M.orbit_key(e: KeyEvent): boolean
-	local handler = orbit_handler
-	return handler ~= nil and M.is_observatory_open() and handler(e)
+	local active = orbit
+	return active ~= nil and M.is_observatory_open() and active.key(e)
+end
+
+function M.focus_composer(): boolean
+	local active = orbit
+	if not active or not M.is_observatory_open() then return false end
+	active.focus_composer()
+	return true
 end
 
 local startup_nonce = ui.state("horizon_startup_nonce", 0)
@@ -174,6 +181,8 @@ type ApprovalVM = {
 	prompt: string,
 }
 
+type ComposerTarget = { chat_id: string, name: string, mark: string?, navigator: boolean }
+
 local function words(value: any): string?
 	return if type(value) == "string" and string.find(value, "%S") then value else nil
 end
@@ -283,7 +292,7 @@ local nav_snapshot = ui.computed(function(): any
 	local live_s = chat_store.session:get()
 	local cached = nav_cache[nav_id]
 	local is_live = type(live_s) == "table" and live_s.id == nav_id
-	-- A worker can outlive the last cached Captain snapshot. Prefer the
+	-- A worker can outlive the last cached Navigator snapshot. Prefer the
 	-- current session feed over that cache for renames, recolors and resets.
 	local nav_cfg = if is_live and live_s.navigator then live_s.navigator
 		elseif nav_chat and nav_chat.navigator then nav_chat.navigator
@@ -713,7 +722,7 @@ M.TitleActions = ui.component(function(): Node
 			shrink = 0,
 			items = "center",
 			gap = "$zeron.space.hair",
-			-- When viewing a worker chat solo, offer 1-click Split with Captain
+			-- When viewing a worker chat solo, offer Split with Navigator
 			ui.show(function(): boolean
 				local nav_id = M.active_nav_id:get()
 				local sid = route.chat:get().session
@@ -721,7 +730,7 @@ M.TitleActions = ui.component(function(): Node
 			end, function(): Node
 				return ui.button {
 					id = "horizon-split-captain",
-					h = ui.raw(size, "split with captain toggle"),
+					h = ui.raw(size, "split with Navigator toggle"),
 					px = "$space.2",
 					gap = ui.raw(4, "split icon to label gap"),
 					shrink = 0,
@@ -754,7 +763,7 @@ M.TitleActions = ui.component(function(): Node
 					},
 				}
 			end),
-			-- When in Split view, offer 1-click Solo Captain
+			-- When in Split view, offer Solo Navigator
 			ui.show(function(): boolean
 				return #splits.members:get() >= 2
 			end, ds.IconButton {
@@ -1119,7 +1128,7 @@ local function activity_block(current: () -> StationVM?, room: (() -> number)?):
 			return ui.text {
 				function(): string
 					if has_prompt() then return "Click to review" end
-					return if (current() or first).chat_id then "Click to inspect · Double-click to open" else "Click to inspect"
+					return if (current() or first).chat_id then "Click to message · Double-click to open" else "Click to inspect"
 				end,
 				w_full = true, truncate = true, literal = true, text_size = "$font.size.xs", color = "$text.tertiary",
 			}
@@ -1440,22 +1449,15 @@ M.Observatory = ui.component(function(): Node
 	local field_ref = ui.ref()
 	local cap_shader_ref = ui.ref()
 	local pane = ui.ref()
+	local input_ref = ui.ref()
 	local input_focused = ui.use_state(false)
 
 	local alert_pop_open = ui.use_state(false)
 	local landed_pop_open = ui.use_state(false)
 	local overflow_pop_open = ui.use_state(false)
 	local cap_hovered = ui.use_state(false)
-	local draft = ui.use_state("")
-	local drafts: { [string]: string } = {}
-	local draft_owner: string? = nil
-	ui.effect(function()
-		local nav = M.active_nav_id:get()
-		if nav == draft_owner then return end
-		if draft_owner then drafts[draft_owner] = if draft:peek() ~= "" then draft:peek() else nil end
-		draft_owner = nav
-		draft:set(if nav then drafts[nav] or "" else "")
-	end)
+	local captain_selected = ui.use_state(false)
+	local drafts_by_chat: { [string]: string } = {}
 	local busy = ui.use_state(false)
 
 	local last_nav_seen: string? = nil
@@ -1586,6 +1588,47 @@ M.Observatory = ui.component(function(): Node
 		end
 		return nil
 	end
+	-- Closing the inspector would move the hub out from under the second
+	-- click. Hold its space for the same interval as axis.inspect.
+	local inspector_gap = ui.use_state(0)
+	local function select_captain()
+		if axis.pick:peek() ~= "" and pane.width and field_ref.width then
+			inspector_gap:set(math.max(0, pane.width - field_ref.width))
+			ui.after(255, function() inspector_gap:set(0) end)
+		end
+		axis.select("")
+		captain_selected:set(true)
+	end
+	local function dismiss_selection()
+		local el = input_ref:peek()
+		if el and input_focused:peek() then el:blur() end
+		captain_selected:set(false)
+		axis.select("")
+	end
+	-- Wait for axis.inspect to commit the click before moving the map under
+	-- the pointer. A double-click or a drag can cancel a pending inspection.
+	ui.effect(function()
+		if axis.pick:get() ~= "" then captain_selected:set(false) end
+	end)
+	local target = ui.computed(function(): ComposerTarget?
+		local st = nav_snapshot:get()
+		if not st then return nil end
+		if captain_selected:get() then
+			return { chat_id = st.nav_id, name = words(st.captain) or "Navigator", navigator = true }
+		end
+		local vm = selected()
+		if vm and vm.chat_id and streamer.chat_visible(vm.chat_id) then
+			return { chat_id = vm.chat_id, name = vm.title, mark = vm.mark, navigator = false }
+		end
+		return nil
+	end)
+	local function focus_composer()
+		if not target:peek() then select_captain() end
+		ui.after(0, function()
+			local el = input_ref:peek()
+			if el then el:focus() end
+		end)
+	end
 	local function blocked(): boolean
 		return input_focused:peek() or alert_pop_open:peek() or overflow_pop_open:peek() or landed_pop_open:peek()
 	end
@@ -1599,6 +1642,7 @@ M.Observatory = ui.component(function(): Node
 	ui.effect(function()
 		local shown = M.is_observatory_open()
 		local level = motion.level()
+		if shown ~= was_open then dismiss_selection() end
 		if not shown or level == 0 then
 			travel.reset(shown)
 			anime.utils.remove(entering)
@@ -1610,15 +1654,21 @@ M.Observatory = ui.component(function(): Node
 	end)
 	ui.on_cleanup(function() anime.utils.remove(entering) end)
 	local function handle_key(e: KeyEvent): boolean
+		if e.key == "Escape" and not (e.shift or e.alt or e.cmd or e.ctrl or e.meta)
+			and (captain_selected:peek() or axis.pick:peek() ~= "") then
+			dismiss_selection()
+			return true
+		end
 		if blocked() then return false end
 		if e.alt and not e.shift and (e.key == "ArrowLeft" or e.key == "ArrowRight") then
 			return e["repeat"] or travel.step(if e.key == "ArrowLeft" then -1 else 1)
 		end
 		return axis.key(e)
 	end
-	orbit_handler = handle_key
+	local handlers = { key = handle_key, focus_composer = focus_composer }
+	orbit = handlers
 	ui.on_cleanup(function()
-		if orbit_handler == handle_key then orbit_handler = nil end
+		if orbit == handlers then orbit = nil end
 	end)
 	local function hub_size(): number
 		return ui.raw(axis.layout:get().diameter, "Navigator compass diameter")
@@ -1629,6 +1679,10 @@ M.Observatory = ui.component(function(): Node
 	end
 
 	local function captain_hub(): Node
+		local function open_navigator()
+			local st = nav_snapshot:peek()
+			if st and axis.enter() then M.open_chat(st.nav_id, st.nav_id) end
+		end
 		local function menu(): { ContextMenu.Entry }
 			local st = nav_snapshot:peek()
 			if not st then return {} end
@@ -1648,13 +1702,25 @@ M.Observatory = ui.component(function(): Node
 				w = hub_size, h = hub_size, shrink = 0, relative = true,
 				items = "center", justify = "center", rounded = "$radius.full",
 				cursor = "pointer", bg = "#00000000", focus = control.ring,
-				label = "Open Navigator chat", tooltip = "Open Navigator chat",
+				label = "Message Navigator", tooltip = "Click to message · Double-click to open",
 				tooltip_placement = { side = "bottom", align = "center", offset = 6 },
 				on_hover = function(inside: boolean) cap_hovered:set(inside) end,
 				on_click = function()
-					local st = nav_snapshot:peek()
-					if st and axis.enter() then M.open_chat(st.nav_id, st.nav_id) end
+					if axis.enter() then select_captain() end
 				end,
+				on_double_click = open_navigator,
+				on_key = function(e): boolean
+					if e.key == "Enter" then
+						open_navigator()
+						return true
+					elseif e.key == " " then
+						select_captain()
+						return true
+					end
+					return false
+				end,
+				outline = function(): number return if captain_selected:get() then 1 else 0 end,
+				outline_color = "$accent",
 				ui.column {
 					items = "center", justify = "center", w_full = true,
 					y = function(): number return if count() == 0 then 0 else -8 end,
@@ -1682,7 +1748,7 @@ M.Observatory = ui.component(function(): Node
 					absolute = true, left = "12.5%", w = "75%", align = "center",
 					top = function(): number
 						local l = axis.layout:get()
-						return ui.raw(if l.count == 0 then l.diameter + 2 else l.diameter * 0.79 - 8, "captain label")
+						return ui.raw(if l.count == 0 then l.diameter + 2 else l.diameter * 0.79 - 8, "Navigator label")
 					end,
 					literal = true, text_size = "$font.size.sm", weight = "$font.weight.semibold",
 					color = "$text.primary", truncate = true, pointer_events = "none",
@@ -1784,26 +1850,96 @@ M.Observatory = ui.component(function(): Node
 		end
 	end
 
-	local function submit_observatory_prompt()
-		local st = nav_snapshot:peek()
-		if not st then
-			return
-		end
-		local text = string.match(draft:peek() or "", "^%s*(.-)%s*$") or ""
-		if text == "" then
-			M.open_chat(st.nav_id, st.nav_id)
-			return
-		end
-		draft:set("")
-		dispatch_wave()
-		chat_store.send({
-			session = st.nav_id,
-			text = text,
-		}):after(function()
-			toast.show { title = "Sent to Navigator", tone = "success" }
-		end, function(err: any)
-			toast.show { title = `Could not send: {err_message(err)}`, tone = "danger" }
+	-- A chat change gets its own input (including its undo history). Keep only
+	-- the unsent text while that chat is off screen.
+	local function composer(chat_id: string): Node
+		local draft = ui.use_state(drafts_by_chat[chat_id] or "")
+		ui.on_cleanup(function()
+			drafts_by_chat[chat_id] = if draft:peek() ~= "" then draft:peek() else nil
+			input_focused:set(false)
 		end)
+		local function name(): string
+			local t = target:get()
+			return if t then t.name else ""
+		end
+		local function submit()
+			local t = target:peek()
+			if not t or t.chat_id ~= chat_id or not streamer.chat_visible_peek(chat_id) then return end
+			local text = string.match(draft:peek(), "^%s*(.-)%s*$") or ""
+			if text == "" then return end
+			draft:set("")
+			if t.navigator then dispatch_wave() end
+			chat_store.send({ session = chat_id, text = text }):after(function()
+				toast.show { title = `Sent to {t.name}`, tone = "success" }
+			end, function(err: any)
+				toast.show { title = `Could not send: {err_message(err)}`, tone = "danger" }
+			end)
+		end
+		return ui.row {
+			w_full = true, px = "$space.4", pb = "$space.4", justify = "center",
+			ui.row {
+				id = "horizon-obs-composer",
+				w_full = true, max_w = ui.raw(620, "observatory floating composer max width"),
+				h = ui.raw(44, "observatory floating composer height"),
+				px = "$space.2", gap = "$space.2", items = "center",
+				rounded = "$radius.xl", bg = "$surface.overlay", border = 1,
+				border_color = function(): string
+					return if input_focused:get() then "$accent" else "$border"
+				end,
+				on_mount = function(el: Element)
+					if not motion.reduced() then
+						anime.animate(el, { opacity = { 0, 1 }, y = { 4, 0 }, duration = 125, ease = "out(3)" })
+					end
+				end,
+				ui.row {
+					id = "horizon-obs-target", items = "center", gap = "$space.1",
+					rounded = "$radius.full", bg = "$zeron.tone.accent.wash",
+					border = 1, border_color = "$zeron.tone.accent.edge",
+					h = 26, px = "$space.2", max_w = "35%", min_w = 0, shrink = 0,
+					tooltip = ui.text { name, literal = true },
+					ui.presence(function(): string
+						local t = target:get()
+						return if t and t.navigator then "star" elseif t and t.mark then t.mark else ""
+					end, function(mark: string): Node
+						if mark == "star" then return ds.Icon { name = "star", size = 13, color = "$accent" } end
+						if mark == "" then return ds.Icon { name = "chat-round-line", size = 13, color = "$accent" } end
+						return ds.Mark { name = mark :: any, size = 14, bare = true }
+					end),
+					ui.text {
+						name, literal = true, truncate = true, min_w = 0, text_size = "$font.size.xs",
+						weight = "$font.weight.medium", color = "$text.primary",
+					},
+				},
+				ui.input(field.input({
+					id = "horizon-obs-input", ref = input_ref, value = draft,
+					label = function(): string return `Message {name()}` end,
+					placeholder = function(): string
+						local t = target:get()
+						if t and t.navigator and count() == 0 then return `Describe the mission for {t.name}…` end
+						return `Message {name()}…`
+					end,
+					-- A commit also fires on blur. Only Enter and Send should post.
+					on_key = function(e): boolean
+						if e.key == "Escape" then return handle_key(e) end
+						if e.key ~= "Enter" then return false end
+						if not e["repeat"] then submit() end
+						return true
+					end,
+				}, "md", input_focused)),
+				ui.button {
+					id = "horizon-obs-send", w = 28, h = 28, shrink = 0,
+					items = "center", justify = "center", rounded = "$radius.full", cursor = "pointer",
+					bg = "$text.primary", color = "$background", hover = { opacity = 0.88 },
+					label = function(): string return `Send to {name()}` end,
+					on_click = submit,
+					ds.Icon { name = "arrow-up", size = 14, color = "$background" },
+				},
+				ds.IconButton {
+					id = "horizon-obs-composer-close", icon = "close", label = "Close composer", size = "sm",
+					on_click = dismiss_selection,
+				},
+			},
+		}
 	end
 
 	local poses = {}
@@ -1939,7 +2075,7 @@ M.Observatory = ui.component(function(): Node
 					ui.text { "Agent details", literal = true, text_size = "$font.size.sm", weight = "$font.weight.semibold", color = "$text.primary" },
 					ds.IconButton {
 						id = "horizon-orbit-close", label = "Close inspector", icon = "close", size = "sm",
-						on_click = function() axis.select("") end,
+						on_click = dismiss_selection,
 					},
 				},
 				ui.scroll {
@@ -2411,6 +2547,9 @@ M.Observatory = ui.component(function(): Node
 						left = function(): number return ui.raw(axis.x:get(), "orbit pan x") end,
 						top = function(): number return ui.raw(axis.y:get(), "orbit pan y") end,
 						ref = field_ref, relative = true, grow = 1, min_w = 0, h_full = true,
+						mr = function(): number
+							return if captain_selected:get() then ui.raw(inspector_gap:get(), "keep the Navigator under the pointer") else 0
+						end,
 						bg_shader = Orbits.chart, shader_params = { { 0.24, 0.85, 1, 0 }, "$text.primary", {}, {} },
 						items = "center", justify = "center",
 						cursor = function(): Cursor
@@ -2418,6 +2557,9 @@ M.Observatory = ui.component(function(): Node
 							return if axis.held:get() then "grabbing" else "grab"
 						end,
 						on_press = axis.press, on_pointer_move = axis.move,
+						on_click = function()
+							if axis.enter() then dismiss_selection() end
+						end,
 						on_release = axis.release, on_wheel = function(e: WheelEvent): boolean?
 							return travel.wheel(e) or axis.wheel(e)
 						end,
@@ -2459,7 +2601,7 @@ M.Observatory = ui.component(function(): Node
 							ui.text {
 								function(): string
 									if (pane.width or 900) < 640 then return "Drag to rotate" end
-									return "Drag to rotate · Click to inspect · Double-click to open"
+									return "Drag to rotate · Click to message · Double-click to open"
 								end,
 								literal = true, text_size = "$font.size.xs", color = "$text.secondary",
 							},
@@ -2518,67 +2660,10 @@ M.Observatory = ui.component(function(): Node
 					end),
 				},
 
-				-- 3. Floating Bottom Composer: Steer Captain in-place without leaving Observatory
-				ui.row {
-					w_full = true,
-					px = "$space.6",
-					pb = "$space.4",
-					justify = "center",
-					ui.row {
-						id = "horizon-obs-composer",
-						w_full = true,
-						max_w = ui.raw(620, "observatory floating composer max width"),
-						h = ui.raw(44, "observatory floating composer height"),
-						pl = "$space.3",
-						pr = "$space.2",
-						gap = "$space.2",
-						items = "center",
-						rounded = "$radius.xl",
-						bg = "$surface.overlay",
-						border = 1,
-						border_color = function(): string
-							return if input_focused:get() then "$accent" else "$border"
-						end,
-						ds.Icon { name = "star", size = 13, color = "$accent" },
-						ui.input(field.input({
-							id = "horizon-obs-input",
-							value = draft,
-							grow = 1,
-							min_w = 0,
-							label = "Steer Navigator from Observatory",
-							placeholder = function(): string
-								local st = nav_snapshot:get()
-								if st and st.active_count > 0 then
-									return "Steer Navigator in place or dispatch a new worker…"
-								end
-								return "Describe the mission to spin up Wave 1…"
-							end,
-							-- Committing an input also fires on blur. Only an explicit
-							-- Enter or Send should dispatch a mission.
-							on_key = function(e)
-								if e.key ~= "Enter" then return false end
-								if not e["repeat"] then submit_observatory_prompt() end
-								return true
-							end,
-						}, "md", input_focused)),
-						ui.button {
-							id = "horizon-obs-send",
-							w = ui.raw(28, "observatory send button"),
-							h = ui.raw(28, "observatory send button"),
-							shrink = 0,
-							items = "center",
-							justify = "center",
-							rounded = "$radius.full",
-							cursor = "pointer",
-							bg = "$text.primary",
-							color = "$background",
-							hover = { opacity = 0.88 },
-							label = "Send to Navigator",
-							on_click = submit_observatory_prompt,
-							ds.Icon { name = "arrow-up", size = 14, color = "$background" },
-						},
-					},
-				},
+				ui.presence(function(): string?
+					local t = target:get()
+					return if t then t.chat_id else nil
+				end, composer, { w_full = true, shrink = 0 }),
 			},
 		}
 	end)
@@ -2592,7 +2677,7 @@ end)
 -- =============================================================================
 -- Left-Aligned Editorial Breadcrumb in the 38pt Titlebar
 -- 1) Observatory Page -> project / Navigator Title · Fleet Observatory
--- 2) Navigator Chat   -> [← Observatory · live status] / [Captain or Worker ▾]
+-- 2) Navigator Chat   -> [← Observatory · live status] / [Navigator or Worker ▾]
 -- 3) Regular Chat     -> project / Title · branch
 -- =============================================================================
 
@@ -2768,7 +2853,7 @@ M.BridgePill = ui.component(function(): Node
 			function(): string
 				return current_chat_label:get()
 			end,
-			max_w = ui.raw(200, "current worker/captain title"),
+			max_w = ui.raw(200, "current worker or Navigator title"),
 			text_size = "$font.size.xs",
 			weight = "$font.weight.semibold",
 			color = "$text.primary",
@@ -2873,7 +2958,7 @@ M.BridgePill = ui.component(function(): Node
 				})
 			end
 			if which == "nav_chat" then
-				-- Two-part breadcrumb: [← Observatory · live status] / [Captain or Worker ▾]
+				-- Two-part breadcrumb: [← Observatory · live status] / [Navigator or Worker ▾]
 				return ui.row {
 					id = "horizon-chat-breadcrumb",
 					h = ui.raw(26, "two-part chat breadcrumb"),
