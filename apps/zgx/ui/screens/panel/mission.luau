@@ -1654,6 +1654,8 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 		}),
 	}
 
+	local horizon_chrome = ui.state("horizon_chrome_active", false)
+
 	return ui.column {
 		w_full = true,
 		h_full = true,
@@ -1667,9 +1669,13 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			shrink = 0,
 			gap = "$space.2",
 			px = "$space.3",
-			py = "$space.3",
-			-- Navigator, mission title and fleet controls
-			ui.row {
+			py = function(): any
+				return if horizon_chrome:get() then "$space.2" else "$space.3"
+			end,
+			-- Navigator, mission title and fleet controls (standard shell only; Horizon puts identity in the top bar)
+			ui.show(function(): boolean
+				return not horizon_chrome:get()
+			end, ui.row {
 				w_full = true,
 				min_w = 0,
 				items = "center",
@@ -1704,7 +1710,30 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 					end,
 					ds.Icon { name = "tuning", size = 14 },
 				},
-			},
+			}),
+			-- Compact 1-row fleet preset & configure bar in Horizon (avoids duplicating the tab title)
+			ui.show(function(): boolean
+				return horizon_chrome:get()
+			end, ui.row {
+				w_full = true,
+				min_w = 0,
+				items = "center",
+				gap = "$space.2",
+				ui.div { grow = 1, min_w = 0, crew_control },
+				ds.Button {
+					id = "mission-configure-crew",
+					tone = "ghost",
+					size = "xs",
+					icon = true,
+					shrink = 0,
+					label = "Configure fleet",
+					tooltip = "Configure fleet preset & guardrails",
+					on_click = function()
+						navigator.open_crew_settings(snap_peek().preset_id)
+					end,
+					ds.Icon { name = "tuning", size = 14 },
+				},
+			}),
 			-- Worker access and effective policy
 			ui.row {
 				w_full = true,
@@ -2010,7 +2039,9 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 					tabular = true,
 				},
 			},
-			ds.Button {
+			ui.show(function(): boolean
+				return not horizon_chrome:get()
+			end, ds.Button {
 				tone = "secondary",
 				size = "sm",
 				w_full = true,
@@ -2032,7 +2063,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 					end,
 					literal = true,
 				},
-			},
+			}),
 		},
 	}
 end)

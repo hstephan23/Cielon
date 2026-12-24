@@ -14,7 +14,7 @@ local splits = require("@app/screens/shell/split")
 
 local M = {}
 
-local TAB_H, SLOT, LABEL_MAX, TILE = 28, 20, 260, 20
+local TAB_H, SLOT, LABEL_MAX, TILE = 26, 18, 240, 18
 local LABEL_MIN, LABEL_FLEX_MAX, TAB_CHROME = 160, 480, 60
 local SLIDE = { duration = 150, ease = "out(3)" }
 local FADE, FADE_RATE = 36, 12
@@ -423,7 +423,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any, label_max: 
 			pr = ui.raw(4, "the tab's inset"),
 			gap = "$zeron.space.tight",
 			items = "center",
-			rounded = "$radius.lg",
+			rounded = "$radius.md",
 			cursor = "pointer",
 			relative = true,
 			active = { bg = "$pressed" },
@@ -513,7 +513,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any, label_max: 
 					return if props.label_max then props.label_max() else LABEL_MAX
 				end,
 				min_w = 0,
-				text_size = "$font.size.sm",
+				text_size = "$font.size.xs",
 				weight = "$font.weight.medium",
 			},
 			ui.row {
@@ -598,7 +598,7 @@ function M.Strip(props: { window_x: (() -> number)?, width: (() -> number)?, sta
 			splits.dragging:set(away)
 		end,
 		h = TAB_H,
-		rounded = "$radius.lg",
+		rounded = "$radius.md",
 	}
 	local function bands(): { number }
 		local at = offset:get() or 0

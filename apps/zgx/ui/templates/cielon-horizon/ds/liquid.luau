@@ -256,8 +256,81 @@ function M.effective(key: string): number?
 	return resolved:get().applied[key]
 end
 
+local SOLID_DARK: { [string]: any } = {
+	["zeron.window"] = "#0a0a09",
+	["zeron.inset.radius"] = 16,
+	["zeron.inset.inner_radius"] = 15,
+	["zeron.inset.bg"] = "#131312",
+	["zeron.inset.active"] = "#131312",
+	["zeron.inset.inactive"] = "#0f0f0e",
+	["zeron.inset.edge"] = "#ffffff14",
+	["zeron.inset.focus_edge"] = "#ffffff2b",
+	["zeron.sidebar.tint"] = "#10100f",
+	["zeron.island.tint"] = "#161614",
+	["zeron.island.blur"] = 0,
+	["zeron.composer.tint"] = "#181816",
+	["zeron.composer.edge"] = "#ffffff1c",
+	["zeron.menu.tint"] = "#161614",
+	["zeron.menu.blur"] = 0,
+	["zeron.menu.selected"] = "#ffffff14",
+	["zeron.selected.flat.bg"] = "#ffffff12",
+	["zeron.prose.bubble.bg"] = "#1d1d1a",
+	["zeron.bar.ink"] = "#e9e9e2",
+	["zeron.title"] = "#f5f5f0",
+	["surface.raised"] = "#1c1c19",
+	["hover"] = "#ffffff0d",
+	["pressed"] = "#ffffff17",
+	["border"] = "#ffffff1c",
+	["border.subtle"] = "#ffffff12",
+	["text.primary"] = "#f5f5f0",
+	["text.secondary"] = "#d4d4cc",
+	["text.tertiary"] = "#8f8f86",
+	["text.disabled"] = "#5c5c55",
+}
+
+local SOLID_LIGHT: { [string]: any } = {
+	["zeron.window"] = "#f4f5f8",
+	["zeron.inset.radius"] = 16,
+	["zeron.inset.inner_radius"] = 15,
+	["zeron.inset.bg"] = "#ffffff",
+	["zeron.inset.active"] = "#ffffff",
+	["zeron.inset.inactive"] = "#f8f9fc",
+	["zeron.inset.edge"] = "#0c264d16",
+	["zeron.inset.focus_edge"] = "#0c264d36",
+	["zeron.sidebar.tint"] = "#fafbfd",
+	["zeron.island.tint"] = "#ffffff",
+	["zeron.island.blur"] = 0,
+	["zeron.composer.tint"] = "#ffffff",
+	["zeron.composer.edge"] = "#0c264d1f",
+	["zeron.menu.tint"] = "#ffffff",
+	["zeron.menu.blur"] = 0,
+	["zeron.menu.selected"] = "#0c264d0f",
+	["zeron.selected.flat.bg"] = "#0c264d0d",
+	["zeron.prose.bubble.bg"] = "#f2f4f8",
+	["zeron.bar.ink"] = "#1b2540",
+	["zeron.title"] = "#1b2540",
+	["surface.raised"] = "#f5f7fb",
+	["hover"] = "#0c264d0a",
+	["pressed"] = "#0c264d14",
+	["border"] = "#0c264d1c",
+	["border.subtle"] = "#0c264d12",
+	["text.primary"] = "#1b2540",
+	["text.secondary"] = "#334060",
+	["text.tertiary"] = "#64708f",
+	["text.disabled"] = "#9aa3ba",
+}
+
 function M.theme(base: { [string]: any }?): { [string]: any }?
-	if not M.enabled() then return base end
+	if not M.enabled() then
+		local kind = ui.theme.kind()
+		if kind ~= "dark" and kind ~= "light" then
+			return base
+		end
+		local t = if base then table.clone(base) else {}
+		local palette = if kind == "light" then SOLID_LIGHT else SOLID_DARK
+		for k, v in palette do t[k] = v end
+		return t
+	end
 	local t = base or {}
 	for k, v in resolved:get().palette do t[k] = v end
 	return t

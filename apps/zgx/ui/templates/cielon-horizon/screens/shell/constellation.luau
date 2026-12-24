@@ -5,6 +5,7 @@
 
 local finish = require("@ds/decoration").glass
 local ds = require("@ds")
+local Menu = require("@ds/menu")
 local Icon = require("@ds/icon")
 local control = require("@ds/control")
 local sessions = require("@account/sessions")
@@ -70,6 +71,15 @@ type NavEntry = {
 	status: string?,
 	active_crew: number,
 	project_name: string?,
+	project_hue: string?,
+	updated: number,
+}
+
+type ProjChatEntry = {
+	id: string,
+	title: string,
+	branch: string?,
+	status: string?,
 	updated: number,
 }
 
@@ -84,6 +94,7 @@ type ProjEntry = {
 	status: string?,
 	count: number,
 	updated: number,
+	recent_chats: { ProjChatEntry },
 }
 
 local function oldest_checkout(p: any, all: { any }): any
@@ -101,9 +112,14 @@ end
 
 local nav_items = ui.computed(function(): { NavEntry }
 	local now = sessions.now:get()
+	local all_p = now.projects or {}
 	local proj_names: { [string]: string } = {}
-	for _, p in now.projects or {} do
+	local proj_hues: { [string]: string } = {}
+	for _, p in all_p do
+		local first = oldest_checkout(p, all_p)
 		proj_names[p.id] = p.name
+		local l = route.look(first.id)
+		proj_hues[p.id] = (l and l.hue) or route.hue(first.id)
 	end
 	local out: { NavEntry } = {}
 	for _, c in now.chats or {} do
@@ -117,6 +133,7 @@ local nav_items = ui.computed(function(): { NavEntry }
 				status = st :: any,
 				active_crew = crew,
 				project_name = if c.project then proj_names[c.project] else nil,
+				project_hue = if c.project then proj_hues[c.project] else nil,
 				updated = c.updated or 0,
 			})
 		end
@@ -144,10 +161,10 @@ local function is_live_nav(entry: NavEntry): boolean
 	return u <= 6
 end
 
-local rail_nav_view = ui.computed(function(): { items: { NavEntry }, overflow: number }
+local rail_nav_view = ui.computed(function(): { items: { NavEntry }, overflow_items: { NavEntry }, overflow: number }
 	local all = nav_items:get()
 	if #all <= MAX_RAIL_NAVIGATORS then
-		return { items = all, overflow = 0 }
+		return { items = all, overflow_items = {}, overflow = 0 }
 	end
 	local s = route.chat:get()
 	local active_sid = if s.name == "session" then s.session else nil
@@ -171,11 +188,21 @@ local rail_nav_view = ui.computed(function(): { items: { NavEntry }, overflow: n
 			pinned_ids[entry.id] = true
 		end
 	end
-	return { items = pinned, overflow = math.max(0, #all - #pinned) }
+	local extra: { NavEntry } = {}
+	for _, entry in all do
+		if not pinned_ids[entry.id] then
+			table.insert(extra, entry)
+		end
+	end
+	return { items = pinned, overflow_items = extra, overflow = #extra }
 end)
 
 local visible_nav_items = ui.computed(function(): { NavEntry }
 	return rail_nav_view:get().items
+end)
+
+local overflow_nav_items = ui.computed(function(): { NavEntry }
+	return rail_nav_view:get().overflow_items
 end)
 
 local nav_overflow_count = ui.computed(function(): number
@@ -204,6 +231,7 @@ local project_items = ui.computed(function(): { ProjEntry }
 				status = nil,
 				count = 0,
 				updated = 0,
+				recent_chats = {},
 			}
 			by_group[first.id] = entry
 			table.insert(order, entry)
@@ -218,6 +246,7 @@ local project_items = ui.computed(function(): { ProjEntry }
 		status = nil,
 		count = 0,
 		updated = 0,
+		recent_chats = {},
 	}
 
 	for _, c in now.chats or {} do
@@ -233,6 +262,13 @@ local project_items = ui.computed(function(): { ProjEntry }
 			entry.latest_chat = c.id
 		end
 		local st = sidebar_status(c)
+		table.insert(entry.recent_chats, {
+			id = c.id,
+			title = if type(c.title) == "string" and c.title ~= "" then c.title else "Session",
+			branch = if type(c.branch) == "string" and c.branch ~= "" then c.branch else nil,
+			status = st :: any,
+			updated = u,
+		})
 		if st then
 			local rank = URGENCY[st :: string] or 99
 			local cur_rank = if entry.status then (URGENCY[entry.status] or 99) else 99
@@ -245,6 +281,16 @@ local project_items = ui.computed(function(): { ProjEntry }
 	local visible: { ProjEntry } = {}
 	for _, e in order do
 		if e.count > 0 then
+			table.sort(e.recent_chats, function(a, b)
+				return a.updated > b.updated
+			end)
+			if #e.recent_chats > 6 then
+				local trimmed: { ProjChatEntry } = {}
+				for i = 1, 6 do
+					trimmed[i] = e.recent_chats[i]
+				end
+				e.recent_chats = trimmed
+			end
 			table.insert(visible, e)
 		end
 	end
@@ -252,6 +298,16 @@ local project_items = ui.computed(function(): { ProjEntry }
 		return a.updated > b.updated
 	end)
 	if loose.count > 0 then
+		table.sort(loose.recent_chats, function(a, b)
+			return a.updated > b.updated
+		end)
+		if #loose.recent_chats > 6 then
+			local trimmed: { ProjChatEntry } = {}
+			for i = 1, 6 do
+				trimmed[i] = loose.recent_chats[i]
+			end
+			loose.recent_chats = trimmed
+		end
 		table.insert(visible, loose)
 	end
 	return visible
@@ -418,7 +474,18 @@ local function navigator_orb(first: NavEntry, row: State<NavEntry>): Node
 		focus = control.ring,
 		on_click = function()
 			M.close_drawer()
-			route.open_session(id)
+			local deck: any = boundary.load("@app/screens/chat/horizon_deck")
+			if deck and deck.active_nav_id and deck.active_nav_id:peek() == id and route.chat:peek().name == "session" then
+				if deck.toggle_observatory then
+					deck.toggle_observatory()
+					return
+				end
+			end
+			if deck and deck.open_observatory then
+				deck.open_observatory(id, false)
+			else
+				route.open_session(id)
+			end
 		end,
 		ui.presence(function(): string
 			return cur().avatar_src
@@ -429,6 +496,31 @@ local function navigator_orb(first: NavEntry, row: State<NavEntry>): Node
 				h = ui.raw(30, "constellation captain portrait"),
 				fit = "cover",
 				rounded = "$radius.full",
+			}
+		end),
+		ui.show(function(): boolean
+			return cur().project_hue ~= nil
+		end, function(): Node
+			return ui.div {
+				absolute = true,
+				left = ui.raw(1, "project color dot on navigator orb"),
+				top = ui.raw(1, "project color dot on navigator orb"),
+				w = ui.raw(9, "project dot cutout ring"),
+				h = ui.raw(9, "project dot cutout ring"),
+				rounded = "$radius.sm",
+				bg = rail_surface_bg,
+				items = "center",
+				justify = "center",
+				pointer_events = "none",
+				ui.div {
+					w = ui.raw(6, "project color badge"),
+					h = ui.raw(6, "project color badge"),
+					rounded = ui.raw(2, "project badge corner"),
+					bg = function(): any
+						local h = cur().project_hue
+						return if h then ui.raw(h, "project identity hue") else "$accent"
+					end,
+				},
 			}
 		end),
 		ui.show(function(): boolean
@@ -446,22 +538,36 @@ local function navigator_orb(first: NavEntry, row: State<NavEntry>): Node
 				items = "center",
 				justify = "center",
 				pointer_events = "none",
-				ui.div {
-					w = ui.raw(6, "status jewel dot"),
-					h = ui.raw(6, "status jewel dot"),
-					rounded = "$radius.full",
-					bg = function(): string
-						local e = cur()
-						return status_color(e.status, e.active_crew) or "$accent"
-					end,
-				},
+				ui.presence(function(): string
+					local e = cur()
+					if e.status == "approval" or e.status == "input" then
+						return "pulse"
+					end
+					return "static"
+				end, function(kind: string): Node
+					if kind == "pulse" then
+						return ds.Dot { color = "$zeron.status.approval", size = 6, pulse = true }
+					end
+					return ui.div {
+						w = ui.raw(6, "status jewel dot"),
+						h = ui.raw(6, "status jewel dot"),
+						rounded = "$radius.full",
+						bg = function(): string
+							local e = cur()
+							return status_color(e.status, e.active_crew) or "$accent"
+						end,
+					}
+				end),
 			}
 		end),
 	}
 end
 
-local function project_orb(first: ProjEntry, row: State<ProjEntry>): Node
+local ProjectOrb = ui.component(function(props: { first: ProjEntry, row: State<ProjEntry> }): Node
+	local first = props.first
+	local row = props.row
 	local id = first.id
+	local proj_open = ui.use_state(false)
 	local function cur(): ProjEntry
 		return row:get() or first
 	end
@@ -472,7 +578,10 @@ local function project_orb(first: ProjEntry, row: State<ProjEntry>): Node
 		local e = cur()
 		return `{e.name} · {e.count} {if e.count == 1 then "chat" else "chats"}`
 	end
-	return ui.button {
+	local recent_list = ui.computed(function(): { ProjChatEntry }
+		return cur().recent_chats
+	end)
+	local anchor = ui.button {
 		id = `constellation-proj-{id}`,
 		w = ui.raw(38, "constellation project hit target"),
 		h = ui.raw(36, "constellation project hit target"),
@@ -482,25 +591,23 @@ local function project_orb(first: ProjEntry, row: State<ProjEntry>): Node
 		justify = "center",
 		rounded = "$radius.lg",
 		cursor = "pointer",
+		expanded = proj_open,
 		label = function(): string
 			return cur().name
 		end,
 		tooltip = ds.Tooltip { tip },
 		tooltip_placement = { side = "right", align = "center", offset = 6 },
 		bg = function(): string
+			if proj_open:get() then
+				return "$zeron.tone.accent.wash"
+			end
 			return if is_active() then "$zeron.selected.flat.bg" else "#00000000"
 		end,
 		hover = { bg = "$hover" },
 		active = { bg = "$pressed" },
 		focus = control.ring,
 		on_click = function()
-			local e = row:peek() or first
-			if is_active() or not e.latest_chat then
-				M.open_drawer()
-			else
-				M.close_drawer()
-				route.open_session(e.latest_chat)
-			end
+			proj_open:set(not proj_open:peek())
 		end,
 		ui.show(is_active, ui.div {
 			absolute = true,
@@ -558,7 +665,129 @@ local function project_orb(first: ProjEntry, row: State<ProjEntry>): Node
 			}
 		end),
 	}
-end
+	local function project_popover_body(): Node
+		return ui.column {
+			w_full = true,
+			gap = "$space.1",
+			p = "$space.1",
+			ui.text {
+				function(): string
+					local e = cur()
+					return `{e.name} · {e.count} {if e.count == 1 then "chat" else "chats"}`
+				end,
+				literal = true,
+				px = "$space.2",
+				pt = "$space.1",
+				text_size = ui.raw(10, "project switcher popover heading"),
+				weight = "$font.weight.semibold",
+				color = "$text.tertiary",
+				truncate = true,
+			},
+			ui.scroll {
+				w_full = true,
+				max_h = ui.raw(240, "bounded recent project chats"),
+				overscroll = "contain",
+				ui.each(recent_list, function(ch: ProjChatEntry, _i: number, ch_row: State<ProjChatEntry>): Node
+					local function c(): ProjChatEntry
+						return ch_row:get() or ch
+					end
+					return ui.button {
+						id = `constellation-proj-chat-{ch.id}`,
+						w_full = true,
+						px = "$space.2",
+						py = "$space.1",
+						gap = "$space.2",
+						items = "center",
+						rounded = "$radius.md",
+						cursor = "pointer",
+						bg = function(): string
+							local rc = route.chat:get()
+							return if rc.name == "session" and rc.session == ch.id then "$zeron.selected.flat.bg" else "#00000000"
+						end,
+						hover = { bg = "$hover" },
+						active = { bg = "$pressed" },
+						focus = control.ring,
+						on_click = function()
+							proj_open:set(false)
+							M.close_drawer()
+							route.open_session(ch.id)
+						end,
+						ui.div {
+							w = ui.raw(6, "project chat status dot"),
+							h = ui.raw(6, "project chat status dot"),
+							shrink = 0,
+							rounded = "$radius.full",
+							bg = function(): string
+								return status_color(c().status, 0) or "$border"
+							end,
+						},
+						ui.column {
+							grow = 1,
+							min_w = 0,
+							ds.FadeText {
+								function(): string
+									return c().title
+								end,
+								w_full = true,
+								text_size = "$font.size.xs",
+								weight = "$font.weight.medium",
+								color = "$text.primary",
+							},
+							ui.show(function(): boolean
+								return c().branch ~= nil
+							end, function(): Node
+								return ui.text {
+									function(): string
+										return c().branch or ""
+									end,
+									literal = true,
+									text_size = ui.raw(10, "project chat branch"),
+									color = "$text.tertiary",
+									truncate = true,
+								}
+							end),
+						},
+					}
+				end, {
+					key = function(ch: ProjChatEntry): string
+						return ch.id
+					end,
+					w_full = true,
+					gap = "$zeron.list.gap",
+				}),
+			},
+			Menu.Rule {},
+			Menu.Row {
+				id = `constellation-proj-new-{id}`,
+				icon = "pen-new-square",
+				label = if id == NO_PROJECT then "New chat" else "New chat in project",
+				on_click = function()
+					proj_open:set(false)
+					navigator.new_kind:set("standard")
+					route.new_chat(if id == NO_PROJECT then nil else id)
+				end,
+			},
+			Menu.Row {
+				id = `constellation-proj-sidebar-{id}`,
+				icon = "list",
+				label = "Open full sidebar",
+				on_click = function()
+					proj_open:set(false)
+					M.open_drawer()
+				end,
+			},
+		}
+	end
+	return ui.popover(Menu.panel {
+		id = `constellation-proj-popover-{id}`,
+		open = proj_open,
+		anchor = anchor,
+		placement = { side = "right", align = "center", offset = 8 },
+		w = ui.raw(244, "project quick switcher popover width"),
+		p = "$space.1",
+		build = project_popover_body,
+	})
+end)
 
 M.Rail = ui.component(function(props: { top: (() -> number)?, hidden: (() -> boolean)? }): Node
 	local function top_h(): number
@@ -567,6 +796,154 @@ M.Rail = ui.component(function(props: { top: (() -> number)?, hidden: (() -> boo
 	local on_home = ui.computed(function(): boolean
 		return route.current:get().name == "home"
 	end)
+	local overflow_open = ui.use_state(false)
+	local overflow_anchor = ui.button {
+		id = "constellation-nav-overflow",
+		w = ui.raw(34, "constellation navigator overflow pill"),
+		h = ui.raw(22, "constellation navigator overflow pill"),
+		shrink = 0,
+		items = "center",
+		justify = "center",
+		rounded = "$radius.full",
+		cursor = "pointer",
+		bg = function(): string
+			return if overflow_open:get() then "$zeron.tone.accent.wash" else "$zeron.selected.flat.bg"
+		end,
+		border = 1,
+		border_color = function(): string
+			return if overflow_open:get() then "$accent" else "$border.subtle"
+		end,
+		color = function(): string
+			return if overflow_open:get() then "$text.primary" else "$text.secondary"
+		end,
+		hover = { bg = "$hover", color = "$text.primary" },
+		active = { bg = "$pressed" },
+		focus = control.ring,
+		expanded = overflow_open,
+		label = function(): string
+			return `{nav_overflow_count:get()} more Navigators`
+		end,
+		tooltip = ds.Tooltip {
+			function(): string
+				local n = nav_overflow_count:get()
+				return `{n} more {if n == 1 then "Navigator" else "Navigators"}`
+			end,
+		},
+		tooltip_placement = { side = "right", align = "center", offset = 6 },
+		on_click = function()
+			overflow_open:set(not overflow_open:peek())
+		end,
+		ui.text {
+			function(): string
+				return `+{nav_overflow_count:get()}`
+			end,
+			literal = true,
+			text_size = ui.raw(10, "navigator overflow badge count"),
+			weight = "$font.weight.semibold",
+			tabular = true,
+		},
+	}
+	local function overflow_popover_body(): Node
+		return ui.column {
+			w_full = true,
+			gap = "$space.1",
+			p = "$space.1",
+			ui.text {
+				"MORE NAVIGATORS",
+				literal = true,
+				px = "$space.2",
+				pt = "$space.1",
+				text_size = ui.raw(10, "overflow navigator popover heading"),
+				weight = "$font.weight.semibold",
+				color = "$text.tertiary",
+			},
+			ui.scroll {
+				w_full = true,
+				max_h = ui.raw(260, "bounded overflow navigators list"),
+				overscroll = "contain",
+				ui.each(overflow_nav_items, function(item: NavEntry, _i: number, row: State<NavEntry>): Node
+					local function cur(): NavEntry
+						return row:get() or item
+					end
+					return ui.button {
+						id = `constellation-overflow-nav-{item.id}`,
+						w_full = true,
+						px = "$space.2",
+						py = "$space.1",
+						gap = "$space.2",
+						items = "center",
+						rounded = "$radius.md",
+						cursor = "pointer",
+						bg = "#00000000",
+						hover = { bg = "$hover" },
+						active = { bg = "$pressed" },
+						focus = control.ring,
+						on_click = function()
+							overflow_open:set(false)
+							M.close_drawer()
+							route.open_session(item.id)
+						end,
+						ui.image {
+							src = cur().avatar_src,
+							w = 22,
+							h = 22,
+							fit = "cover",
+							rounded = "$radius.full",
+							shrink = 0,
+						},
+						ui.column {
+							grow = 1,
+							min_w = 0,
+							ds.FadeText {
+								function(): string
+									return cur().title
+								end,
+								w_full = true,
+								text_size = "$font.size.xs",
+								weight = "$font.weight.medium",
+								color = "$text.primary",
+							},
+							ui.text {
+								function(): string
+									local e = cur()
+									local parts: { string } = {}
+									if e.project_name and e.project_name ~= "" then
+										table.insert(parts, e.project_name)
+									end
+									if e.active_crew > 0 then
+										table.insert(parts, `{e.active_crew} active`)
+									elseif e.status == "done" then
+										table.insert(parts, "Landed")
+									end
+									return table.concat(parts, " · ")
+								end,
+								literal = true,
+								text_size = ui.raw(10, "overflow navigator metadata"),
+								color = "$text.tertiary",
+								truncate = true,
+							},
+						},
+					}
+				end, {
+					key = function(item: NavEntry): string
+						return item.id
+					end,
+					w_full = true,
+					gap = "$zeron.list.gap",
+				}),
+			},
+			Menu.Rule {},
+			Menu.Row {
+				id = "constellation-overflow-sidebar",
+				icon = "list",
+				label = "Open full sidebar",
+				on_click = function()
+					overflow_open:set(false)
+					M.open_drawer()
+				end,
+			},
+		}
+	end
 	return ui.column {
 		id = "horizon-constellation-rail",
 		role = "toolbar",
@@ -674,45 +1051,15 @@ M.Rail = ui.component(function(props: { top: (() -> number)?, hidden: (() -> boo
 							}),
 							ui.show(function(): boolean
 								return nav_overflow_count:get() > 0
-							end, ui.button {
-								id = "constellation-nav-overflow",
-								w = ui.raw(34, "constellation navigator overflow pill"),
-								h = ui.raw(22, "constellation navigator overflow pill"),
-								shrink = 0,
-								items = "center",
-								justify = "center",
-								rounded = "$radius.full",
-								cursor = "pointer",
-								bg = "$zeron.selected.flat.bg",
-								border = 1,
-								border_color = "$border.subtle",
-								color = "$text.secondary",
-								hover = { bg = "$hover", color = "$text.primary" },
-								active = { bg = "$pressed" },
-								focus = control.ring,
-								label = function(): string
-									return `{nav_overflow_count:get()} more Navigators`
-								end,
-								tooltip = ds.Tooltip {
-									function(): string
-										local n = nav_overflow_count:get()
-										return `{n} more {if n == 1 then "Navigator" else "Navigators"} · Open sidebar`
-									end,
-								},
-								tooltip_placement = { side = "right", align = "center", offset = 6 },
-								on_click = function()
-									M.open_drawer()
-								end,
-								ui.text {
-									function(): string
-										return `+{nav_overflow_count:get()}`
-									end,
-									literal = true,
-									text_size = ui.raw(10, "navigator overflow badge count"),
-									weight = "$font.weight.semibold",
-									tabular = true,
-								},
-							}),
+							end, ui.popover(Menu.panel {
+								id = "constellation-nav-popover",
+								open = overflow_open,
+								anchor = overflow_anchor,
+								placement = { side = "right", align = "center", offset = 8 },
+								w = ui.raw(248, "navigator quick switcher popover width"),
+								p = "$space.1",
+								build = overflow_popover_body,
+							})),
 						}),
 						ui.show(function(): boolean
 							return #nav_items:get() > 0 and #project_items:get() > 0
@@ -720,7 +1067,7 @@ M.Rail = ui.component(function(props: { top: (() -> number)?, hidden: (() -> boo
 						ui.show(function(): boolean
 							return #project_items:get() > 0
 						end, ui.each(project_items, function(item: ProjEntry, _i: number, row: State<ProjEntry>): Node
-							return project_orb(item, row)
+							return ProjectOrb { first = item, row = row }
 						end, {
 							key = function(item: ProjEntry): string
 								return item.id

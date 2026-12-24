@@ -134,7 +134,17 @@ return function(props: Props): Node
 	splits.place(pane, function(): any
 		return if grouped() then box_of(splits.focused:get()) else splits.WHOLE
 	end)
-	pane.rounded = "$zeron.inset.radius"
+	local function deck_fuses_top(): boolean
+		return false
+	end
+	pane.rounded_tl = function(): any
+		return if deck_fuses_top() then 0 else "$zeron.inset.radius"
+	end
+	pane.rounded_tr = function(): any
+		return if deck_fuses_top() then 0 else "$zeron.inset.radius"
+	end
+	pane.rounded_bl = "$zeron.inset.radius"
+	pane.rounded_br = "$zeron.inset.radius"
 	pane.border = 1
 	pane.border_color = "#00000000"
 	local card_shown = motion.tween(ui.computed(function(): number
@@ -159,7 +169,14 @@ return function(props: Props): Node
 		end,
 		border = 0,
 		border_color = "#00000000",
-		rounded = "$zeron.inset.radius",
+		rounded_tl = function(): any
+			return if deck_fuses_top() then 0 else "$zeron.inset.radius"
+		end,
+		rounded_tr = function(): any
+			return if deck_fuses_top() then 0 else "$zeron.inset.radius"
+		end,
+		rounded_bl = "$zeron.inset.radius",
+		rounded_br = "$zeron.inset.radius",
 		opacity = card_shown,
 	}
 	pane.pointer_events = function(): any
@@ -686,10 +703,18 @@ return function(props: Props): Node
 		end
 		resplit()
 	end)
+	local MISSION_PANEL_W = 310
+	local function mission_panel_active(): boolean
+		local panel: any = boundary.load("@app/screens/panel")
+		return panel ~= nil and panel.is_mission_open ~= nil and (panel.is_mission_open :: any)() == true
+	end
 	local held_rest: number? = nil
 	local rest_w = ui.computed(function(): number
 		if shown:get() then
 			local r = tree_part() + right_w:get()
+			if mission_panel_active() and not chosen:get() then
+				r = math.min(MISSION_PANEL_W, r)
+			end
 			held_rest = r
 			return r
 		end
@@ -2260,8 +2285,17 @@ return function(props: Props): Node
 			hidden = function(): boolean
 				return away()
 			end,
-			HorizonDeck.Deck(),
-			split_area,
+			HorizonDeck.Observatory(),
+			ui.column {
+				w_full = true,
+				grow = 1,
+				min_w = 0,
+				min_h = 0,
+				hidden = function(): boolean
+					return HorizonDeck.is_observatory_open ~= nil and HorizonDeck.is_observatory_open()
+				end,
+				split_area,
+			},
 		},
 		if props.settings
 			then ui.column {

@@ -185,6 +185,7 @@ return function(props: Props): Node
 		id = "titlebar-actions",
 		items = "center",
 		gap = "$zeron.island.group",
+		HorizonDeck.TitleActions(),
 		streamer.Indicator(),
 		ui.show(function(): boolean
 			return not streamer.active:get() and updates.shown()
@@ -328,7 +329,7 @@ return function(props: Props): Node
 				end
 			end,
 			island = function(): boolean
-				return true
+				return finish ~= nil and finish.enabled()
 			end,
 			can_back = route.can_back,
 			can_forward = route.can_forward,
@@ -336,7 +337,7 @@ return function(props: Props): Node
 			on_forward = route.forward,
 			actions = actions,
 			actions_island = function(): boolean
-				return true
+				return finish ~= nil and finish.enabled()
 			end,
 			caption_over_art = props.caption_over_art,
 			actions_width = shell_view.titlebar_actions_width,

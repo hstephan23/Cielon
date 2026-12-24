@@ -1158,9 +1158,12 @@ function M.View(): Node
 		})
 	end
 
+	local horizon_chrome = ui.state("horizon_chrome_active", false)
+
 	-- Leave room for the active tab even with updates, presence and the panel open.
+	-- In Horizon, keep top-right share & notes controls icon-only so the titlebar breathes.
 	local function show_labels(): boolean
-		return fit.viewport:get() >= 1000
+		return not horizon_chrome:get() and fit.viewport:get() >= 1000
 	end
 
 	local followable_teammates = ui.computed(function(): { Follow.TeammateDevice }
@@ -1740,6 +1743,9 @@ function M.View(): Node
 		end, function(): Node
 			local trigger = ds.Button {
 				id = "share-popover-trigger",
+				label = locale.t("multiplayer.share.button"),
+				tooltip = locale.s("multiplayer.share.button"),
+				tooltip_side = "bottom",
 				size = "xs",
 				tone = "ghost",
 				on_click = function()
@@ -1776,23 +1782,25 @@ function M.View(): Node
 						end,
 					}),
 					ds.Icon { name = "users-group-rounded", size = 14 },
-					ui.text {
+					ui.show(show_labels, ui.text {
 						locale.t("multiplayer.share.button"),
 						text_size = "$font.size.xs",
 						weight = "$font.weight.medium",
-					},
+					}),
 				},
 			}
 			return if is_personal_local:get() then local_promote_popover(trigger) else share_popover(trigger)
 		end),
-		ui.div {
+		ui.show(function(): boolean
+			return not horizon_chrome:get()
+		end, ui.div {
 			w = 1,
 			h = 14,
 			shrink = 0,
 			mx = "$space.1",
 			bg = "$border.subtle",
 			aria_hidden = true,
-		},
+		}),
 	}
 end
 

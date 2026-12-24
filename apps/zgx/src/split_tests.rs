@@ -566,11 +566,11 @@ fn cielon_horizon_constellation_rail_drawer_and_horizon_deck() {
     app.frames(40);
     assert!(app.bounds("#horizon-constellation-rail").width > 50., "rail restored on unpin");
 
-    // Regular solo chat shows quiet Bridge Pill and no Horizon Fleet Deck.
+    // Regular solo chat shows quiet Bridge Pill and no Fleet Observatory.
     assert!(app.host.run_command("shell.session_1"));
     app.frames(40);
     assert!(app.find("#horizon-regular-pill").is_some(), "regular chat shows quiet bridge pill");
-    assert!(app.find("#horizon-fleet-deck").is_none(), "regular chat does not mount fleet deck");
+    assert!(app.find("#horizon-observatory").is_none(), "regular chat does not mount observatory");
 
     // Add Navigator sessions and open nav1 from the Constellation Rail.
     assert!(app.host.run_command("navigator_chats"));
@@ -579,24 +579,30 @@ fn cielon_horizon_constellation_rail_drawer_and_horizon_deck() {
     app.click("#constellation-nav-nav1");
     app.frames(40);
 
-    // Navigator opens with Orbital Fleet Horizon Deck overhead and does NOT auto-open right drawer.
-    assert!(app.find("#horizon-fleet-deck").is_some(), "navigator mounts orbital horizon deck");
-    assert!(app.find("#horizon-deck-captain").is_some(), "captain zenith visible on arc");
+    // Navigator opens directly onto the Full-Page Live 3D Fleet Observatory + Editorial Breadcrumb,
+    // and does NOT auto-open the right drawer.
+    assert!(app.find("#horizon-observatory").is_some(), "navigator opens full-page 3D fleet observatory");
+    assert!(app.find("#horizon-breadcrumb").is_some(), "observatory mounts editorial breadcrumb in titlebar");
+    assert!(app.find("#horizon-obs-captain").is_some(), "3D captain beacon visible at center");
+    assert!(app.find("#horizon-obs-composer").is_some(), "floating bottom composer mounted on observatory");
+    assert!(app.find("#horizon-open-mission").is_none(), "no redundant Mission button while on Observatory page");
     assert!(app.bounds("#shell-files").width < 1.0, "right panel must not auto-open in Horizon");
 
-    // Fold Horizon Deck into compact Bridge Pill and unfold back.
-    app.click("#horizon-fold-deck");
+    // Click Captain beacon -> transitions to full-height Captain chat with two-part breadcrumb.
+    app.click("#horizon-obs-captain");
     app.frames(30);
-    assert!(app.find("#horizon-fleet-deck").is_none(), "folded deck unmounts");
-    assert!(app.find("#horizon-bridge-pill").is_some(), "folded navigator shows bridge pill");
-    app.click("#horizon-bridge-pill");
-    app.frames(30);
-    assert!(app.find("#horizon-fleet-deck").is_some(), "clicking bridge pill unfurls deck");
+    assert!(app.find("#horizon-observatory").is_none(), "observatory unmounts when entering Captain chat");
+    assert!(app.find("#horizon-back-observatory").is_some(), "chat shows <- Observatory pill in breadcrumb");
+    assert!(app.find("#horizon-chat-switcher").is_some(), "chat shows Captain/worker switcher in breadcrumb");
+    assert!(app.find("#horizon-open-mission").is_some(), "companion Mission toggle appears inside chat view");
 
-    // Verify Mission Control popover opens cleanly and narrow/light themes produce zero errors.
-    app.click("#horizon-deck-captain");
-    app.frames(25);
-    assert!(app.find("#horizon-mission-popover").is_some(), "captain opens mission control popover");
+    // Click <- Observatory -> returns cleanly to the full-page 3D Observatory.
+    app.click("#horizon-back-observatory");
+    app.frames(30);
+    assert!(app.find("#horizon-observatory").is_some(), "clicking back pill returns to 3D observatory");
+    assert!(app.find("#horizon-breadcrumb").is_some(), "observatory restores editorial breadcrumb");
+
+    // Verify narrow width & Cielon White light theme produce zero errors.
     app.ui.scene.borrow_mut().resize(760., 640.);
     assert!(app.host.run_command("theme_light"));
     app.frames(30);
@@ -615,7 +621,7 @@ fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
     app.click("#constellation-nav-nav1");
     app.frames(30);
 
-    // Inject an 8-task live mission with a live worker approval.
+    // Inject an 8-task live mission (5 live/planned + 3 landed) with a live worker approval.
     let session_json = serde_json::json!({
         "id": "nav1",
         "state": "ready",
@@ -631,7 +637,7 @@ fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
             "tasks": [
                 { "id": "t1", "title": "API gateway", "role": "implementer", "harness": "codex", "status": "running", "workerChatId": "a1", "diffAdded": 84, "diffRemoved": 12 },
                 { "id": "t2", "title": "Auth tokens", "role": "implementer", "harness": "claude-code", "status": "running", "workerChatId": "a2", "diffAdded": 142, "diffRemoved": 38 },
-                { "id": "t3", "title": "Code scout", "role": "scout", "harness": "antigravity", "status": "reviewing", "workerChatId": "a3" },
+                { "id": "t3", "title": "Code scout", "role": "scout", "harness": "antigravity", "status": "reviewing", "isolation": "worktree", "workerChatId": "a3" },
                 { "id": "t4", "title": "Session store", "role": "implementer", "harness": "claude-code", "status": "planned" },
                 { "id": "t5", "title": "Rate limits", "role": "implementer", "harness": "codex", "status": "planned" },
                 { "id": "t6", "title": "Audit logs", "role": "reviewer", "harness": "claude-code", "status": "landed" },
@@ -649,99 +655,116 @@ fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
     app.host.set_state("chat.ask_details", zgx_script::Value::from_json(&details_json.to_string()).unwrap()).unwrap();
     app.frames(40);
 
-    assert!(app.find("#horizon-fleet-deck").is_some());
-    assert!(app.find("#horizon-compass-scroll").is_some(), "scrollable compass ribbon must mount");
-    assert!(app.find("#horizon-alert-bar").is_some(), "live worker approval surfaces compact inline chip");
-    assert!(app.find("#horizon-open-mission").is_some(), "prominent Mission button must be visible in deck");
+    assert!(app.find("#horizon-observatory").is_some(), "full-page 3D observatory must mount");
+    assert!(app.find("#horizon-breadcrumb").is_some(), "editorial breadcrumb must mount in titlebar");
+    assert!(app.find("#horizon-obs-captain").is_some(), "center 3D captain beacon must mount");
+    assert!(app.find("#horizon-alert-bar").is_some(), "live worker approval surfaces top observatory badge");
+    assert!(app.find("#horizon-landed-toggle").is_some(), "landed tasks summarize behind pill");
+    assert!(app.find("#horizon-overflow-toggle").is_some(), "5th live task rolls cleanly into +1 more orbiting pill");
+    assert!(app.find("#horizon-station-land-t3").is_some(), "reviewing worktree task exposes 1-click Land chip");
 
-    // All 8 stations are present inside the scrollable compass ribbon (none hidden behind +N).
-    for tid in ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"] {
-        let sel = format!("#horizon-station-{tid}");
-        assert!(app.find(&sel).is_some(), "station {tid} must be mounted in scrollable compass strip");
+    // Top 4 priority live tasks (t1 approval, t3 landable, t2 working, t4 planned) sit on the 4 main filaments;
+    // t5 sits in the +1 overflow popover so cards never collide.
+    for tid in ["t1", "t2", "t3", "t4"] {
+        assert!(app.find(&format!("#horizon-station-{tid}")).is_some(), "pinned filament card {tid} must be mounted");
+    }
+    assert!(app.find("#horizon-station-t5").is_none(), "5th live task overflows cleanly into cluster pill");
+    for tid in ["t6", "t7", "t8"] {
+        assert!(app.find(&format!("#horizon-station-{tid}")).is_none(), "landed task {tid} stays in landed popover");
     }
 
-    // Verify compact deck height (inline approvals take zero extra vertical row), right-docked
-    // controls, zero overlap across header & ribbon, and strict vertical containment across widths.
-    for width in [1240., 960., 760., 600.] {
+    // Verify full-height Observatory bounds and zero card-vs-Captain or card-vs-card overlaps across widths.
+    for width in [1240., 960., 780.] {
         app.ui.scene.borrow_mut().resize(width, 820.);
         app.frames(25);
-        let deck = app.bounds("#horizon-fleet-deck");
-        let page = app.bounds("#shell-page");
-        assert!(
-            deck.height <= 96.,
-            "at {width}px: compass deck with inline approval must stay compact (<=96pt), got {deck:?}"
-        );
-        assert!(
-            deck.y + deck.height <= page.y + 1.0,
-            "at {width}px: deck ({deck:?}) must stay cleanly above chat stage ({page:?})"
-        );
+        let obs = app.bounds("#horizon-observatory");
+        assert!(obs.height > 700., "at {width}px: observatory must occupy full window height, got {obs:?}");
 
-        let controls = app.bounds("#horizon-deck-controls");
-        let cap = app.bounds("#horizon-deck-captain");
-        let alert = app.bounds("#horizon-alert-bar");
-        assert!(
-            controls.x > deck.x + deck.width * 0.5,
-            "at {width}px: controls must dock on the right side (deck={deck:?}, controls={controls:?})"
-        );
-        assert!(
-            controls.x + controls.width <= deck.x + deck.width + 1.0,
-            "at {width}px: controls overflowed right edge (deck={deck:?}, controls={controls:?})"
-        );
-        // Header row items share a single compact row and never overlap horizontally.
-        for (a_name, a, b_name, b) in [
-            ("captain", cap, "alert", alert),
-            ("captain", cap, "controls", controls),
-            ("alert", alert, "controls", controls),
-        ] {
-            let x_overlap = a.x < b.x + b.width - 1. && b.x < a.x + a.width - 1.;
-            assert!(!x_overlap, "at {width}px: header {a_name} ({a:?}) overlapped {b_name} ({b:?})");
+        let cap = app.bounds("#horizon-obs-captain");
+        let cards = ["t1", "t2", "t3", "t4"]
+            .into_iter()
+            .map(|tid| (tid, app.bounds(&format!("#horizon-station-{tid}"))))
+            .collect::<Vec<_>>();
+        for (tid, r) in &cards {
+            let cap_overlap = r.x < cap.x + cap.width - 1.
+                && cap.x < r.x + r.width - 1.
+                && r.y < cap.y + cap.height - 1.
+                && cap.y < r.y + r.height - 1.;
+            assert!(!cap_overlap, "at {width}px: worker card {tid} ({r:?}) overlapped Captain ({cap:?})");
             assert!(
-                a.y >= deck.y - 0.5 && a.y + a.height <= deck.y + deck.height + 1.0,
-                "at {width}px: {a_name} ({a:?}) outside deck ({deck:?})"
+                r.x >= obs.x - 1. && r.x + r.width <= obs.x + obs.width + 1.,
+                "at {width}px: worker card {tid} ({r:?}) bled outside observatory ({obs:?})"
             );
         }
-
-        // Scrollable stations sit cleanly inside the ribbon and never overlap each other.
-        let mut station_rects = Vec::new();
-        for tid in ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"] {
-            let r = app.bounds(&format!("#horizon-station-{tid}"));
-            assert!(
-                r.y >= deck.y - 0.5 && r.y + r.height <= deck.y + deck.height + 1.0,
-                "at {width}px: station {tid} ({r:?}) bled outside deck ({deck:?})"
-            );
-            station_rects.push((tid, r));
-        }
-        for i in 0..station_rects.len() {
-            for j in (i + 1)..station_rects.len() {
-                let (a_name, a) = station_rects[i];
-                let (b_name, b) = station_rects[j];
-                let x_overlap = a.x < b.x + b.width - 1. && b.x < a.x + a.width - 1.;
-                assert!(!x_overlap, "at {width}px: station {a_name} ({a:?}) overlapped {b_name} ({b:?})");
+        for i in 0..cards.len() {
+            for j in (i + 1)..cards.len() {
+                let (a_name, a) = cards[i];
+                let (b_name, b) = cards[j];
+                let overlap = a.x < b.x + b.width - 1.
+                    && b.x < a.x + a.width - 1.
+                    && a.y < b.y + b.height - 1.
+                    && b.y < a.y + a.height - 1.;
+                assert!(!overlap, "at {width}px: card {a_name} ({a:?}) overlapped {b_name} ({b:?})");
             }
         }
     }
 
-    // Restore desktop width: Mission toggle button opens & closes the Mission Board panel cleanly.
+    // Restore desktop width: test approval popover, landed popover, and overflow popover.
     app.ui.scene.borrow_mut().resize(1240., 820.);
     app.frames(25);
-    app.click("#horizon-open-mission");
-    app.frames(35);
-    assert!(app.bounds("#shell-files").width > 200., "Mission button must open the Mission Board panel");
-    app.click("#horizon-open-mission");
-    app.frames(35);
-    assert!(app.bounds("#shell-files").width < 1., "clicking Mission again toggles panel closed");
+    app.click("#horizon-alert-bar");
+    app.frames(20);
+    assert!(app.find("#horizon-alert-popover").is_some(), "clicking approval badge opens full command peek popover");
 
-    // Click worker station t1 -> splits [Captain | Worker] under live Horizon Deck.
+    app.click("#horizon-landed-toggle");
+    app.frames(20);
+    assert!(app.find("#horizon-landed-popover").is_some(), "clicking landed pill opens completed tasks popover");
+
+    app.click("#horizon-overflow-toggle");
+    app.frames(20);
+    assert!(app.find("#horizon-overflow-popover").is_some(), "clicking +N more opens overflow workers popover");
+
+    // Click worker card t1 -> opens worker's full-height chat with two-part breadcrumb & Split button.
     app.click("#horizon-station-t1");
-    app.frames(40);
-    assert!(app.find("#horizon-fleet-deck").is_some(), "horizon deck stays live during worker split");
-    assert!(app.find("#horizon-solo-captain").is_some(), "solo captain control appears in split mode");
+    app.frames(35);
+    assert!(app.find("#horizon-observatory").is_none(), "entering worker chat closes observatory");
+    assert!(app.find("#horizon-back-observatory").is_some(), "worker chat mounts <- Observatory breadcrumb");
+    assert!(app.find("#horizon-chat-switcher").is_some(), "worker chat mounts sibling switcher");
+    assert!(app.find("#horizon-split-captain").is_some(), "worker chat offers Split with Captain button");
 
-    // Return cleanly to solo Captain view.
+    // Sibling switcher popover hops cleanly between workers and Captain.
+    app.click("#horizon-chat-switcher");
+    app.frames(20);
+    assert!(app.find("#horizon-fleet-switcher-popover").is_some(), "switcher opens Captain + worker jump menu");
+    app.click("#horizon-switch-t2");
+    app.frames(30);
+    assert!(app.find("#horizon-observatory").is_none(), "hopping to sibling worker keeps full-height chat");
+
+    // Companion Mission panel opens slim (~310px) inside chat, and auto-closes when returning to Observatory.
+    app.click("#horizon-open-mission");
+    app.frames(35);
+    let mission_w = app.bounds("#shell-files").width;
+    assert!(
+        mission_w > 200. && mission_w <= 330.,
+        "Mission Control must open as a compact slim panel (~310px), got {mission_w}"
+    );
+
+    // Split with Captain from worker chat -> shows Solo Captain control.
+    app.click("#horizon-split-captain");
+    app.frames(35);
+    assert!(app.find("#horizon-solo-captain").is_some(), "solo captain control appears in split view");
     app.click("#horizon-solo-captain");
+    app.frames(35);
+    assert!(app.find("#horizon-solo-captain").is_none(), "returned to solo Captain chat");
+
+    // Toggle Observatory via keyboard shortcut (cmd+shift+d) -> returns to Observatory & closes redundant Mission drawer.
+    assert!(app.host.run_command("horizon.toggle_deck"));
     app.frames(40);
-    assert!(app.find("#horizon-solo-captain").is_none(), "returned to solo captain");
-    assert!(app.find("#horizon-fleet-deck").is_some(), "horizon deck still mounted");
+    assert!(app.find("#horizon-observatory").is_some(), "horizon.toggle_deck opens Observatory");
+    assert!(app.bounds("#shell-files").width < 1., "returning to Observatory auto-hides redundant Mission panel");
+    assert!(app.host.run_command("horizon.toggle_deck"));
+    app.frames(35);
+    assert!(app.find("#horizon-observatory").is_none(), "horizon.toggle_deck toggles back to last active chat");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -778,8 +801,16 @@ fn cielon_horizon_constellation_rail_caps_idle_navigators_with_overflow_pill() {
             "navigator_avatar": avatar
         }));
     }
+    chats.push(serde_json::json!({
+        "id": "proj-chat-1",
+        "title": "Fix login flow",
+        "project": "proj-1",
+        "branch": "main",
+        "status": "done",
+        "updated": 1_700_000_050
+    }));
     let now = serde_json::json!({
-        "projects": [],
+        "projects": [{ "id": "proj-1", "name": "zeron", "path": "/tmp/zeron", "device": "local", "created": 1_700_000_000 }],
         "chats": chats,
         "children": {},
         "archived": [],
@@ -798,10 +829,22 @@ fn cielon_horizon_constellation_rail_caps_idle_navigators_with_overflow_pill() {
     assert!(app.find("#constellation-nav-nav-cap-1").is_some(), "active working Navigator must stay visible");
     assert!(app.find("#constellation-nav-overflow").is_some(), "overflow pill must appear for hidden Navigators");
 
-    // Clicking the +3 overflow pill opens the full Sidebar drawer.
+    // Clicking the +3 overflow pill opens the quick Navigator switcher popover.
     app.click("#constellation-nav-overflow");
+    app.frames(30);
+    assert!(app.find("#constellation-nav-popover").is_some(), "clicking +N opens quick navigator switcher popover");
+    assert!(app.find("#constellation-overflow-nav-nav-cap-5").is_some(), "overflow navigator listed in popover");
+
+    // Clicking a project orb opens the quick Project switcher popover with recent chats.
+    app.click("#constellation-proj-proj-1");
+    app.frames(30);
+    assert!(app.find("#constellation-proj-popover-proj-1").is_some(), "clicking project orb opens quick project switcher popover");
+    assert!(app.find("#constellation-proj-chat-proj-chat-1").is_some(), "project recent chat listed in popover");
+
+    // Clicking "Open full sidebar" in the project popover opens the full Sidebar drawer.
+    app.click("#constellation-proj-sidebar-proj-1");
     app.frames(35);
-    assert!(app.bounds("#shell-sidebar").width > 200., "clicking +N overflow opens full sidebar drawer");
+    assert!(app.bounds("#shell-sidebar").width > 200., "clicking sidebar action in popover opens full sidebar drawer");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 

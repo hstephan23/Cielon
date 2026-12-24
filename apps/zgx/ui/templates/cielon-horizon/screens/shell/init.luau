@@ -394,6 +394,30 @@ return function(): Node
 			end
 		end
 	end
+	ui.command {
+		id = "horizon.toggle_mission",
+		title = "Toggle Mission Board",
+		menu = "View",
+		key = "cmd+shift+m",
+		run = function()
+			local panel: any = boundary.load("@app/screens/panel")
+			if panel and panel.toggle_mission then
+				panel.toggle_mission()
+			end
+		end,
+	}
+	ui.command {
+		id = "horizon.toggle_deck",
+		title = "Toggle Fleet Observatory",
+		menu = "View",
+		key = "cmd+shift+d",
+		run = function()
+			local deck: any = boundary.load("@app/screens/chat/horizon_deck")
+			if deck and deck.active_nav_id and deck.active_nav_id:peek() ~= nil and deck.toggle_observatory then
+				deck.toggle_observatory()
+			end
+		end,
+	}
 
 	local finished = ui.computed(function(): string?
 		local s = route.session:get()
