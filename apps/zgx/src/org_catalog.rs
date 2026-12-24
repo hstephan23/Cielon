@@ -18,6 +18,10 @@ const READ_LIST_ACTION: &str = "org_catalog.list";
 const READ_INSPECT_ACTION: &str = "org_catalog.inspect_file";
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
+    install_host(host);
+}
+
+pub(crate) fn install_host(host: &ScriptHost) {
     let epoch = Rc::new(Cell::new(0u64));
     let on_epoch = epoch.clone();
     engine::get().on_connect(move |_| {

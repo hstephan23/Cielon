@@ -1445,6 +1445,47 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost, uses_live_entry: bool)
     });
 }
 
+#[cfg(test)]
+thread_local! {
+    static HEADLESS_PLUGIN_WATCH: RefCell<Option<crate::engine::rpc::Watch>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn install_headless(host: &ScriptHost) {
+    expose_surface(host);
+    let plugin_network = network::Network::default();
+    host.fetch_policy(plugin_network);
+    host.guard(preview::guard);
+    host.function(preview::SWITCHING, |_| Value::Bool(preview::switching()));
+    let page = host.shared("plugins", page_value("ready", None, &[], &[]));
+    host.shared("plugins.menus", vlist(Vec::new()));
+    host.shared("plugins.request", vlist(Vec::new()));
+    host.shared("plugins.pages", vlist(Vec::new()));
+    host.shared("plugins.settings", vlist(Vec::new()));
+    host.shared("plugins.remote", remote::Remote::initial());
+    host.shared("templates", Value::record([("state", Value::from("ready")), ("list", vlist(Vec::new()))]));
+    engine::get().on_connect(move |rpc| {
+        let page = page.clone();
+        let watch = rpc.watch("WatchPlugins", json!({}), move |item| {
+            let items: Vec<Item> = item["plugins"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .cloned()
+                .map(|json| Item { json })
+                .collect();
+            page.set(page_value("ready", None, &items, &[]));
+        });
+        HEADLESS_PLUGIN_WATCH.with(|w| *w.borrow_mut() = Some(watch));
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn reset_headless_for_test() {
+    HEADLESS_PLUGIN_WATCH.with(|w| w.borrow_mut().take());
+    preview::set(None);
+}
+
 fn write_elements(map: &Json) {
     let Some(dir) = engine::data_dir().map(|d| d.join("plugins")) else { return };
     let Ok(text) = serde_json::to_string_pretty(map) else { return };

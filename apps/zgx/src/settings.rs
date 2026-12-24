@@ -37,6 +37,10 @@ const ENGINE_METHODS: &[&str] = &[
 ];
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
+    install_host(host);
+}
+
+pub(crate) fn install_host(host: &ScriptHost) {
     host.async_action("account.me", |_| { let allowed = crate::plugins::preview::refuse("account.me"); async move { allowed?; me("GET", None).await } });
     host.async_action("account.rename", |name| {
         let body = json!({ "name": text(&name) });

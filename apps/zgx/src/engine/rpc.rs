@@ -611,6 +611,58 @@ impl Rpc {
         ring(&self.0.bell);
     }
 
+    #[cfg(test)]
+    pub(crate) fn loopback() -> (Rpc, RpcLoopback) {
+        #[cfg(unix)]
+        let (heard, bell) = pipe().expect("loopback pipe");
+        let (tx, rx) = mpsc::channel::<String>();
+        let frames = Frames(Arc::default());
+        let closing = Arc::new(AtomicBool::new(false));
+        let rpc = Rpc(Rc::new(Inner {
+            tx,
+            #[cfg(unix)]
+            bell: Arc::new(bell),
+            frames: frames.clone(),
+            closing: closing.clone(),
+            next_id: Cell::new(1),
+            pending: RefCell::default(),
+            closed: Cell::new(false),
+        }));
+        let loopback = RpcLoopback {
+            rx,
+            frames,
+            closing,
+            #[cfg(unix)]
+            heard,
+        };
+        (rpc, loopback)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_len(&self) -> usize {
+        self.0.pending.borrow().len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_call_count(&self) -> usize {
+        self.0
+            .pending
+            .borrow()
+            .values()
+            .filter(|p| matches!(p, Pending::Call(_)))
+            .count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_watch_count(&self) -> usize {
+        self.0
+            .pending
+            .borrow()
+            .values()
+            .filter(|p| matches!(p, Pending::Watch(_)))
+            .count()
+    }
+
     pub fn call(&self, method: &str, params: Value) -> Pin<Box<dyn Future<Output = Result<Value, String>>>> {
         let reply: Reply = Rc::default();
         let mut guard = if self.is_closed() {
@@ -851,6 +903,44 @@ fn set_up_watch(
             }));
         },
     )
+}
+
+#[cfg(test)]
+pub(crate) struct RpcLoopback {
+    rx: mpsc::Receiver<String>,
+    frames: Frames,
+    closing: Arc<AtomicBool>,
+    #[cfg(unix)]
+    heard: OwnedFd,
+}
+
+#[cfg(test)]
+impl RpcLoopback {
+    pub(crate) fn drain_outbound(&self) -> Vec<Value> {
+        #[cfg(unix)]
+        {
+            drain(&self.heard);
+        }
+        let mut out = Vec::new();
+        while let Ok(text) = self.rx.try_recv() {
+            if let Ok(frame) = serde_json::from_str::<Value>(&text) {
+                out.push(frame);
+            }
+        }
+        out
+    }
+
+    pub(crate) fn push_frame(&self, frame: Value) {
+        self.frames.push(Some(frame), None);
+    }
+
+    pub(crate) fn close_server(&self, reason: &str) {
+        self.frames.push(None, Some(reason.to_owned()));
+    }
+
+    pub(crate) fn client_closing(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
+    }
 }
 
 pub struct Watch {

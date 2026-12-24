@@ -713,6 +713,54 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             s.wake_shared.borrow_mut().retain(|(w, _)| *w != window);
         }
     });
+    install_actions(s, host);
+}
+
+#[cfg(test)]
+pub(crate) fn install_headless(host: &ScriptHost) {
+    let s = SESSIONS.with(Rc::clone);
+    let window = s.next_window.get();
+    s.next_window.set(window + 1);
+    s.shared.borrow_mut().push((window, host.shared("sessions", s.value())));
+    let wake = host.shared("system.wake", Value::from(s.wake_seq.get() as f64));
+    s.wake_shared.borrow_mut().push((window, wake));
+    install_actions(s, host);
+}
+
+#[cfg(test)]
+pub(crate) fn reset_for_test() {
+    SESSIONS.with(|s| {
+        s.watches.borrow_mut().clear();
+        s.listening.borrow_mut().clear();
+        s.shared.borrow_mut().clear();
+        s.wake_shared.borrow_mut().clear();
+        s.watching.set(false);
+        s.heard.set(false);
+        s.here.borrow_mut().take();
+        *s.chats.borrow_mut() = Json::Null;
+        *s.spaces.borrow_mut() = Json::Null;
+        *s.devices.borrow_mut() = Json::Null;
+        *s.live.borrow_mut() = Json::Null;
+        *s.connectivity.borrow_mut() = Json::Null;
+        *s.confirmed.borrow_mut() = Places::default();
+        s.places_ready.set(false);
+        *s.expected.borrow_mut() = Places::default();
+        s.queue.borrow_mut().clear();
+        s.sending.set(false);
+        s.chats_at.borrow_mut().forget();
+        s.live_at.borrow_mut().forget();
+        s.devices_at.borrow_mut().forget();
+        *s.live_rows.borrow_mut() = LiveRows::default();
+        s.rows.borrow_mut().clear();
+        s.shown_live.borrow_mut().clear();
+        s.shown_at.set(None);
+        s.shown_devices.borrow_mut().take();
+        s.dirty_rows.borrow_mut().clear();
+        s.layout.borrow_mut().take();
+    });
+}
+
+fn install_actions(s: Rc<Sessions>, host: &ScriptHost) {
     if !s.watching.replace(true) {
         let weak = Rc::downgrade(&s);
         engine::get().on_connect(move |rpc| {

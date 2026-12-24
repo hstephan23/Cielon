@@ -123,6 +123,8 @@ mod long_thread_tests;
 mod editor_scroll_tests;
 #[cfg(test)]
 mod i18n_tests;
+#[cfg(test)]
+mod headless_e2e_tests;
 mod updates;
 #[cfg(test)]
 mod visuals_tests;
@@ -737,6 +739,267 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         links::install(&host);
         themes::install(cx, &host);
     }
+    host
+}
+
+#[cfg(test)]
+pub(crate) struct HostEnv {
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) window: &'static str,
+    pub(crate) storage: Option<PathBuf>,
+}
+
+#[cfg(test)]
+impl Default for HostEnv {
+    fn default() -> Self {
+        Self {
+            width: 1280.,
+            height: 800.,
+            window: "main",
+            storage: None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl HostEnv {
+    pub(crate) fn reset_all() {
+        plugins::reset_headless_for_test();
+        themes::reset_for_test();
+        chat::reset_for_test();
+        sessions::reset_for_test();
+        auth::reset_for_test();
+        engine::get().reset_for_test();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn install_for_test(
+    runtime: &zgx::reactive::Runtime,
+    path: PathBuf,
+    env: &HostEnv,
+) -> ScriptHost {
+    let lent = path.clone();
+    let mut host = plugins::lend_design_system(
+        ScriptHost::new(runtime, path).large_heap_goal(150).limits(script_limits()),
+        &lent,
+    );
+    if let Some(storage) = &env.storage {
+        host = host.storage(storage.clone());
+    }
+    host.window_size(runtime.signal((env.width, env.height)));
+    host.shared("window", env.window);
+    host.shared("platform", std::env::consts::OS);
+    host.shared("cielon.community", cfg!(feature = "community"));
+    host.shared("cielon.local_only", auth::endpoint().local_only());
+    host.shared("cielon.card_origin", option_env!("CIELON_CARD_ORIGIN").unwrap_or("").trim_end_matches('/'));
+    host.shared("selection", Value::Nil);
+    host.shared("looks_up", false);
+    host.shared("toast_floor", 16.);
+    host.shared("app.menu_commands", Value::List(Rc::from([])));
+
+    // Register lightweight headless no-ops for secondary desktop-only actions first;
+    // real Rust host modules installed below overwrite their own namespaces.
+    for action in [
+        "appearance",
+        "appearance.set_heavier_text",
+        "close",
+        "window.full_screen",
+        "app.relaunch",
+        "app.open_main",
+        "app.onboard",
+        "app.reload_interface",
+        "app.run_menu_command",
+        "open_url",
+        "read_selection",
+        "clear_selection",
+        "copy_selection",
+        "look_up_selection",
+        "select_all",
+        "editor_menu.at",
+        "editor_menu.copy",
+        "editor_menu.cut",
+        "editor_menu.look_up",
+        "editor_menu.paste",
+        "editor_menu.select_all",
+        "image.copy",
+        "image.reveal",
+        "chat.paste_image",
+        "engine.restart",
+        "dictation.composing",
+        "dictation.guard",
+        "plugins.target",
+        "plugins.review",
+        "plugins.menu",
+        "plugins.open_folder",
+        "plugins.setting_set",
+        "templates.review",
+        "templates.open_folder",
+        "templates.failed",
+        "multiplayer.retry_active",
+        "multiplayer.retry_inbox",
+        "multiplayer.retry_shares",
+        "multiplayer.watch_pane_presence",
+        "files.watch",
+        "files.unwatch",
+        "files.reveal",
+        "files.open_external",
+        "about.check",
+        "about.channel",
+        "about.apply",
+        "appshots.refresh",
+        "appshots.configure",
+    ] {
+        host.action(action, |_| {});
+    }
+    for action in [
+        "files.read",
+        "files.list",
+        "files.search",
+        "files.search_content",
+        "files.write",
+        "files.create",
+        "files.delete",
+        "files.move",
+        "files.image",
+        "files.artwork",
+        "files.attachment",
+        "files.chat_image",
+        "cloud.status",
+        "cloud.sessions",
+        "cloud.usage",
+        "cloud.repos",
+        "cloud.branches",
+        "cloud.enable",
+        "cloud.delete",
+        "cloud.wake",
+        "cloud.sleep",
+        "cloud.retry",
+        "cloud.speculative_wake",
+        "cloud.set_machine",
+        "cloud.set_reach",
+        "cloud.set_session_reach",
+        "cloud.org_status",
+        "cloud.org_sessions",
+        "cloud.org_usage",
+        "cloud.org_member_usage",
+        "cloud.org_repos",
+        "cloud.org_branches",
+        "cloud.org_enable",
+        "cloud.org_delete",
+        "cloud.org_set_machine",
+        "cloud.org_set_reach",
+        "cloud.org_set_member_cap",
+        "cloud.org_billing_status",
+        "cloud.org_billing_checkout",
+        "cloud.org_billing_portal",
+        "billing.status",
+        "billing.checkout",
+        "billing.portal",
+        "vault.org_status",
+        "vault.org_put_api_key",
+        "vault.org_github_start",
+        "vault.org_github_poll",
+        "vault.org_github_open",
+        "vault.org_disconnect",
+        "vault.org_enroll_device",
+        "github.load",
+        "github.connect",
+        "github.disconnect",
+        "github.cancel",
+        "github.choose",
+        "github.forget",
+        "github.open",
+        "acp_registry.load",
+        "acp_registry.add",
+        "acp_registry.add_own",
+        "acp_registry.remove",
+        "acp_registry.env_get",
+        "acp_registry.env_set",
+        "terminal.start",
+        "terminal.claimed",
+        "terminal.command",
+        "terminal.status",
+        "terminal.close",
+        "terminal.write",
+        "dictation.call",
+        "appshots.capture",
+        "appshots.request",
+        "plugins.check_updates",
+        "plugins.install",
+        "plugins.remove",
+        "plugins.set_off",
+        "plugins.update",
+        "plugins.new",
+        "plugins.setting_folder",
+        "plugins.decide",
+        "plugins.sign",
+        "plugins.reinstall",
+        "plugins.remove_tampered",
+        "templates.check_updates",
+        "templates.use",
+        "templates.create",
+        "templates.duplicate",
+        "templates.delete",
+        "templates.export",
+        "templates.import",
+        "templates.update",
+        "templates.decide",
+        "multiplayer.get_share",
+        "multiplayer.update_share",
+        "multiplayer.unshare",
+        "multiplayer.add_member",
+        "multiplayer.remove_member",
+        "multiplayer.post_comment",
+        "multiplayer.edit_comment",
+        "multiplayer.delete_comment",
+        "multiplayer.resolve_comment",
+        "multiplayer.add_reaction",
+        "multiplayer.remove_reaction",
+        "multiplayer.request_comment_review",
+        "multiplayer.link_comment_review",
+        "multiplayer.list_proposals",
+        "multiplayer.create_proposal",
+        "multiplayer.update_proposal",
+        "multiplayer.list_control_grants",
+        "multiplayer.request_control",
+        "multiplayer.update_control_grant",
+        "multiplayer.list_notifications",
+        "multiplayer.mark_notification_read",
+        "multiplayer.mark_all_notifications_read",
+        "multiplayer.list_visits",
+        "multiplayer.record_visit",
+        "multiplayer.set_presence",
+        "multiplayer.fork_chat",
+    ] {
+        host.async_action(action, |_| async { Ok(Value::Nil) });
+    }
+    host.function("files.frames", |_| Value::record(Vec::<(&str, Value)>::new()));
+
+    // Install REAL Rust host modules (zero desktop WindowContext required).
+    math::install(&host);
+    mermaid::install(&host);
+    haptics::install(&host);
+    favicons::install(&host);
+    previews::install(&host);
+    agents::install(&host);
+    mcp::install(&host);
+    updates::install(&host);
+    projects::install(&host);
+    completion::install(&host);
+    tool_details::install(&host);
+    session_home::install(&host);
+    fonts::install(&host);
+    links::install(&host);
+    visuals::register(&host);
+    plugins::install_headless(&host);
+    auth::install_headless(&host);
+    sessions::install_headless(&host);
+    chat::install_with_runtime(runtime, &host);
+    org_catalog::install_host(&host);
+    settings::install_host(&host);
+    themes::install_host(&host);
     host
 }
 
