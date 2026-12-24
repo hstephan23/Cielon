@@ -1817,7 +1817,7 @@ fn check_modern_headers(
 }
 
 fn server_info() -> Value {
-    json!({ "name": "zeron", "version": env!("CARGO_PKG_VERSION") })
+    json!({ "name": "cielon", "version": env!("CARGO_PKG_VERSION") })
 }
 
 fn modernize(mut response: Value, method: &str) -> Value {

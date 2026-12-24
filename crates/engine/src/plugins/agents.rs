@@ -702,7 +702,7 @@ impl Agents {
             return Err(Refused::new(reason::ALREADY, "That account is the active one already"));
         }
         if !target.switchable {
-            return Err(Refused::new(reason::FAILED, "Zeron can't switch to that account"));
+            return Err(Refused::new(reason::FAILED, "Cielon can't switch to that account"));
         }
         self.loop_guard(by)?;
         if args.get("when_idle").and_then(Json::as_bool) == Some(true) && self.busy(host.as_ref(), harness) {
@@ -742,7 +742,7 @@ impl Agents {
             .find(|a| a.harness == harness && a.id == account)
             .ok_or_else(|| Refused::new(reason::NOT_FOUND, format!("There's no saved {} account {account}", harness.as_str())))?;
         if host.pin_mechanism(target).is_none() {
-            return Err(Refused::new(reason::FAILED, "Zeron can't run a chat on that account on this device"));
+            return Err(Refused::new(reason::FAILED, "Cielon can't run a chat on that account on this device"));
         }
         if current.as_ref().is_some_and(|p| p.account == account) {
             return Err(Refused::new(reason::ALREADY, "That chat runs on that account already"));
@@ -964,7 +964,7 @@ impl Agents {
             "steer" => {
                 return Err(Refused::new(
                     reason::BAD_CALL,
-                    "That chat is waiting for an answer: answer it (zeron.answer), or queue this",
+                    "That chat is waiting for an answer: answer it (cielon.answer), or queue this",
                 ));
             }
             other => return Err(Refused::new(reason::BAD_CALL, format!("\"{other}\" isn't a mode: \"queue\" or \"steer\""))),

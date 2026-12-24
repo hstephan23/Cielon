@@ -162,7 +162,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: PLUGIN_STATUS,
-            description: "Where a Cielon plugin's UI landed, to check your work without a person: its status (on, off, pending review, tampered, broken, and why), what it was allowed, and, from Cielon's window on this device, each zeron.place it made (its selector, how, how many elements it matched and their boxes in the window), what its row in Settings says (a node that needs what its place doesn't give, places this template doesn't have, an error that stopped it) and its pages. With snapshot: true, also a PNG of the window cut to around its nodes (the whole window when none shows): read the file at `snapshot` to look. Edit the plugin, save, and ask again.",
+            description: "Where a Cielon plugin's UI landed, to check your work without a person: its status (on, off, pending review, tampered, broken, and why), what it was allowed, and, from Cielon's window on this device, each cielon.place it made (its selector, how, how many elements it matched and their boxes in the window), what its row in Settings says (a node that needs what its place doesn't give, places this template doesn't have, an error that stopped it) and its pages. With snapshot: true, also a PNG of the window cut to around its nodes (the whole window when none shows): read the file at `snapshot` to look. Edit the plugin, save, and ask again.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -209,7 +209,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: DESCRIBE_ELEMENTS,
-            description: "Where a Cielon plugin can place its nodes: Cielon's named elements, each with its selector (#id or .class), where it is in words, what it is, what it provides to what's placed in it (session, message, file, project, panel; everything has profile, appearance and route), whether the window running now has it (a template may rename or leave out elements), and whether it's stable (kept across Cielon's updates and by every template: place by those where you can). Place with zeron.place { at = \"<selector>\", before | after | replace = function() return <node> end }; selectors also take `#a >> .b` (inside) and role:button \"Name\". In the built node read what's provided with zeron.context(name) (nil where absent) or zeron.need(name) (it draws nothing there, and Settings says why). Records hold only what the plugin was allowed: sessions.read, messages.read, profile.read, account.email, files.read (without it a file is an id of the plugin's own, never its path). The reply links the plugin authoring guide (`guide`).",
+            description: "Where a Cielon plugin can place its nodes: Cielon's named elements, each with its selector (#id or .class), where it is in words, what it is, what it provides to what's placed in it (session, message, file, project, panel; everything has profile, appearance and route), whether the window running now has it (a template may rename or leave out elements), and whether it's stable (kept across Cielon's updates and by every template: place by those where you can). Place with cielon.place { at = \"<selector>\", before | after | replace = function() return <node> end }; selectors also take `#a >> .b` (inside) and role:button \"Name\". In the built node read what's provided with cielon.context(name) (nil where absent) or cielon.need(name) (it draws nothing there, and Settings says why). Records hold only what the plugin was allowed: sessions.read, messages.read, profile.read, account.email, files.read (without it a file is an id of the plugin's own, never its path). The reply links the plugin authoring guide (`guide`).",
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolDef {
@@ -225,18 +225,18 @@ pub(super) fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,39}$", "description": "The template's id and folder name, e.g. midnight." },
                     "name": { "type": "string", "description": "Its display name, e.g. Midnight." },
-                    "from": { "type": "string", "description": "A template to start from, from list_templates (default zeron, Cielon's own)." }
+                    "from": { "type": "string", "description": "A template to start from, from list_templates (default `cielon`, alias `zeron`, for Cielon's own interface)." }
                 },
                 "required": ["id", "name"]
             }),
         },
         ToolDef {
             name: USE_TEMPLATE,
-            description: "Run Cielon's window with a template: it switches live while Cielon is open. `zeron` is Cielon's own interface. Only templates installed on this device can be used. Unless the person has kept this template in Cielon, it runs as a preview (`preview`): Cielon shows them a bar to Keep or Revert it, and holds back what only a kept template may do until they keep it. You can't keep it for them; ask them to look.",
+            description: "Run Cielon's window with a template: it switches live while Cielon is open. `cielon` (alias `zeron`) is Cielon's own interface. Only templates installed on this device can be used. Unless the person has kept this template in Cielon, it runs as a preview (`preview`): Cielon shows them a bar to Keep or Revert it, and holds back what only a kept template may do until they keep it. You can't keep it for them; ask them to look.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "A template's id, from list_templates, or zeron." }
+                    "id": { "type": "string", "description": "A template's id, from list_templates, or `cielon` (alias `zeron`) for Cielon's own interface." }
                 },
                 "required": ["id"]
             }),
@@ -662,7 +662,7 @@ async fn scaffold_files(dir: &str) -> Vec<String> {
         }
     }
     if files.is_empty() {
-        files = ["init.luau", "zeron-plugin.json", "zeron.luau"]
+        files = ["README.md", "cielon-plugin.json", "cielon.luau", "init.luau"]
             .map(str::to_owned)
             .to_vec();
     }
@@ -1129,7 +1129,7 @@ mod tests {
         assert_eq!(created["dir"], "/nowhere/plugins/focus");
         assert_eq!(
             created["files"],
-            json!(["init.luau", "zeron-plugin.json", "zeron.luau"])
+            json!(["README.md", "cielon-plugin.json", "cielon.luau", "init.luau"])
         );
         assert_eq!(
             created["hint"],

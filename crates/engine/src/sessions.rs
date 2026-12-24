@@ -2043,7 +2043,7 @@ impl SessionsEngine {
             harness = ?harness_id,
             ?started,
             ?current,
-            "Zeron tools transport changed; replacing the runtime"
+            "Cielon tools transport changed; replacing the runtime"
         );
         true
     }
@@ -4029,7 +4029,7 @@ impl Inner {
                     .collect();
                     return Some((
                         cielon_proto::McpServer {
-                            name: "zeron".into(),
+                            name: "cielon".into(),
                             command,
                             args: vec![MCP_PROXY_SUBCOMMAND.into()],
                             env,
@@ -4059,7 +4059,7 @@ impl Inner {
         }
         Some((
             cielon_proto::McpServer {
-                name: "zeron".into(),
+                name: "cielon".into(),
                 command,
                 args: vec!["mcp".into()],
                 env,
@@ -4715,7 +4715,7 @@ fn legacy_mcp_migration_notice(mode: ZeronToolsMode) -> Option<&'static str> {
             "This chat previously used the legacy `zeron` MCP server (`mcp__zeron__*` tools), which has been replaced by the `cielon` CLI — it has not disconnected. Do not say `zeron` MCP disconnected; use `cielon tool list`, `cielon tool schema <name>`, `cielon tool call <name> --stdin`, and `cielon mcp call <server> <tool> --stdin` in your shell instead.",
         ),
         ZeronToolsMode::CompactBridge => Some(
-            "This chat previously used the legacy `zeron` MCP tools (`mcp__zeron__*`), which have been replaced by `zeron_discover` and `zeron_call` — the server has not disconnected. Use `zeron_discover` and `zeron_call` instead.",
+            "This chat previously used the legacy `zeron` MCP tools (`mcp__zeron__*`), which have been replaced by `cielon_discover` and `cielon_call` — the server has not disconnected. Use `cielon_discover` and `cielon_call` instead.",
         ),
         ZeronToolsMode::LegacyMcp | ZeronToolsMode::None => None,
     }
@@ -6332,9 +6332,9 @@ async fn drive_run(
         } else if taken.parked.extra_mcp_key != expected_extra_mcp_key {
             Some("direct extra MCP servers changed")
         } else if taken.parked.tools_mode != expected_tools_mode {
-            Some("Zeron tools transport changed")
+            Some("Cielon tools transport changed")
         } else if taken.parked.system_instructions != expected_instructions {
-            Some("Zeron system instructions changed")
+            Some("Cielon system instructions changed")
         } else {
             None
         }
@@ -10320,6 +10320,9 @@ mod tests {
 
         let mut follow_up = initial.clone();
         follow_up.sandbox = SandboxLevel::DangerFullAccess;
+        assert_eq!(config.route(HarnessId::ClaudeCode, &follow_up), None);
+
+        follow_up.sandbox = initial.sandbox;
         follow_up.model_options.clear();
         follow_up.worktree = None;
         assert!(config.can_route(HarnessId::ClaudeCode, &follow_up));
@@ -11557,7 +11560,7 @@ mod tests {
                 false,
             );
             assert_eq!(codex_auto.mode, ZeronToolsMode::CompactBridge);
-            assert!(codex_auto.mcp.is_some());
+            assert_eq!(codex_auto.mcp.as_ref().unwrap().name, "cielon");
             assert!(
                 codex_auto.include_managed_external_mcp,
                 "restricted Codex must stamp managed external MCP servers directly for approval"
@@ -11566,7 +11569,7 @@ mod tests {
                 codex_auto
                     .system_instructions
                     .as_deref()
-                    .is_some_and(|s| s.contains("zeron_discover") && s.contains("zeron_call"))
+                    .is_some_and(|s| s.contains("cielon_discover") && s.contains("cielon_call"))
             );
 
             // A FullAccess Codex Navigator in ReadOnlyDelegated phase runs under Codex's
@@ -11594,10 +11597,10 @@ mod tests {
                 codex_ro_setup
                     .system_instructions
                     .as_deref()
-                    .is_some_and(|s| s.contains("zeron_discover")
-                        && s.contains("zeron_call")
+                    .is_some_and(|s| s.contains("cielon_discover")
+                        && s.contains("cielon_call")
                         && s.contains("\"kind\": \"mcp\"")),
-                "FullAccess ReadOnly Codex Navigator must get zeron_discover/zeron_call instructions covering both Cielon and external MCP tools"
+                "FullAccess ReadOnly Codex Navigator must get cielon_discover/cielon_call instructions covering both Cielon and external MCP tools"
             );
 
             sessions.set_cli_shim_ready(false);

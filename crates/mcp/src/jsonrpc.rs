@@ -59,24 +59,24 @@ pub fn cli_instructions(
         if allow_external_pool_calls {
             String::from(
                 "You are running in a Cielon chat (your sandboxed shell cannot reach Cielon's loopback endpoint directly). \
-                 Use the two Cielon MCP tools `zeron_discover` and `zeron_call` for Cielon tools (chats, devices, projects, remote commands, visuals, images, themes, plugins) and connected external MCP servers:\n\
-                 - `zeron_discover` with `{ \"kind\": \"zeron\", \"search\"?, \"tool\"? }` — list Cielon tools or fetch one tool's full schema (fetch `show_visual` before using it)\n\
-                 - `zeron_call` with `{ \"kind\": \"zeron\", \"tool\": \"<name>\", \"arguments\": {...} }` — run a Cielon tool as this chat (e.g. `{\"tool\":\"whoami\"}`)\n\
-                 - `zeron_discover` / `zeron_call` with `{ \"kind\": \"mcp\", \"server\"?, \"tool\"?, \"arguments\"? }` — discover and call external MCP server tools\n\
+                 Use the two Cielon MCP tools `cielon_discover` and `cielon_call` for Cielon tools (chats, devices, projects, remote commands, visuals, images, themes, plugins) and connected external MCP servers:\n\
+                 - `cielon_discover` with `{ \"kind\": \"cielon\", \"search\"?, \"tool\"? }` — list Cielon tools or fetch one tool's full schema (fetch `show_visual` before using it)\n\
+                 - `cielon_call` with `{ \"kind\": \"cielon\", \"tool\": \"<name>\", \"arguments\": {...} }` — run a Cielon tool as this chat (e.g. `{\"tool\":\"whoami\"}`)\n\
+                 - `cielon_discover` / `cielon_call` with `{ \"kind\": \"mcp\", \"server\"?, \"tool\"?, \"arguments\"? }` — discover and call external MCP server tools\n\
                  Chats are named by id, unique id prefix, or exact title; `whoami` gives yours. \
                  Show charts, tables, diagrams, dashboards, or 3D views with `show_visual` (inspect its schema first) and image files with `show_image`, before your final reply. \
-                 The legacy `zeron` MCP tools (`mcp__zeron__*`) have been replaced by `zeron_discover` and `zeron_call` above — the server has not disconnected.",
+                 The legacy `zeron` MCP tools (`mcp__zeron__*`) have been replaced by `cielon_discover` and `cielon_call` above — the server has not disconnected.",
             )
         } else {
             String::from(
                 "You are running in a Cielon chat (your sandboxed shell cannot reach Cielon's loopback endpoint directly). \
-                 Use the two Cielon MCP tools `zeron_discover` and `zeron_call` for Cielon's own tools (chats, devices, projects, remote commands, visuals, images, themes, plugins):\n\
-                 - `zeron_discover` with `{ \"kind\": \"zeron\", \"search\"?, \"tool\"? }` — list Cielon tools or fetch one tool's full schema (fetch `show_visual` before using it)\n\
-                 - `zeron_call` with `{ \"kind\": \"zeron\", \"tool\": \"<name>\", \"arguments\": {...} }` — run a Cielon tool as this chat (e.g. `{\"tool\":\"whoami\"}`)\n\
-                 Connected external MCP servers are attached directly as approval-gated MCP tools — call those tools directly rather than through `zeron_call`.\n\
+                 Use the two Cielon MCP tools `cielon_discover` and `cielon_call` for Cielon's own tools (chats, devices, projects, remote commands, visuals, images, themes, plugins):\n\
+                 - `cielon_discover` with `{ \"kind\": \"cielon\", \"search\"?, \"tool\"? }` — list Cielon tools or fetch one tool's full schema (fetch `show_visual` before using it)\n\
+                 - `cielon_call` with `{ \"kind\": \"cielon\", \"tool\": \"<name>\", \"arguments\": {...} }` — run a Cielon tool as this chat (e.g. `{\"tool\":\"whoami\"}`)\n\
+                 Connected external MCP servers are attached directly as approval-gated MCP tools — call those tools directly rather than through `cielon_call`.\n\
                  Chats are named by id, unique id prefix, or exact title; `whoami` gives yours. \
                  Show charts, tables, diagrams, dashboards, or 3D views with `show_visual` (inspect its schema first) and image files with `show_image`, before your final reply. \
-                 The legacy `zeron` MCP tools (`mcp__zeron__*`) have been replaced by `zeron_discover` and `zeron_call` above — the server has not disconnected.",
+                 The legacy `zeron` MCP tools (`mcp__zeron__*`) have been replaced by `cielon_discover` and `cielon_call` above — the server has not disconnected.",
             )
         }
     } else {
@@ -110,7 +110,7 @@ pub fn cli_instructions(
     if waits {
         out.push_str("\n\nBefore ending a turn while background work you'll come back to is still running (tests, a build, a long check), call `wait_on_background` with its task id");
         if sandboxed_bridge {
-            out.push_str(" (`zeron_call { tool: \"wait_on_background\", arguments: { task_ids: [...] } }`)");
+            out.push_str(" (`cielon_call { tool: \"wait_on_background\", arguments: { task_ids: [...] } }`)");
         } else {
             out.push_str(" (`cielon tool call wait_on_background '{\"task_ids\":[...]}'`)");
         }
@@ -453,7 +453,7 @@ pub(crate) async fn handle_request_with_context(
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": true } },
                     "serverInfo": {
-                        "name": "zeron",
+                        "name": "cielon",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
                     "instructions": instructions_for_mode(

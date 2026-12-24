@@ -729,7 +729,7 @@ impl Ops for PluginOps {
                 let _runtime = self.runtime.enter();
                 hooks.agents(&plugin, args, done);
             }
-            other => done(Err(format!("zeron.{other} isn't something a service can do"))),
+            other => done(Err(format!("cielon.{other} isn't something a service can do"))),
         }
     }
 
@@ -741,10 +741,10 @@ impl Ops for PluginOps {
         let mut handles = Vec::new();
         for (place, folder) in folders.into_iter().enumerate() {
             if !folder.is_absolute() {
-                return Err(format!("zeron.watch: \"{}\" isn't a whole path", folder.display()));
+                return Err(format!("cielon.watch: \"{}\" isn't a whole path", folder.display()));
             }
             if !folder.is_dir() {
-                return Err(format!("zeron.watch: there's no folder at \"{}\"", folder.display()));
+                return Err(format!("cielon.watch: there's no folder at \"{}\"", folder.display()));
             }
             let root = std::fs::canonicalize(&folder).unwrap_or(folder.clone());
             let heard = heard.clone();
@@ -777,7 +777,7 @@ impl Ops for PluginOps {
     fn emit(&self, event: &str, data: Json) {
         let size = serde_json::to_vec(&data).map(|b| b.len()).unwrap_or(usize::MAX);
         if event.is_empty() || size > MAX_EMIT_BYTES {
-            self.log(&format!("zeron.emit(\"{event}\") dropped: an event's name, and 64 KB of data at most"));
+            self.log(&format!("cielon.emit(\"{event}\") dropped: an event's name, and 64 KB of data at most"));
             return;
         }
         let _runtime = self.runtime.enter();
@@ -800,10 +800,10 @@ impl PluginOps {
 
 fn check_url(policy: &net::Policy, url: &reqwest::Url) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") {
-        return Err("zeron.fetch reaches http and https addresses only".into());
+        return Err("cielon.fetch reaches http and https addresses only".into());
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err("zeron.fetch doesn't take credentials in an address".into());
+        return Err("cielon.fetch doesn't take credentials in an address".into());
     }
     let port = url.port_or_known_default().unwrap_or(0);
     let name = url.host_str().ok_or("That address has no host")?.to_owned();

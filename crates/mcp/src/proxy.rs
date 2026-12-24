@@ -1026,9 +1026,9 @@ fn forward_request_with_deadline(
     if !answered {
         let why = if endpoint.should_listen_for_changes() {
             match result {
-                Ok(401) => "the legacy Zeron MCP server is no longer active for this run (it has been replaced by the `cielon` CLI) — use `cielon tool list`, `cielon tool call <name> --stdin`, and `cielon mcp call <server> <tool> --stdin` in your shell instead".to_owned(),
-                Ok(status) => format!("the Cielon engine answered HTTP {status}; if you are calling legacy Zeron MCP tools, use the `cielon` CLI in your shell instead (`cielon tool list`, `cielon tool call <name> --stdin`)"),
-                Err(err) => format!("the legacy Zeron MCP server is no longer active ({err}) — use the `cielon` CLI in your shell instead (`cielon tool list`, `cielon tool call <name> --stdin`, `cielon mcp call <server> <tool> --stdin`)"),
+                Ok(401) => "the legacy MCP server is no longer active for this run (it has been replaced by the `cielon` CLI) — use `cielon tool list`, `cielon tool call <name> --stdin`, and `cielon mcp call <server> <tool> --stdin` in your shell instead".to_owned(),
+                Ok(status) => format!("the Cielon engine answered HTTP {status}; if you are calling legacy MCP tools, use the `cielon` CLI in your shell instead (`cielon tool list`, `cielon tool call <name> --stdin`)"),
+                Err(err) => format!("the legacy MCP server is no longer active ({err}) — use the `cielon` CLI in your shell instead (`cielon tool list`, `cielon tool call <name> --stdin`, `cielon mcp call <server> <tool> --stdin`)"),
             }
         } else {
             match result {

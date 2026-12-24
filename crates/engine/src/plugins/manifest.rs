@@ -411,7 +411,7 @@ impl Manifest {
             .find(|p| !KNOWN_PERMISSIONS.contains(&p.as_str()))
         {
             return Some(format!(
-                "It asks for \"{unknown}\", which isn't a permission Zeron knows"
+                "It asks for \"{unknown}\", which isn't a permission Cielon knows"
             ));
         }
         let asks = |p: &str| self.permissions.iter().any(|have| have == p);
@@ -453,7 +453,7 @@ impl Manifest {
             _ => {}
         }
         if !self.ui.change.is_empty() && !asks("ui.change") {
-            return Some("It changes parts of Zeron but doesn't ask for \"ui.change\"".into());
+            return Some("It changes parts of Cielon but doesn't ask for \"ui.change\"".into());
         }
         if let Some(problem) = self.ui.change.iter().find_map(|t| change_target_problem(t)) {
             return Some(problem);
@@ -464,7 +464,7 @@ impl Manifest {
         for screen in &self.ui.replace {
             if !screen.starts_with("@app/screens/") {
                 return Some(format!(
-                    "It can only replace Zeron's screens, not \"{screen}\""
+                    "It can only replace Cielon's screens, not \"{screen}\""
                 ));
             }
             let protected = ["@app/screens/plugins", "@app/screens/shell/settings"];

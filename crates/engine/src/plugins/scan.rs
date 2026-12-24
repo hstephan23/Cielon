@@ -195,13 +195,13 @@ pub fn inspect_pinned(
             return fail(inspected, super::files::LINK_ERROR.into());
         }
         Err(super::snapshot::ManifestReadError::Missing) => {
-            return fail(inspected, "It has no zeron-plugin.json".into());
+            return fail(inspected, "It has no cielon-plugin.json".into());
         }
         Err(super::snapshot::ManifestReadError::Transient) => {
-            return fail_transient(inspected, "Its zeron-plugin.json can't be read".into());
+            return fail_transient(inspected, "Its cielon-plugin.json can't be read".into());
         }
         Err(super::snapshot::ManifestReadError::Invalid) => {
-            return fail(inspected, "Its zeron-plugin.json can't be read".into());
+            return fail(inspected, "Its cielon-plugin.json can't be read".into());
         }
     };
     inspected.manifest_bytes = bytes;
