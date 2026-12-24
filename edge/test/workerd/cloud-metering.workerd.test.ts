@@ -313,7 +313,7 @@ describe("GCP interval metering and warm-pool standby clamping", () => {
   };
 
   it("accumulates same-day runs (6h -> sleep -> wake 5m = 6h5m) instead of overwriting prior run", async () => {
-    const day1 = "2026-12-20";
+    const day1 = dayKey(Date.now() + 30 * DAY);
     const t0 = Date.parse(`${day1}T02:00:00Z`);
     const tStop1 = Date.parse(`${day1}T08:00:00Z`);
     const tWake2 = Date.parse(`${day1}T14:00:00Z`);
@@ -340,6 +340,7 @@ describe("GCP interval metering and warm-pool standby clamping", () => {
 
     const afterRun1 = await runInDurableObject(deviceStub(u), async (instance, state) => {
       await (instance as unknown as DeviceInternals).reconcile(tStop1 + 60_000, true);
+      await state.storage.deleteAlarm();
       return listUsage(state.storage.sql);
     });
     expect(afterRun1).toHaveLength(1);
@@ -352,6 +353,7 @@ describe("GCP interval metering and warm-pool standby clamping", () => {
 
     const afterRun2 = await runInDurableObject(deviceStub(u), async (instance, state) => {
       await (instance as unknown as DeviceInternals).reconcile(tStop2 + 60_000, true);
+      await state.storage.deleteAlarm();
       return listUsage(state.storage.sql);
     });
     expect(afterRun2).toHaveLength(1);
@@ -360,8 +362,8 @@ describe("GCP interval metering and warm-pool standby clamping", () => {
   });
 
   it("preserves Day 1 full usage on close when the VM wakes at 00:10 UTC on Day 2", async () => {
-    const day1 = "2026-12-20";
-    const day2 = "2026-12-21";
+    const day1 = dayKey(Date.now() + 30 * DAY);
+    const day2 = dayKey(Date.now() + 31 * DAY);
     const t0 = Date.parse(`${day1}T16:00:00Z`);
     const tStop1 = Date.parse(`${day1}T22:00:00Z`);
     const tWakeDay2 = Date.parse(`${day2}T00:10:00Z`);
@@ -387,8 +389,9 @@ describe("GCP interval metering and warm-pool standby clamping", () => {
       stuck: false
     });
 
-    await runInDurableObject(deviceStub(u), async (instance) => {
+    await runInDurableObject(deviceStub(u), async (instance, state) => {
       await (instance as unknown as DeviceInternals).reconcile(tStop1 + 60_000, true);
+      await state.storage.deleteAlarm();
     });
 
     // Day 2: woke at 00:10 UTC and ran 30m -> reconcile past Day 1 close grace (01:05 UTC)
@@ -398,6 +401,7 @@ describe("GCP interval metering and warm-pool standby clamping", () => {
 
     const rows = await runInDurableObject(deviceStub(u), async (instance, state) => {
       await (instance as unknown as DeviceInternals).reconcile(tCloseDay1, true);
+      await state.storage.deleteAlarm();
       return listUsage(state.storage.sql);
     });
     const byDay = new Map(rows.map((r) => [r.day, r]));
@@ -409,7 +413,7 @@ describe("GCP interval metering and warm-pool standby clamping", () => {
   });
 
   it("bills only post-claim time for a warm-standby VM created at 02:00 UTC and claimed at 14:00 UTC", async () => {
-    const day = "2026-12-20";
+    const day = dayKey(Date.now() + 30 * DAY);
     const standbyCreatedAt = Date.parse(`${day}T02:00:00Z`);
     const claimedAt = Date.parse(`${day}T14:00:00Z`);
     const stoppedAt = Date.parse(`${day}T15:00:00Z`);
@@ -434,6 +438,7 @@ describe("GCP interval metering and warm-pool standby clamping", () => {
 
     const rows = await runInDurableObject(deviceStub(u), async (instance, state) => {
       await (instance as unknown as DeviceInternals).reconcile(stoppedAt + 60_000, true);
+      await state.storage.deleteAlarm();
       return listUsage(state.storage.sql);
     });
     expect(rows).toHaveLength(1);
