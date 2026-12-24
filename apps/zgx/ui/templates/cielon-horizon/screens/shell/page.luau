@@ -41,6 +41,7 @@ local function top_bar(): number
 	return ds.TitleBar.bar_height()
 end
 local WINDOW_EDGE = 5
+local MISSION_DOCK_H = 68
 local SIDEBAR_GAP = 5
 local TITLE_RIGHT = 64
 local TITLE_ROW_PAD = 10
@@ -102,6 +103,9 @@ return function(props: Props): Node
 	local function grouped(): boolean
 		return grouped_now:get()
 	end
+	local function show_dock(): boolean
+		return not grouped() and not on_plugin() and not shell_view.expanded:get() and (Control.visible() or Control.show_dock:get())
+	end
 	local function box_of(id: string?): any
 		local b = if id then splits.shown_frames:get()[id] else nil
 		return b or splits.WHOLE
@@ -137,7 +141,10 @@ return function(props: Props): Node
 		return if grouped() then box_of(splits.focused:get()) else splits.WHOLE
 	end)
 	pane.rounded = "$zeron.inset.radius"
-	pane.border = 1
+	-- Match the focused split's border without insetting a solo wallpaper.
+	pane.border = function(): number
+		return if grouped() then 1 else 0
+	end
 	pane.border_color = "#00000000"
 	local card_shown = motion.tween(ui.computed(function(): number
 		return if grouped() then 0 else 1
@@ -2207,7 +2214,6 @@ return function(props: Props): Node
 					relative = true,
 				}),
 			},
-			page_card,
 			ui.column(pane),
 			ui.div {
 				absolute = true,
@@ -2266,11 +2272,21 @@ return function(props: Props): Node
 			min_w = 0,
 			h_full = true,
 			min_h = 0,
+			relative = true,
+			rounded = function(): any
+				return if grouped() then 0 else "$zeron.inset.radius"
+			end,
+			-- Only session content needs clearance. The card and dock are
+			-- anchored to the full workspace, including its bottom padding.
+			pb = function(): number
+				return if in_session() and show_dock() then ui.raw(MISSION_DOCK_H, "clear the floating dock") else 0
+			end,
 			overflow = "hidden",
 			pointer_events = "auto",
 			hidden = function(): boolean
 				return away()
 			end,
+			page_card,
 			HorizonDeck.Observatory(),
 			ui.show(Control.visible, function(): Node
 				return Control.View()
@@ -2285,9 +2301,13 @@ return function(props: Props): Node
 				end,
 				split_area,
 			},
-			ui.show(function(): boolean
-				return not grouped() and not on_plugin() and not shell_view.expanded:get() and (Control.visible() or Control.show_dock:get())
-			end, function(): Node return Control.Dock() end),
+			ui.show(show_dock, function(): Node
+				return ui.div {
+					absolute = true, left = 0, right = 0, bottom = 0,
+					pointer_events = "none", overflow = "visible",
+					Control.Dock(),
+				}
+			end),
 			Travel.Overlay(),
 			Control.Dialogs(),
 		},

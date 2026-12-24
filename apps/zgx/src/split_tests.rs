@@ -646,6 +646,74 @@ fn assert_horizon_dock_only(app: &mut TestApp) {
     assert!(app.bounds("#shell-sidebar").width < 1.);
 }
 
+fn assert_horizon_dock_on_card(app: &mut TestApp) -> Rect {
+    let card = app.bounds("#shell-page-card");
+    let dock = app.bounds("#mission-dock");
+    assert!(app.shown("#shell-page-card") && app.shown("#mission-dock"));
+    assert!(near(card.y + card.height, app.bounds("#shell").height - 5.), "workspace must reach the window inset: {card:?}");
+    assert!(near(middle(card).0, middle(dock).0), "dock {dock:?} centered on {card:?}");
+    assert!(card.y < dock.y && dock.y + dock.height < card.y + card.height, "dock {dock:?} over {card:?}");
+    card
+}
+
+#[test]
+fn cielon_horizon_home_and_mission_control_extend_behind_the_floating_dock() {
+    let root = scratch("horizon-home-dock");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("shell.new_chat"));
+    assert!(app.host.run_command("fixture.wallpaper"));
+    for id in ["cielon-dark", "cielon-light", "nord"] {
+        let theme = horizon_palette(&app, id);
+        let card = assert_horizon_dock_on_card(&mut app);
+        let art = app.bounds("#wallpaper-layer");
+        assert!(near(art.y, card.y) && near(art.height, card.height), "{id} wallpaper {art:?} on {card:?}");
+        let p = &theme.colors;
+        let window = if id == "cielon-dark" { p.card } else { p.shell };
+        assert_eq!(horizon_fill(&mut app, "#shell"), Color(window.r, window.g, window.b, window.a), "{id}");
+        assert_eq!(horizon_fill(&mut app, "#shell-page-card"), Color(p.card.r, p.card.g, p.card.b, p.card.a), "{id}");
+    }
+    app.click("#mission-dock-home");
+    app.frames(30);
+    let card = assert_horizon_dock_on_card(&mut app);
+    assert_eq!(app.bounds("#mission-control"), card);
+
+    app.host.set_state("horizon_chat_opacity", 78.0.into()).unwrap();
+    for desktop in [false, true] {
+        app.host.set_state("horizon_glass_only", desktop.into()).unwrap();
+        app.frames(30);
+        assert_eq!(app.find("#liquid-sky").is_some(), !desktop);
+        assert_eq!(horizon_fill(&mut app, "#shell-page-card").3, 0, "glass lets the backdrop show through");
+        assert_eq!(assert_horizon_dock_on_card(&mut app), card);
+    }
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_session_reserves_composer_clearance_only_with_the_floating_dock() {
+    let root = scratch("horizon-session-dock");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("shell.session_1"));
+    app.frames(35);
+    let card = assert_horizon_dock_on_card(&mut app);
+    let dock = app.bounds("#mission-dock");
+    let composer = app.bounds("#chat-composer");
+    assert!(composer.height > 0. && composer.y + composer.height <= dock.y, "composer {composer:?}, dock {dock:?}");
+    assert!(near(app.bounds("#shell-page").height, card.height - 68.));
+
+    app.host.set_state("mission_dock_in_chats", false.into()).unwrap();
+    app.frames(30);
+    assert!(app.find("#mission-dock").is_none());
+    assert_eq!(app.bounds("#shell-page-card"), card);
+    assert_eq!(app.bounds("#shell-page"), card);
+    let lowered = app.bounds("#chat-composer");
+    assert!(near(lowered.y + lowered.height, composer.y + composer.height + 68.), "{composer:?} to {lowered:?}");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
 #[test]
 fn cielon_horizon_mission_dock_wave_keeps_click_targets_still() {
     let root = scratch("mission-dock-wave");
@@ -670,6 +738,9 @@ fn cielon_horizon_mission_dock_wave_keeps_click_targets_still() {
     let raised = faces(&mut app);
     assert_eq!(app.ui.scene.borrow().hit_bounds(button), hit);
     assert!(raised[2].width > rest[2].width * 1.2 && raised[2].y < rest[2].y - 9., "{raised:?}");
+    let face = app.target("#mission-dock-face-new").unwrap();
+    let visible = app.ui.scene.borrow().visible_bounds(face).unwrap();
+    assert!(near(visible.y, raised[2].y), "the dock must not clip the lifted icon: {visible:?} vs {:?}", raised[2]);
     for [near, far] in [[1, 0], [3, 4]] {
         assert!(raised[2].width > raised[near].width && raised[near].width > raised[far].width, "{raised:?}");
     }
@@ -838,6 +909,22 @@ fn horizon_navigators(label: &str) -> (TestApp, serde_json::Value) {
     app.frames(35);
     assert!(app.error().is_none(), "{:?}", app.error());
     (app, now)
+}
+
+#[test]
+fn cielon_horizon_navigator_edit_button_is_inset_from_the_card_corner() {
+    let (mut app, _) = horizon_navigators("horizon-card-inset");
+    for id in ["nav1", "nav2", "nav3"] {
+        let card = format!("#mission-card-{id}");
+        let edit = format!("#mission-card-edit-{id}");
+        app.hover(&card);
+        app.frames(22);
+        assert!(app.shown(&edit), "{id}");
+        let (card, edit) = (app.bounds(&card), app.bounds(&edit));
+        assert!(near(edit.y - card.y, 12.), "{id} top inset of {edit:?} in {card:?}");
+        assert!(near(card.x + card.width - edit.x - edit.width, 12.), "{id} right inset of {edit:?} in {card:?}");
+    }
+    assert!(app.error().is_none(), "{:?}", app.error());
 }
 
 fn horizon_portrait_shift(app: &mut TestApp, scope: &str) -> Option<i32> {
@@ -1332,6 +1419,8 @@ fn cielon_horizon_constellation_rail_drawer_and_horizon_deck() {
     assert!(app.find("#horizon-breadcrumb").is_some(), "observatory mounts editorial breadcrumb in titlebar");
     assert!(app.find("#horizon-obs-captain").is_some(), "3D captain beacon visible at center");
     assert!(app.find("#horizon-obs-composer").is_some(), "floating bottom composer mounted on observatory");
+    let composer = app.bounds("#horizon-obs-composer");
+    assert!(composer.y + composer.height <= app.bounds("#mission-dock").y);
     assert!(app.find("#horizon-open-mission").is_none(), "no redundant Mission button while on Observatory page");
     assert!(app.find("#horizon-open-observatory").is_none());
     assert!(app.bounds("#shell-files").width < 1.0, "right panel must not auto-open in Horizon");
@@ -1653,6 +1742,9 @@ fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
     app.click("#horizon-split-captain");
     app.frames(35);
     assert!(app.find("#horizon-solo-captain").is_some(), "solo captain control appears in split view");
+    assert!(app.find("#mission-dock").is_none() && !app.shown("#shell-page-card"));
+    let pane = app.bounds("#shell-page");
+    assert!(near(pane.y + pane.height, app.bounds("#shell").height - 5.), "no reserved dock space in a split: {pane:?}");
     app.click("#horizon-open-observatory");
     app.frames(35);
     assert!(app.find("#horizon-observatory").is_some(), "the split returns to its Navigator");

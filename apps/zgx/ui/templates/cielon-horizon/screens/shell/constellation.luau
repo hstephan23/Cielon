@@ -1245,7 +1245,7 @@ M.Rail = ui.component(function(props: { top: (() -> number)?, hidden: (() -> boo
 		pt = function(): number
 			return ui.raw(top_h(), "clear of traffic lights and top bar")
 		end,
-		pb = ui.raw(6, "bottom window inset"),
+		pb = ui.raw(5, "align with the workspace bottom inset"),
 		pl = ui.raw(6, "left window inset"),
 		pr = ui.raw(0, "gap handled by page row"),
 		ui.column {
