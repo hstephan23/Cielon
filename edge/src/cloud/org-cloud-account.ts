@@ -106,7 +106,7 @@ export class OrgCloudAccount extends CloudAccountBase {
   }
 
   protected override vaultCaller(caller: { readonly orgId: string; readonly userId: string }): VaultCaller {
-    return { userId: caller.userId, orgId: caller.orgId, kind: "user", scope: "org" };
+    return { userId: caller.userId, orgId: caller.orgId, kind: "user", scope: "org", isAdmin: true };
   }
 
   protected override checkoutAccountRef(caller: CloudCaller): AccountRef {
@@ -412,7 +412,12 @@ export class OrgCloudAccount extends CloudAccountBase {
   async orgWakeSession(
     caller: CloudCaller,
     chatId: string,
-    options: { readonly machine?: SandboxMachine; readonly wake?: boolean; readonly orgCap?: number | null } = {}
+    options: {
+      readonly machine?: SandboxMachine;
+      readonly wake?: boolean;
+      readonly orgCap?: number | null;
+      readonly edgeUrl?: string;
+    } = {}
   ): Promise<CloudResult<CloudSessionView>> {
     const s = super.session(caller, chatId);
     if ("ok" in s) return s;
@@ -431,14 +436,15 @@ export class OrgCloudAccount extends CloudAccountBase {
     }
     return super.wakeSession(caller, chatId, {
       ...(options.machine !== undefined ? { machine: options.machine } : {}),
-      ...(options.wake !== undefined ? { wake: options.wake } : {})
+      ...(options.wake !== undefined ? { wake: options.wake } : {}),
+      ...(options.edgeUrl !== undefined ? { edgeUrl: options.edgeUrl } : {})
     });
   }
 
   override async wakeSession(
     caller: CloudCaller,
     chatId: string,
-    options: { readonly machine?: SandboxMachine; readonly wake?: boolean } = {}
+    options: { readonly machine?: SandboxMachine; readonly wake?: boolean; readonly edgeUrl?: string } = {}
   ): Promise<CloudResult<CloudSessionView>> {
     const s = this.session(caller, chatId);
     if ("ok" in s) return s;

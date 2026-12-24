@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { exportMonth, handleAdminRoute, scanOrphans } from "../../src/cloud/billing";
 import { CLOUD_INDEX_NAME } from "../../src/cloud/cloud-index";
 import {
@@ -11,11 +11,14 @@ import {
   ensureMeteringTables,
   listUsage,
   monthKey,
-  recordSandbox
+  recordSandbox,
+  upsertUsage
 } from "../../src/cloud/metering";
 import { cloudAccountName } from "../../src/cloud/policy";
+import { GCP_MACHINE_LABEL_KEY, GCP_MANAGED_LABEL_KEY, GCP_MANAGED_LABEL_VALUE } from "../../src/cloud/providers/gcp";
 import type { Env } from "../../src/env";
 import { boatControl, call, newUser, userBearer, type TestUser } from "./cloud-helpers";
+import { GcpFake, clearTestCloudEnv, setTestCloudEnv } from "./provider-fakes";
 
 const ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
 const boatId = () =>
@@ -274,5 +277,212 @@ describe("orphans", () => {
 
     await index().register({ orgId: "org1", userId: "late", sandboxes: [{ provider: "boat", sandboxId: stale }] });
     expect((await index().orphans()).some((o) => o.sandboxId === stale)).toBe(false);
+  });
+});
+
+describe("GCP interval metering and warm-pool standby clamping", () => {
+  let activeGcp: GcpFake | undefined;
+
+  afterEach(() => {
+    activeGcp?.dispose();
+    activeGcp = undefined;
+    clearTestCloudEnv();
+  });
+
+  const setupGcpAccount = async (sandboxId: string, createdAt: number) => {
+    activeGcp = new GcpFake().install();
+    const overrides = await activeGcp.envOverrides();
+    setTestCloudEnv(overrides);
+    const u = newUser("gcp-meter");
+    await runInDurableObject(deviceStub(u), (instance, state) => {
+      const device = instance as unknown as DeviceInternals & { env: Env };
+      device.env = { ...device.env, ...overrides };
+      device.acct.orgId = u.orgId;
+      device.acct.userId = u.userId;
+      device.acct.deviceId = "cloud-gcp-test";
+      ensureMeteringTables(state.storage.sql);
+      recordSandbox(state.storage.sql, {
+        provider: "gcp",
+        sandboxId,
+        type: "default",
+        createdAt,
+        chatId: "chat-gcp-meter"
+      });
+    });
+    return { u, gcp: activeGcp };
+  };
+
+  it("accumulates same-day runs (6h -> sleep -> wake 5m = 6h5m) instead of overwriting prior run", async () => {
+    const day1 = "2026-12-20";
+    const t0 = Date.parse(`${day1}T02:00:00Z`);
+    const tStop1 = Date.parse(`${day1}T08:00:00Z`);
+    const tWake2 = Date.parse(`${day1}T14:00:00Z`);
+    const tStop2 = Date.parse(`${day1}T14:05:00Z`);
+    const sandboxId = "cielon-sbx-multirun-1";
+    const { u, gcp } = await setupGcpAccount(sandboxId, t0);
+
+    // Run 1: ran 6h (02:00 - 08:00) and stopped
+    gcp.instances.set(sandboxId, {
+      name: sandboxId,
+      status: "TERMINATED",
+      machineType: `zones/${gcp.zone}/machineTypes/e2-standard-4`,
+      creationTimestamp: new Date(t0).toISOString(),
+      lastStartTimestamp: new Date(t0).toISOString(),
+      lastStopTimestamp: new Date(tStop1).toISOString(),
+      labels: { [GCP_MANAGED_LABEL_KEY]: GCP_MANAGED_LABEL_VALUE, [GCP_MACHINE_LABEL_KEY]: "default" },
+      labelFingerprint: "lfp-1",
+      metadata: { fingerprint: "mfp-1", items: [] },
+      deleted: false,
+      slowStops: 0,
+      stallResumes: 0,
+      stuck: false
+    });
+
+    const afterRun1 = await runInDurableObject(deviceStub(u), async (instance, state) => {
+      await (instance as unknown as DeviceInternals).reconcile(tStop1 + 60_000, true);
+      return listUsage(state.storage.sql);
+    });
+    expect(afterRun1).toHaveLength(1);
+    expect(afterRun1[0]).toMatchObject({ day: day1, seconds: 6 * 3600, closed: false });
+
+    // Run 2: woke same day at 14:00 and stopped after 5m at 14:05
+    const inst = gcp.instances.get(sandboxId)!;
+    inst.lastStartTimestamp = new Date(tWake2).toISOString();
+    inst.lastStopTimestamp = new Date(tStop2).toISOString();
+
+    const afterRun2 = await runInDurableObject(deviceStub(u), async (instance, state) => {
+      await (instance as unknown as DeviceInternals).reconcile(tStop2 + 60_000, true);
+      return listUsage(state.storage.sql);
+    });
+    expect(afterRun2).toHaveLength(1);
+    expect(afterRun2[0]!.seconds).toBe(6 * 3600 + 5 * 60);
+    expect(afterRun2[0]!.dollars).toBeCloseTo(0.804 + 0.0112, 4);
+  });
+
+  it("preserves Day 1 full usage on close when the VM wakes at 00:10 UTC on Day 2", async () => {
+    const day1 = "2026-12-20";
+    const day2 = "2026-12-21";
+    const t0 = Date.parse(`${day1}T16:00:00Z`);
+    const tStop1 = Date.parse(`${day1}T22:00:00Z`);
+    const tWakeDay2 = Date.parse(`${day2}T00:10:00Z`);
+    const tStopDay2 = Date.parse(`${day2}T00:40:00Z`);
+    const tCloseDay1 = Date.parse(`${day2}T01:05:00Z`);
+    const sandboxId = "cielon-sbx-crossday-1";
+    const { u, gcp } = await setupGcpAccount(sandboxId, t0);
+
+    // Day 1: ran 6h (16:00 - 22:00) and stopped
+    gcp.instances.set(sandboxId, {
+      name: sandboxId,
+      status: "TERMINATED",
+      machineType: `zones/${gcp.zone}/machineTypes/e2-standard-4`,
+      creationTimestamp: new Date(t0).toISOString(),
+      lastStartTimestamp: new Date(t0).toISOString(),
+      lastStopTimestamp: new Date(tStop1).toISOString(),
+      labels: { [GCP_MANAGED_LABEL_KEY]: GCP_MANAGED_LABEL_VALUE, [GCP_MACHINE_LABEL_KEY]: "default" },
+      labelFingerprint: "lfp-1",
+      metadata: { fingerprint: "mfp-1", items: [] },
+      deleted: false,
+      slowStops: 0,
+      stallResumes: 0,
+      stuck: false
+    });
+
+    await runInDurableObject(deviceStub(u), async (instance) => {
+      await (instance as unknown as DeviceInternals).reconcile(tStop1 + 60_000, true);
+    });
+
+    // Day 2: woke at 00:10 UTC and ran 30m -> reconcile past Day 1 close grace (01:05 UTC)
+    const inst = gcp.instances.get(sandboxId)!;
+    inst.lastStartTimestamp = new Date(tWakeDay2).toISOString();
+    inst.lastStopTimestamp = new Date(tStopDay2).toISOString();
+
+    const rows = await runInDurableObject(deviceStub(u), async (instance, state) => {
+      await (instance as unknown as DeviceInternals).reconcile(tCloseDay1, true);
+      return listUsage(state.storage.sql);
+    });
+    const byDay = new Map(rows.map((r) => [r.day, r]));
+    // Day 1 MUST keep its full 6h (21600s) and close cleanly instead of zeroing!
+    expect(byDay.get(day1)).toMatchObject({ seconds: 6 * 3600, closed: true });
+    expect(byDay.get(day1)!.dollars).toBeCloseTo(0.804, 4);
+    // Day 2 records the 30m run cleanly
+    expect(byDay.get(day2)).toMatchObject({ seconds: 30 * 60, closed: false });
+  });
+
+  it("bills only post-claim time for a warm-standby VM created at 02:00 UTC and claimed at 14:00 UTC", async () => {
+    const day = "2026-12-20";
+    const standbyCreatedAt = Date.parse(`${day}T02:00:00Z`);
+    const claimedAt = Date.parse(`${day}T14:00:00Z`);
+    const stoppedAt = Date.parse(`${day}T15:00:00Z`);
+    const sandboxId = "cielon-pool-claimed-1";
+    const { u, gcp } = await setupGcpAccount(sandboxId, claimedAt);
+
+    gcp.instances.set(sandboxId, {
+      name: sandboxId,
+      status: "TERMINATED",
+      machineType: `zones/${gcp.zone}/machineTypes/e2-standard-4`,
+      creationTimestamp: new Date(standbyCreatedAt).toISOString(),
+      lastStartTimestamp: new Date(standbyCreatedAt).toISOString(),
+      lastStopTimestamp: new Date(stoppedAt).toISOString(),
+      labels: { [GCP_MANAGED_LABEL_KEY]: GCP_MANAGED_LABEL_VALUE, [GCP_MACHINE_LABEL_KEY]: "default" },
+      labelFingerprint: "lfp-1",
+      metadata: { fingerprint: "mfp-1", items: [] },
+      deleted: false,
+      slowStops: 0,
+      stallResumes: 0,
+      stuck: false
+    });
+
+    const rows = await runInDurableObject(deviceStub(u), async (instance, state) => {
+      await (instance as unknown as DeviceInternals).reconcile(stoppedAt + 60_000, true);
+      return listUsage(state.storage.sql);
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.seconds).toBe(3600);
+    expect(rows[0]!.dollars).toBeCloseTo(0.134, 4);
+  });
+
+  it("preserves pre-migration usage_days totals when usage_intervals starts empty", async () => {
+    const day = "2026-12-20";
+    const tRun1 = Date.parse(`${day}T08:00:00Z`);
+    const tWake2 = Date.parse(`${day}T14:00:00Z`);
+    const tNow = Date.parse(`${day}T14:05:00Z`);
+    const u = newUser("gcp-pre-mig");
+
+    const rows = await runInDurableObject(deviceStub(u), (_instance, state) => {
+      const sql = state.storage.sql;
+      ensureMeteringTables(sql);
+      // Pre-migration cumulative write (no usage_intervals rows exist)
+      upsertUsage(sql, {
+        day,
+        provider: "gcp",
+        sandboxId: "cielon-sbx-legacy",
+        sandboxType: "default",
+        seconds: 21_600,
+        dollars: 0.804,
+        running: false,
+        reconciledAt: tRun1,
+        closed: false
+      });
+      // New interval wake after upgrade
+      upsertUsage(
+        sql,
+        {
+          day,
+          provider: "gcp",
+          sandboxId: "cielon-sbx-legacy",
+          sandboxType: "default",
+          seconds: 300,
+          dollars: 0.0112,
+          running: true,
+          reconciledAt: tNow,
+          closed: false
+        },
+        tWake2
+      );
+      return listUsage(sql);
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.seconds).toBe(21_900);
+    expect(rows[0]!.dollars).toBeCloseTo(0.8152, 4);
   });
 });

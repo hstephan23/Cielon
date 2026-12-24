@@ -48,6 +48,7 @@ export interface SandboxUsage {
   readonly dollars: number;
   readonly machine: string;
   readonly running: boolean;
+  readonly intervalStartMs?: number;
 }
 
 export interface ListedSandbox {

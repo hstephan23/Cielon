@@ -223,4 +223,136 @@ describe("CloudPool Durable Object", () => {
     expect(rec.reaped).toBeGreaterThanOrEqual(1);
     expect(badVm.deleted).toBe(true);
   });
+
+  it("resumes an interrupted 'claiming' row on same-claimKey retry without dual-claiming a second VM", async () => {
+    activeGcp = new GcpFake().install();
+    setTestCloudEnv(
+      await activeGcp.envOverrides({
+        CLOUD_POOL_SIZE: "2",
+        CLOUD_POOL_MODE: "running",
+        CLOUD_POOL_MACHINE: "default"
+      })
+    );
+
+    const vm1 = activeGcp.seedStandbyVm("cielon-pool-interrupted-1", { machine: "default", status: "RUNNING", ageMs: 90_000 });
+    activeGcp.seedStandbyVm("cielon-pool-untouched-2", { machine: "default", status: "RUNNING", ageMs: 60_000 });
+
+    const name = `pool-claiming-resume-${crypto.randomUUID().slice(0, 8)}`;
+    expect((await poolStub(name).reconcile()).ready).toBe(2);
+
+    // Simulate a crash/eviction halfway through claimStandby: vm1 was popped from pool_vms,
+    // pool_claims has status='claiming', and GCE already relabeled vm1 to managed-by=cielon-cloud
+    // before setMetadata completed.
+    vm1.labels[GCP_MANAGED_LABEL_KEY] = GCP_MANAGED_LABEL_VALUE;
+    delete vm1.labels["cielon-pool"];
+    await runInDurableObject(poolStub(name), (_inst, state) => {
+      state.storage.sql.exec("DELETE FROM pool_vms WHERE sandbox_id = ?", "cielon-pool-interrupted-1");
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO pool_claims (claim_key, sandbox_id, status, created_at) VALUES (?, ?, 'claiming', ?)",
+        "dev-interrupted-g1",
+        "cielon-pool-interrupted-1",
+        Date.now()
+      );
+    });
+
+    // Retrying claim() with the same claimKey must finish vm1 instead of popping vm2!
+    const claimed = await poolStub(name).claim("default", SAMPLE_ENV("dev-interrupted"), "dev-interrupted-g1");
+    expect(claimed?.sandboxId).toBe("cielon-pool-interrupted-1");
+    expect(vm1.deleted).toBe(false);
+    expect(activeGcp.findByDeviceId("dev-interrupted")?.instance.name).toBe("cielon-pool-interrupted-1");
+
+    // vm2 must remain untouched and ready in pool_vms.
+    const st = await poolStub(name).status();
+    expect(st.ready).toBe(1);
+    const claimRow = await runInDurableObject(poolStub(name), (_inst, state) =>
+      state.storage.sql
+        .exec<{ sandbox_id: string; status: string }>("SELECT sandbox_id, status FROM pool_claims WHERE claim_key = ?", "dev-interrupted-g1")
+        .toArray()[0]
+    );
+    expect(claimRow).toEqual({ sandbox_id: "cielon-pool-interrupted-1", status: "claimed" });
+  });
+
+  it("explicitly deletes an unusable interrupted 'claiming' VM before popping a fresh candidate on retry", async () => {
+    activeGcp = new GcpFake().install();
+    setTestCloudEnv(
+      await activeGcp.envOverrides({
+        CLOUD_POOL_SIZE: "2",
+        CLOUD_POOL_MODE: "running",
+        CLOUD_POOL_MACHINE: "default"
+      })
+    );
+
+    const vm1 = activeGcp.seedStandbyVm("cielon-pool-stuck-1", { machine: "default", status: "STOPPING", ageMs: 90_000 });
+    activeGcp.seedStandbyVm("cielon-pool-fresh-2", { machine: "default", status: "RUNNING", ageMs: 60_000 });
+
+    const name = `pool-claiming-delete-${crypto.randomUUID().slice(0, 8)}`;
+    expect((await poolStub(name).reconcile()).ready).toBe(1);
+
+    // Simulate an interrupted 'claiming' row whose VM is already relabeled to cielon-cloud AND wedged in STOPPING.
+    vm1.labels[GCP_MANAGED_LABEL_KEY] = GCP_MANAGED_LABEL_VALUE;
+    vm1.slowStops = 5;
+    await runInDurableObject(poolStub(name), (_inst, state) => {
+      state.storage.sql.exec("DELETE FROM pool_vms WHERE sandbox_id = ?", "cielon-pool-stuck-1");
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO pool_claims (claim_key, sandbox_id, status, created_at) VALUES (?, ?, 'claiming', ?)",
+        "dev-stuck-g1",
+        "cielon-pool-stuck-1",
+        Date.now()
+      );
+    });
+
+    // Retry must explicitly delete vm1 before claiming vm2 (zero orphan leak).
+    const claimed = await poolStub(name).claim("default", SAMPLE_ENV("dev-stuck"), "dev-stuck-g1");
+    expect(claimed?.sandboxId).toBe("cielon-pool-fresh-2");
+    expect(vm1.deleted).toBe(true);
+    expect(activeGcp.calls.some((c) => c.op === "delete" && c.sandboxId === "cielon-pool-stuck-1")).toBe(true);
+  });
+
+  it("reconcile() explicitly deletes abandoned 'claiming' and tombstoned VMs even after relabel removes them from listStandby()", async () => {
+    activeGcp = new GcpFake().install();
+    setTestCloudEnv(
+      await activeGcp.envOverrides({
+        CLOUD_POOL_SIZE: "1",
+        CLOUD_POOL_MODE: "running",
+        CLOUD_POOL_MACHINE: "default"
+      })
+    );
+
+    const abandonedVm = activeGcp.seedStandbyVm("cielon-pool-abandoned", { machine: "default", status: "RUNNING", ageMs: 90_000 });
+    const tombstonedVm = activeGcp.seedStandbyVm("cielon-pool-tomb-relabeled", { machine: "default", status: "RUNNING", ageMs: 90_000 });
+    // Both VMs have ALREADY been relabeled to managed-by=cielon-cloud, so listStandby() will NOT return them!
+    abandonedVm.labels[GCP_MANAGED_LABEL_KEY] = GCP_MANAGED_LABEL_VALUE;
+    delete abandonedVm.labels["cielon-pool"];
+    tombstonedVm.labels[GCP_MANAGED_LABEL_KEY] = GCP_MANAGED_LABEL_VALUE;
+    delete tombstonedVm.labels["cielon-pool"];
+
+    const name = `pool-reap-relabeled-${crypto.randomUUID().slice(0, 8)}`;
+    // Ensure schema exists first, then inject abandoned 'claiming' + tombstone rows directly.
+    await poolStub(name).status();
+    await runInDurableObject(poolStub(name), (_inst, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO pool_claims (claim_key, sandbox_id, status, created_at) VALUES (?, ?, 'claiming', ?)",
+        "abandoned-key-g1",
+        "cielon-pool-abandoned",
+        Date.now()
+      );
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO pool_tombstones (sandbox_id, created_at) VALUES (?, ?)",
+        "cielon-pool-tomb-relabeled",
+        Date.now()
+      );
+    });
+
+    const rec = await poolStub(name).reconcile();
+    expect(rec.reaped).toBeGreaterThanOrEqual(2);
+    expect(abandonedVm.deleted).toBe(true);
+    expect(tombstonedVm.deleted).toBe(true);
+
+    // Subsequent reconcile sees 404 from GCE and cleans up the tombstone rows cleanly.
+    await poolStub(name).reconcile();
+    const remainingTombstones = await runInDurableObject(poolStub(name), (_inst, state) =>
+      state.storage.sql.exec<{ sandbox_id: string }>("SELECT sandbox_id FROM pool_tombstones").toArray()
+    );
+    expect(remainingTombstones).toEqual([]);
+  });
 });

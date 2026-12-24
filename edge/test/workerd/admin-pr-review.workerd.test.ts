@@ -1022,6 +1022,86 @@ describe("PR Review Dashboard, Settings, ChatGPT & GitHub Connections, PrReviewe
     expect(row).toBeNull();
   });
 
+  it("serializes concurrent GitHub OAuth user token refreshes via admin_refresh_locks so rotating tokens are exchanged only once", async () => {
+    const { sealAdminSecret } = await import("../../src/admin-crypto");
+    const { resolveAdminGithubToken } = await import("../../src/admin-github");
+
+    const baseEnv = makeEnv();
+    const userId = "admin-gh-race";
+    const rowId = `user:${userId}:github:alice-race`;
+    const seedNow = 1_750_000_000_000;
+    const sealed = await sealAdminSecret(baseEnv, `user|${userId}|github|alice-race`, {
+      kind: "device_oauth",
+      accessToken: "ghu_expiring_v1",
+      refreshToken: "ghr_single_use_v1",
+      expiresAt: seedNow + 60_000,
+      login: "alice-race",
+      updatedAt: seedNow
+    });
+    await env.ERRORS_DB.prepare(
+      `INSERT INTO admin_connections
+         (id, scope, owner_user_id, provider, status, account_label, account_id, plan, encrypted_payload, expires_at, created_at, updated_at)
+       VALUES (?, 'user', ?, 'github', 'connected', 'alice-race', 'default', 'device_oauth', ?, ?, ?, ?)`
+    )
+      .bind(rowId, userId, sealed, seedNow + 60_000, seedNow, seedNow)
+      .run();
+
+    let refreshCalls = 0;
+    const usedRefreshTokens = new Set<string>();
+    const serializedEnv: Env = {
+      ...baseEnv,
+      VAULT: {
+        adminGithubRefreshUserToken: async (refreshToken: string) => {
+          refreshCalls++;
+          // Simulate GitHub single-use rotating refresh token: a duplicate exchange returns needs_reconnect!
+          if (usedRefreshTokens.has(refreshToken)) {
+            return {
+              ok: false as const,
+              error: "needs_reconnect" as const,
+              message: "The refresh token passed is incorrect or expired.",
+              status: 409
+            };
+          }
+          usedRefreshTokens.add(refreshToken);
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          return {
+            ok: true as const,
+            value: {
+              accessToken: "ghu_refreshed_v2",
+              refreshToken: "ghr_single_use_v2",
+              expiresAt: seedNow + 8 * 3_600_000
+            }
+          };
+        }
+      } as unknown as Env["VAULT"]
+    };
+
+    const [r1, r2] = await Promise.all([
+      resolveAdminGithubToken(serializedEnv, userId, seedNow + 100),
+      resolveAdminGithubToken(serializedEnv, userId, seedNow + 100)
+    ]);
+
+    expect(refreshCalls).toBe(1);
+    expect(r1).toMatchObject({ ok: true, token: "ghu_refreshed_v2", login: "alice-race" });
+    expect(r2).toMatchObject({ ok: true, token: "ghu_refreshed_v2", login: "alice-race" });
+
+    // Row must remain connected with NULL last_error (never bricked into needs_reconnect).
+    const rowAfter = await env.ERRORS_DB.prepare(
+      "SELECT status, last_error FROM admin_connections WHERE id = ?"
+    )
+      .bind(rowId)
+      .first<{ status: string; last_error: string | null }>();
+    expect(rowAfter).toEqual({ status: "connected", last_error: null });
+
+    // Refresh lock must be released cleanly.
+    const lockAfter = await env.ERRORS_DB.prepare(
+      "SELECT connection_id FROM admin_refresh_locks WHERE connection_id = ?"
+    )
+      .bind(rowId)
+      .first();
+    expect(lockAfter).toBeNull();
+  });
+
   it("self-heals interrupted reviews via DO watchdog alarm, PR list/detail reads, and missing-DO reconciliation", async () => {
     const customEnv = makeEnv();
     const now = Date.now();

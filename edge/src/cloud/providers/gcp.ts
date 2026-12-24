@@ -686,7 +686,8 @@ export class GcpProvider implements SandboxProvider {
       seconds: billedSeconds,
       dollars,
       machine,
-      running
+      running,
+      ...(startMs === undefined ? {} : { intervalStartMs: startMs })
     };
   }
 
@@ -777,18 +778,54 @@ export class GcpProvider implements SandboxProvider {
    *  1. Re-label from `cielon-cloud-pool` -> `cielon-cloud` (removing `cielon-pool`).
    *  2. Inject validated session env into `cielon-claim` metadata (wakes the VM's
    *     `cielon-gcp-bootstrap` metadata long-poll in ~100ms).
-   *  3. Resume or start the VM if it was parked in `SUSPENDED` or `TERMINATED`. */
-  async claimStandby(sandboxId: string, env: Record<string, string>, machine: SandboxMachine): Promise<void> {
+   *  3. Resume or start the VM if it was parked in `SUSPENDED` or `TERMINATED`.
+   *
+   *  When `options.allowResumeClaim` is true (used strictly when `CloudPool` retries an
+   *  interrupted `'claiming'` record for the same `claimKey`), an already-relabeled VM
+   *  is idempotently finished if it is still waiting on `cielon-pool-wait` or already
+   *  holds the exact same `cielon-claim` payload. */
+  async claimStandby(
+    sandboxId: string,
+    env: Record<string, string>,
+    machine: SandboxMachine,
+    options?: { readonly allowResumeClaim?: boolean }
+  ): Promise<void> {
     const claimPayload = buildGcpSessionEnvMetadata(env);
     const inst = await this.request<GcpInstance>("GET", this.instancePath(sandboxId), "read");
-    if (inst.labels?.[GCP_MANAGED_LABEL_KEY] !== GCP_POOL_LABEL_VALUE) {
+    const managedBy = inst.labels?.[GCP_MANAGED_LABEL_KEY];
+    const isPool = managedBy === GCP_POOL_LABEL_VALUE;
+    const isResumePromoted = options?.allowResumeClaim === true && managedBy === GCP_MANAGED_LABEL_VALUE;
+    if (!isPool && !isResumePromoted) {
       throw new SandboxError("conflict", `Standby VM ${sandboxId} is no longer in pool`, "already_claimed", PROVIDER, "update");
     }
     const status = inst.status?.toUpperCase();
     if (status === "STOPPING" || status === "SUSPENDING") {
       throw new SandboxError("conflict", `Standby VM ${sandboxId} is currently ${status}`, "not_ready", PROVIDER, "update");
     }
-    if (inst.labelFingerprint) {
+    const metaItems = inst.metadata?.items ?? [];
+    const existingClaim = metaItems.find((item) => item.key === GCP_CLAIM_META_KEY)?.value;
+    const hasPoolWait = metaItems.some((item) => item.key === GCP_POOL_WAIT_META_KEY);
+    if (isResumePromoted) {
+      if (existingClaim !== undefined && existingClaim !== claimPayload) {
+        throw new SandboxError(
+          "conflict",
+          `Standby VM ${sandboxId} was already claimed with different session metadata`,
+          "already_claimed_other",
+          PROVIDER,
+          "update"
+        );
+      }
+      if (existingClaim === undefined && !hasPoolWait) {
+        throw new SandboxError(
+          "conflict",
+          `Standby VM ${sandboxId} is already promoted without standby metadata`,
+          "already_claimed",
+          PROVIDER,
+          "update"
+        );
+      }
+    }
+    if (isPool && inst.labelFingerprint) {
       const nextLabels: Record<string, string> = {
         ...(inst.labels ?? {}),
         [GCP_MANAGED_LABEL_KEY]: GCP_MANAGED_LABEL_VALUE,
@@ -803,22 +840,24 @@ export class GcpProvider implements SandboxProvider {
         await this.waitZoneOperation(labelOp.name, "update");
       }
     }
-    const fingerprint = inst.metadata?.fingerprint;
-    if (!fingerprint) {
-      throw new SandboxError("fatal", `Standby VM ${sandboxId} missing metadata fingerprint`, "missing_fingerprint", PROVIDER, "update");
-    }
-    const keptMeta = (inst.metadata?.items ?? []).filter(
-      (item) => item.key !== GCP_POOL_WAIT_META_KEY && item.key !== GCP_CLAIM_META_KEY && item.key !== GCP_SESSION_ENV_META_KEY
-    );
-    const metaOp = await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/setMetadata"), "update", {
-      fingerprint,
-      items: [
-        ...(keptMeta.length > 0 ? keptMeta : [...BASE_METADATA_ITEMS]),
-        { key: GCP_CLAIM_META_KEY, value: claimPayload }
-      ]
-    });
-    if (metaOp.name && metaOp.status !== "DONE") {
-      await this.waitZoneOperation(metaOp.name, "update");
+    if (existingClaim !== claimPayload) {
+      const fingerprint = inst.metadata?.fingerprint;
+      if (!fingerprint) {
+        throw new SandboxError("fatal", `Standby VM ${sandboxId} missing metadata fingerprint`, "missing_fingerprint", PROVIDER, "update");
+      }
+      const keptMeta = metaItems.filter(
+        (item) => item.key !== GCP_POOL_WAIT_META_KEY && item.key !== GCP_CLAIM_META_KEY && item.key !== GCP_SESSION_ENV_META_KEY
+      );
+      const metaOp = await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/setMetadata"), "update", {
+        fingerprint,
+        items: [
+          ...(keptMeta.length > 0 ? keptMeta : [...BASE_METADATA_ITEMS]),
+          { key: GCP_CLAIM_META_KEY, value: claimPayload }
+        ]
+      });
+      if (metaOp.name && metaOp.status !== "DONE") {
+        await this.waitZoneOperation(metaOp.name, "update");
+      }
     }
     if (status === "SUSPENDED") {
       const resumeOp = await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/resume"), "resume");

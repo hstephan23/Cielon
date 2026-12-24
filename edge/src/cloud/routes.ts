@@ -522,7 +522,7 @@ export const handleCloudRoute = async (
         const picked = machineOfBody(body);
         if (picked === "bad") return jsonError(400, "bad_request", BAD_MACHINE);
         const wakeFlag = isObject(body) && body.wake === false ? false : true;
-        const options = { ...picked, ...(!wakeFlag ? { wake: false } : {}) };
+        const options = { ...picked, ...(!wakeFlag ? { wake: false } : {}), ...(wakeFlag ? { edgeUrl } : {}) };
         return sessionRpc(async () => {
           const own = await stub.wakeSession(caller, chatId, options);
           if (
@@ -558,7 +558,7 @@ export const handleCloudRoute = async (
               );
               if (grant && grant.hostKind === "personal_cloud") {
                 const ownerCaller = { orgId, userId: access.ownerUserId };
-                return accountStub(ns, orgId, access.ownerUserId).wakeSession(ownerCaller, chatId, { wake: true });
+                return accountStub(ns, orgId, access.ownerUserId).wakeSession(ownerCaller, chatId, { wake: true, edgeUrl });
               }
             }
           }
@@ -1007,7 +1007,7 @@ const handleOrgCloudRoute = async (
         if (wake && !policies.orgCloudEnabled) {
           return jsonError(403, "org_cloud_disabled", "Organization Cloud is disabled for this organization.");
         }
-        const options = { ...picked, ...(!wake ? { wake: false } : {}), orgCap };
+        const options = { ...picked, ...(!wake ? { wake: false } : {}), orgCap, ...(wake ? { edgeUrl } : {}) };
         return sessionRpc(() => stub.orgWakeSession(caller, chatId, options));
       }
       if (rest[2] === "sleep") return sessionRpc(() => stub.sleepSession(caller, chatId));

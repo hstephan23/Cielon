@@ -138,7 +138,7 @@ export const planReconcile = (
     for (const day of daysBetween(sandbox.createdAt, lastAt)) {
       const row = byKey.get(rowKey(day, sandbox.provider, sandbox.sandboxId));
       if (row?.closed) continue;
-      const since = dayStart(day);
+      const since = Math.max(dayStart(day), sandbox.createdAt);
       const until = Math.min(now, dayEnd(day), sandbox.deletedAt ?? Infinity);
       const close = dayClosable(day, now, graceMs);
       const deleted = sandbox.deletedAt !== undefined;
@@ -301,6 +301,10 @@ export const ensureMeteringTables = (sql: SqlStorage): void => {
     seconds INTEGER NOT NULL, dollars REAL NOT NULL, running INTEGER NOT NULL,
     reconciled_at INTEGER NOT NULL, closed INTEGER NOT NULL DEFAULT 0, reconcile_error TEXT,
     PRIMARY KEY (day, provider, sandbox_id))`);
+  sql.exec(`CREATE TABLE IF NOT EXISTS usage_intervals (
+    day TEXT NOT NULL, provider TEXT NOT NULL, sandbox_id TEXT NOT NULL, interval_start_ms INTEGER NOT NULL,
+    seconds INTEGER NOT NULL, dollars REAL NOT NULL,
+    PRIMARY KEY (day, provider, sandbox_id, interval_start_ms))`);
   sql.exec(`CREATE TABLE IF NOT EXISTS credit_grants (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, credits REAL NOT NULL, reason TEXT NOT NULL)`);
 };
@@ -492,7 +496,7 @@ export const listLedger = (sql: SqlStorage, limit = 500): LedgerEntry[] =>
     ...(row.detail === null ? {} : { detail: row.detail as string })
   }));
 
-export const upsertUsage = (sql: SqlStorage, row: UsageRow): void => {
+const upsertUsageRow = (sql: SqlStorage, row: UsageRow): void => {
   sql.exec(
     `INSERT INTO usage_days (day, provider, sandbox_id, sandbox_type, seconds, dollars, running, reconciled_at, closed, reconcile_error)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
@@ -511,6 +515,91 @@ export const upsertUsage = (sql: SqlStorage, row: UsageRow): void => {
     row.reconciledAt,
     row.closed ? 1 : 0
   );
+};
+
+export const upsertIntervalUsage = (sql: SqlStorage, row: UsageRow, intervalStartMs: number): void => {
+  const prev = [
+    ...sql.exec<{ seconds: number; dollars: number; reconciled_at: number; closed: number }>(
+      "SELECT seconds, dollars, reconciled_at, closed FROM usage_days WHERE day = ? AND provider = ? AND sandbox_id = ? LIMIT 1",
+      row.day,
+      row.provider,
+      row.sandboxId
+    )
+  ][0];
+  if (prev?.closed === 1) return;
+
+  const sec = Math.max(0, Math.round(row.seconds));
+  const dol = Math.max(0, row.dollars);
+  const existingCount =
+    ([...sql.exec<{ cnt: number }>(
+      "SELECT COUNT(*) AS cnt FROM usage_intervals WHERE day = ? AND provider = ? AND sandbox_id = ?",
+      row.day,
+      row.provider,
+      row.sandboxId
+    )][0]?.cnt as number) ?? 0;
+
+  let seededPreMigration = false;
+  if (existingCount === 0 && prev && (prev.seconds > 0 || prev.dollars > 0)) {
+    if (prev.reconciled_at > 0 && intervalStartMs > prev.reconciled_at) {
+      sql.exec(
+        `INSERT OR IGNORE INTO usage_intervals (day, provider, sandbox_id, interval_start_ms, seconds, dollars)
+         VALUES (?, ?, ?, -1, ?, ?)`,
+        row.day,
+        row.provider,
+        row.sandboxId,
+        prev.seconds,
+        prev.dollars
+      );
+      seededPreMigration = true;
+    }
+  }
+
+  if (sec > 0 || dol > 0) {
+    sql.exec(
+      `INSERT INTO usage_intervals (day, provider, sandbox_id, interval_start_ms, seconds, dollars)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (day, provider, sandbox_id, interval_start_ms) DO UPDATE SET
+         seconds = MAX(usage_intervals.seconds, excluded.seconds),
+         dollars = MAX(usage_intervals.dollars, excluded.dollars)`,
+      row.day,
+      row.provider,
+      row.sandboxId,
+      Math.trunc(intervalStartMs),
+      sec,
+      dol
+    );
+  }
+
+  const agg = [
+    ...sql.exec<{ seconds: number; dollars: number; cnt: number }>(
+      `SELECT COALESCE(SUM(seconds), 0) AS seconds, COALESCE(SUM(dollars), 0) AS dollars, COUNT(*) AS cnt
+       FROM usage_intervals
+       WHERE day = ? AND provider = ? AND sandbox_id = ?`,
+      row.day,
+      row.provider,
+      row.sandboxId
+    )
+  ][0];
+  let totalSeconds = agg?.seconds ?? 0;
+  let totalDollars = roundDollars(agg?.dollars ?? 0);
+  if (existingCount === 0 && !seededPreMigration && prev && (prev.seconds > 0 || prev.dollars > 0)) {
+    totalSeconds = Math.max(totalSeconds, prev.seconds);
+    totalDollars = Math.max(totalDollars, prev.dollars);
+  }
+
+  upsertUsageRow(sql, {
+    ...row,
+    seconds: totalSeconds,
+    dollars: totalDollars
+  });
+};
+
+export const upsertUsage = (sql: SqlStorage, row: UsageRow, intervalStartMs?: number): void => {
+  if (intervalStartMs !== undefined && Number.isFinite(intervalStartMs)) {
+    upsertIntervalUsage(sql, row, intervalStartMs);
+    return;
+  }
+  upsertUsageRow(sql, row);
 };
 
 export const recordUsageFailure = (

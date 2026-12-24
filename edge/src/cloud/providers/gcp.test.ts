@@ -505,7 +505,13 @@ describe("GcpProvider lifecycle", () => {
       until: Date.parse("2026-12-16T12:30:00Z")
     });
     // 1800s running * 2 (large creditMultiplier) = 3600 billed seconds, 0.5 hr * $0.268 = $0.134
-    expect(usage).toEqual({ seconds: 3600, dollars: 0.134, machine: "large", running: true });
+    expect(usage).toEqual({
+      seconds: 3600,
+      dollars: 0.134,
+      machine: "large",
+      running: true,
+      intervalStartMs: Date.parse("2026-12-16T12:00:00Z")
+    });
   });
 
   it("refuses remote exec and handles 401 token refresh transparently", async () => {
@@ -692,5 +698,92 @@ describe("GcpProvider lifecycle", () => {
     await expect(gcp.usage("gone-vm", { since: 1000, until: 2000 })).rejects.toMatchObject({
       kind: "notFound"
     });
+  });
+
+  it("excludes warm-pool standby time before window.since and exposes intervalStartMs for multi-run metering", async () => {
+    const now = Date.parse("2026-12-20T15:00:00Z");
+    const { gcp } = await fakeGcp(
+      () =>
+        jsonReply(200, {
+          name: "cielon-pool-standby",
+          status: "RUNNING",
+          labels: { [GCP_MACHINE_LABEL_KEY]: "default" },
+          creationTimestamp: "2026-12-20T02:00:00Z",
+          lastStartTimestamp: "2026-12-20T02:00:00Z"
+        }),
+      { now: () => now }
+    );
+
+    // VM created/booted in standby at 02:00 UTC, claimed for user at 14:00 UTC, reconciled at 15:00 UTC:
+    // window.since is clamped to 14:00 UTC, so only 1 hour (3600s) is billed instead of 13 hours.
+    const usage = await gcp.usage("cielon-pool-standby", {
+      since: Date.parse("2026-12-20T14:00:00Z"),
+      until: Date.parse("2026-12-20T15:00:00Z")
+    });
+    expect(usage).toEqual({
+      seconds: 3600,
+      dollars: 0.134,
+      machine: "default",
+      running: true,
+      intervalStartMs: Date.parse("2026-12-20T02:00:00Z")
+    });
+  });
+
+  it("idempotently finishes interrupted claimStandby only when allowResumeClaim is enabled and metadata matches", async () => {
+    const expectedPayload = buildGcpSessionEnvMetadata(SAMPLE_ENV);
+
+    // Case 1: Already relabeled to cielon-cloud, still waiting on cielon-pool-wait -> skips setLabels, writes metadata, resumes.
+    const { gcp: gcp1, calls: calls1 } = await fakeGcp((call) => {
+      if (call.init.method === "GET") {
+        return jsonReply(200, {
+          name: "cielon-pool-r1",
+          status: "SUSPENDED",
+          labelFingerprint: "lfp-r1",
+          labels: { [GCP_MANAGED_LABEL_KEY]: GCP_MANAGED_LABEL_VALUE, [GCP_MACHINE_LABEL_KEY]: "default" },
+          metadata: {
+            fingerprint: "mfp-r1",
+            items: [{ key: GCP_POOL_WAIT_META_KEY, value: "1" }]
+          }
+        });
+      }
+      return jsonReply(200, { name: "op-ok", status: "DONE" });
+    });
+    await gcp1.claimStandby("cielon-pool-r1", SAMPLE_ENV, "default", { allowResumeClaim: true });
+    expect(calls1.some((c) => c.url.endsWith("/setLabels"))).toBe(false);
+    expect(calls1.some((c) => c.url.endsWith("/setMetadata"))).toBe(true);
+    expect(calls1.some((c) => c.url.endsWith("/resume"))).toBe(true);
+
+    // Case 2: Already relabeled + matching cielon-claim + RUNNING -> no redundant mutations.
+    const { gcp: gcp2, calls: calls2 } = await fakeGcp(() =>
+      jsonReply(200, {
+        name: "cielon-pool-r2",
+        status: "RUNNING",
+        labels: { [GCP_MANAGED_LABEL_KEY]: GCP_MANAGED_LABEL_VALUE, [GCP_MACHINE_LABEL_KEY]: "default" },
+        metadata: {
+          fingerprint: "mfp-r2",
+          items: [{ key: GCP_CLAIM_META_KEY, value: expectedPayload }]
+        }
+      })
+    );
+    await gcp2.claimStandby("cielon-pool-r2", SAMPLE_ENV, "default", { allowResumeClaim: true });
+    expect(calls2.some((c) => c.url.endsWith("/setLabels"))).toBe(false);
+    expect(calls2.some((c) => c.url.endsWith("/setMetadata"))).toBe(false);
+    expect(calls2.some((c) => c.url.endsWith("/resume") || c.url.endsWith("/start"))).toBe(false);
+
+    // Case 3: Already relabeled with DIFFERENT session's cielon-claim -> rejects with already_claimed_other.
+    const { gcp: gcp3 } = await fakeGcp(() =>
+      jsonReply(200, {
+        name: "cielon-pool-r3",
+        status: "RUNNING",
+        labels: { [GCP_MANAGED_LABEL_KEY]: GCP_MANAGED_LABEL_VALUE, [GCP_MACHINE_LABEL_KEY]: "default" },
+        metadata: {
+          fingerprint: "mfp-r3",
+          items: [{ key: GCP_CLAIM_META_KEY, value: "different-session-payload" }]
+        }
+      })
+    );
+    await expect(
+      gcp3.claimStandby("cielon-pool-r3", SAMPLE_ENV, "default", { allowResumeClaim: true })
+    ).rejects.toMatchObject({ kind: "conflict", providerCode: "already_claimed_other" });
   });
 });

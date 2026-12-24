@@ -14,7 +14,7 @@ import {
   sha256B64url,
   verifyEd25519
 } from "./crypto";
-import { isBranch, isCheckoutPath, isRepoUrl } from "./install-script";
+import { isBranch, isCheckoutPath, isEdgeOrigin, isRepoUrl } from "./install-script";
 import {
   RECONCILE_EVERY_MS,
   STARTING_CREDITS,
@@ -1558,7 +1558,7 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
   async wakeSession(
     caller: CloudCaller,
     chatId: string,
-    options: { readonly machine?: SandboxMachine; readonly wake?: boolean } = {}
+    options: { readonly machine?: SandboxMachine; readonly wake?: boolean; readonly edgeUrl?: string } = {}
   ): Promise<CloudResult<CloudSessionView>> {
     const s = this.session(caller, chatId);
     if ("ok" in s) return s;
@@ -1597,7 +1597,11 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     s.refreshing = false;
     if (s.state === "sleeping" || (s.state === "error" && s.runnerKey)) return this.beginWake(s);
     if (s.state === "error" && !s.runnerKey && this.acct.state === "ready") {
-      return this.beginProvision(caller, s, this.env.CLOUD_EDGE_URL ?? "");
+      const edgeUrl = options.edgeUrl || this.env.CLOUD_EDGE_URL || "";
+      if (!edgeUrl || !isEdgeOrigin(edgeUrl)) {
+        return fail(500, "misconfigured", "Bad CLOUD_EDGE_URL.");
+      }
+      return this.beginProvision(caller, s, edgeUrl);
     }
     if (s.state === "stopping" && !s.pendingWake) {
       s.pendingWake = true;
@@ -1614,7 +1618,7 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
       return this.beginFresh(caller, s, edgeUrl, machine);
     }
     if (s.state === "error" && !s.runnerKey && !s.pendingDelete) return this.beginProvision(caller, s, edgeUrl);
-    return this.wakeSession(caller, chatId, machine ? { machine } : {});
+    return this.wakeSession(caller, chatId, { ...(machine ? { machine } : {}), edgeUrl });
   }
 
   protected async beginFresh(
@@ -2279,17 +2283,21 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
       }
       try {
         const usage = await this.readUsage(task);
-        upsertUsage(sql, {
-          day: task.day,
-          provider: task.provider,
-          sandboxId: task.sandboxId,
-          sandboxType: usage.machine,
-          seconds: usage.seconds,
-          dollars: usage.dollars,
-          running: usage.running,
-          reconciledAt: now,
-          closed: task.close
-        });
+        upsertUsage(
+          sql,
+          {
+            day: task.day,
+            provider: task.provider,
+            sandboxId: task.sandboxId,
+            sandboxType: usage.machine,
+            seconds: usage.seconds,
+            dollars: usage.dollars,
+            running: usage.running,
+            reconciledAt: now,
+            closed: task.close
+          },
+          usage.intervalStartMs
+        );
       } catch (e) {
         allOk = false;
         const gone = e instanceof SandboxError && e.kind === "notFound";
@@ -2777,17 +2785,21 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     const running = reads.some((read) => read.usage.running);
     if (!lastAttempt && !sawNotFound && (failed || running)) return failed ? "failed" : "running";
     for (const { task, usage } of reads) {
-      upsertUsage(sql, {
-        day: task.day,
-        provider: task.provider,
-        sandboxId: task.sandboxId,
-        sandboxType: usage.machine,
-        seconds: usage.seconds,
-        dollars: usage.dollars,
-        running: usage.running,
-        reconciledAt: now,
-        closed: !usage.running
-      });
+      upsertUsage(
+        sql,
+        {
+          day: task.day,
+          provider: task.provider,
+          sandboxId: task.sandboxId,
+          sandboxType: usage.machine,
+          seconds: usage.seconds,
+          dollars: usage.dollars,
+          running: usage.running,
+          reconciledAt: now,
+          closed: !usage.running
+        },
+        usage.intervalStartMs
+      );
       if (usage.running) recordUsageFailure(sql, task, "meter still running at delete", false);
     }
     if (!failed && !running) markSandboxFinal(sql, ref, now);
