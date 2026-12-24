@@ -1,3 +1,5 @@
+mod support;
+
 use std::sync::{Arc, Once};
 use std::time::Duration;
 
@@ -458,4 +460,78 @@ async fn stale_tool_echo_stays_parked() {
     );
 
     rig.core.sessions.shutdown().await;
+}
+
+#[tokio::test]
+async fn quiesced_turn_publishes_done_to_journal_clears_turn_in_flight_and_does_not_revive() {
+    let rig = assemble("quiesce journal check");
+    rig.core
+        .sessions
+        .dispatch(
+            CHAT,
+            HarnessId::Mock,
+            run_request("quiesce journal check"),
+            None,
+        )
+        .await
+        .expect("dispatch");
+
+    rig.feed.send(session_started()).unwrap();
+    rig.feed.send(text("Completed without harness Done.")).unwrap();
+
+    wait_for(
+        || status(&rig.core) == Some(SessionStatus::Idle),
+        "watchdog settles missing-Done turn",
+    )
+    .await;
+
+    // 1. TurnState.active must be false after quiesce!
+    assert!(
+        !rig.core.sessions.turn_in_flight(CHAT),
+        "quiesced turn must clear TurnState.active"
+    );
+
+    // 2. RunJournal must record AgentEvent::Done so a subsequent crash does not see an open turn.
+    let journal =
+        cielon_engine::RunJournal::open(rig._dir.path().join("orgs/dev-org/dev-user/journals"))
+            .unwrap();
+    let replayed = journal.replay(CHAT, 0).unwrap();
+    assert!(
+        matches!(
+            replayed.last(),
+            Some((_, AgentEvent::Done { status: DoneStatus::Completed, .. }))
+        ),
+        "RunJournal must end with Done(Completed) after quiesce, got: {replayed:#?}"
+    );
+
+    // 3. Simulating a crash/restart recovery (`recover_stale`) must NOT falsely revive the finished turn.
+    let recovered = rig.core.sessions.recover_stale().unwrap();
+    assert_eq!(recovered, 0, "quiesced turn must not be revived on crash recovery");
+
+    rig.core.sessions.shutdown().await;
+}
+
+#[tokio::test]
+async fn shared_test_engine_fixture_drives_scripted_harness_cleanly() {
+    use cielon_harness::scripted::{ScriptedHarness, TurnScript};
+
+    let harness = Arc::new(
+        ScriptedHarness::as_claude()
+            .with_id(HarnessId::Mock)
+            .push_turn(TurnScript::completed(HarnessId::Mock, "sess-sup", "fixture ok")),
+    );
+    let engine = support::TestEngine::with_scripted(harness.clone());
+    engine.create_chat("chat-fixture", Some(engine.data_dir()));
+    let req = support::TestEngine::run_request("ping", engine.data_dir(), HarnessId::Mock);
+    engine
+        .core
+        .sessions
+        .dispatch("chat-fixture", HarnessId::Mock, req, None)
+        .await
+        .expect("dispatch via TestEngine");
+    engine
+        .wait_status("chat-fixture", SessionStatus::Idle, Duration::from_secs(3))
+        .await;
+    assert_eq!(harness.captured_requests().len(), 1);
+    engine.shutdown().await;
 }

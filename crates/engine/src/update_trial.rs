@@ -1,8 +1,11 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use cielon_proto::WorkspaceScope;
 use cielon_update::transaction;
+use tokio_util::sync::CancellationToken;
 
 use crate::{EngineConfig, EngineCore, InstanceLock};
 
@@ -11,6 +14,55 @@ const EDGE_PROOF: Duration = Duration::from_secs(3 * 60);
 const SETTLE: Duration = Duration::from_secs(5);
 const TIDY_AFTER: Duration = Duration::from_secs(2);
 const TRIAL_FAILED_EXIT: i32 = 75;
+
+#[derive(Default)]
+struct CommitCoordinator {
+    state: Mutex<CommitState>,
+}
+
+#[derive(Default)]
+struct CommitState {
+    claimed: HashSet<String>,
+    profileless_cancel: Option<CancellationToken>,
+}
+
+impl CommitCoordinator {
+    fn register_profileless(&self) -> CancellationToken {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(prev) = state.profileless_cancel.take() {
+            prev.cancel();
+        }
+        let token = CancellationToken::new();
+        state.profileless_cancel = Some(token.clone());
+        token
+    }
+
+    fn cancel_profileless(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(token) = state.profileless_cancel.take() {
+            token.cancel();
+        }
+    }
+
+    fn try_claim(&self, trial_id: &str) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .claimed
+            .insert(trial_id.to_owned())
+    }
+}
+
+fn coordinator() -> &'static CommitCoordinator {
+    static COORD: OnceLock<CommitCoordinator> = OnceLock::new();
+    COORD.get_or_init(CommitCoordinator::default)
+}
 
 pub(crate) fn boot(data_dir: &Path) -> anyhow::Result<()> {
     transaction::boot_with_all_locks(data_dir, &transaction::BootOptions::for_this_process(), || {
@@ -79,15 +131,43 @@ async fn answers_on_its_port(port: u16, token_dir: &Path, data_dir: &Path) -> Re
     Ok(())
 }
 
-async fn edge_answers(edge_url: &str) -> bool {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EdgeProbe {
+    NoEdgeConfigured,
+    Reachable,
+    Unreachable(String),
+}
+
+fn is_no_edge_url(edge_url: &str) -> bool {
+    let trimmed = edge_url.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    reqwest::Url::parse(trimmed)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .is_some_and(|host| host.eq_ignore_ascii_case("local.invalid"))
+}
+
+async fn probe_edge(edge_url: &str) -> EdgeProbe {
+    if is_no_edge_url(edge_url) {
+        return EdgeProbe::NoEdgeConfigured;
+    }
     let url = format!("{}/releases/latest.txt", edge_url.trim_end_matches('/'));
-    let Ok(client) = reqwest::Client::builder()
+    let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()
-    else {
-        return false;
+    {
+        Ok(client) => client,
+        Err(err) => {
+            return EdgeProbe::Unreachable(format!("HTTP/TLS client initialization failed: {err}"));
+        }
     };
-    client.get(url).send().await.is_ok_and(|reply| reply.status().is_success())
+    match client.get(url).send().await {
+        Ok(reply) if reply.status().is_success() => EdgeProbe::Reachable,
+        Ok(reply) => EdgeProbe::Unreachable(format!("unexpected HTTP status {}", reply.status())),
+        Err(err) => EdgeProbe::Unreachable(format!("HTTP/TLS request failed: {err}")),
+    }
 }
 
 struct Proof {
@@ -98,6 +178,7 @@ struct Proof {
     token_dir: PathBuf,
     data_dir: PathBuf,
     edge_url: String,
+    edge_proof_timeout: Duration,
 }
 
 impl Proof {
@@ -106,10 +187,22 @@ impl Proof {
             .read_chats()
             .map_err(|err| format!("it couldn't read its data ({err})"))?;
         answers_on_its_port(self.port, &self.token_dir, &self.data_dir).await?;
+        self.verify_synced_connectivity(|| probe_edge(&self.edge_url))
+            .await
+    }
+
+    async fn verify_synced_connectivity<F, Fut>(&self, probe: F) -> Result<(), String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = EdgeProbe>,
+    {
         if self.scope != WorkspaceScope::Synced {
             return Ok(());
         }
-        let deadline = tokio::time::Instant::now() + EDGE_PROOF;
+        if is_no_edge_url(&self.edge_url) {
+            return Ok(());
+        }
+        let deadline = tokio::time::Instant::now() + self.edge_proof_timeout;
         loop {
             if !self.auth.state().is_signed_in()
                 || self.workspace.sync_status().is_some_and(|room| room.connected)
@@ -121,11 +214,13 @@ impl Proof {
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
-        if edge_answers(&self.edge_url).await {
-            return Err("it couldn't connect to Cielon's servers".into());
+        match probe().await {
+            EdgeProbe::NoEdgeConfigured => Ok(()),
+            EdgeProbe::Reachable => Err("it couldn't connect to Cielon's servers".into()),
+            EdgeProbe::Unreachable(reason) => Err(format!(
+                "it couldn't reach Cielon's servers ({reason})"
+            )),
         }
-        tracing::warn!("no network during the update trial; not holding that against it");
-        Ok(())
     }
 }
 
@@ -138,6 +233,9 @@ pub(crate) fn prove_and_commit(
     let Some(trial) = transaction::current_trial() else {
         return;
     };
+    // A real profile is now booting; cancel any profileless fallback commit so
+    // the full profile Proof::run() gates commit_trial() and never double-commits.
+    coordinator().cancel_profileless();
     let proof = Proof {
         workspace: core.workspace.clone(),
         auth: core.auth(),
@@ -146,6 +244,7 @@ pub(crate) fn prove_and_commit(
         token_dir: token_dir.to_path_buf(),
         data_dir: config.data_dir.clone(),
         edge_url: config.edge_url.clone(),
+        edge_proof_timeout: EDGE_PROOF,
     };
     let doc_host = core.doc_host.clone();
     let sessions = core.sessions.clone();
@@ -156,11 +255,15 @@ pub(crate) fn prove_and_commit(
             fail(&proof.data_dir, &format!("The new version started, but {why}."));
         }
         tokio::time::sleep(SETTLE).await;
-        if let Err(err) = transaction::commit_trial() {
-            tracing::error!(error = %format!("{err:#}"), "couldn't commit the update");
-            fail(&proof.data_dir, "The new version couldn't be saved as the current one.");
+        if coordinator().try_claim(&trial.id) {
+            if let Err(err) = transaction::commit_trial() {
+                tracing::error!(error = %format!("{err:#}"), "couldn't commit the update");
+                fail(&proof.data_dir, "The new version couldn't be saved as the current one.");
+            }
+            tracing::info!(version = %trial.target, "update committed");
+        } else {
+            tracing::info!(id = %trial.id, "update trial already committed by sibling path");
         }
-        tracing::info!(version = %trial.target, "update committed");
         if let Some(updater) = &updater {
             updater.refresh_update_report();
             updater.check_now();
@@ -183,9 +286,10 @@ pub(crate) fn commit_without_a_profile(
     actual_port: u16,
     token_dir: &Path,
 ) {
-    if !transaction::in_trial() {
+    let Some(trial) = transaction::current_trial() else {
         return;
-    }
+    };
+    let cancel = coordinator().register_profileless();
     let (port, token_dir, data_dir) = (
         actual_port,
         token_dir.to_path_buf(),
@@ -193,20 +297,34 @@ pub(crate) fn commit_without_a_profile(
     );
     tokio::spawn(async move {
         let token_file = cielon_rpc::ipc_auth::token_path(&token_dir);
-        let client =
-            cielon_rpc::connect_ipc_with_token_file(port, Some(&token_file), Some(&data_dir)).await;
-        let answered = match client {
-            Ok(client) => client
-                .call(cielon_rpc::methods::ENGINE_INFO, serde_json::json!({}))
-                .await
-                .map(drop)
-                .map_err(|err| err.to_string()),
-            Err(err) => Err(err.to_string()),
+        let answered = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            client = cielon_rpc::connect_ipc_with_token_file(port, Some(&token_file), Some(&data_dir)) => {
+                match client {
+                    Ok(client) => client
+                        .call(cielon_rpc::methods::ENGINE_INFO, serde_json::json!({}))
+                        .await
+                        .map(drop)
+                        .map_err(|err| err.to_string()),
+                    Err(err) => Err(err.to_string()),
+                }
+            }
         };
+        if cancel.is_cancelled() {
+            return;
+        }
         if let Err(why) = answered {
             fail(&data_dir, &format!("The new version started, but it isn't answering on its port ({why})."));
         }
-        tokio::time::sleep(SETTLE).await;
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(SETTLE) => {}
+        }
+        if cancel.is_cancelled() || !coordinator().try_claim(&trial.id) {
+            return;
+        }
         if let Err(err) = transaction::commit_trial() {
             tracing::error!(error = %format!("{err:#}"), "couldn't commit the update");
             fail(&data_dir, "The new version couldn't be saved as the current one.");
@@ -279,5 +397,105 @@ mod tests {
         assert_eq!(InstanceLock::holder(dir.path()), None);
         assert_eq!(InstanceLock::holder(&local), None);
         assert_eq!(InstanceLock::holder(&org), None);
+    }
+
+    fn test_auth(dir: &Path, edge_url: &str, signed_in: bool) -> crate::Auth {
+        let mut cfg = crate::AuthConfig::new(edge_url, dir.to_path_buf());
+        if signed_in {
+            cfg.dev_user_id = "user-trial".into();
+            cfg.workos_client_id = None;
+        } else {
+            cfg.workos_client_id = Some("client_test_signed_out".into());
+        }
+        let auth = crate::Auth::new(cfg);
+        assert_eq!(auth.state().is_signed_in(), signed_in);
+        auth
+    }
+
+    #[tokio::test]
+    async fn proof_distinguishes_local_and_no_edge_from_broken_http_tls_stack() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = std::sync::Arc::new(crate::default_registry());
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            registry,
+            cielon_proto::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+
+        let make_proof = |scope: WorkspaceScope, edge_url: &str, signed_in: bool| {
+            let auth = test_auth(dir.path(), edge_url, signed_in);
+            Proof {
+                workspace: core.workspace.clone(),
+                auth,
+                scope,
+                port: 0,
+                token_dir: dir.path().to_path_buf(),
+                data_dir: dir.path().to_path_buf(),
+                edge_url: edge_url.into(),
+                edge_proof_timeout: Duration::from_millis(20),
+            }
+        };
+
+        // 1. Local scope skips Edge proof cleanly.
+        make_proof(WorkspaceScope::Local, "https://edge.cielon.dev", true)
+            .verify_synced_connectivity(|| async {
+                panic!("local scope must not probe edge")
+            })
+            .await
+            .expect("local scope passes");
+
+        // 2. Explicit no-edge URL (local.invalid / empty) skips Edge proof cleanly.
+        for no_edge in ["", "https://local.invalid"] {
+            make_proof(WorkspaceScope::Synced, no_edge, true)
+                .verify_synced_connectivity(|| async {
+                    panic!("no-edge URL must not probe edge")
+                })
+                .await
+                .expect("no-edge synced scope passes");
+        }
+
+        // 3. Signed-out synced profile passes without requiring sync room.
+        make_proof(WorkspaceScope::Synced, "https://edge.cielon.dev", false)
+            .verify_synced_connectivity(|| async {
+                panic!("signed-out synced profile must not probe edge")
+            })
+            .await
+            .expect("signed-out synced passes");
+
+        // 4. Signed-in synced profile when Edge IS reachable but sync failed -> Err.
+        let err = make_proof(WorkspaceScope::Synced, "https://edge.cielon.dev", true)
+            .verify_synced_connectivity(|| async { EdgeProbe::Reachable })
+            .await
+            .unwrap_err();
+        assert!(err.contains("couldn't connect"), "{err}");
+
+        // 5. Signed-in synced profile when HTTP/TLS probe fails (what used to return edge_answers() == false) -> MUST FAIL!
+        let err = make_proof(WorkspaceScope::Synced, "https://edge.cielon.dev", true)
+            .verify_synced_connectivity(|| async {
+                EdgeProbe::Unreachable("HTTP/TLS request failed: invalid peer certificate".into())
+            })
+            .await
+            .unwrap_err();
+        assert!(err.contains("HTTP/TLS"), "{err}");
+
+        core.shutdown().await;
+    }
+
+    #[test]
+    fn commit_coordinator_prevents_double_commit_and_cancels_profileless_fallback() {
+        let coord = CommitCoordinator::default();
+        let token = coord.register_profileless();
+        assert!(!token.is_cancelled());
+
+        // When prove_and_commit starts, the profileless fallback is immediately cancelled.
+        coord.cancel_profileless();
+        assert!(token.is_cancelled());
+
+        // Single-flight claim per trial id ensures commit_trial() runs at most once.
+        assert!(coord.try_claim("trial-1"));
+        assert!(!coord.try_claim("trial-1"));
+        assert!(coord.try_claim("trial-2"));
     }
 }

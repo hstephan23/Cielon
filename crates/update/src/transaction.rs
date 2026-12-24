@@ -10,6 +10,8 @@ const FILE: &str = "update-transaction.json";
 const NOTE_FILE: &str = "update-trial-note";
 const SNAPSHOTS: &str = "update-snapshots";
 const SNAPSHOT_MANIFEST: &str = "files.json";
+pub(crate) const WINDOWS_VERSION_FILE: &str = "cielon-version";
+pub(crate) const WINDOWS_COMMIT_MARKER: &str = ".cielon-version-committing";
 
 const BASE_DEADLINE: Duration = Duration::from_secs(10 * 60);
 const DEADLINE_PER_GIB: Duration = Duration::from_secs(60);
@@ -137,10 +139,7 @@ impl Layout {
                 Some(Whoami { me, current })
             }
             Self::WindowsFolder { directory, incoming } => {
-                #[cfg(windows)]
-                let recorded = crate::windows::installed_version(directory);
-                #[cfg(not(windows))]
-                let recorded: Option<String> = None;
+                let recorded = resolve_windows_installed_version(directory);
                 let current = recorded.unwrap_or_else(|| transaction.from.clone());
                 #[cfg(windows)]
                 let files = |version: &str| inside(&crate::windows::version_files(directory, version));
@@ -284,6 +283,81 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(not(unix))]
     let _ = dir;
     Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowsCommitMarker {
+    version: String,
+    sha256: String,
+}
+
+pub(crate) fn sha256_file_hex(path: &Path) -> std::io::Result<String> {
+    use sha2::Digest as _;
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Durably record the incoming executable's SHA-256 and target version before swapping
+/// `cielon.exe` on Windows. If the machine crashes after the executable swap succeeds
+/// but before `cielon-version` is updated, [`resolve_windows_installed_version`] verifies
+/// `cielon.exe`'s digest against this marker so the committed new version is never
+/// misidentified as the old version and rolled back against old SQLite snapshots.
+#[allow(dead_code)]
+pub(crate) fn write_windows_commit_marker(
+    directory: &Path,
+    incoming: &Path,
+    version: &str,
+) -> anyhow::Result<()> {
+    let sha256 = sha256_file_hex(incoming).context("hashing staged executable before swap")?;
+    let marker = WindowsCommitMarker {
+        version: version.to_owned(),
+        sha256,
+    };
+    let bytes = serde_json::to_vec(&marker)?;
+    write_durably(&directory.join(WINDOWS_COMMIT_MARKER), &bytes)
+        .context("recording pre-swap Windows version commit marker")
+}
+
+#[allow(dead_code)]
+pub(crate) fn clear_windows_commit_marker(directory: &Path) {
+    let _ = std::fs::remove_file(directory.join(WINDOWS_COMMIT_MARKER));
+}
+
+#[allow(dead_code)]
+pub(crate) fn write_windows_version_atomic(directory: &Path, version: &str) -> anyhow::Result<()> {
+    write_durably(&directory.join(WINDOWS_VERSION_FILE), version.as_bytes())
+        .context("recording the installed version")?;
+    clear_windows_commit_marker(directory);
+    Ok(())
+}
+
+pub(crate) fn resolve_windows_installed_version(directory: &Path) -> Option<String> {
+    let marker_path = directory.join(WINDOWS_COMMIT_MARKER);
+    if let Ok(bytes) = std::fs::read(&marker_path)
+        && let Ok(marker) = serde_json::from_slice::<WindowsCommitMarker>(&bytes)
+        && !marker.version.trim().is_empty()
+        && let Ok(installed_sha) = sha256_file_hex(&directory.join("cielon.exe"))
+        && installed_sha.eq_ignore_ascii_case(&marker.sha256)
+    {
+        let version = marker.version.trim().to_owned();
+        let _ = write_windows_version_atomic(directory, &version);
+        return Some(version);
+    }
+    std::fs::read_to_string(directory.join(WINDOWS_VERSION_FILE))
+        .ok()
+        .map(|version| version.trim().to_owned())
+        .filter(|version| !version.is_empty())
 }
 
 fn write_durably(path: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -1021,6 +1095,7 @@ impl Trial {
 }
 
 static TRIAL: Mutex<Option<Trial>> = Mutex::new(None);
+static COMMIT_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock_trial() -> std::sync::MutexGuard<'static, Option<Trial>> {
     TRIAL.lock().unwrap_or_else(|err| err.into_inner())
@@ -1058,6 +1133,7 @@ pub fn note_trial_panicked(message: &str) {
 }
 
 pub fn commit_trial() -> anyhow::Result<()> {
+    let _commit_guard = COMMIT_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     let Some(trial) = current_trial() else {
         return Ok(());
     };
@@ -2189,5 +2265,79 @@ mod tests {
         write(dir.path(), &active).unwrap();
         assert!(!persist_trial_pid(dir.path(), "other-id", Some(1234)));
         assert_eq!(read(dir.path()).unwrap().trial_pid, None);
+    }
+
+    #[test]
+    fn windows_commit_marker_recovers_if_crash_happens_between_exe_swap_and_version_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().to_path_buf();
+        let installed = directory.join("cielon.exe");
+        let incoming = directory.join(".cielon-update-2").join("cielon.exe");
+        std::fs::create_dir_all(incoming.parent().unwrap()).unwrap();
+        std::fs::write(&installed, b"binary-1.0.0").unwrap();
+        std::fs::write(&incoming, b"binary-2.0.0").unwrap();
+        write_windows_version_atomic(&directory, "1.0.0").unwrap();
+
+        let mut tx = transaction(Phase::Trial);
+        tx.from = "1.0.0".into();
+        tx.target = "2.0.0".into();
+        tx.layout = Layout::WindowsFolder {
+            directory: directory.clone(),
+            incoming: incoming.clone(),
+        };
+
+        // Step 1: Commit marker written BEFORE exe swap.
+        // If we crash before the exe swap, cielon.exe still holds 1.0.0 bytes -> stays 1.0.0 (Rollback).
+        write_windows_commit_marker(&directory, &incoming, "2.0.0").unwrap();
+        assert_eq!(
+            resolve_windows_installed_version(&directory).as_deref(),
+            Some("1.0.0")
+        );
+        let before_who = tx.layout.whoami_of(&installed, &tx).unwrap();
+        assert_eq!(before_who, who("1.0.0", "1.0.0"));
+        assert_eq!(step_for(&tx, &before_who), Step::Rollback);
+
+        // Step 2: Exe swap replaces cielon.exe with 2.0.0, then CRASH before VERSION_FILE is updated!
+        rename_replacing(&incoming, &installed).unwrap();
+        // VERSION_FILE still says 1.0.0 on disk!
+        assert_eq!(
+            std::fs::read_to_string(directory.join(WINDOWS_VERSION_FILE)).unwrap(),
+            "1.0.0"
+        );
+
+        // Next boot: whoami_of MUST identify cielon.exe as 2.0.0 / current 2.0.0 -> SettleCommitted,
+        // NOT 1.0.0 -> Rollback (which would restore 1.0.0's SQLite snapshot under 2.0.0!).
+        let after_who = tx.layout.whoami_of(&installed, &tx).unwrap();
+        assert_eq!(after_who, who("2.0.0", "2.0.0"));
+        assert_eq!(step_for(&tx, &after_who), Step::SettleCommitted);
+        // Recovery also atomically repaired VERSION_FILE and cleaned up the commit marker.
+        assert_eq!(
+            std::fs::read_to_string(directory.join(WINDOWS_VERSION_FILE)).unwrap(),
+            "2.0.0"
+        );
+        assert!(!directory.join(WINDOWS_COMMIT_MARKER).exists());
+    }
+
+    #[test]
+    fn write_windows_version_atomic_replaces_cleanly_and_clears_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let incoming = dir.path().join("staged.exe");
+        std::fs::write(&incoming, b"v2").unwrap();
+        write_windows_commit_marker(dir.path(), &incoming, "2.0.0").unwrap();
+        assert!(dir.path().join(WINDOWS_COMMIT_MARKER).exists());
+
+        write_windows_version_atomic(dir.path(), "2.0.0").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(WINDOWS_VERSION_FILE)).unwrap(),
+            "2.0.0"
+        );
+        assert!(!dir.path().join(WINDOWS_COMMIT_MARKER).exists());
+        // No temp files left behind.
+        let leftover: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".cielon-version."))
+            .collect();
+        assert!(leftover.is_empty(), "temp version files leaked: {leftover:?}");
     }
 }

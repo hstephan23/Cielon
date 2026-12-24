@@ -1115,6 +1115,9 @@ mod tests {
             allow_file_write: false,
             allow_terminal: false,
             owner_only_approvals: true,
+            control_grant_id: None,
+            expires_at: None,
+            host_device_id: None,
         };
 
         let local_driver = grant_for(ShareRole::Driver, SessionHostKind::Local);
@@ -1365,6 +1368,9 @@ mod tests {
             allow_file_write: false,
             allow_terminal: false,
             owner_only_approvals: true,
+            control_grant_id: None,
+            expires_at: None,
+            host_device_id: None,
         };
         let call = |params: Value| {
             let rpc = rpc.clone();
@@ -1502,6 +1508,9 @@ mod tests {
             allow_file_write: true,
             allow_terminal: true,
             owner_only_approvals: false,
+            control_grant_id: None,
+            expires_at: None,
+            host_device_id: None,
         };
 
         // Sanity check: allowed before archiving.
@@ -1640,6 +1649,9 @@ mod tests {
             allow_file_write: false,
             allow_terminal: false,
             owner_only_approvals: true,
+            control_grant_id: None,
+            expires_at: None,
+            host_device_id: None,
         };
         let as_peer = |user_id: &str, method: &'static str, params: Value| {
             let rpc = rpc.clone();

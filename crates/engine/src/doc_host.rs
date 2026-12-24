@@ -2743,43 +2743,86 @@ impl DocHost {
                 Ok(())
             }),
         );
-        storage.set_slot_rebind(Box::new(move |slot_path, sleeping_path, active_branch| {
-            let inner = slot_updater
-                .upgrade()
-                .ok_or_else(|| anyhow::anyhow!("Host stopped"))?;
-            let host = DocHost { inner };
-            let workspace = host
-                .workspace()
-                .ok_or_else(|| anyhow::anyhow!("Workspace unavailable"))?;
-            let expected_branch = active_branch.map(str::trim).filter(|b| !b.is_empty());
-            for chat in workspace.read_chats()? {
-                if chat.device_id != host.device_id() {
-                    continue;
-                }
-                let Some(cwd) = chat.cwd.as_deref() else {
-                    continue;
-                };
-                let Some(rebound) = rebase_worktree_cwd(cwd, slot_path, sleeping_path) else {
-                    continue;
-                };
-                let branch_matches = match expected_branch {
-                    Some(b) => match chat
-                        .branch
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
+        storage.set_slot_rebind(Box::new(
+            move |slot_path, sleeping_path, active_branch, sleeping_entry_id| {
+                let inner = slot_updater
+                    .upgrade()
+                    .ok_or_else(|| anyhow::anyhow!("Host stopped"))?;
+                let host = DocHost { inner };
+                let workspace = host
+                    .workspace()
+                    .ok_or_else(|| anyhow::anyhow!("Workspace unavailable"))?;
+                let expected_branch = active_branch.map(str::trim).filter(|b| !b.is_empty());
+                let sleeping_str = sleeping_path.to_string_lossy().into_owned();
+                let chats = workspace.read_chats()?;
+                for chat in &chats {
+                    if chat.device_id != host.device_id() {
+                        continue;
+                    }
+                    if let Some(cwd) = chat.cwd.as_deref()
+                        && let Some(rebound) = rebase_worktree_cwd(cwd, slot_path, sleeping_path)
                     {
-                        Some(cb) => cb == b,
-                        None => true,
-                    },
-                    None => true,
-                };
-                if branch_matches && rebound != cwd {
-                    workspace.set_chat_cwd(&chat.id, &rebound)?;
+                        let branch_matches = match expected_branch {
+                            Some(b) => match chat
+                                .branch
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                Some(cb) => cb == b,
+                                None => true,
+                            },
+                            None => true,
+                        };
+                        if branch_matches && rebound != cwd {
+                            workspace.set_chat_cwd(&chat.id, &rebound)?;
+                        }
+                    }
+                    if chat.is_navigator()
+                        && let Ok(Some(mut board)) = host.mission_board(&chat.id)
+                    {
+                        let mut changed = false;
+                        for task in &mut board.tasks {
+                            if task.worktree_hibernated {
+                                continue;
+                            }
+                            let Some(wt) = task.worktree_path.as_deref() else {
+                                continue;
+                            };
+                            if rebase_worktree_cwd(wt, slot_path, sleeping_path).is_none() {
+                                continue;
+                            }
+                            let branch_matches = match expected_branch {
+                                Some(b) => match task
+                                    .branch
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    Some(tb) => tb == b,
+                                    None => true,
+                                },
+                                None => true,
+                            };
+                            if !branch_matches {
+                                continue;
+                            }
+                            task.worktree_path = Some(sleeping_str.clone());
+                            if let Some(id) = sleeping_entry_id {
+                                task.worktree_id = Some(id.to_owned());
+                            }
+                            task.worktree_hibernated = true;
+                            task.updated_at = chrono::Utc::now();
+                            changed = true;
+                        }
+                        if changed {
+                            host.set_mission_board(&chat.id, &board)?;
+                        }
+                    }
                 }
-            }
-            Ok(())
-        }));
+                Ok(())
+            },
+        ));
         storage.start(self.inner.shutdown.clone());
     }
 

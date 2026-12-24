@@ -36,13 +36,13 @@ impl Cleanup {
         });
         session.cleanup = Some(cleanup.clone());
         let master = session.master.take();
-        let writer = session.writer.take();
+        let writer = session.writer.clone();
         let reader = session.reader_thread.take();
         let completion = cleanup.clone();
         if std::thread::Builder::new()
             .name("pty-close".into())
             .spawn(move || {
-                drop(writer);
+                drop(super::lock(&writer).take());
                 drop(master);
                 completion.finish(reader.is_none_or(|reader| reader.join().is_ok()));
             })

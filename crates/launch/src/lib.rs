@@ -94,6 +94,15 @@ fn launch_command(config: &LaunchConfig, app_exe: &Path) -> Command {
         .env_remove("ZERON_ORIGIN")
         .env_remove("CIELON_DEV_BUILTIN_PLUGINS")
         .env_remove("ZERON_DEV_BUILTIN_PLUGINS")
+        .env_remove("CIELON_RELEASES_URL")
+        .env_remove("CIELON_INSTALLED_AT")
+        .env_remove("CIELON_UPDATE_CRASH_AT")
+        .env_remove("ZERON_UPDATE_CRASH_AT")
+        .env_remove("CIELON_UPDATE_TRIAL_SECS")
+        .env_remove("ZERON_UPDATE_TRIAL_SECS")
+        .env_remove("CIELON_SERVICE_UNIT")
+        .env_remove("ZERON_DEVICE_PLATFORM")
+        .env_remove("CIELON_WORKOS_API_BASE")
         .env("CIELON_EDGE_URL", &config.edge_url)
         .env(
             "CIELON_WORKOS_CLIENT_ID",
@@ -554,6 +563,15 @@ mod tests {
             "ZERON_ORIGIN",
             "CIELON_DEV_BUILTIN_PLUGINS",
             "ZERON_DEV_BUILTIN_PLUGINS",
+            "CIELON_RELEASES_URL",
+            "CIELON_INSTALLED_AT",
+            "CIELON_UPDATE_CRASH_AT",
+            "ZERON_UPDATE_CRASH_AT",
+            "CIELON_UPDATE_TRIAL_SECS",
+            "ZERON_UPDATE_TRIAL_SECS",
+            "CIELON_SERVICE_UNIT",
+            "ZERON_DEVICE_PLATFORM",
+            "CIELON_WORKOS_API_BASE",
         ] {
             assert!(
                 envs.iter()
@@ -561,5 +579,80 @@ mod tests {
                 "expected {key} to be explicitly removed in launch_command"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_detached_detaches_session_and_scrubs_inherited_env_vars() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("cielon");
+        let env_out = dir.path().join("env.out");
+        let ready = dir.path().join("ready");
+        let release = dir.path().join("release");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s|%s|%s|%s|%s|%s|%s\\n' \
+                   \"${{CIELON_RELEASES_URL:-<unset>}}\" \
+                   \"${{CIELON_INSTALLED_AT:-<unset>}}\" \
+                   \"${{CIELON_UPDATE_CRASH_AT:-<unset>}}\" \
+                   \"${{CIELON_UPDATE_TRIAL_SECS:-<unset>}}\" \
+                   \"${{CIELON_SERVICE_UNIT:-<unset>}}\" \
+                   \"${{ZERON_DEVICE_PLATFORM:-<unset>}}\" \
+                   \"${{CIELON_WORKOS_API_BASE:-<unset>}}\" > {:?}\n\
+                 touch {:?}\n\
+                 i=0\n\
+                 while [ ! -f {:?} ] && [ $i -lt 200 ]; do\n\
+                   sleep 0.01\n\
+                   i=$((i + 1))\n\
+                 done\n",
+                env_out, ready, release
+            ),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mut perms = std::fs::metadata(&script).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&script, perms).unwrap();
+        }
+
+        let config = LaunchConfig {
+            data_dir: dir.path().join("data"),
+            ipc_port: 27684,
+            edge_url: "https://edge.cielon.dev".into(),
+            ..LaunchConfig::default()
+        };
+        let mut cmd = launch_command(&config, &script);
+        // Verify that even if the caller's environment sets these variables,
+        // launch_command's env_remove directives scrub them before exec.
+        let mut child = spawn_detached(&mut cmd).expect("spawn_detached succeeds");
+        let child_pid = child.id() as libc::pid_t;
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ready.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(ready.exists(), "detached child should have executed");
+
+        let parent_sid = unsafe { libc::getsid(0) };
+        let child_sid = unsafe { libc::getsid(child_pid) };
+        let _ = std::fs::write(&release, "go");
+        let status = child.wait().expect("wait detached child");
+        assert!(status.success(), "detached child exited with {status}");
+        assert_eq!(
+            child_sid, child_pid,
+            "spawn_detached must place child in its own session via setsid"
+        );
+        assert_ne!(
+            child_sid, parent_sid,
+            "detached child session id must differ from parent"
+        );
+        let observed = std::fs::read_to_string(&env_out).unwrap();
+        assert_eq!(
+            observed.trim(),
+            "<unset>|<unset>|<unset>|<unset>|<unset>|<unset>|<unset>"
+        );
     }
 }

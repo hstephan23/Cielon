@@ -38,6 +38,8 @@ pub(super) struct Slot {
     pub(super) pending_allow_unmerged: bool,
     #[serde(default)]
     pub(super) pending_require_merged: bool,
+    #[serde(default)]
+    pub(super) pending_force_prune_branch: bool,
     pub(super) quarantine_reason: Option<String>,
     pub(super) created: i64,
     pub(super) last_used: i64,
@@ -480,12 +482,24 @@ impl Storage {
         allow_unmerged: bool,
         require_merged: bool,
     ) -> Result<Option<ReleasedSlot>, EngineError> {
+        self.release_pool_slot_with_prune(path, allow_unmerged, require_merged, false)
+            .await
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn release_pool_slot_with_prune(
+        &self,
+        path: &Path,
+        allow_unmerged: bool,
+        require_merged: bool,
+        force_prune_branch: bool,
+    ) -> Result<Option<ReleasedSlot>, EngineError> {
         if !self.db_path().exists() {
             return Ok(None);
         }
         let (s, p) = (self.clone(), path.to_owned());
         tokio::task::spawn_blocking(move || {
-            s.release_pool_slot_sync(&p, allow_unmerged, require_merged)
+            s.release_pool_slot_sync(&p, allow_unmerged, require_merged, force_prune_branch)
         })
         .await
         .map_err(|e| EngineError::Other(e.to_string()))?
@@ -507,7 +521,7 @@ impl Storage {
             expected_path.map(Path::to_owned),
         );
         tokio::task::spawn_blocking(move || {
-            s.release_slot_by_id_sync(&id, expected.as_deref(), false, true, true)
+            s.release_slot_by_id_sync(&id, expected.as_deref(), false, true, true, false)
         })
         .await
         .map_err(|e| EngineError::Other(e.to_string()))?
@@ -626,6 +640,7 @@ impl Storage {
                 slot.quarantine_reason = Some(format!("{err:#}"));
                 slot.pending_allow_unmerged = false;
                 slot.pending_require_merged = false;
+                slot.pending_force_prune_branch = false;
                 self.save_slot(&mut slot)?;
                 non_available += 1;
                 continue;
@@ -640,6 +655,7 @@ impl Storage {
             slot.active_task_name = Some(logical_name.to_owned());
             slot.pending_allow_unmerged = false;
             slot.pending_require_merged = false;
+            slot.pending_force_prune_branch = false;
             slot.quarantine_reason = None;
             slot.last_used = now;
             self.save_slot(&mut slot)?;
@@ -753,6 +769,7 @@ impl Storage {
                 active_task_name: Some(logical_name.to_owned()),
                 pending_allow_unmerged: false,
                 pending_require_merged: false,
+                pending_force_prune_branch: false,
                 quarantine_reason: None,
                 created: now,
                 last_used: now,
@@ -804,11 +821,19 @@ impl Storage {
         path: &Path,
         allow_unmerged: bool,
         require_merged: bool,
+        force_prune_branch: bool,
     ) -> Result<Option<ReleasedSlot>> {
         let Some(slot_id) = self.find_slot_exact(path)? else {
             return Ok(None);
         };
-        self.release_slot_by_id_sync(&slot_id, None, allow_unmerged, require_merged, false)
+        self.release_slot_by_id_sync(
+            &slot_id,
+            None,
+            allow_unmerged,
+            require_merged,
+            false,
+            force_prune_branch,
+        )
     }
 
     pub(super) fn release_slot_by_id_sync(
@@ -818,6 +843,7 @@ impl Storage {
         allow_unmerged: bool,
         require_merged: bool,
         skip_sleeping_if_at_base: bool,
+        force_prune_branch: bool,
     ) -> Result<Option<ReleasedSlot>> {
         let _gate = self.gate(slot_id)?;
         let Ok(mut slot) = self.get_slot(slot_id) else {
@@ -849,6 +875,7 @@ impl Storage {
             slot.phase = SlotPhase::PendingRelease;
             slot.pending_allow_unmerged = allow_unmerged;
             slot.pending_require_merged = require_merged;
+            slot.pending_force_prune_branch = slot.pending_force_prune_branch || force_prune_branch;
             self.save_slot(&mut slot)?;
             return Ok(Some(ReleasedSlot::deferred()));
         }
@@ -870,6 +897,7 @@ impl Storage {
             slot.quarantine_reason = Some(reason.clone());
             slot.pending_allow_unmerged = false;
             slot.pending_require_merged = false;
+            slot.pending_force_prune_branch = false;
             self.save_slot(&mut slot)?;
             return Ok(Some(ReleasedSlot::not_released(Some(reason))));
         }
@@ -921,7 +949,9 @@ impl Storage {
         }
 
         // Journal transition to Releasing before mutating git HEAD / local branch.
+        let effective_force_prune = force_prune_branch || slot.pending_force_prune_branch;
         slot.phase = SlotPhase::Releasing;
+        slot.pending_force_prune_branch = effective_force_prune;
         self.save_slot(&mut slot)?;
 
         let detach_commit = if !active_base.is_empty() {
@@ -932,16 +962,22 @@ impl Storage {
         checkout::git(&slot.path, &["checkout", "--detach", &detach_commit])?;
 
         let mut branch_pruned = false;
-        if is_merged
-            && !active_branch.is_empty()
-            && active_base_is_ref
+        if !active_branch.is_empty()
             && active_base != format!("refs/heads/{active_branch}")
-            && checkout::git(&slot.repo, &["branch", "-d", "--", &active_branch]).is_ok()
         {
-            branch_pruned = true;
-            if let Some(entry) = sleeping_entry.as_mut() {
-                entry.branch_pruned = true;
-                self.save(entry)?;
+            let deleted = if is_merged && active_base_is_ref {
+                checkout::git(&slot.repo, &["branch", "-d", "--", &active_branch]).is_ok()
+            } else if effective_force_prune {
+                checkout::git(&slot.repo, &["branch", "-D", "--", &active_branch]).is_ok()
+            } else {
+                false
+            };
+            if deleted {
+                branch_pruned = true;
+                if let Some(entry) = sleeping_entry.as_mut() {
+                    entry.branch_pruned = true;
+                    self.save(entry)?;
+                }
             }
         }
 
@@ -949,7 +985,12 @@ impl Storage {
             && let Some(rebind_slot) = self.0.rebind_slot.get()
         {
             let branch_opt = (!active_branch.is_empty()).then_some(active_branch.as_str());
-            if let Err(err) = rebind_slot(&slot.path, &entry.path, branch_opt) {
+            if let Err(err) = rebind_slot(
+                &slot.path,
+                &entry.path,
+                branch_opt,
+                Some(entry.id.as_str()),
+            ) {
                 tracing::warn!(
                     %err,
                     slot = %slot.id,
@@ -966,6 +1007,7 @@ impl Storage {
         slot.active_task_name = None;
         slot.pending_allow_unmerged = false;
         slot.pending_require_merged = false;
+        slot.pending_force_prune_branch = false;
         slot.quarantine_reason = None;
         slot.last_used = now_ms();
         self.save_slot(&mut slot)?;
@@ -1097,16 +1139,23 @@ impl Storage {
             let mut pruned_head: Option<Option<String>> = None;
             match checkout::hex_head(&slot.repo, &branch_ref) {
                 Ok(branch_head) => {
-                    if active_base_is_ref
-                        && active_base != branch_ref
-                        && checkout::git(
-                            &slot.repo,
-                            &["merge-base", "--is-ancestor", &branch_head, &active_base],
-                        )
-                        .is_ok()
-                        && checkout::git(&slot.repo, &["branch", "-d", "--", &branch]).is_ok()
-                    {
-                        pruned_head = Some(Some(branch_head));
+                    if active_base != branch_ref {
+                        let deleted = if active_base_is_ref
+                            && checkout::git(
+                                &slot.repo,
+                                &["merge-base", "--is-ancestor", &branch_head, &active_base],
+                            )
+                            .is_ok()
+                        {
+                            checkout::git(&slot.repo, &["branch", "-d", "--", &branch]).is_ok()
+                        } else if slot.pending_force_prune_branch {
+                            checkout::git(&slot.repo, &["branch", "-D", "--", &branch]).is_ok()
+                        } else {
+                            false
+                        };
+                        if deleted {
+                            pruned_head = Some(Some(branch_head));
+                        }
                     }
                 }
                 Err(_) => {
@@ -1141,7 +1190,12 @@ impl Storage {
                             && entry.branch == branch
                     })
                     .max_by_key(|entry| entry.created)
-                && let Err(err) = rebind_slot(&slot.path, &sleeping.path, Some(branch.as_str()))
+                && let Err(err) = rebind_slot(
+                    &slot.path,
+                    &sleeping.path,
+                    Some(branch.as_str()),
+                    Some(sleeping.id.as_str()),
+                )
             {
                 tracing::warn!(
                     %err,
@@ -1159,6 +1213,7 @@ impl Storage {
         slot.active_task_name = None;
         slot.pending_allow_unmerged = false;
         slot.pending_require_merged = false;
+        slot.pending_force_prune_branch = false;
         slot.quarantine_reason = None;
         slot.last_used = now_ms();
         self.save_slot(slot)
@@ -1462,6 +1517,7 @@ impl Storage {
         slot.active_task_name = None;
         slot.pending_allow_unmerged = false;
         slot.pending_require_merged = false;
+        slot.pending_force_prune_branch = false;
         slot.quarantine_reason = None;
         slot.last_used = now_ms();
         self.save_slot(&mut slot)?;

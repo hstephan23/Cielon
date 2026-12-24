@@ -177,11 +177,30 @@ pub(super) fn verify_clean_index(path: &Path) -> Result<Vec<PathBuf>> {
     let index = git(path, &["ls-files", "-v", "--stage", "-z"])?;
     let mut tracked = Vec::new();
     for line in index.split_terminator('\0') {
+        let (meta, rel) = line.split_once('\t').context("Invalid git index entry")?;
+        let mut parts = meta.split_whitespace();
+        let tag = parts.next().unwrap_or("");
+        let mode = parts.next().unwrap_or("");
+        let _oid = parts.next().unwrap_or("");
+        let stage = parts.next().unwrap_or("");
+        ensure!(stage == "0", "Unmerged index entry in worktree: {rel}");
+        let allowed = match tag {
+            // Normal cached tracked files, symlinks, and gitlink submodules (`160000`).
+            "H" => mode.starts_with("100") || mode == "120000" || mode == "160000",
+            // Sparse-checkout skip-worktree entries (files, symlinks, submodules, sparse dirs).
+            "S" => {
+                mode.starts_with("100")
+                    || mode == "120000"
+                    || mode == "160000"
+                    || mode == "040000"
+            }
+            // Reject assume-unchanged (`h`, `s`) and other hidden/non-clean index entries.
+            _ => false,
+        };
         ensure!(
-            line.starts_with("H 100") || line.starts_with("H 120000"),
-            "Submodule, sparse or hidden index entries"
+            allowed,
+            "Hidden or unsupported index entry ({tag} {mode}): {rel}"
         );
-        let (_, rel) = line.split_once('\t').context("Invalid git index entry")?;
         tracked.push(PathBuf::from(rel));
     }
     Ok(tracked)
@@ -616,15 +635,16 @@ impl Storage {
         self.save(e)
     }
 
-    pub(super) fn hibernate_ephemeral_sync(
+    pub(super) fn hibernate_ephemeral_sync_with_prune(
         &self,
         path: &Path,
         allow_unmerged: bool,
+        force_prune_branch: bool,
     ) -> Result<bool> {
         let Some(id) = self.find_exact(path)? else {
             return Ok(false);
         };
-        self.hibernate_entry_ephemeral_sync(&id, None, allow_unmerged, false)
+        self.hibernate_entry_ephemeral_sync(&id, None, allow_unmerged, false, force_prune_branch)
     }
 
     pub(super) fn reclaim_ephemeral_by_id_sync(
@@ -632,7 +652,7 @@ impl Storage {
         id: &str,
         expected_path: Option<&Path>,
     ) -> Result<bool> {
-        self.hibernate_entry_ephemeral_sync(id, expected_path, false, true)
+        self.hibernate_entry_ephemeral_sync(id, expected_path, false, true, false)
     }
 
     pub(super) fn hibernate_entry_ephemeral_sync(
@@ -641,6 +661,7 @@ impl Storage {
         expected_path: Option<&Path>,
         allow_unmerged: bool,
         require_merged: bool,
+        force_prune_branch: bool,
     ) -> Result<bool> {
         let _gate = self.gate(id)?;
         let Ok(mut e) = self.get(id) else {
@@ -671,7 +692,16 @@ impl Storage {
             // Active terminal/run still holds a lease — defer hibernation so the
             // maintenance pass retries automatically once the lease drops.
             if e.pending_hibernate.is_none() {
-                e.pending_hibernate = Some(PendingHibernate { allow_unmerged });
+                e.pending_hibernate = Some(PendingHibernate {
+                    allow_unmerged,
+                    force_prune_branch,
+                });
+                self.save(&mut e)?;
+            } else if force_prune_branch
+                && let Some(pending) = e.pending_hibernate.as_mut()
+                && !pending.force_prune_branch
+            {
+                pending.force_prune_branch = true;
                 self.save(&mut e)?;
             }
             return Ok(false);
@@ -730,11 +760,13 @@ impl Storage {
         }
         let _ = fs::remove_dir(e.stage_dir());
         e.branch_pruned = false;
-        if is_merged
-            && e.base != format!("refs/heads/{}", e.branch)
-            && git(&e.repo, &["branch", "-d", "--", &e.branch]).is_ok()
-        {
-            e.branch_pruned = true;
+        if e.base != format!("refs/heads/{}", e.branch) {
+            if is_merged && git(&e.repo, &["branch", "-d", "--", &e.branch]).is_ok() {
+                e.branch_pruned = true;
+            } else if force_prune_branch && git(&e.repo, &["branch", "-D", "--", &e.branch]).is_ok()
+            {
+                e.branch_pruned = true;
+            }
         }
         // Evict disposable private build cache directory if owned by this entry.
         self.evict_allocation(&mut e);
