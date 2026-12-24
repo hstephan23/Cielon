@@ -6,6 +6,7 @@ import { handleAuthRoute } from "./auth-routes";
 import { handlePublicCardRoute, handleUsernameRoute } from "./card-routes";
 import { publicCardGate } from "./card-gate";
 import type { Env } from "./env";
+import { readJsonBody } from "./http";
 import { SessionRoom } from "./session-room";
 import { previewRoute } from "./preview-route";
 import { modelListRoute } from "./model-list";
@@ -79,7 +80,82 @@ const json = (value: unknown, status = 200): Response =>
     headers: { "content-type": "application/json" }
   });
 
+const chaosEnabled = (env: Env) => env.AUTH_MODE === "dev" && env.TEST_CHAOS === "1";
+const chaosOrigin = "https://chaos.internal/__test/";
+const abortReason = "local e2e forced eviction";
+
+// Only wrangler.local-e2e binds these subclasses. Stubs have no abort RPC:
+// abort must run inside the target DO. It discards the instance, interrupts
+// in-flight work and preserves durable storage. This is not idle hibernation.
+type RoomConstructor = new (ctx: DurableObjectState, env: Env) => {
+  fetch?(request: Request): Response | Promise<Response>;
+};
+const withChaosEndpoint = (Room: RoomConstructor) =>
+  class extends Room {
+    private readonly instanceId = crypto.randomUUID();
+
+    constructor(private readonly stateForTest: DurableObjectState, private readonly envForTest: Env) {
+      super(stateForTest, envForTest);
+    }
+
+    async fetch(request: Request): Promise<Response> {
+      if (!request.url.startsWith(chaosOrigin)) {
+        return super.fetch?.(request) ?? json({ error: "not_found" }, 404);
+      }
+      if (chaosEnabled(this.envForTest) && request.method === "POST") {
+        if (request.url === chaosOrigin + "do-status") return json({ instance: this.instanceId });
+        if (request.url === chaosOrigin + "abort-do") this.stateForTest.abort(abortReason);
+      }
+      return json({ error: "not_found" }, 404);
+    }
+  };
+
+export const ChaosChatRoom = withChaosEndpoint(ChatRoom);
+export const ChaosDeviceRoom = withChaosEndpoint(DeviceRoom);
+export const ChaosRegistryRoom = withChaosEndpoint(RegistryRoom);
+export const ChaosOrgRoom = withChaosEndpoint(OrgRoom);
+export const ChaosPreviewRoom = withChaosEndpoint(PreviewRoom);
+export const ChaosUserDirectory = withChaosEndpoint(UserDirectory);
+export const ChaosCloudAccount = withChaosEndpoint(CloudAccount);
+export const ChaosOrgCloudAccount = withChaosEndpoint(OrgCloudAccount);
+export const ChaosCloudPool = withChaosEndpoint(CloudPool);
+
+const chaosRoute = async (request: Request, env: Env, path: string): Promise<Response> => {
+  const missing = () => json({ error: "not_found" }, 404);
+  if (!chaosEnabled(env)) return missing();
+  if (path === "/__test/health" && request.method === "GET") return json({ ok: true });
+  if (request.method !== "POST" || (path !== "/__test/abort-do" && path !== "/__test/do-status")) return missing();
+
+  const bindings = {
+    CHAT_ROOMS: env.CHAT_ROOMS,
+    DEVICE_ROOMS: env.DEVICE_ROOMS,
+    REGISTRY_ROOMS: env.REGISTRY_ROOMS,
+    ORG_ROOMS: env.ORG_ROOMS,
+    PREVIEW_ROOMS: env.PREVIEW_ROOMS,
+    USER_DIRECTORY: env.USER_DIRECTORY,
+    CLOUD_ACCOUNT: env.CLOUD_ACCOUNTS,
+    ORG_CLOUD_ACCOUNT: env.ORG_CLOUD_ACCOUNTS,
+    CLOUD_POOL: env.CLOUD_POOL
+  };
+  const { binding, name } = (await readJsonBody(request, 2048) ?? {}) as { binding?: unknown; name?: unknown };
+  if (typeof binding !== "string" || !Object.hasOwn(bindings, binding) ||
+      typeof name !== "string" || !/^[A-Za-z0-9_/-]{1,512}$/.test(name)) {
+    return json({ error: "invalid_binding_or_name" }, 400);
+  }
+  const ns = bindings[binding as keyof typeof bindings];
+  if (!ns) return missing();
+  const stub = ns.get(ns.idFromName(name));
+  try {
+    return await stub.fetch(new URL(path, chaosOrigin).href, { method: "POST" });
+  } catch (err) {
+    // Workerd rejects the triggering fetch. Never count unrelated failures.
+    if (path === "/__test/abort-do" && String(err).includes(abortReason)) return json({ ok: true });
+    throw err;
+  }
+};
+
 const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> => {
+    if (url.pathname.startsWith("/__test/")) return chaosRoute(request, env, url.pathname);
     if (isAdminHost(url)) {
       return handleAdminDashboard(request, env, url);
     }

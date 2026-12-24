@@ -33,6 +33,7 @@ export interface Env {
   /** "workos" (verify AuthKit JWTs), "native" (accountless Ed25519/ES256),
    * "hybrid" (both native and WorkOS), or "dev" (bearer == userId, never prod). */
   AUTH_MODE: string;
+  TEST_CHAOS?: string;
   /** ES256 JWK (JSON) pair for native accountless user JWTs (secrets). */
   USER_JWT_PRIVATE_KEY?: string;
   USER_JWT_PUBLIC_KEY?: string;
