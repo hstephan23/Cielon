@@ -12,9 +12,12 @@ local sessions = require("@account/sessions")
 local navigator = require("@account/navigator")
 local route = require("@app/screens/shell/route")
 local view = require("@app/screens/shell/view")
+local sharing = require("@app/screens/shell/sidebar_sharing")
 local streamer = require("@app/screens/shell/streamer")
 local sidebar_status = require("@app/screens/shell/sidebar_status")
-local boundary = require("@app/screens/shell/boundary")
+-- The active Navigator must outlive the rail's overflow computation. When a
+-- cached feed fills the rail at startup, load the deck before that first read.
+local Deck = require("@app/screens/chat/horizon_deck")
 
 local M = {}
 
@@ -117,13 +120,13 @@ local nav_items = ui.computed(function(): { NavEntry }
 	local proj_hues: { [string]: string } = {}
 	for _, p in all_p do
 		local first = oldest_checkout(p, all_p)
-		proj_names[p.id] = p.name
+		if streamer.project_visible(first.id) then proj_names[p.id] = p.name end
 		local l = route.look(first.id)
 		proj_hues[p.id] = (l and l.hue) or route.hue(first.id)
 	end
 	local out: { NavEntry } = {}
 	for _, c in now.chats or {} do
-		if c.kind == "navigator" and streamer.chat_visible(c.id) then
+		if c.kind == "navigator" and streamer.chat_visible(c.id) and sharing.in_projects(c.id) then
 			local st = sidebar_status(c)
 			local crew = (c.running_subagents or 0) + (c.working_side_chats or 0)
 			table.insert(out, {
@@ -168,8 +171,7 @@ local rail_nav_view = ui.computed(function(): { items: { NavEntry }, overflow_it
 	end
 	local s = route.chat:get()
 	local active_sid = if s.name == "session" then s.session else nil
-	local deck: any = boundary.load("@app/screens/chat/horizon_deck")
-	local open_nav = if deck and deck.active_nav_id then deck.active_nav_id:get() else nil
+	local open_nav = Deck.active_nav_id:get()
 
 	local pinned: { NavEntry } = {}
 	local pinned_ids: { [string]: boolean } = {}
@@ -250,7 +252,7 @@ local project_items = ui.computed(function(): { ProjEntry }
 	}
 
 	for _, c in now.chats or {} do
-		if c.kind == "navigator" or not streamer.chat_visible(c.id) then
+		if c.kind == "navigator" or not streamer.chat_visible(c.id) or not sharing.in_projects(c.id) then
 			continue
 		end
 		local gid = if c.project then group_of[c.project] else nil
@@ -330,7 +332,7 @@ local recent_chats_list = ui.computed(function(): { RecentEntry }
 	local now = sessions.now:get()
 	local proj_names: { [string]: string } = {}
 	for _, p in now.projects or {} do
-		if type(p) == "table" and type(p.id) == "string" then
+		if type(p) == "table" and type(p.id) == "string" and streamer.project_visible(p.id) then
 			proj_names[p.id] = p.name or "Project"
 		end
 	end
@@ -338,6 +340,9 @@ local recent_chats_list = ui.computed(function(): { RecentEntry }
 	local out: { RecentEntry } = {}
 	for _, c in now.chats or {} do
 		if type(c) ~= "table" or type(c.id) ~= "string" then
+			continue
+		end
+		if not streamer.chat_visible(c.id) or not sharing.in_projects(c.id) then
 			continue
 		end
 		local is_nav = c.kind == "navigator"
@@ -436,6 +441,8 @@ local active_project_group = ui.computed(function(): string?
 	return pid
 end)
 
+M.recent = recent_chats_list
+
 local function status_color(st: string?, active_crew: number?): string?
 	if st == "approval" or st == "input" then
 		return "$zeron.status.approval"
@@ -509,8 +516,7 @@ local function navigator_orb(first: NavEntry, row: State<NavEntry>): Node
 		if s.session == id then
 			return true
 		end
-		local deck: any = boundary.load("@app/screens/chat/horizon_deck")
-		return deck ~= nil and deck.active_nav_id ~= nil and deck.active_nav_id:get() == id
+		return Deck.active_nav_id:get() == id
 	end
 	local function tip(): string
 		local e = cur()
@@ -568,17 +574,10 @@ local function navigator_orb(first: NavEntry, row: State<NavEntry>): Node
 		focus = control.ring,
 		on_click = function()
 			M.close_drawer()
-			local deck: any = boundary.load("@app/screens/chat/horizon_deck")
-			if deck and deck.active_nav_id and deck.active_nav_id:peek() == id and route.chat:peek().name == "session" then
-				if deck.toggle_observatory then
-					deck.toggle_observatory()
-					return
-				end
-			end
-			if deck and deck.open_observatory then
-				deck.open_observatory(id, false)
+			if Deck.active_nav_id:peek() == id and route.chat:peek().name == "session" then
+				Deck.toggle_observatory()
 			else
-				route.open_session(id)
+				Deck.open_observatory(id, false)
 			end
 		end,
 		ui.presence(function(): string
@@ -979,11 +978,8 @@ M.Rail = ui.component(function(props: { top: (() -> number)?, hidden: (() -> boo
 							recent_open:set(false)
 							M.close_drawer()
 							if e.is_navigator then
-								local deck: any = boundary.load("@app/screens/chat/horizon_deck")
-								if deck and deck.open_observatory then
-									deck.open_observatory(e.id, false)
-									return
-								end
+								Deck.open_observatory(e.id, false)
+								return
 							end
 							route.open_session(e.id)
 						end,
@@ -1250,11 +1246,23 @@ M.Rail = ui.component(function(props: { top: (() -> number)?, hidden: (() -> boo
 					gap = "$space.1",
 					items = "center",
 					rail_button {
+						id = "constellation-mission-control",
+						icon = "widget",
+						label = "Mission Control",
+						lit = function(): boolean
+							return on_home:get() and route.home_view:get() == "overview"
+						end,
+						on_click = function()
+							M.close_drawer()
+							route.overview()
+						end,
+					},
+					rail_button {
 						id = "constellation-new-chat",
 						icon = "pen-new-square",
 						label = "New chat",
 						lit = function(): boolean
-							return on_home:get() and navigator.new_kind:get() ~= "navigator"
+							return on_home:get() and route.home_view:get() ~= "overview" and navigator.new_kind:get() ~= "navigator"
 						end,
 						on_click = function()
 							navigator.new_kind:set("standard")
@@ -1266,10 +1274,10 @@ M.Rail = ui.component(function(props: { top: (() -> number)?, hidden: (() -> boo
 						icon = "star",
 						label = "New Navigator",
 						lit = function(): boolean
-							return on_home:get() and navigator.new_kind:get() == "navigator"
+							return on_home:get() and route.home_view:get() ~= "overview" and navigator.new_kind:get() == "navigator"
 						end,
 						tone_accent = function(): boolean
-							return on_home:get() and navigator.new_kind:get() == "navigator"
+							return on_home:get() and route.home_view:get() ~= "overview" and navigator.new_kind:get() == "navigator"
 						end,
 						on_click = function()
 							navigator.new_kind:set("navigator")

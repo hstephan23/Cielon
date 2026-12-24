@@ -186,6 +186,18 @@ return function(props: Props): Node
 		items = "center",
 		gap = "$zeron.island.group",
 		HorizonDeck.TitleActions(),
+		ui.show(function(): boolean
+			return route.current:get().name == "home" and route.home_view:get() == "overview"
+		end, function(): Node
+			return ui.button {
+				id = "mission-command", label = "Command palette", tooltip = "Command palette", cursor = "pointer",
+				rounded = "$radius.md", gap = "$space.1", items = "center", px = "$space.2", h = size,
+				border = 1, border_color = "$border.subtle", bg = "#00000000", hover = { bg = "$hover" },
+				on_click = function() shell_view.palette:set(true) end,
+				ds.Icon { name = "search", size = 14, color = "$text.secondary" },
+				ui.text { ui.shortcut_text("cmd+k"), literal = true, text_size = "$font.size.xs", color = "$text.secondary" },
+			}
+		end),
 		streamer.Indicator(),
 		ui.show(function(): boolean
 			return not streamer.active:get() and updates.shown()

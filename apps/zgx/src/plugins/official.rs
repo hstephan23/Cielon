@@ -30,7 +30,7 @@ pub const OFFICIAL: &[Official] = &[
     Official {
         id: "cielon-horizon",
         name: "Cielon Horizon",
-        description: "Overhead orbital Navigator fleet deck, slim Constellation Rail with floating glass drawer, and an unbroken atmospheric stage.",
+        description: "Mission Control with live decisions, a customizable floating dock, and Navigator chats that orbit their captain.",
     },
 ];
 

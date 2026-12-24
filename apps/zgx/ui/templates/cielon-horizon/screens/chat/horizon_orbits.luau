@@ -1,5 +1,5 @@
 -- The Observatory's instrument and its chart share an origin at the center
--- of the fleet row. The portrait is a normal image under a transparent lens.
+-- of the fleet's projected orbit. The portrait is a normal image under a transparent lens.
 local HorizonArc = require("@app/screens/chat/horizon_arc")
 local motion = require("@ds/motion")
 
@@ -30,8 +30,9 @@ fn fill(input: FillInput) -> vec4<f32> {
 	let signal = input.params[0].rgb;
 	let send = input.params[0].w;
 	let ink = mix(vec3(0.53, 0.74, 1.), vec3(0.13, 0.29, 0.52), light);
-	let unit = clamp(min(input.size.x * 0.38, input.size.y * 0.62), 160., 490.);
-	let q = p / vec2(unit, unit * 0.74);
+	let radii = max(input.params[2].xy, vec2(1.));
+	let unit = max(radii.x, radii.y);
+	let q = p / radii;
 	let radius = length(q);
 	let falloff = 1. - smoothstep(0.54, 1.42, radius);
 	let edge = smoothstep(0., 0.16, 1. - max(abs(p.x) * 2. / input.size.x, abs(p.y) * 2. / input.size.y));
@@ -39,15 +40,52 @@ fn fill(input: FillInput) -> vec4<f32> {
 	var c = paint(vec4(0.), signal, haze);
 
 	// Fine engraved parallels, with longer divisions every thirty degrees.
-	let n = round(radius * 3.);
-	let d = abs(radius - n / 3.) * unit;
+	let local_scale = max(1., length(p) / max(0.01, radius));
+	let d = abs(radius - 1.) * local_scale;
 	let angle = atan2(q.y, q.x) / TAU;
 	let a = angle * 120.;
 	let major = step(abs(a * 0.1 - round(a * 0.1)), 0.05);
 	let tick = abs(a - round(a)) * TAU * unit / 120.;
 	let mark = (1. - smoothstep(0.25, 1., tick)) * (1. - smoothstep(3. + major * 5., 4. + major * 5., d));
-	let dial = (1. - smoothstep(0.1, 1.1, d)) * 0.12 + mark * 0.27 * select(0., 1., n == 3.);
-	c = paint(c, ink, dial * falloff * smoothstep(0.28, 0.52, radius));
+	let dial = (1. - smoothstep(0.1, 1.1, d)) * 0.38 + mark * 0.36;
+	let inner = (1. - smoothstep(0.1, 1.1, abs(radius - 0.64)*local_scale)) * 0.13;
+	c = paint(c, mix(ink, signal, 0.36), dial + inner);
+	// A line per visible chat. Bearing is measured from the front of the ellipse.
+	let count = input.params[2].z;
+	if count > 0. && radius < 1. {
+		let heading = atan2(q.x, q.y);
+		let sector = (heading - input.params[2].w) * count / TAU;
+		let ray = abs(sector - round(sector)) * TAU * length(p) / count;
+		let dots = 1. - smoothstep(0.08, 0.19, abs(fract(length(p) / 7.) - 0.5));
+		let weight = (1. - smoothstep(0.2, 1.1, ray)) * smoothstep(0.21, 0.5, radius);
+		c = paint(c, ink, weight * dots * 0.36);
+	}
+
+	// Two source masks per component, one destination bit per seat. Only
+	// draw real dependency edges. The arc bends inward on longer handoffs.
+	if radius > 0.53 && radius < 1.04 && count > 1. && any(input.params[3] > vec4(0.)) {
+		let sector = (atan2(q.x, q.y) - input.params[2].w) / TAU;
+		var link = 0.;
+		for (var i = 0; i < i32(count); i++) {
+			let bits = (u32(input.params[3][i/2]) >> u32((i%2)*8)) & 255u;
+			if bits == 0u { continue; }
+			for (var j = 0; j < i32(count); j++) {
+				if (bits & (1u << u32(j))) == 0u { continue; }
+				let raw = f32(j-i) / count;
+				let arc = raw - round(raw);
+				let offset = sector - f32(i) / count;
+				let f = (offset - round(offset)) / arc;
+				if f < 0. || f > 1. { continue; }
+				let inset = smoothstep(0., 0.5, abs(arc)) * 0.35;
+				let across = (radius - 1. + 4. * inset * f * (1. - f)) * local_scale;
+				let along = (f - 0.5) * abs(arc) * TAU * local_scale;
+				let arrow = max(abs(abs(across) + along * 0.63), abs(along + 3.) - 3.);
+				let distance_to_edge = min(abs(across), arrow);
+				link = max(link, 1. - smoothstep(0.14, 1.24, distance_to_edge));
+			}
+		}
+		c = paint(c, mix(ink, signal, 0.25), 0.74 * link);
+	}
 
 	// A single star per cell, anchored to the instrument as the pane resizes.
 	let cell = floor(p / 49.);
@@ -157,6 +195,16 @@ fn fill(input: FillInput) -> vec4<f32> {
 	let flash = sin(send * 3.14159265);
 	let power = min(1., 0.28 + 0.42 * working + 0.32 * hover + flash);
 	let tint = mix(input.params[0].rgb, vec3(1., 0.59, 0.12), alert);
+	// When there are workers, the portrait stays still. The large animated
+	// instrument is reserved for a Navigator waiting for its first assignment.
+	if input.params[3].x > 0.5 {
+		let ring = (1. - smoothstep(0.15, 1.7, abs(dist - 106.))) * 0.27;
+		let segment = atan2(p.y, p.x) * 84. / TAU;
+		let dotted = (1. - smoothstep(0.3, 0.5, abs(fract(segment) - 0.5)));
+		let rim = (1. - smoothstep(0.1, 1.4, abs(dist - 117.))) * dotted * 0.19;
+		let glow = exp(-dot(p,p) / 5200.) * (0.065 + 0.045 * hover + flash * 0.16);
+		return vec4(tint, (ring + rim) * opening + glow);
+	}
 	let steel = vec3(0.66, 0.79, 0.94);
 	let gold = vec3(1., 0.73, 0.32);
 	let ink = mix(steel, vec3(0.18, 0.32, 0.55), light);
@@ -218,47 +266,42 @@ fn fill(input: FillInput) -> vec4<f32> {
 }
 ]], { fps = 60 })
 
--- Each path ends at the facing edge of a visible worker. X is monotone,
--- so a fragment needs just one evaluation of the curve and its slope.
+-- The moving end of each live status signal follows the worker card.
+-- Signed X is relative to that channel's home hemisphere. Crossing the
+-- center changes the sign but leaves the identity of the channel alone.
 local LINKS = ui.shader(COMMON .. [[
 fn fill(input: FillInput) -> vec4<f32> {
 	let p = input.p - input.size * 0.5;
 	let light = light_theme(input.params[3].rgb);
-	let x = abs(p.x);
-	let first = select(0, 2, p.x > 0.);
 	var c = vec4(0.);
-	for (var i = first; i < first + 2; i++) {
+	for (var i = 0; i < 4; i++) {
 		let mode = input.params[2][i];
-		let span = input.params[0][i];
-		if mode == 0. || x > span + 4. { continue; }
-		let dy = input.params[1][i];
-		let u = clamp(x / max(1., span), 0., 1.);
-		let curve = dy * u * (2. - u);
-		let slope = 2. * dy * (1. - u) / max(1., span);
-		let d = abs(p.y - curve) * inverseSqrt(1. + slope * slope);
-		if d > 14. { continue; }
-
+		if mode == 0. { continue; }
+		let side = select(-1., 1., i >= 2);
+		let end = vec2(input.params[0][i] * side, input.params[1][i]);
+		let span = max(length(end), 1.);
+		let u = end / span;
+		let x = dot(p, u);
+		let d = abs(dot(p, vec2(-u.y, u.x)));
+		if d > 14. || x < 0. || x > span { continue; }
 		var tint = mix(vec3(0.35, 0.79, 1.), vec3(0.09, 0.42, 0.82), light);
 		if mode == 2. { tint = mix(vec3(0.22, 0.88, 0.68), vec3(0.02, 0.57, 0.43), light); }
 		if mode == 3. { tint = mix(vec3(1., 0.7, 0.2), vec3(0.89, 0.46, 0.02), light); }
 		if mode == 4. { tint = input.params[3].rgb; }
 		if mode == 5. { tint = vec3(0.9, 0.3, 0.32); }
 		let path = 1. - smoothstep(0.18, 1.2, d);
+		let fade = smoothstep(0.26, 0.52, x / span);
 		let dash = 1. - smoothstep(1.4, 2.2, abs(fract((x - span)/8. + 0.5) - 0.5) * 8.);
-		let end = distance(vec2(x, p.y), vec2(span, dy));
-		c = paint(c, tint, path * select(0.36, 0.22 * dash, mode == 4.) * step(x, span));
-		c = paint(c, tint, (1. - smoothstep(2.1, 3.4, end)) * select(0.85, 0.35, mode == 4.));
+		c = paint(c, tint, path * 0.19 * dash * fade);
 		if mode > 3. { continue; }
-
-		// Running sends outward. Review and approval travel back to the hub.
 		let phase = fract(input.time / 2.4 + 0.23 * f32(i));
-		let pos = mix(46., span, phase);
-		let along = select(pos - x, x - (span + 46. - pos), mode > 1.);
-		let fade = smoothstep(0., 0.12, phase) * (1. - smoothstep(0.93, 1., phase));
+		let pos = mix(span * 0.36, span, phase);
+		let along = select(pos - x, x - (span * 1.36 - pos), mode > 1.);
+		let power = smoothstep(0., 0.12, phase) * (1. - smoothstep(0.93, 1., phase));
 		let tail = path * exp(-max(0., along) * 0.044) * step(0., along);
 		let rr = d * d + along * along;
-		c = paint(c, tint, (tail + 0.55 * exp(-rr / 42.)) * fade);
-		c = paint(c, mix(tint, vec3(1.), 0.2), (1. - smoothstep(3., 12., rr)) * fade);
+		c = paint(c, tint, (tail + 0.55 * exp(-rr / 42.)) * fade * power);
+		c = paint(c, mix(tint, vec3(1.), 0.2), (1. - smoothstep(3., 12., rr)) * fade * power);
 	}
 	return straight(c);
 }
@@ -293,7 +336,10 @@ function M.clock(ref: Ref, fps: number, running: (() -> boolean)?): (boolean) ->
 	end
 end
 
-M.Links = ui.component(function(props: { pins: { Ref }, modes: () -> { number } }): Node
+M.Links = ui.component(function(props: {
+	endpoint: (number) -> (number, number),
+	modes: () -> { number },
+}): Node
 	local band = ui.ref()
 	local running = ui.computed(function(): boolean
 		for _, mode in props.modes() do
@@ -305,18 +351,13 @@ M.Links = ui.component(function(props: { pins: { Ref }, modes: () -> { number } 
 	ui.effect(function()
 		local el = band:get()
 		if not el then return end
-		local w, h = band.width or 0, band.height or 0
-		local cx, cy = (el.x or 0) + w / 2, (el.y or 0) + h / 2
 		local params: { [string]: number } = {}
 		local modes = props.modes()
-		for i, pin in props.pins do
-			local card = pin:get()
-			local width, height = pin.width or 0, pin.height or 0
-			local x = if card and card.x then card.x + (if i <= 2 then width else 0) else cx
-			local y = if card and card.y then card.y + height / 2 else cy
-			params[`shaderParam{i - 1}`] = math.abs(x - cx)
-			params[`shaderParam{i + 3}`] = y - cy
-			params[`shaderParam{i + 7}`] = if width > 0 then modes[i] else 0
+		for i = 1, 4 do
+			local x, y = props.endpoint(i)
+			params[`shaderParam{i - 1}`] = x * (if i <= 2 then -1 else 1)
+			params[`shaderParam{i + 3}`] = y
+			params[`shaderParam{i + 7}`] = modes[i]
 		end
 		anime.utils.set(el, params)
 	end)
@@ -324,11 +365,307 @@ M.Links = ui.component(function(props: { pins: { Ref }, modes: () -> { number } 
 		absolute = true, left = 0, right = 0, top = 0, bottom = 0,
 		pointer_events = "none", aria_hidden = true, justify = "center",
 		ui.div {
-			id = "horizon-links", ref = band, w_full = true, h = ui.raw(264, "worker connection band"),
+			id = "horizon-links", ref = band, w_full = true, h_full = true,
 			bg_shader = LINKS, on_visible = visibility,
 			shader_params = { {}, {}, {}, "$text.primary" },
 		},
 	}
 end)
+
+-- Chat positions, the tick marks and pointer tracking all share this one
+-- angle in ellipse space. No timer drives the angle while the orbit is idle.
+local TAU = 2 * math.pi
+local phases: { [string]: number } = {}
+local picks: { [string]: string } = {}
+local zooms: { [string]: number } = {}
+local shifts: { [string]: { number } } = {}
+
+local function principal(a: number): number
+	return math.atan2(math.sin(a), math.cos(a))
+end
+
+-- Start the four primary workers in left and right pairs. Extra seats fill
+-- the foreground and then the back. This ordering matches the signal ports.
+local function bearing(i: number, count: number): number
+	if count == 1 then return 0 end
+	if count == 2 then return if i == 1 then -math.pi / 2 else math.pi / 2 end
+	if count == 3 then return ({ -1, 1, 0 })[i] * TAU / count end
+	if count == 4 then return ({ -1.5, -0.5, 1.5, 0.5 })[i] * TAU / count end
+	return ({ -2, -1, 2, 1, 0, 3, -3, 4 })[i] * TAU / count
+end
+
+type OrbitBounds = {
+	cx: number, cy: number, rx: number, ry: number,
+	w: number, h: number, diameter: number, count: number,
+}
+
+type Drag = {
+	x: number, y: number, last: number, angle: number, radius: number,
+	linear: boolean, last_x: number, velocity: number, turned: boolean,
+	pan: boolean, x0: number, y0: number,
+}
+
+-- Four one-byte pairs fit losslessly in the final WGSL parameter vector.
+local function routes(seats: { any }, selected: string): { number }
+	local n = #seats
+	local masks = { 0, 0, 0, 0 }
+	local ids: { [string]: number } = {}
+	local base = if n == 4 then math.pi / 4 elseif n == 2 then math.pi / 2 else 0
+	for i, seat in seats do
+		ids[seat.id] = math.round((bearing(i, n) - base) * n / TAU) % n
+	end
+	for _, seat in seats do
+		local dest = ids[seat.id]
+		for _, dep in seat.depends_on or {} do
+			local source = ids[dep]
+			if source == nil or source == dest then continue end
+			if ids[selected] and selected ~= dep and selected ~= seat.id then continue end
+			local k = 1 + math.floor(source / 2)
+			masks[k] = bit32.bor(masks[k], bit32.lshift(1, dest + 8 * (source % 2)))
+		end
+	end
+	return masks
+end
+
+function M.axis(field: Ref, nav: () -> string, seats: () -> { any })
+	local id = nav()
+	local phase = ui.use_state(phases[id] or 0)
+	local pick = ui.use_state(picks[id] or "")
+	local links = ui.use_state(true)
+	local zoom = ui.use_state(zooms[id] or 1)
+	local x_shift = ui.use_state(if shifts[id] then shifts[id][1] else 0)
+	local y_shift = ui.use_state(if shifts[id] then shifts[id][2] else 0)
+	local held = ui.use_state(false)
+	local drag: Drag? = nil
+	local spin: Animation? = nil
+	local target: number? = nil
+	local dragged = false
+	local click_epoch = 0
+	local layout = ui.computed(function(): OrbitBounds
+		local w = math.max(1, field.width or 920)
+		local h = math.max(1, field.height or 500)
+		local n = #seats()
+		local sector = math.sin(math.pi / math.max(2, n))
+		-- In the worst pose two neighboring seats are level. Restrict their
+		-- bounding box to the available chord so the labels stay legible.
+		local cw = math.min(198, w * 0.235, w * 0.54 * sector)
+		local ch = math.min(68, h * 0.53 * sector)
+		local rx = math.max(1, math.min(w * 0.358, w / 2 - cw * 0.53 - 8))
+		local ry = math.max(1, math.min(h * 0.362, h / 2 - ch * 0.53 - 9))
+		local diameter = if n == 0 then math.clamp(math.min(w * 0.285, h - 72), 130, 304)
+			else math.clamp(math.min(rx * 0.79, ry * 0.96), 60, 196)
+		local z = zoom:get()
+		return {
+			cx = w / 2, cy = h / 2, rx = rx * z, ry = ry * z, w = cw * z,
+			h = ch * z, diameter = diameter * z, count = n,
+		}
+	end)
+
+	local function stop()
+		if spin then spin:cancel() end
+		spin = nil
+		target = nil
+	end
+	local function save()
+		if id == "" then return end
+		phases[id] = principal(phase:peek())
+		picks[id] = pick:peek()
+		zooms[id] = zoom:peek()
+		shifts[id] = { x_shift:peek(), y_shift:peek() }
+	end
+	local function reset_gesture()
+		click_epoch += 1
+		drag = nil
+		held:set(false)
+		dragged = false
+	end
+	ui.effect(function()
+		local next_id = nav()
+		if next_id ~= id then
+			save()
+			stop()
+			reset_gesture()
+			id = next_id
+			phase:set(phases[id] or 0)
+			pick:set(picks[id] or "")
+			zoom:set(zooms[id] or 1)
+			x_shift:set(if shifts[id] then shifts[id][1] else 0)
+			y_shift:set(if shifts[id] then shifts[id][2] else 0)
+		end
+		if not field:get() or ui.window.active:get() == false then
+			stop()
+			reset_gesture()
+		end
+		if motion.reduced() and target then
+			phase:set(target)
+			stop()
+		end
+	end)
+	ui.on_cleanup(function()
+		save()
+		stop()
+		click_epoch += 1
+	end)
+	ui.effect(function()
+		local el = field:get()
+		if not el then return end
+		local flags = if links:get() then routes(seats(), pick:get()) else { 0, 0, 0, 0 }
+		anime.utils.set(el, {
+			shaderParam12 = flags[1], shaderParam13 = flags[2],
+			shaderParam14 = flags[3], shaderParam15 = flags[4],
+		})
+	end)
+	ui.effect(function()
+		local el = field:get()
+		if not el then return end
+		local l = layout:get()
+		anime.utils.set(el, {
+			shaderParam8 = l.rx, shaderParam9 = l.ry, shaderParam10 = l.count,
+			shaderParam11 = phase:get() + (if l.count == 4 then math.pi / 4 elseif l.count == 2 then math.pi / 2 else 0),
+		})
+	end)
+
+	local function pose(index: number)
+		return ui.computed(function()
+			local l = layout:get()
+			local angle = phase:get() + (if index <= l.count then bearing(index, l.count) else 0)
+			local depth = math.cos(angle)
+			local scale = 0.955 + 0.07 * depth
+			local w, h = l.w * scale, l.h * scale
+			return {
+				x = l.cx + math.sin(angle) * l.rx - w / 2,
+				y = l.cy + depth * l.ry - h / 2,
+				w = w, h = h,
+			}
+		end)
+	end
+
+	local function turn(a: number, ms: number)
+		stop()
+		if motion.reduced_now() or math.abs(a - phase:peek()) < 0.001 then
+			phase:set(a)
+			return
+		end
+		target = a
+		spin = anime.animate(phase, { value = a, duration = ms, ease = "out(3)" })
+	end
+	local function step(dir: number)
+		local n = layout:peek().count
+		if drag or n == 0 then return end
+		turn((target or phase:peek()) + dir * TAU / math.max(2, n), 345)
+	end
+	local function polar(e: PointerEvent): (number, number)
+		local l = layout:peek()
+		local u, v = (e.local_x - l.cx) / l.rx, (e.local_y - l.cy) / l.ry
+		return math.atan2(u, v), math.sqrt(u*u + v*v)
+	end
+	local function press(e: PointerEvent)
+		if layout:peek().count == 0 then return end
+		stop()
+		dragged = false
+		local a, r = polar(e)
+		drag = {
+			x = e.x, y = e.y, last = ui.now(), angle = a, radius = r,
+			pan = e.shift, x0 = x_shift:peek(), y0 = y_shift:peek(),
+			linear = r < 0.43, last_x = e.x, velocity = 0, turned = false,
+		}
+	end
+	local function move(e: PointerEvent)
+		local d = drag
+		if not d then return end
+		local dx, dy = e.x - d.x, e.y - d.y
+		if not d.turned then
+			if dx * dx + dy * dy < 16 then return end
+			d.turned = true
+			dragged = true
+			held:set(true)
+			click_epoch += 1
+		end
+		if d.pan then
+			local l = layout:peek()
+			x_shift:set(math.clamp(d.x0 + dx, -l.cx * 0.65, l.cx * 0.65))
+			y_shift:set(math.clamp(d.y0 + dy, -l.cy * 0.65, l.cy * 0.65))
+			return
+		end
+		local a, r = polar(e)
+		local da = if d.linear then (e.x - d.last_x) * 1.45 / layout:peek().rx
+			elseif math.min(r, d.radius) < 0.17 then 0 else principal(a - d.angle)
+		local now = ui.now()
+		d.velocity = d.velocity * 0.65 + 0.35 * math.clamp(da / math.max(now - d.last, 8), -0.004, 0.004)
+		d.angle, d.radius, d.last_x, d.last = a, r, e.x, now
+		phase:set(phase:peek() + da)
+	end
+	local function release()
+		local d = drag
+		drag = nil
+		if not d or not d.turned then return end
+		held:set(false)
+		ui.after(0, function() dragged = false end)
+		if d.pan or motion.reduced_now() then return end
+		local to = phase:peek() + (if ui.now() - d.last < 85 then d.velocity * 96 else 0)
+		local stride = TAU / math.max(2, layout:peek().count)
+		local near = math.round(to / stride) * stride
+		turn(if math.abs(near - to) < 0.092 then near else to, 300)
+	end
+	local function wheel(e: WheelEvent): boolean?
+		local l = layout:peek()
+		if drag or e.ctrl or e.cmd or l.count == 0 then return nil end
+		local dx = if math.abs(e.dx) >= math.abs(e.dy) then e.dx else e.dy
+		if dx == 0 then return nil end
+		stop()
+		phase:set(phase:peek() - dx / math.max(140, l.rx))
+		return true
+	end
+	local function select(tid: string)
+		click_epoch += 1
+		pick:set(tid)
+	end
+	local function inspect(tid: string)
+		if dragged then return end
+		click_epoch += 1
+		local epoch = click_epoch
+		-- Keep the second click on the original card before resizing the map.
+		ui.after(255, function()
+			if click_epoch == epoch and field:peek() then select(tid) end
+		end)
+	end
+	local function enter(): boolean
+		click_epoch += 1
+		return not dragged
+	end
+	local function resize(delta: number)
+		if delta == 0 then
+			zoom:set(1)
+			x_shift:set(0)
+			y_shift:set(0)
+		else
+			zoom:set(math.clamp(zoom:peek() + delta, 0.8, 1.5))
+		end
+	end
+	local function reset()
+		resize(0)
+		select("")
+		links:set(true)
+		turn(phase:peek() - principal(phase:peek()), 290)
+	end
+	local function key(e: KeyEvent): boolean
+		if e.editing or e.cmd or e.ctrl or e.alt or e.meta or e.shift then return false end
+		if e.key == "Escape" and pick:peek() ~= "" then
+			select("")
+			return true
+		end
+		if (e.key == "ArrowLeft" or e.key == "ArrowRight") and layout:peek().count > 0 then
+			step(if e.key == "ArrowLeft" then -1 else 1)
+			return true
+		end
+		return false
+	end
+	return {
+		pose = pose, layout = layout, held = held, phase = phase, links = links,
+		resize = resize, reset = reset, zoom = zoom, x = x_shift, y = y_shift,
+		step = step, key = key, pick = pick, select = select, inspect = inspect, enter = enter,
+		press = press, move = move, release = release, wheel = wheel,
+	}
+end
 
 return M

@@ -26,6 +26,7 @@ local control = require("@ds/control")
 local Glass = require("@ds/glass")
 local constellation = require("@app/screens/shell/constellation")
 local HorizonDeck = require("@app/screens/chat/horizon_deck")
+local Control = require("@app/screens/shell/mission_control")
 
 export type Props = {
 	files: State<boolean>,
@@ -68,7 +69,7 @@ return function(props: Props): Node
 	end
 
 	local view = ui.presence(function(): string
-		if route.chat:get().name == "plugin" then
+		if route.chat:get().name == "plugin" or Control.visible() then
 			return "none"
 		end
 		return if in_session() then "session" else "home"
@@ -117,7 +118,7 @@ return function(props: Props): Node
 		return 0
 	end
 	local function show_wallpaper(): boolean
-		return home() and not on_plugin() and (not finish or not finish.clear())
+		return home() and not Control.visible() and not on_plugin() and (not finish or not finish.clear())
 	end
 	local function close_right(id: string?): number
 		return 8
@@ -537,7 +538,7 @@ return function(props: Props): Node
 	end)
 	local function sidebar_settled(): number
 		if not constellation.pinned:get() then
-			return constellation.RAIL_W
+			return if Control.visible() then 0 else constellation.RAIL_W
 		end
 		local f = fit.current:get()
 		return if f.sidebar and not shell_view.collapsed:get() then f.sidebar_limit else 0
@@ -2269,16 +2270,23 @@ return function(props: Props): Node
 				return away()
 			end,
 			HorizonDeck.Observatory(),
+			ui.show(Control.visible, function(): Node
+				return Control.View()
+			end),
 			ui.column {
 				w_full = true,
 				grow = 1,
 				min_w = 0,
 				min_h = 0,
 				hidden = function(): boolean
-					return HorizonDeck.is_observatory_open ~= nil and HorizonDeck.is_observatory_open()
+					return Control.visible() or HorizonDeck.is_observatory_open()
 				end,
 				split_area,
 			},
+			ui.show(function(): boolean
+				return not grouped() and not on_plugin() and not shell_view.expanded:get() and (Control.visible() or Control.show_dock:get())
+			end, function(): Node return Control.Dock() end),
+			Control.Dialogs(),
 		},
 		if props.settings
 			then ui.column {

@@ -534,6 +534,24 @@ ui.effect(function()
 	end
 end)
 
+-- A template may provide an overview at /. Explicit new-chat actions always
+-- select the draft, including when the router is already at the same path.
+M.home_view = ui.state("shell_home_view", "")
+function M.overview()
+	ui.batch(function()
+		M.home_view:set("overview")
+		if at().name ~= "home" then go("home") end
+	end)
+end
+
+-- Return to the existing composer without changing its project or device.
+function M.resume_draft()
+	ui.batch(function()
+		M.home_view:set("draft")
+		if at().name ~= "home" then go("home") end
+	end)
+end
+
 function M.new_chat(project: string?, device: string?)
 	if project == nil and device == nil then
 		project = narrowed_to()
@@ -556,6 +574,7 @@ function M.new_chat(project: string?, device: string?)
 		unchosen = asked ~= nil and project == nil
 	end
 	ui.batch(function()
+		M.home_view:set("draft")
 		if project then
 			chosen:set(project)
 		elseif unchosen then

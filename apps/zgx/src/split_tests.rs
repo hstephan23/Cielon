@@ -537,6 +537,204 @@ fn cielon_liquid_hover_does_not_repaint_the_window() {
 }
 
 #[test]
+fn cielon_horizon_mission_control_follows_real_sessions_and_drafts() {
+    let root = scratch("mission-home");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("horizon.mission_control"));
+    app.frames(30);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    assert!(app.find("#mission-control").is_some(), "{}", full_tree(&mut app));
+    assert!(app.find("#mission-empty").is_some());
+    assert!(app.host.run_command("navigator_chats"));
+    app.frames(30);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    for selector in ["#mission-card-nav1", "#mission-card-nav2", "#mission-dock", "#mission-projects", "#mission-agents"] {
+        let b = app.bounds(selector);
+        assert!(b.width > 12. && b.y > 0. && b.y + b.height <= H, "{selector} {b:?}");
+    }
+    assert!(app.find("#mission-next").is_none(), "two cards fit");
+    app.click("#mission-projects");
+    app.frames(22);
+    app.click("#mission-project-atlas");
+    app.frames(22);
+    assert!(app.find("#mission-card-nav2").is_none());
+    app.click("#mission-agents");
+    app.frames(20);
+    assert!(app.find("#mission-agent-nav1").is_some());
+    app.click("#mission-agent-nav1");
+    app.frames(32);
+    assert_eq!(state_of(&app, "horizon_observatory_open"), zgx_script::Value::Bool(false));
+    app.click("#mission-dock-home");
+    app.frames(35);
+    app.click("#mission-navigators");
+    app.frames(20);
+    app.click("#mission-gallery");
+    app.frames(25);
+    assert!(app.find("#mission-gallery-nav1").is_some());
+    assert!(app.find("#mission-gallery-nav2").is_none());
+    app.click("#mission-gallery-nav1");
+    app.frames(40);
+    assert!(app.find("#horizon-observatory").is_some(), "{:?}", app.error());
+    app.click("#mission-dock-home");
+    app.frames(35);
+    assert!(app.find("#mission-card-nav1").is_some());
+    app.click("#mission-dock-new");
+    app.frames(35);
+    assert!(app.find("#chat-home").is_some());
+    assert!(app.find("#mission-control").is_none());
+    app.click("#constellation-mission-control");
+    app.frames(25);
+    assert!(app.find("#mission-control").is_some());
+    app.click("#mission-dock-chats");
+    app.frames(25);
+    assert!(app.find("#mission-recent").is_some());
+    app.keys("Escape");
+    app.frames(25);
+    assert_eq!(state_of(&app, "mission_conversations"), zgx_script::Value::Bool(false));
+    assert!(app.host.run_command("horizon.design"));
+    app.frames(25);
+    app.click("#mission-swatch-3");
+    app.click("#mission-show-chats");
+    app.click("#mission-apply");
+    app.frames(25);
+    assert!(app.find("#mission-dock-chats").is_none());
+    assert!(app.host.run_command("shell.new_chat"));
+    app.frames(30);
+    assert!(app.find("#chat-home").is_some());
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_promotes_a_chat_without_retargeting_the_pending_draft() {
+    let root = scratch("mission-promote");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("horizon.mission_control"));
+    app.frames(25);
+    app.click("#mission-dock-chats");
+    app.frames(25);
+    app.click("#mission-recent-a1");
+    app.frames(30);
+    assert!(app.host.run_command("horizon.promote"));
+    app.frames(35);
+    assert!(app.find("#chat-home").is_some());
+    assert_eq!(state_of(&app, "navigator_new_kind").to_json(), r#""navigator""#);
+    let cargo = state_of(&app, "chat.composer.cargo").to_json();
+    assert!(cargo.contains(r#""a1""#), "{cargo}");
+    app.click("#mission-dock-home");
+    app.frames(25);
+    app.click("#mission-dock-new");
+    app.frames(25);
+    assert!(app.find("#chat-home").is_some());
+    assert_eq!(state_of(&app, "navigator_new_kind").to_json(), r#""navigator""#);
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_mission_control_filters_recent_conversations_in_streamer_mode() {
+    let root = scratch("mission-streamer");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("navigator_chats"));
+    assert!(app.host.run_command("horizon.mission_control"));
+    app.frames(35);
+    app.click("#mission-dock-chats");
+    app.frames(25);
+    assert!(app.find("#mission-recent-nav1").is_some());
+    assert!(app.find("#mission-recent-nav2").is_some());
+    let allowed = zgx_script::Value::from_json(r#"{"nav1":true}"#).unwrap();
+    app.host.set_state("screens/shell/streamer.luau::streamer_mode_allowed_chats", allowed).unwrap();
+    app.host.set_state("screens/shell/streamer.luau::streamer_mode_active", true.into()).unwrap();
+    app.frames(35);
+    assert!(app.find("#mission-recent-nav1").is_some());
+    assert!(app.find("#mission-recent-nav2").is_none());
+    assert!(app.find("#mission-card-nav2").is_none());
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_opens_an_orbit_with_a_full_rail_at_startup() {
+    let root = scratch("mission-startup");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let fixture = compose(&t, "cielon-horizon").join("shell_fixture.luau");
+    // Simulate a cached session feed that arrives before the shell is mounted.
+    // The rail computes its overflow immediately when it has more than four entries.
+    let source = std::fs::read_to_string(&fixture).unwrap();
+    let start = r#"local shell = require("@app/screens/shell")"#;
+    let cached = r#"
+for n = 1, 16 do
+    table.insert(model.chats, {
+        id = "nav" .. n, kind = "navigator", title = "Mission " .. n,
+        project = "atlas", device = "mac", status = "working", updated = NOW - n, created = NOW - HOUR,
+    })
+end
+publish()
+"#;
+    assert!(source.contains(start));
+    std::fs::write(&fixture, source.replace(start, &format!("{cached}{start}"))).unwrap();
+    let mut app = mount_at(&fixture, &root.join("state"));
+    assert!(app.host.run_command("horizon.all_navigators"));
+    app.frames(30);
+    app.click("#mission-gallery-nav16");
+    app.frames(40);
+    assert!(app.find("#horizon-obs-captain").is_some(), "{:?}", app.error());
+    assert_eq!(state_of(&app, "fixture_open_chat").to_json(), r#""nav16""#);
+}
+
+#[test]
+fn cielon_horizon_mission_control_browses_the_whole_fleet() {
+    let root = scratch("mission-fleet");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    let chats: Vec<_> = (0..16).map(|n| serde_json::json!({
+        "id": format!("cap-{n}"), "title": format!("Mission {n}"), "kind": "navigator",
+        "status": "done", "updated": 1_700_000_000 - n, "project": "proj-1"
+    })).collect();
+    let now = serde_json::json!({
+        "projects": [{ "id": "proj-1", "name": "Cielon", "path": "/tmp/cielon", "device": "local", "created": 1_700_000_000 }],
+        "chats": chats,
+        "children": { "cap-0": [{ "id": "worker", "parent": "cap-0", "title": "Test approval", "status": "approval" }] },
+        "archived": [], "devices": [], "places": { "pinned": [], "sections": [] }
+    });
+    app.host.set_state("sessions", zgx_script::Value::from_json(&now.to_string()).unwrap()).unwrap();
+    assert!(app.host.run_command("horizon.mission_control"));
+    app.frames(35);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    assert!(app.find("#mission-review-worker").is_some());
+    let x = app.bounds("#mission-card-cap-0").x;
+    for _ in 0..7 {
+        app.click("#mission-next");
+        app.frames(3);
+    }
+    app.frames(40);
+    assert!(near(app.bounds("#mission-card-cap-7").x, x));
+    app.keys("ArrowLeft");
+    app.frames(35);
+    assert!(near(app.bounds("#mission-card-cap-6").x, x));
+    app.host.set_state("motion_reduce", true.into()).unwrap();
+    for _ in 0..7 {
+        app.keys("ArrowLeft");
+        app.frames(2);
+    }
+    assert!(near(app.bounds("#mission-card-cap-15").x, x));
+    app.ui.scene.borrow_mut().resize(760., 660.);
+    assert!(app.host.run_command("theme_light"));
+    app.frames(20);
+    assert!(app.find("#mission-card-cap-0").is_some());
+    assert!(app.find("#mission-card-cap-1").is_none());
+    app.click("#mission-card-cap-0");
+    app.frames(40);
+    assert!(app.find("#horizon-observatory").is_some());
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
 fn cielon_horizon_constellation_rail_drawer_and_horizon_deck() {
     let root = scratch("horizon-shell");
     let t = root.join("templates");
@@ -753,11 +951,11 @@ fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
     assert_eq!(app.ui.scene.borrow().shader_uniforms(links).params[2], routes.params[2]);
 
     // Top 4 priority live tasks (t1 approval, t3 landable, t2 working, t4 planned) sit on the 4 main filaments;
-    // t5 sits in the +1 overflow popover so cards never collide.
+    // t5 has a secondary orbit slot and is also accessible in the list.
     for tid in ["t1", "t2", "t3", "t4"] {
         assert!(app.find(&format!("#horizon-station-{tid}")).is_some(), "pinned filament card {tid} must be mounted");
     }
-    assert!(app.find("#horizon-station-t5").is_none(), "5th live task overflows cleanly into cluster pill");
+    assert!(app.find("#horizon-orbit-extra-t5").is_some());
     for tid in ["t6", "t7", "t8"] {
         assert!(app.find(&format!("#horizon-station-{tid}")).is_none(), "landed task {tid} stays in landed popover");
     }
@@ -810,6 +1008,15 @@ fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
     // Restore desktop width: test approval popover, landed popover, and overflow popover.
     app.ui.scene.borrow_mut().resize(1240., 820.);
     app.frames(25);
+    let captain = middle(app.bounds("#horizon-obs-captain"));
+    let before = middle(app.bounds("#horizon-station-t1"));
+    app.click("#horizon-orbit-right");
+    app.frames(40);
+    let after = middle(app.bounds("#horizon-station-t1"));
+    assert!((before.0 - after.0).abs() + (before.1 - after.1).abs() > 60.);
+    assert_eq!(captain, middle(app.bounds("#horizon-obs-captain")));
+    app.click("#horizon-orbit-left");
+    app.frames(40);
     app.click("#horizon-alert-bar");
     app.frames(20);
     assert!(app.find("#horizon-alert-popover").is_some(), "clicking approval badge opens full command peek popover");
@@ -822,8 +1029,11 @@ fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
     app.frames(20);
     assert!(app.find("#horizon-overflow-popover").is_some(), "clicking +N more opens overflow workers popover");
 
-    // Click worker card t1 -> opens worker's full-height chat with two-part breadcrumb & Split button.
+    // Inspect a worker before opening its full-height chat.
     app.click("#horizon-station-t1");
+    app.frames(20);
+    assert!(app.find("#horizon-orbit-inspector").is_some(), "first click inspects the worker");
+    app.click("#horizon-orbit-open");
     app.frames(35);
     assert!(app.find("#horizon-observatory").is_none(), "entering worker chat closes observatory");
     assert!(app.find("#horizon-back-observatory").is_some(), "worker chat mounts <- Observatory breadcrumb");

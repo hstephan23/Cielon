@@ -23,6 +23,7 @@ local motion = require("@ds/motion")
 local CommandPalette = require("@ds/command_palette")
 local constellation = require("@app/screens/shell/constellation")
 local splits = require("@app/screens/shell/split")
+local Control = require("@app/screens/shell/mission_control")
 
 local TITLE_H = 38
 
@@ -133,6 +134,10 @@ return function(): Node
 		end
 	end
 	runs["shell.focus_composer"] = function()
+		if Control.visible() and not view.palette:peek() and not view.add_project:peek() then
+			Control.new_chat(false)
+			return
+		end
 		if CommandPalette.type_path() or view.palette:peek() or view.add_project:peek() then
 			return
 		end
@@ -394,6 +399,7 @@ return function(): Node
 			end
 		end
 	end
+	Control.register()
 	ui.command {
 		id = "horizon.toggle_mission",
 		title = "Toggle Mission Board",
@@ -535,6 +541,7 @@ return function(): Node
 					constellation.close_drawer()
 					return true
 				end
+				if Control.key(e) then return true end
 				local follow: any = boundary.load("@app/screens/chat/follow")
 				if follow and follow.on_escape and (follow.on_escape :: any)() == true then
 					return true
@@ -546,6 +553,7 @@ return function(): Node
 				local store: any = boundary.load("@app/screens/chat/store")
 				return store ~= nil and store.escape ~= nil and (store.escape :: any)() == true
 			end
+			if Control.key(e) then return true end
 			if e.key == "i" and not (e.editing or e.shift or e.cmd or e.alt or e.ctrl or e.meta or e["repeat"]) then
 				local name = route.current:peek().name
 				if name == "session" or name == "home" then
@@ -582,7 +590,7 @@ return function(): Node
 				constellation.Rail {
 					top = ds.TitleBar.bar_height,
 					hidden = function(): boolean
-						return in_settings() or constellation.pinned:get()
+						return in_settings() or constellation.pinned:get() or Control.visible()
 					end,
 				},
 				ui.show(function(): boolean

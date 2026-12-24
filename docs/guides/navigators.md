@@ -63,6 +63,16 @@ On the desktop **Ribbon Horizon** New Chat screen, switch the glass capsule abov
 
 ---
 
+## Mission Control in Cielon Horizon
+
+Choose **Cielon Horizon** in **Settings → Templates**, then open **Mission Control** from the sidebar or search for it with **⌘K** on Mac or **Ctrl+K** on Windows. Mission Control uses your existing sessions. Choose **New Navigator** to start your first mission.
+
+- Swipe horizontally, drag the cards, or use the arrow keys to browse your Navigators. Open **All Navigators** to see the gallery.
+- Select a request under **Needs your attention** to review it in the chat that asked. Opening the request leaves the decision to you.
+- Open a Navigator and drag the orbit to move its chats around the captain. Click a chat once to inspect it or double-click to open it. Up to eight live tasks can appear on the orbit. The task list keeps the rest accessible.
+- Search for **Design Mode** in the command palette to change the accent, sky, and dock shortcuts. The Home button on the dock returns to Mission Control.
+- In a regular chat, choose **Promote chat to Navigator** from the command palette to start a Navigator draft with a link to the original conversation. Review the draft before sending.
+
 ## Built-in & custom Fleet Presets
 
 All three built-in presets enable cross-harness review. The Reviewer gate determines whether a verdict is required before landing.
