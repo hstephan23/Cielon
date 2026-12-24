@@ -22,13 +22,18 @@ fn straight(c: vec4<f32>) -> vec4<f32> {
 }
 ]]
 
--- The full canvas is still except for the single wave sent out on dispatch.
+-- The chart has no idle clock. A one-shot shaderTime tween uses its whole
+-- part for the current directed edge (1..64) or fleet arrival (65), and
+-- its fractional part for progress. Integer values always render at rest.
 M.chart = ui.shader(COMMON .. [[
 fn fill(input: FillInput) -> vec4<f32> {
 	let p = input.p - input.size * 0.5;
 	let light = light_theme(input.params[1].rgb);
 	let signal = input.params[0].rgb;
 	let send = input.params[0].w;
+	let event = i32(input.time);
+	let progress = fract(input.time);
+	let success = mix(vec3(0.50, 0.96, 0.80), vec3(0.04, 0.57, 0.45), light);
 	let ink = mix(vec3(0.53, 0.74, 1.), vec3(0.13, 0.29, 0.52), light);
 	let radii = max(input.params[2].xy, vec2(1.));
 	let unit = max(radii.x, radii.y);
@@ -59,6 +64,17 @@ fn fill(input: FillInput) -> vec4<f32> {
 		let dots = 1. - smoothstep(0.08, 0.19, abs(fract(length(p) / 7.) - 0.5));
 		let weight = (1. - smoothstep(0.2, 1.1, ray)) * smoothstep(0.21, 0.5, radius);
 		c = paint(c, ink, weight * dots * 0.36);
+		if event == 65 && progress > 0. {
+			let along = (radius - mix(1., 0.16, smoothstep(0., 0.66, progress))) * local_scale;
+			let bead = exp(-0.033 * (ray*ray + along*along));
+			let tail = exp(-max(0., along) / 22.) * step(0., along) * exp(-ray*ray);
+			let power = smoothstep(0., 0.16, progress) * (1. - smoothstep(0.41, 0.65, progress));
+			c = paint(c, success, (bead + 0.62 * tail) * power);
+		}
+	}
+	if event == 65 && progress > 0. {
+		let flash = smoothstep(0.3, 0.6, progress) * (1. - smoothstep(0.6, 1., progress));
+		c = paint(c, mix(signal, success, 0.68), exp(-dot(q,q) * 6.) * flash * 0.48);
 	}
 
 	// Two source masks per component, one destination bit per seat. Only
@@ -66,6 +82,7 @@ fn fill(input: FillInput) -> vec4<f32> {
 	if radius > 0.53 && radius < 1.04 && count > 1. && any(input.params[3] > vec4(0.)) {
 		let sector = (atan2(q.x, q.y) - input.params[2].w) / TAU;
 		var link = 0.;
+		var pulse = 0.;
 		for (var i = 0; i < i32(count); i++) {
 			let bits = (u32(input.params[3][i/2]) >> u32((i%2)*8)) & 255u;
 			if bits == 0u { continue; }
@@ -82,9 +99,18 @@ fn fill(input: FillInput) -> vec4<f32> {
 				let arrow = max(abs(abs(across) + along * 0.63), abs(along + 3.) - 3.);
 				let distance_to_edge = min(abs(across), arrow);
 				link = max(link, 1. - smoothstep(0.14, 1.24, distance_to_edge));
+				if progress > 0. && event == 1 + 8*i + j {
+					let lag = (progress - f) * abs(arc) * TAU * local_scale;
+					let rr = lag*lag + across*across;
+					let head = 1. - smoothstep(5., 14., rr);
+					let tail = exp(-max(0., lag) / 21.) * step(0., lag) * exp(-across*across);
+					pulse = (head + 0.62 * exp(-rr / 62.) + tail)
+						* smoothstep(0., 0.1, progress) * (1. - smoothstep(0.9, 1., progress));
+				}
 			}
 		}
 		c = paint(c, mix(ink, signal, 0.25), 0.74 * link);
+		c = paint(c, success, pulse);
 	}
 
 	// A single star per cell, anchored to the instrument as the pane resizes.
@@ -405,15 +431,20 @@ type Drag = {
 	pan: boolean, x0: number, y0: number,
 }
 
--- Four one-byte pairs fit losslessly in the final WGSL parameter vector.
-local function routes(seats: { any }, selected: string): { number }
+local function sectors(seats: { any }): { [string]: number }
 	local n = #seats
-	local masks = { 0, 0, 0, 0 }
 	local ids: { [string]: number } = {}
 	local base = if n == 4 then math.pi / 4 elseif n == 2 then math.pi / 2 else 0
 	for i, seat in seats do
 		ids[seat.id] = math.round((bearing(i, n) - base) * n / TAU) % n
 	end
+	return ids
+end
+
+-- Four one-byte pairs fit losslessly in the final WGSL parameter vector.
+local function routes(seats: { any }, selected: string): { number }
+	local masks = { 0, 0, 0, 0 }
+	local ids = sectors(seats)
 	for _, seat in seats do
 		local dest = ids[seat.id]
 		for _, dep in seat.depends_on or {} do
@@ -427,7 +458,77 @@ local function routes(seats: { any }, selected: string): { number }
 	return masks
 end
 
-function M.axis(field: Ref, nav: () -> string, seats: () -> { any })
+-- Watch actual board transitions, not seat positions. A landed task can
+-- switch places with the worker it unblocks on the very same frame.
+local function mission_motion(field: Ref, nav: () -> string, board: () -> any, seats: () -> { any },
+	links: State<boolean>, pick: State<string>, convergence: State<number>)
+	local previous: any = nil
+	local pulse: Animation? = nil
+	local function stop(el: Element?)
+		if not pulse then return end
+		pulse:cancel()
+		pulse = nil
+		if el then anime.utils.set(el, { shaderTime = 0 }) end
+		anime.utils.remove(convergence)
+		convergence:set(0)
+	end
+	ui.on_cleanup(function() stop(nil) end)
+	ui.effect(function()
+		local el, level, b = field:get(), motion.level(), board()
+		if not el or level == 0 or ui.window.active:get() == false or type(b) ~= "table" then
+			stop(el)
+			previous = nil
+			return
+		end
+		local visible, selected, show = seats(), pick:get(), links:get()
+		local order, statuses = {}, {} :: { [string]: string }
+		for _, seat in visible do table.insert(order, seat.id) end
+		for _, task in b.tasks or {} do
+			if type(task) == "table" and task.id then statuses[task.id] = task.status end
+		end
+		local old = previous
+		local now = {
+			nav = nav(), mission = b.missionId, state = b.status, tasks = statuses,
+			order = table.concat(order, "\n"), selected = selected, show = show,
+		}
+		previous = now
+		if not old or old.nav ~= now.nav or old.mission ~= now.mission then
+			stop(el)
+			return
+		end
+		if old.order ~= now.order or selected ~= old.selected or show ~= old.show or old.state ~= now.state then stop(el) end
+		if now.state == "completed" and old.state == "active" then
+			local duration = if level == 2 then 920 else 660
+			pulse = anime.animate(el, { shaderTime = { 65, 66 }, duration = duration, ease = "linear" })
+			anime.animate(convergence, {
+				value = { 0, if level == 2 then 0.062 else 0.04, 0 }, duration = duration, ease = "inOutSine",
+			})
+			return
+		end
+		if not show or now.state ~= "active" then return end
+		for _, seat in visible do
+			if old.tasks[seat.id] ~= "planned" or statuses[seat.id] ~= "running" or not seat.depends_on then continue end
+			local ids = sectors(visible)
+			local source: number? = nil
+			for _, dep in seat.depends_on do
+				if statuses[dep] ~= "landed" then source = nil break end
+				if ids[dep] == nil or dep == seat.id then continue end
+				if ids[selected] and selected ~= dep and selected ~= seat.id then continue end
+				if not source or old.tasks[dep] ~= "landed" then source = ids[dep] end
+			end
+			if source then
+				stop(el)
+				local code = 1 + source * 8 + ids[seat.id]
+				pulse = anime.animate(el, {
+					shaderTime = { code, code + 1 }, duration = if level == 2 then 740 else 530, ease = "linear",
+				})
+				break -- Treat a wave of simultaneous starts as one cue.
+			end
+		end
+	end)
+end
+
+function M.axis(field: Ref, nav: () -> string, seats: () -> { any }, board: () -> any)
 	local id = nav()
 	local phase = ui.use_state(phases[id] or 0)
 	local pick = ui.use_state(picks[id] or "")
@@ -436,6 +537,8 @@ function M.axis(field: Ref, nav: () -> string, seats: () -> { any })
 	local x_shift = ui.use_state(if shifts[id] then shifts[id][1] else 0)
 	local y_shift = ui.use_state(if shifts[id] then shifts[id][2] else 0)
 	local held = ui.use_state(false)
+	local convergence = ui.use_state(0)
+	mission_motion(field, nav, board, seats, links, pick, convergence)
 	local drag: Drag? = nil
 	local spin: Animation? = nil
 	local target: number? = nil
@@ -454,9 +557,12 @@ function M.axis(field: Ref, nav: () -> string, seats: () -> { any })
 		local ry = math.max(1, math.min(h * 0.362, h / 2 - ch * 0.53 - 9))
 		local diameter = if n == 0 then math.clamp(math.min(w * 0.285, h - 72), 130, 304)
 			else math.clamp(math.min(rx * 0.79, ry * 0.96), 60, 196)
+		-- Only move the centers. Keep card widths and the hub stable so the
+		-- brief convergence cannot reflow labels or flip compact mode.
 		local z = zoom:get()
+		local radius = z * (1 - convergence:get())
 		return {
-			cx = w / 2, cy = h / 2, rx = rx * z, ry = ry * z, w = cw * z,
+			cx = w / 2, cy = h / 2, rx = rx * radius, ry = ry * radius, w = cw * z,
 			h = ch * z, diameter = diameter * z, count = n,
 		}
 	end)

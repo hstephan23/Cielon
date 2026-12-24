@@ -27,7 +27,9 @@
   "screens/shell/mission_cards.luau": "bd60acb658c79e45",
   "screens/shell/mission_control.luau": "bd60acb658c79e45",
   "screens/shell/mission_data.luau": "bd60acb658c79e45",
+  "screens/shell/mission_travel.luau": "bd60acb658c79e45",
   "screens/shell/page.luau": "8ac1b450948d57dc",
   "screens/shell/session_tabs.luau": "a90fd2431f2c4ca2",
-  "screens/shell/title_bar.luau": "eadb1d8d7d4a23ea"
+  "screens/shell/title_bar.luau": "eadb1d8d7d4a23ea",
+  "theme.luau": "eb566d70daeb2dd6"
 }

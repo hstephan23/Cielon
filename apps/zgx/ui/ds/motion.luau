@@ -2,12 +2,29 @@ local prefers = require("@self/prefers")
 
 local M = {}
 
+-- The Horizon shell opts in. Keep the preference separate from accessibility
+-- so turning Reduce Motion off restores the person's choice.
+M.horizon = false
+M.style = ui.persist("horizon_motion_style", "balanced")
 M.reduce = ui.persist("motion_reduce", false)
-function M.reduced(): boolean
+function M.accessibility_reduced(): boolean
 	return M.reduce:get() or prefers.reduced_motion:get()
 end
+function M.reduced(): boolean
+	return M.accessibility_reduced() or (M.horizon and M.style:get() == "minimal")
+end
 function M.reduced_now(): boolean
-	return M.reduce:peek() or prefers.reduced_motion:peek()
+	return M.reduce:peek() or prefers.reduced_motion:peek() or (M.horizon and M.style:peek() == "minimal")
+end
+
+local function level(style: string): number
+	return if style == "minimal" then 0 elseif style == "expressive" then 2 else 1
+end
+function M.level(): number
+	return if M.reduced() then 0 else level(M.style:get())
+end
+function M.level_now(): number
+	return if M.reduced_now() then 0 else level(M.style:peek())
 end
 M.FADE = 120
 

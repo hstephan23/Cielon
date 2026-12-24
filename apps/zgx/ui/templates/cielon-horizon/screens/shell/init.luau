@@ -20,6 +20,7 @@ local streamer = require("@app/screens/shell/streamer")
 local host = require("@app/screens/settings/host")
 local appearance = require("@app/screens/shell/appearance")
 local motion = require("@ds/motion")
+motion.horizon = true
 local CommandPalette = require("@ds/command_palette")
 local constellation = require("@app/screens/shell/constellation")
 local splits = require("@app/screens/shell/split")
@@ -51,6 +52,30 @@ local inbox_modal_used = ui.shared("shell.inbox_modal_used", false)
 local catch_up_modal_used = ui.shared("chat.catch_up_modal_used", false)
 local control_modal_used = ui.shared("chat.control_modal_used", false)
 
+local MODE_H, MODE_INSET = 30, 8
+local function sidebar_modes(): Node
+	local function segment(mode: constellation.SidebarMode, label: string): Node
+		local function selected(): boolean return constellation.mode:get() == mode end
+		return ui.button {
+			id = "horizon-sidebar-mode-" .. mode, role = "radio", label = label, checked = selected,
+			grow = 1, basis = 0, min_w = 0, h_full = true, items = "center", justify = "center",
+			rounded = "$radius.sm", cursor = "pointer",
+			bg = function() return if selected() then "$zeron.segmented.thumb" else "#00000000" end,
+			color = function() return if selected() then "$text.primary" else "$text.secondary" end,
+			hover = { color = "$text.primary" }, active = { bg = "$pressed" },
+			focus = { outline = 1, outline_offset = -1, outline_color = "$focus.ring" },
+			on_click = function() constellation.set_mode(mode) end,
+			ui.text { label, literal = true, text_size = "$font.size.sm", weight = "$font.weight.medium" },
+		}
+	end
+	return ui.row {
+		role = "radiogroup", label = "Sidebar mode", absolute = true,
+		left = MODE_INSET, right = MODE_INSET, bottom = MODE_INSET, h = MODE_H,
+		rounded = "$radius.md", bg = "$zeron.secondary.bg", p = "$zeron.space.hair",
+		segment("hidden", "Hidden"), segment("rail", "Rail"), segment("pinned", "Pinned"),
+	}
+end
+
 return function(): Node
 	route.make()
 	local files = view.files
@@ -67,18 +92,23 @@ return function(): Node
 		return not constellation.pinned:get() and constellation.drawer_open:get()
 	end)
 	local drawer_open_t = ui.state("horizon_drawer_open_t", if drawer_shown:peek() then 1 else 0)
-	local was_drawer_shown = drawer_shown:peek()
 	ui.effect(function()
-		local now = drawer_shown:get()
-		if now ~= was_drawer_shown then
-			was_drawer_shown = now
-			anime.animate(drawer_open_t, motion.params({
-				value = if now then 1 else 0,
-				duration = 200,
-				ease = "outCubic",
-			}) :: any)
+		local shown, level = drawer_shown:get(), motion.level()
+		local to = if shown then 1 else 0
+		-- A second ⌘B reverses the still-moving drawer from its current position.
+		anime.utils.remove(drawer_open_t)
+		local remaining = math.abs(to - drawer_open_t:peek())
+		if level == 0 or remaining < 0.01 then
+			drawer_open_t:set(to)
+		else
+			local ms = if shown then (if level == 2 then 250 else 190) else 150
+			anime.animate(drawer_open_t, {
+				value = to, duration = ms * math.sqrt(remaining),
+				ease = if shown then motion.PANEL_EASE else "outCubic",
+			})
 		end
 	end)
+	ui.on_cleanup(function() anime.utils.remove(drawer_open_t) end)
 	local bar_collapsed = ui.computed(function(): boolean
 		if route.current:get().name == "settings" then
 			return settings_collapsed:get()
@@ -590,7 +620,7 @@ return function(): Node
 				constellation.Rail {
 					top = ds.TitleBar.bar_height,
 					hidden = function(): boolean
-						return in_settings() or constellation.pinned:get() or Control.visible()
+						return in_settings() or constellation.mode:get() ~= "rail" or Control.visible()
 					end,
 				},
 				ui.show(function(): boolean
@@ -612,8 +642,8 @@ return function(): Node
 						ds.IconButton {
 							id = "horizon-unpin-sidebar",
 							icon = "pin",
-							label = "Unpin to Constellation Rail",
-							tooltip = "Unpin to Constellation Rail",
+							label = "Unpin sidebar",
+							tooltip = "Unpin and hide sidebar",
 							tooltip_side = "bottom",
 							size = "md",
 							tone = "bar",
@@ -668,8 +698,10 @@ return function(): Node
 					left = 0,
 					top = 0,
 					bottom = 0,
+					pb = ui.raw(MODE_H + MODE_INSET * 2, "space below the sidebar for its display modes"),
 					x = function(): number
-						return ui.raw((1 - drawer_open_t:get()) * -14, "smooth drawer glide")
+						local travel = if motion.level() == 2 then 48 else 24
+						return ui.raw((drawer_open_t:get() - 1) * travel, "glide with the sidebar reveal")
 					end,
 					opacity = drawer_open_t,
 					bg = function(): string
@@ -691,6 +723,7 @@ return function(): Node
 					boundary.screen(boundary.named("shell.boundary.screen.sidebar"), "@app/screens/shell/sidebar", function(Sidebar): Node
 						return Sidebar { collapsed = drawer_collapsed :: any, limit = sidebar_limit, direct = sidebar_direct, top = ds.TitleBar.bar_height }
 					end),
+					ui.show(constellation.drawer_open, sidebar_modes),
 					ui.show(function(): boolean
 						return constellation.drawer_open:get()
 					end, ui.div {
@@ -858,6 +891,18 @@ return function(): Node
 				exit = motion.transition({ opacity = 0, duration = 100 }),
 			}),
 		},
+		-- Only read the window while the palette is open. Closing it releases
+		-- the full-size backdrop immediately, including on a busy transcript.
+		ui.show(function(): boolean
+			return view.palette:get() and motion.level() > 0 and material.menus_see_through()
+		end, function(): Node
+			return ui.div {
+				id = "horizon-palette-backdrop", absolute = true, left = 0, right = 0, top = 0, bottom = 0,
+				pointer_events = "none", aria_hidden = true,
+				backdrop_blur = if motion.level_now() == 2 then 7 else 4,
+				enter = { opacity = { 0, 1 }, duration = 120, ease = "outQuad" },
+			}
+		end),
 		ds.toast.Host {},
 		MenuAt.Host {},
 		boundary.screen(boundary.named("shell.boundary.screen.update_watch"), "@app/screens/engine/update", function(update): Node

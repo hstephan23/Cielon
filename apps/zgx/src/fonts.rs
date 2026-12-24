@@ -96,6 +96,9 @@ mod tests {
         assert!(is_fixed_width(&face(include_bytes!("../fonts/GeistMono-Medium.ttf"))));
         assert!(!is_fixed_width(&face(include_bytes!("../fonts/Geist.ttf"))));
         assert!(!is_fixed_width(&face(include_bytes!("../fonts/InstrumentSerif-Regular.ttf"))));
+        assert!(is_fixed_width(&face(include_bytes!("../fonts/AzeretMono-Regular.ttf"))));
+        assert!(is_fixed_width(&face(include_bytes!("../fonts/AzeretMono-Medium.ttf"))));
+        assert!(!is_fixed_width(&face(include_bytes!("../fonts/Exo2-Regular.ttf"))));
     }
 
     #[test]

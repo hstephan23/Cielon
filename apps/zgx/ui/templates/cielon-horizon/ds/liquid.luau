@@ -331,6 +331,8 @@ function M.theme(base: { [string]: any }?): { [string]: any }?
 		if is_default then
 			local palette = if kind == "light" then SOLID_LIGHT else SOLID_DARK
 			for k, v in palette do t[k] = v end
+			t["zeron.composer.solid"] = palette["zeron.composer.tint"]
+			t["zeron.menu.solid"] = palette["zeron.menu.tint"]
 			-- The title bar and margin continue the same paper as the solo chat.
 			t["zeron.window"] = palette["zeron.inset.bg"]
 			return t
@@ -346,14 +348,20 @@ function M.theme(base: { [string]: any }?): { [string]: any }?
 			local sheet = p.card or p.background
 			local shell = p.shell or p.background
 			local raised = p.raised or sheet
+			local light = kind == "light"
+			local composer_bg = if light then sheet else colors.mix(sheet, raised, 0.18)
+			local island_bg = colors.mix(sheet, raised, if light then 0.20 else 0.24)
+			local menu_bg = colors.mix(sheet, raised, if light then 0.08 else 0.32)
 			t["zeron.window"] = shell
 			t["zeron.inset.bg"] = sheet
 			t["zeron.inset.active"] = sheet
 			t["zeron.inset.inactive"] = colors.mix(sheet, shell, 0.35)
 			t["zeron.sidebar.tint"] = shell
-			t["zeron.island.tint"] = raised
-			t["zeron.composer.tint"] = raised
-			t["zeron.menu.tint"] = raised
+			t["zeron.composer.tint"] = composer_bg
+			t["zeron.composer.solid"] = composer_bg
+			t["zeron.island.tint"] = island_bg
+			t["zeron.menu.tint"] = menu_bg
+			t["zeron.menu.solid"] = menu_bg
 		end
 		return t
 	end

@@ -27,6 +27,7 @@ local Glass = require("@ds/glass")
 local constellation = require("@app/screens/shell/constellation")
 local HorizonDeck = require("@app/screens/chat/horizon_deck")
 local Control = require("@app/screens/shell/mission_control")
+local Travel = require("@app/screens/shell/mission_travel")
 
 export type Props = {
 	files: State<boolean>,
@@ -537,8 +538,9 @@ return function(props: Props): Node
 		return props.files:get() and (in_session() or on_plugin() or home()) and fit.current:get().right
 	end)
 	local function sidebar_settled(): number
-		if not constellation.pinned:get() then
-			return if Control.visible() then 0 else constellation.RAIL_W
+		local mode = constellation.mode:get()
+		if mode ~= "pinned" then
+			return if mode == "rail" and not Control.visible() then constellation.RAIL_W else 0
 		end
 		local f = fit.current:get()
 		return if f.sidebar and not shell_view.collapsed:get() then f.sidebar_limit else 0
@@ -2286,6 +2288,7 @@ return function(props: Props): Node
 			ui.show(function(): boolean
 				return not grouped() and not on_plugin() and not shell_view.expanded:get() and (Control.visible() or Control.show_dock:get())
 			end, function(): Node return Control.Dock() end),
+			Travel.Overlay(),
 			Control.Dialogs(),
 		},
 		if props.settings

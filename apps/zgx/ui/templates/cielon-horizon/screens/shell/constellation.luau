@@ -1,15 +1,16 @@
--- Cielon Horizon: slim Constellation Rail + floating Sidebar Drawer state.
--- Keeps active Navigators (as circular Captain portraits with live status rings)
--- and Projects docked quietly along the left edge, while the full Sidebar glides
--- open as a translucent glass drawer on demand (or pins side-by-side).
+-- Horizon starts with the dock alone. The sidebar drawer can also reveal
+-- a slim Constellation Rail or pin the full sidebar beside the workspace.
 
 local finish = require("@ds/decoration").glass
 local ds = require("@ds")
 local Menu = require("@ds/menu")
+local ContextMenu = require("@ds/context_menu")
 local Icon = require("@ds/icon")
 local control = require("@ds/control")
 local sessions = require("@account/sessions")
 local navigator = require("@account/navigator")
+local NavIdentity = require("@app/screens/chat/navigator_identity")
+local boundary = require("@app/screens/shell/boundary")
 local route = require("@app/screens/shell/route")
 local view = require("@app/screens/shell/view")
 local sharing = require("@app/screens/shell/sidebar_sharing")
@@ -24,8 +25,16 @@ local M = {}
 M.RAIL_W = 54
 M.DRAWER_W = 280
 
+export type SidebarMode = "hidden" | "rail" | "pinned"
+M.mode = ui.persist("horizon_sidebar_mode", "hidden" :: SidebarMode)
+M.pinned = ui.computed(function(): boolean return M.mode:get() == "pinned" end)
 M.drawer_open = ui.state("horizon_drawer_open", false)
-M.pinned = ui.state("horizon_sidebar_pinned", false)
+
+function M.set_mode(next_mode: SidebarMode)
+	if next_mode == "pinned" then view.collapsed:set(false) end
+	M.mode:set(next_mode)
+	M.drawer_open:set(false)
+end
 
 function M.open_drawer()
 	if not M.pinned:peek() then
@@ -35,8 +44,7 @@ end
 
 function M.toggle_drawer()
 	if M.pinned:peek() then
-		M.pinned:set(false)
-		M.drawer_open:set(false)
+		M.set_mode("hidden")
 	else
 		M.drawer_open:set(not M.drawer_open:peek())
 	end
@@ -49,9 +57,7 @@ function M.close_drawer()
 end
 
 function M.toggle_pin()
-	local next_pin = not M.pinned:peek()
-	M.pinned:set(next_pin)
-	M.drawer_open:set(false)
+	M.set_mode(if M.pinned:peek() then "hidden" else "pinned")
 end
 
 local NO_PROJECT = "::no_project"
@@ -70,6 +76,8 @@ local URGENCY: { [string]: number } = {
 type NavEntry = {
 	id: string,
 	title: string,
+	captain_name: string,
+	palette: navigator.NavigatorPalette,
 	avatar_src: string,
 	status: string?,
 	active_crew: number,
@@ -113,6 +121,11 @@ local function oldest_checkout(p: any, all: { any }): any
 	return best
 end
 
+local function avatar_src(c: sessions.Chat): string
+	local avatar = if type(c.navigator) == "table" then c.navigator.avatar else nil
+	return navigator.avatar_src(if type(avatar) == "string" and avatar ~= "" then avatar else c.navigator_avatar, c.id)
+end
+
 local nav_items = ui.computed(function(): { NavEntry }
 	local now = sessions.now:get()
 	local all_p = now.projects or {}
@@ -132,7 +145,9 @@ local nav_items = ui.computed(function(): { NavEntry }
 			table.insert(out, {
 				id = c.id,
 				title = if type(c.title) == "string" and c.title ~= "" then c.title else "Navigator",
-				avatar_src = navigator.avatar_src(c.navigator_avatar, c.id),
+				captain_name = navigator.chat_name(c, c.navigator),
+				palette = navigator.chat_palette(c, c.navigator),
+				avatar_src = avatar_src(c),
 				status = st :: any,
 				active_crew = crew,
 				project_name = if c.project then proj_names[c.project] else nil,
@@ -322,6 +337,8 @@ type RecentEntry = {
 	branch: string?,
 	status: string?,
 	is_navigator: boolean,
+	captain_name: string?,
+	palette: navigator.NavigatorPalette?,
 	avatar_src: string?,
 	updated: number,
 }
@@ -350,15 +367,6 @@ local recent_chats_list = ui.computed(function(): { RecentEntry }
 		if asks[c.id] == "approval" or asks[c.id] == "input" then
 			st = asks[c.id]
 		end
-		local ava: string? = nil
-		if is_nav then
-			local aid = if type(c.navigator) == "table" and type(c.navigator.avatar) == "string" and c.navigator.avatar ~= ""
-				then c.navigator.avatar
-				elseif type(c.navigator_avatar) == "string" and c.navigator_avatar ~= ""
-				then c.navigator_avatar
-				else nil
-			ava = navigator.avatar_for(aid, c.id).src
-		end
 		table.insert(out, {
 			id = c.id,
 			title = if type(c.title) == "string" and c.title ~= "" then c.title else (if is_nav then "Navigator" else "Untitled chat"),
@@ -366,7 +374,9 @@ local recent_chats_list = ui.computed(function(): { RecentEntry }
 			branch = if type(c.branch) == "string" and c.branch ~= "" then c.branch else nil,
 			status = st,
 			is_navigator = is_nav,
-			avatar_src = ava,
+			captain_name = if is_nav then navigator.chat_name(c, c.navigator) else nil,
+			palette = if is_nav then navigator.chat_palette(c, c.navigator) else nil,
+			avatar_src = if is_nav then avatar_src(c) else nil,
 			updated = if type(c.updated) == "number" then c.updated else 0,
 		})
 	end
@@ -442,6 +452,28 @@ local active_project_group = ui.computed(function(): string?
 end)
 
 M.recent = recent_chats_list
+
+function M.entry_title(e: NavEntry | RecentEntry): string
+	local name = e.captain_name
+	return if name and e.title ~= name then `{name} · {e.title}` else e.title
+end
+
+-- The rail, overflow and both recent-chat menus share the same live portrait.
+function M.portrait(cur: () -> (NavEntry | RecentEntry), size: number): Node
+	return ui.image {
+		src = function(): string return cur().avatar_src or "" end,
+		w = size, h = size, fit = "cover", rounded = "$radius.full", shrink = 0,
+		layer_shader = NavIdentity.PORTRAIT_TINT,
+		layer_on = function(): boolean
+			local palette = cur().palette
+			return palette ~= nil and palette.is_custom
+		end,
+		layer_params = function(): { { number } }
+			local palette = cur().palette
+			return if palette then NavIdentity.tint_params(palette) else {}
+		end,
+	}
+end
 
 local function status_color(st: string?, active_crew: number?): string?
 	if st == "approval" or st == "input" then
@@ -520,7 +552,7 @@ local function navigator_orb(first: NavEntry, row: State<NavEntry>): Node
 	end
 	local function tip(): string
 		local e = cur()
-		local parts = { e.title }
+		local parts = { M.entry_title(e) }
 		if e.project_name then
 			table.insert(parts, e.project_name)
 		end
@@ -533,7 +565,7 @@ local function navigator_orb(first: NavEntry, row: State<NavEntry>): Node
 		end
 		return table.concat(parts, " · ")
 	end
-	return ui.button {
+	local orb = ui.button {
 		id = `constellation-nav-{id}`,
 		w = ui.raw(38, "constellation captain hit target"),
 		h = ui.raw(38, "constellation captain hit target"),
@@ -544,7 +576,7 @@ local function navigator_orb(first: NavEntry, row: State<NavEntry>): Node
 		rounded = "$radius.full",
 		cursor = "pointer",
 		label = function(): string
-			return cur().title
+			return M.entry_title(cur())
 		end,
 		tooltip = ds.Tooltip { tip },
 		tooltip_placement = { side = "right", align = "center", offset = 6 },
@@ -562,8 +594,8 @@ local function navigator_orb(first: NavEntry, row: State<NavEntry>): Node
 			local e = cur()
 			if e.status == "approval" or e.status == "input" then
 				return "$zeron.status.approval"
-			elseif is_selected() then
-				return "$accent"
+			elseif is_selected() or e.palette.is_custom then
+				return ui.raw(e.palette.color, "Navigator portrait accent")
 			elseif e.status == "working" or e.active_crew > 0 then
 				return "$zeron.status.working"
 			end
@@ -580,17 +612,7 @@ local function navigator_orb(first: NavEntry, row: State<NavEntry>): Node
 				Deck.open_observatory(id, false)
 			end
 		end,
-		ui.presence(function(): string
-			return cur().avatar_src
-		end, function(src: string): Node
-			return ui.image {
-				src = src,
-				w = ui.raw(30, "constellation captain portrait"),
-				h = ui.raw(30, "constellation captain portrait"),
-				fit = "cover",
-				rounded = "$radius.full",
-			}
-		end),
+		M.portrait(cur, 30),
 		ui.show(function(): boolean
 			return cur().project_hue ~= nil
 		end, function(): Node
@@ -653,6 +675,26 @@ local function navigator_orb(first: NavEntry, row: State<NavEntry>): Node
 				end),
 			}
 		end),
+	}
+	return ContextMenu {
+		shrink = 0,
+		items = function(): { ContextMenu.Entry }
+			return {
+				{ label = "Open Observatory", icon = "star", on_select = function()
+					M.close_drawer()
+					Deck.open_observatory(id, false)
+				end },
+				{ label = "Open Navigator chat", icon = "chat-round-line", on_select = function()
+					M.close_drawer()
+					Deck.open_chat(id, id)
+				end },
+				{ label = "Rename & color…", icon = "pen", on_select = function()
+					local Control: any = boundary.load("@app/screens/shell/mission_control")
+					if Control then Control.edit_navigator(id) end
+				end },
+			}
+		end,
+		orb,
 	}
 end
 
@@ -988,14 +1030,7 @@ M.Rail = ui.component(function(props: { top: (() -> number)?, hidden: (() -> boo
 							return if e.is_navigator and e.avatar_src then e.avatar_src else ""
 						end, function(src: string): Node
 							if src ~= "" then
-								return ui.image {
-									src = src,
-									w = 18,
-									h = 18,
-									fit = "cover",
-									rounded = "$radius.full",
-									shrink = 0,
-								}
+								return M.portrait(cur, 18)
 							end
 							return ui.div {
 								w = ui.raw(6, "recent chat status dot"),
@@ -1012,7 +1047,7 @@ M.Rail = ui.component(function(props: { top: (() -> number)?, hidden: (() -> boo
 							min_w = 0,
 							ds.FadeText {
 								function(): string
-									return cur().title
+									return M.entry_title(cur())
 								end,
 								w_full = true,
 								text_size = "$font.size.xs",
@@ -1145,20 +1180,13 @@ M.Rail = ui.component(function(props: { top: (() -> number)?, hidden: (() -> boo
 							M.close_drawer()
 							route.open_session(item.id)
 						end,
-						ui.image {
-							src = cur().avatar_src,
-							w = 22,
-							h = 22,
-							fit = "cover",
-							rounded = "$radius.full",
-							shrink = 0,
-						},
+						M.portrait(cur, 22),
 						ui.column {
 							grow = 1,
 							min_w = 0,
 							ds.FadeText {
 								function(): string
-									return cur().title
+									return M.entry_title(cur())
 								end,
 								w_full = true,
 								text_size = "$font.size.xs",

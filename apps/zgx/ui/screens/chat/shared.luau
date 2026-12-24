@@ -17,6 +17,11 @@ local AttachmentMentions = require("@ds/attachment_mentions")
 local Carried = require("@app/screens/chat/carried")
 local M = {}
 
+-- The prompt may resume an existing draft. Animate the one real composer,
+-- keeping its attachments, selection, undo history and input focus intact.
+M.prompt_origin = { x = 0, y = 0 }
+M.prompt_lift = ui.state("horizon_prompt_lift", 0)
+
 M.text = ui.shared("chat.composer.text", "")
 M.atoms = ui.shared("chat.composer.atoms", {} :: { ComposerAtoms.AtomEntry })
 M.cargo = ui.shared("chat.composer.cargo", {} :: { any })

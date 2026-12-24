@@ -1199,7 +1199,7 @@ fn navigator_home_and_settings_render_cleanly() {
         "Navigator controls ({controls:?}) must sit cleanly below composer ({composer:?})"
     );
 
-    // #home-navigator-controls renders the clean 3-item strip with NO duplicate "Icon:" button
+    // The identity pill opens the editor without a separate "Icon:" button.
     let control_buttons = zgx_script::driver::find_all(
         &app.ui,
         &app.handle,
@@ -1208,9 +1208,10 @@ fn navigator_home_and_settings_render_cleanly() {
     .unwrap();
     assert_eq!(
         control_buttons.len(),
-        3,
-        "Navigator controls strip should render exactly 3 buttons (Fleet preset, Mission options, Configure fleet)"
+        4,
+        "Navigator controls should show Navigator identity, Fleet preset, Mission options, and Configure fleet"
     );
+    assert!(app.find("#home-navigator-identity").is_some());
     assert!(app.find("#home-navigator-controls >> role:button \"Fleet preset\"").is_some());
     assert!(app.find("#home-navigator-options").is_some());
     assert!(app.find("#home-navigator-configure").is_some());
@@ -1813,6 +1814,36 @@ fn navigator_displays_engine_presets_as_fleets_without_renaming_custom_presets()
 }
 
 #[test]
+fn navigator_home_identity_customizes_name_and_resets_only_the_color() {
+    let mut app = mount();
+    let config = |app: &TestApp| -> serde_json::Value {
+        assert!(app.host.run_command("settings_stub.navigator_config"));
+        let calls = stub_calls_json(app);
+        let payload = calls.last().unwrap().strip_prefix("navigator.new_config:").unwrap();
+        serde_json::from_str(payload).unwrap()
+    };
+    app.click("#home-kind-switch >> \"Navigator\"");
+    app.frames(15);
+    app.click("#home-navigator-identity");
+    app.frames(10);
+    app.type_text("#navigator-name-input", "Polaris");
+    let initial_hue = state_json(&app, "navigator_new_accent_hue");
+    app.click("#navigator-color-try-another");
+    app.frames(5);
+    let custom = config(&app);
+    assert_eq!(custom["name"], "Polaris");
+    assert!(custom["accentHue"].as_u64().is_some_and(|h| h < 360), "{custom}");
+    assert_ne!(custom["accentHue"], initial_hue);
+
+    app.click("#navigator-color-reset");
+    app.frames(5);
+    let reset = config(&app);
+    assert_eq!(reset["name"], "Polaris");
+    assert!(reset.get("accentHue").is_none(), "{reset}");
+    assert_navigator_clean(&app);
+}
+
+#[test]
 fn navigator_home_inherits_the_profile_until_a_choice_is_made() {
     let mut app = mount();
     let config = |app: &TestApp| -> serde_json::Value {
@@ -2074,6 +2105,8 @@ fn navigator_new_navigator_button_from_session_rolls_a_new_random_captain() {
     assert!(horizon.host.run_command("shell.session_1"));
     horizon.frames(20);
     assert!(horizon.find("#chat-home").is_none());
+    horizon.host.set_state("horizon_sidebar_mode", "rail".into()).unwrap();
+    horizon.frames(15);
     horizon.click("#constellation-new-navigator");
     horizon.frames(20);
     assert_eq!(state_json(&horizon, "navigator_new_kind"), "navigator");
@@ -4165,4 +4198,82 @@ fn navigator_mission_accessible_from_cmd_r_panel_home() {
     app.keys("Escape");
     app.frames(15);
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn horizon_bundles_and_defaults_to_exo_2_and_azeret_mono() {
+    use crate::plugins::{live, looks, official};
+
+    // Every bundled font (including Exo 2 and Azeret Mono faces) must parse cleanly.
+    let parsed: Vec<_> = crate::fonts().collect::<Result<Vec<_>, _>>().expect("all bundled fonts parse");
+    assert!(parsed.len() >= 20, "expected Geist, Exo 2, Azeret Mono, and Instrument Serif faces");
+
+    let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let root = tempfile::tempdir().expect("tempdir");
+    let templates = root.path().join("templates");
+    live::sync_zeron(&ui, &templates).expect("sync_zeron");
+    let installed = official::install(&ui, &templates);
+    assert!(installed.iter().any(|id| id == "cielon-horizon"));
+
+    // Horizon's theme.luau contributes font tokens only (no extra theme entry).
+    let look = looks::Cache::default().look(&templates, "cielon-horizon");
+    for scheme in ["light", "dark"] {
+        assert_eq!(look[scheme]["tokens"]["font"]["sans"], "Exo 2", "{scheme}");
+        assert_eq!(look[scheme]["tokens"]["font"]["mono"], "Azeret Mono", "{scheme}");
+        assert!(look[scheme].get("palette").is_none(), "{scheme} must not add a palette");
+    }
+
+    // Mount composed Horizon shell and verify resolved theme tokens & Appearance defaults.
+    live::compose(&templates, "cielon-horizon", &Default::default(), false).expect("compose cielon-horizon");
+    let live_dir = templates.join(live::LIVE);
+    for entry in std::fs::read_dir(&ui).expect("read ui dir").flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".luau") && !live_dir.join(&name).exists() {
+            std::fs::copy(entry.path(), live_dir.join(&name)).expect("copy fixture");
+        }
+    }
+    let fixture = live_dir.join("shell_fixture.luau");
+    let mut horizon = TestApp::new(|runtime| {
+        crate::plugins::lend_design_system(ScriptHost::new(runtime, fixture.clone()), &fixture)
+    });
+    horizon.ui.scene.borrow_mut().resize(1240., 860.);
+    horizon.frames(30);
+    assert!(horizon.host.run_command("settings_stub.read_theme"));
+    horizon.frames(5);
+    let t = state_json(&horizon, "settings_stub_window_theme");
+    assert_eq!(t["theme_sans"], "Exo 2", "Horizon default sans token must resolve to Exo 2");
+    assert_eq!(t["theme_mono"], "Azeret Mono", "Horizon default mono token must resolve to Azeret Mono");
+    assert_eq!(t["code_family"], "Azeret Mono", "Horizon code_family() must default to Azeret Mono");
+    assert_eq!(t["sans"], serde_json::Value::Null, "no explicit user font override yet");
+    assert_eq!(t["mono"], serde_json::Value::Null, "no explicit user font override yet");
+
+    // Appearance pickers show Default (Exo 2) and Default (Azeret Mono).
+    assert!(horizon.host.run_command("settings_stub.sign_in"));
+    assert!(horizon.host.run_command("shell.settings"));
+    horizon.frames(25);
+    horizon.click("#settings-nav >> role:tab \"Appearance\"");
+    horizon.frames(30);
+    assert!(
+        horizon.find("#settings-page >> role:button \"Interface font\" >> \"Default (Exo 2)\"").is_some(),
+        "Horizon Interface font picker must advertise Default (Exo 2)"
+    );
+    assert!(
+        horizon.find("#settings-page >> role:button \"Code font\" >> \"Default (Azeret Mono)\"").is_some(),
+        "Horizon Code font picker must advertise Default (Azeret Mono)"
+    );
+    assert_eq!(horizon.error(), None);
+
+    // Default Cielon v3 remains Geist / Geist Mono.
+    let base_fixture = ui.join("shell_fixture.luau");
+    let default_app = TestApp::new(|runtime| {
+        crate::plugins::lend_design_system(ScriptHost::new(runtime, base_fixture.clone()), &base_fixture)
+    });
+    default_app.ui.scene.borrow_mut().resize(1240., 860.);
+    default_app.frames(30);
+    assert!(default_app.host.run_command("settings_stub.read_theme"));
+    default_app.frames(5);
+    let dt = state_json(&default_app, "settings_stub_window_theme");
+    assert_eq!(dt["theme_sans"], "Geist", "Default Cielon v3 sans must remain Geist");
+    assert_eq!(dt["theme_mono"], "Geist Mono", "Default Cielon v3 mono must remain Geist Mono");
+    assert_eq!(dt["code_family"], "Geist Mono");
 }

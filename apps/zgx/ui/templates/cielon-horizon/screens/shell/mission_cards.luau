@@ -2,23 +2,28 @@
 -- the whole row. Only the cards intersecting the viewport need a live subtree.
 local ds = require("@ds")
 local control = require("@ds/control")
+local ContextMenu = require("@ds/context_menu")
 local motion = require("@ds/motion")
+local Travel = require("@app/screens/shell/mission_travel")
 local navigator = require("@account/navigator")
+local NavIdentity = require("@app/screens/chat/navigator_identity")
 
 local M = {}
 
 export type Item = {
 	id: string, name: string, title: string, avatar: string?, project: string, count: number,
+	custom_name: string?, accent_hue: number?, palette: navigator.NavigatorPalette?,
+	nav_config: { [string]: any }?, project_id: string?,
 	status: string, needs: boolean, working: boolean, marks: { string },
 }
 export type Props = {
 	items: () -> { Item },
 	width: () -> number,
 	open: (string) -> (),
+	edit: ((Item) -> ())?,
 }
 
--- Light, highlight, midtone, shadow. The colors belong to the portrait, not
--- its position in the carousel or the user's navigator name.
+-- Original light, highlight, midtone and shadow for items without a palette.
 local COLORS = {
 	{ "#a1dcff", "#487ce3", "#473690", "#151933" },
 	{ "#fff2ab", "#ffb038", "#a76319", "#42250f" },
@@ -75,25 +80,46 @@ local function art_color(c: string): string
 	return ui.raw(c, "ink over the dark Navigator illustration in either theme")
 end
 
-local function portrait(avatar: string, lift: State<number>, width: () -> number): Node
+local function portrait(id: string, avatar: string, item: () -> Item, lift: State<number>, width: () -> number): Node
 	local index = tonumber(string.match(avatar, "^navigator_agent_(%d+)_")) or 1
+	local function palette(): navigator.NavigatorPalette
+		return item().palette or navigator.palette_for(avatar, nil, id)
+	end
 	local function side(): number
 		return math.min(166, width() * 0.48)
 	end
 	return ui.div {
 		absolute = true, left = 0, right = 0, top = 0, bottom = 0,
 		rounded = RADIUS, pointer_events = "none", aria_hidden = true,
-		bg = art_color("#17181f"), bg_shader = SKY, shader_params = COLORS[index] or COLORS[1],
-		ui.image {
-			src = navigator.avatar_src(avatar), fit = "contain",
+		-- Only rebuild the static fill when its palette changes. Keep the
+		-- portrait and its hover animation mounted during a recolor.
+		ui.presence(function(): number
+			local p = item().palette
+			return if p and p.is_custom then p.hue else -1
+		end, function(): Node
+			local p = item().palette
+			return ui.div {
+				id = "mission-card-sky-" .. id, w_full = true, h_full = true, rounded = RADIUS,
+				bg = art_color("#17181f"), bg_shader = SKY,
+				shader_params = if p then { p.light, p.hi, p.mid, p.lo } else COLORS[index] or COLORS[1],
+			}
+		end, { absolute = true, left = 0, top = 0, right = 0, bottom = 0, pointer_events = "none" }),
+		ui.div {
 			absolute = true,
 			right = function(): number return ui.raw(width() * .012, "captain inset") end,
 			top = function(): number return ui.raw(82 - side() / 2, "center the captain above the footer") end,
 			w = function(): number return ui.raw(side(), "captain square") end,
 			h = function(): number return ui.raw(side(), "captain square") end,
-			y = function(): number return -9 * lift:get() end,
-			scale = function(): number return 1 + .075 * lift:get() end,
-			rotate = function(): number return -3 * lift:get() end,
+			Travel.portrait(id, "mission-card-portrait-" .. id, ui.image {
+				w_full = true, h_full = true,
+				src = navigator.avatar_src(avatar), fit = "contain",
+				layer_shader = NavIdentity.PORTRAIT_TINT,
+				layer_on = function(): boolean return palette().is_custom end,
+				layer_params = function(): { { number } } return NavIdentity.tint_params(palette()) end,
+				y = function(): number return -9 * lift:get() end,
+				scale = function(): number return 1 + .075 * lift:get() end,
+				rotate = function(): number return -3 * lift:get() end,
+			}),
 		},
 	}
 end
@@ -118,12 +144,25 @@ end
 
 type Slot = { item: Item, at: number }
 
+function M.menu_items(open: () -> (), edit: (() -> ())?): { ContextMenu.Entry }
+	local entries: { ContextMenu.Entry } = {
+		{ label = "Open Navigator", icon = "star", on_select = open },
+	}
+	if edit then
+		table.insert(entries, { label = "Rename & color…", icon = "pen", on_select = edit })
+	end
+	return entries
+end
+
 local function card(id: string, slot: State<Slot>, width: () -> number, x: () -> number,
-	edge: () -> number, moving: State<boolean>, open: () -> ()): Node
+	edge: () -> number, moving: State<boolean>, open: () -> (), edit: (() -> ())?): Node
 	local function item(): Item return slot:get().item end
 	local function padding(): number return if width() < 292 then 15 else 21 end
 	local function inset(): number return ui.raw(padding(), "card content inset") end
 	local hovered = ui.use_state(false)
+	local focused = ui.use_state(false)
+	local function focus() focused:set(true) end
+	local function blur() focused:set(false) end
 	local lift = ui.use_state(0)
 	ui.effect(function()
 		local to = if hovered:get() and not moving:get() and not motion.reduced() then 1 else 0
@@ -135,21 +174,16 @@ local function card(id: string, slot: State<Slot>, width: () -> number, x: () ->
 		end
 	end)
 	ui.on_cleanup(function() anime.utils.remove(lift) end)
-	return ui.div {
+	local face = ui.div {
 		id = "mission-card-" .. id, class = "mission-card",
-		absolute = true, left = 0, top = ui.raw(17, "room for the rising portrait"),
-		w = function(): number return ui.raw(width(), "responsive Navigator card") end,
-		h = ui.raw(CARD_H, "Navigator card height"),
-		x = x, y = function(): number return -3 * lift:get() end,
-		scale = function(): number return 1 - .075 * edge() end,
-		opacity = function(): number return 1 - .62 * edge() ^ 2 end,
+		w_full = true, h_full = true, relative = true,
 		rounded = RADIUS, role = "button", focusable = true, focus = control.ring,
 		label = function(): string
 			local n = item()
 			return n.name .. " · " .. n.title .. " · " .. n.status
 		end,
 		cursor = function(): Cursor return if moving:get() then "grabbing" else "pointer" end,
-		on_hover = function(inside: boolean) hovered:set(inside) end,
+		on_focus = focus, on_blur = blur,
 		on_click = open,
 		on_key = function(e: KeyEvent): boolean
 			if e.key ~= "Enter" and e.key ~= " " then return false end
@@ -159,7 +193,7 @@ local function card(id: string, slot: State<Slot>, width: () -> number, x: () ->
 		ui.presence(function(): string
 			return navigator.avatar_for(item().avatar, id).id
 		end, function(avatar: string): Node
-			return portrait(avatar, lift, width)
+			return portrait(id, avatar, item, lift, width)
 		end),
 		ui.row {
 			absolute = true, left = inset, top = ui.raw(20, "card status inset"),
@@ -225,11 +259,41 @@ local function card(id: string, slot: State<Slot>, width: () -> number, x: () ->
 			pointer_events = "none",
 		},
 	}
+	-- Sibling targets keep editing (including keyboard activation) separate
+	-- from opening the card. Both travel with the carousel.
+	return ui.div {
+		absolute = true, left = 0, top = ui.raw(17, "room for the rising portrait"),
+		w = function(): number return ui.raw(width(), "responsive Navigator card") end,
+		h = ui.raw(CARD_H, "Navigator card height"),
+		x = x, y = function(): number return -3 * lift:get() end,
+		scale = function(): number return 1 - .075 * edge() end,
+		opacity = function(): number return 1 - .62 * edge() ^ 2 end,
+		on_hover = function(inside: boolean) hovered:set(inside) end,
+		ContextMenu {
+			w_full = true, h_full = true,
+			items = function() return M.menu_items(open, edit) end,
+			face,
+			if edit then ui.div {
+				absolute = true, top = "$space.3", right = "$space.3",
+				ui.button {
+					id = "mission-card-edit-" .. id, label = "Rename or change color", tooltip = "Rename or change color",
+					w = 28, h = 28, p = 0, items = "center", justify = "center", rounded = "$radius.full", cursor = "pointer",
+					bg = art_color("#17181f99"), hover = { bg = art_color("#17181fd9") }, focus = control.ring,
+					opacity = function(): number return if (hovered:get() or focused:get()) and not moving:get() then 1 else 0 end,
+					on_focus = focus, on_blur = blur, on_click = edit,
+					ds.Icon { name = "pen", size = 14, color = art_color("#ffffff") },
+				},
+			} else nil,
+		},
+	}
 end
 
 -- Keep the selected *identity* when leaving for a conversation. The engine
 -- can insert or reorder more recent sessions before the user returns.
 local front_id: string? = nil
+function M.remember(id: string)
+	front_id = id
+end
 type Controls = {
 	step: (number) -> (),
 	press: (number) -> (),
@@ -481,7 +545,9 @@ M.View = ui.component(function(props: Props): Node
 		end
 		return card(id, slot, width, x, edge, moving, function()
 			if not suppress_click then props.open(id) end
-		end)
+		end, if props.edit then function()
+			if props.edit and not suppress_click then props.edit(slot:peek().item) end
+		end else nil)
 	end
 
 	return ui.div {

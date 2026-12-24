@@ -95,11 +95,15 @@ local function font_picker(kind: "interface" | "code", value: State<string>, lab
 		items = function(): { any }
 			local chosen = value:get()
 			local own = ui.theme.get(token)
+			local default_name = if type(own) == "string" and own ~= "" then own else fallback
 			local out: { any } = {
-				{ value = "", label = ui.t("settings.appearance.font_default", { name = if type(own) == "string" and own ~= "" then own else fallback }):get() },
+				{ value = "", label = ui.t("settings.appearance.font_default", { name = default_name }):get() },
 			}
 			local listed = chosen == ""
 			local seen: { [string]: boolean } = { [""] = true }
+			if chosen ~= default_name then
+				seen[default_name] = true
+			end
 			for _, font in installed:get() or {} do
 				if (kind == "interface" or font.mono) and type(font.family) == "string" and not seen[font.family] then
 					seen[font.family] = true

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use zgx::{
     input::{InputEvent, Modifiers, PointerButton},
-    scene::Rect,
+    scene::{Color, NodeKind, Rect},
 };
 use zgx_script::{ScriptHost, testing::TestApp};
 
@@ -536,6 +536,209 @@ fn cielon_liquid_hover_does_not_repaint_the_window() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
+fn horizon_palette(app: &TestApp, id: &str) -> &'static cielon_theme::ThemeVariant {
+    use cielon_theme::catalog::{choice_of, describe, find_builtin};
+    let theme = cielon_theme::builtin_registry().variant(id).unwrap();
+    let choice = choice_of(&find_builtin(&theme.family_id).unwrap());
+    let library = describe(&Default::default(), &[], &choice, None);
+    app.host.set_state("themes.library", crate::plugins::json_value(&library)).unwrap();
+    app.ui.theme().set(if theme.appearance.is_dark() { "theme-dark" } else { "theme-light" }).unwrap();
+    app.frames(30);
+    theme
+}
+
+fn horizon_fill(app: &mut TestApp, selector: &str) -> Color {
+    let id = app.target(selector).unwrap();
+    match app.ui.scene.borrow().kind(id) {
+        NodeKind::Panel { quad, .. } | NodeKind::Quad(quad) => quad.fill,
+        other => panic!("{selector} paints no surface: {other:?}"),
+    }
+}
+
+#[test]
+fn cielon_horizon_solid_composer_blends_the_selected_palette() {
+    let root = scratch("horizon-composer");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    app.click("#mission-dock-home");
+    app.frames(30);
+    assert!(app.find("#mission-create >> \"New Navigator\"").is_some());
+    app.click("#mission-create");
+    app.frames(30);
+    assert!(app.find("#chat-home").is_some());
+    assert_eq!(state_of(&app, "navigator_new_kind"), zgx_script::Value::from("navigator"));
+    assert_horizon_dock_only(&mut app);
+    // The wallpaper exposes the composer's tray, which uses the same fill as the input.
+    assert!(app.host.run_command("fixture.wallpaper"));
+    for id in ["cielon-dark", "cielon-light", "nord", "catppuccin-mocha"] {
+        let theme = horizon_palette(&app, id);
+        let p = &theme.colors;
+        let dark = theme.appearance.is_dark();
+        let bg = if dark { p.card.mix(p.raised, 0.18) } else { p.card };
+        let expected = Color(bg.r, bg.g, bg.b, bg.a);
+        assert!(p.text.contrast(bg) >= 4.5, "{id} composer text");
+        // Solid Horizon must agree across the material's tint and solid token paths.
+        for frosted in [true, false] {
+            app.host.set_state("frosted", frosted.into()).unwrap();
+            app.frames(25);
+            assert_eq!(horizon_fill(&mut app, ".composer-tray"), expected, "{id}, frosted={frosted}");
+            if dark {
+                assert_eq!(horizon_fill(&mut app, "#home-kind-segmented"), expected, "{id} mode switcher");
+            }
+        }
+    }
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_mission_control_follows_the_theme_unless_a_swatch_is_selected() {
+    use zgx::theme::tok;
+    let root = scratch("mission-accent");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("horizon.mission_control"));
+    assert_eq!(state_of(&app, "mission_accent"), zgx_script::Value::from(""));
+    let theme = app.ui.theme().clone();
+    let check = |app: &mut TestApp, bg: Color, ink: Color| {
+        assert_eq!(horizon_fill(app, "#mission-dock-face-new"), bg);
+        let button = app.target("#mission-dock-new").unwrap();
+        let sky = app.target("#mission-sky").unwrap();
+        let scene = app.ui.scene.borrow();
+        let mut icon = None;
+        scene.walk(button, |item| {
+            if let NodeKind::Svg(svg) = scene.kind(item.id) {
+                icon = svg.color();
+            }
+            true
+        });
+        assert_eq!(icon, Some(ink));
+        let rgba = [bg.0, bg.1, bg.2, bg.3].map(|v| v as f32 / 255.);
+        assert_eq!(scene.shader_uniforms(sky).params[0], rgba);
+    };
+    for id in ["cielon-dark", "cielon-light"] {
+        horizon_palette(&app, id);
+        check(&mut app, theme.color(tok::ACCENT), theme.color(tok::ACCENT_TEXT));
+    }
+    let select = |app: &mut TestApp, swatch: &str| {
+        assert!(app.host.run_command("horizon.design"));
+        app.frames(25);
+        assert_eq!(horizon_fill(app, "#mission-swatch-0"), app.ui.theme().color(tok::ACCENT));
+        for i in 1..=6 {
+            assert!(app.find(&format!("#mission-swatch-{i}")).is_some());
+        }
+        app.click(swatch);
+        app.click("#mission-apply");
+        app.frames(25);
+    };
+    select(&mut app, "#mission-swatch-3");
+    check(&mut app, Color(0x8f, 0xde, 0xd5, 255), Color(0x12, 0x14, 0x1d, 255));
+    select(&mut app, "#mission-swatch-0");
+    assert_eq!(state_of(&app, "mission_accent"), zgx_script::Value::from(""));
+    check(&mut app, theme.color(tok::ACCENT), theme.color(tok::ACCENT_TEXT));
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+fn assert_horizon_dock_only(app: &mut TestApp) {
+    assert!(app.find("#mission-dock").is_some());
+    assert!(app.bounds("#horizon-constellation-rail").width < 1.);
+    assert!(app.bounds("#shell-sidebar").width < 1.);
+}
+
+#[test]
+fn cielon_horizon_mission_dock_wave_keeps_click_targets_still() {
+    let root = scratch("mission-dock-wave");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("horizon.mission_control"));
+    app.frames(30);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    let button = app.find("#mission-dock-new").unwrap();
+    let hit = app.ui.scene.borrow().hit_bounds(button);
+    let faces = |app: &mut TestApp| {
+        ["home", "projects", "new", "chats", "settings"].map(|id| {
+            let face = app.find(&format!("#mission-dock-face-{id}")).unwrap();
+            app.ui.scene.borrow().transformed_bounds(face)
+        })
+    };
+    let rest = faces(&mut app);
+    assert_eq!(rest[2], hit);
+    app.hover("#mission-dock-new");
+    app.frames(18);
+    let raised = faces(&mut app);
+    assert_eq!(app.ui.scene.borrow().hit_bounds(button), hit);
+    assert!(raised[2].width > rest[2].width * 1.2 && raised[2].y < rest[2].y - 9., "{raised:?}");
+    for [near, far] in [[1, 0], [3, 4]] {
+        assert!(raised[2].width > raised[near].width && raised[near].width > raised[far].width, "{raised:?}");
+    }
+    // Moving across the dock should retarget the wave, even before it has settled.
+    app.hover("#mission-dock-home");
+    app.frames(3);
+    app.hover("#mission-dock-settings");
+    app.frames(22);
+    let right = faces(&mut app);
+    assert!(right[4].width > right[3].width && right[3].width > right[2].width, "{right:?}");
+    pointer(&mut app, InputEvent::PointerMove { x: 5., y: 5. });
+    app.frames(36);
+    assert_eq!(faces(&mut app), rest);
+    app.host.set_state("motion_reduce", true.into()).unwrap();
+    app.hover("#mission-dock-new");
+    app.frames(20);
+    assert_eq!(faces(&mut app), rest);
+    app.click("#mission-dock-new");
+    app.frames(30);
+    assert!(app.find("#chat-home").is_some());
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_mission_dock_wave_respects_customization() {
+    let root = scratch("mission-dock-custom");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("horizon.design"));
+    app.frames(25);
+    app.click("#mission-show-wave");
+    app.click("#mission-apply");
+    app.frames(25);
+    assert_eq!(state_of(&app, "mission_dock_wave"), false.into());
+    let face_width = |app: &mut TestApp| {
+        let id = app.find("#mission-dock-face-new").unwrap();
+        app.ui.scene.borrow().transformed_bounds(id).width
+    };
+    let rest = face_width(&mut app);
+    app.hover("#mission-dock-new");
+    app.frames(22);
+    assert_eq!(face_width(&mut app), rest);
+
+    assert!(app.host.run_command("horizon.design"));
+    app.frames(25);
+    app.click("#mission-show-projects");
+    app.click("#mission-show-wave");
+    app.click("#mission-apply");
+    app.frames(25);
+    assert!(app.find("#mission-dock-projects").is_none());
+    app.hover("#mission-dock-home");
+    app.frames(22);
+    // With Projects hidden, Quick prompt should now be Home's immediate neighbor.
+    assert!(face_width(&mut app) > rest * 1.1);
+    app.hover("#mission-dock-new");
+    app.frames(22);
+    let lifted = face_width(&mut app);
+    let (x, y) = middle(app.bounds("#mission-dock-new"));
+    let button = PointerButton::Primary;
+    pointer(&mut app, InputEvent::PointerDown { x, y, button });
+    app.frames(8);
+    assert!(face_width(&mut app) < lifted);
+    pointer(&mut app, InputEvent::PointerUp { x, y, button });
+    app.frames(25);
+    assert!(app.find("#chat-home").is_some());
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
 #[test]
 fn cielon_horizon_mission_control_follows_real_sessions_and_drafts() {
     let root = scratch("mission-home");
@@ -547,6 +750,7 @@ fn cielon_horizon_mission_control_follows_real_sessions_and_drafts() {
     assert!(app.error().is_none(), "{:?}", app.error());
     assert!(app.find("#mission-control").is_some(), "{}", full_tree(&mut app));
     assert!(app.find("#mission-empty").is_some());
+    assert_horizon_dock_only(&mut app);
     assert!(app.host.run_command("navigator_chats"));
     app.frames(30);
     assert!(app.error().is_none(), "{:?}", app.error());
@@ -566,6 +770,7 @@ fn cielon_horizon_mission_control_follows_real_sessions_and_drafts() {
     app.click("#mission-agent-nav1");
     app.frames(32);
     assert_eq!(state_of(&app, "horizon_observatory_open"), zgx_script::Value::Bool(false));
+    assert_horizon_dock_only(&mut app);
     app.click("#mission-dock-home");
     app.frames(35);
     app.click("#mission-navigators");
@@ -577,6 +782,7 @@ fn cielon_horizon_mission_control_follows_real_sessions_and_drafts() {
     app.click("#mission-gallery-nav1");
     app.frames(40);
     assert!(app.find("#horizon-observatory").is_some(), "{:?}", app.error());
+    assert_horizon_dock_only(&mut app);
     app.click("#mission-dock-home");
     app.frames(35);
     assert!(app.find("#mission-card-nav1").is_some());
@@ -584,7 +790,8 @@ fn cielon_horizon_mission_control_follows_real_sessions_and_drafts() {
     app.frames(35);
     assert!(app.find("#chat-home").is_some());
     assert!(app.find("#mission-control").is_none());
-    app.click("#constellation-mission-control");
+    assert_horizon_dock_only(&mut app);
+    app.click("#mission-dock-home");
     app.frames(25);
     assert!(app.find("#mission-control").is_some());
     app.click("#mission-dock-chats");
@@ -595,7 +802,6 @@ fn cielon_horizon_mission_control_follows_real_sessions_and_drafts() {
     assert_eq!(state_of(&app, "mission_conversations"), zgx_script::Value::Bool(false));
     assert!(app.host.run_command("horizon.design"));
     app.frames(25);
-    app.click("#mission-swatch-3");
     app.click("#mission-show-chats");
     app.click("#mission-apply");
     app.frames(25);
@@ -603,6 +809,341 @@ fn cielon_horizon_mission_control_follows_real_sessions_and_drafts() {
     assert!(app.host.run_command("shell.new_chat"));
     app.frames(30);
     assert!(app.find("#chat-home").is_some());
+    assert_horizon_dock_only(&mut app);
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+fn horizon_navigators(label: &str) -> (TestApp, serde_json::Value) {
+    let root = scratch(label);
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    let avatar = "navigator_agent_01_glacier_blue";
+    let now = serde_json::json!({
+        "state": "ready",
+        "projects": [{ "id": "p", "name": "Cielon", "device": "mac", "path": "/tmp/cielon", "created": 1 }],
+        "chats": [
+            { "id": "nav1", "kind": "navigator", "title": "Run checks", "project": "p", "updated": 3,
+              "status": "working", "navigator": { "avatar": avatar, "name": "Nova", "accentHue": 0,
+                "crewPresetId": "cross-review", "workerAccess": "readOnly", "requireReviewer": false } },
+            { "id": "nav2", "kind": "navigator", "title": "Review changes", "project": "p", "updated": 2,
+              "status": "approval", "navigator": { "avatar": avatar, "name": "Sage", "accentHue": 120 } },
+            { "id": "nav3", "kind": "navigator", "title": "Draft notes", "project": "p", "updated": 1,
+              "navigator_avatar": avatar }
+        ],
+        "children": {}, "devices": [], "archived": [], "places": { "pinned": [], "sections": [] }
+    });
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    assert!(app.host.run_command("horizon.mission_control"));
+    app.frames(35);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    (app, now)
+}
+
+fn horizon_portrait_shift(app: &mut TestApp, scope: &str) -> Option<i32> {
+    let id = app.target(scope).unwrap();
+    let scene = app.ui.scene.borrow();
+    let mut portraits = Vec::new();
+    scene.walk(id, |item| {
+        if let NodeKind::Image(_) = scene.kind(item.id) {
+            // ui.image puts its layer on a wrapper around the decoded bitmap.
+            let tint = std::iter::once(item.id)
+                .chain(scene.ancestors(item.id))
+                .take_while(|&n| n != id)
+                .find_map(|n| scene.layer_shader(n).filter(|l| l.shader.is_some()));
+            portraits.push(tint.map(|layer| {
+                let [radians, enabled, _, _] = layer.uniforms.params[0];
+                assert_eq!(enabled, 1., "{scope}");
+                radians.to_degrees().round() as i32
+            }));
+        }
+        true
+    });
+    assert_eq!(portraits.len(), 1, "expected one portrait under {scope}");
+    portraits[0]
+}
+
+const GLACIER_SKY: [u32; 4] = [0xa1dcff, 0x487ce3, 0x473690, 0x151933];
+
+fn assert_horizon_card_sky(app: &mut TestApp, nav: &str, colors: [u32; 4]) {
+    let sky = app.target(&format!("#mission-card-sky-{nav}")).unwrap();
+    let actual = app.ui.scene.borrow().shader_uniforms(sky).params;
+    let expected = colors.map(|rgb| {
+        let [_, r, g, b] = rgb.to_be_bytes();
+        [r, g, b, 255].map(|v| v as f32 / 255.)
+    });
+    assert_eq!(actual, expected, "sky for {nav}");
+}
+
+fn assert_horizon_captain(app: &mut TestApp, name: &str, shift: Option<i32>, glow: [f32; 3]) {
+    assert_eq!(app.text("#horizon-obs-captain"), name);
+    assert!(text_box(app, "#horizon-obs-mission-pill", name).is_some());
+    assert_eq!(horizon_portrait_shift(app, "#horizon-obs-captain"), shift);
+    for selector in ["#horizon-chart", "#horizon-instrument"] {
+        let id = app.target(selector).unwrap();
+        let params = app.ui.scene.borrow().shader_uniforms(id).params[0];
+        assert_eq!(params[..3], glow, "{selector} for {name}");
+    }
+}
+
+#[test]
+fn cielon_horizon_navigator_identity_follows_each_chat_with_the_same_portrait() {
+    let (mut app, mut now) = horizon_navigators("horizon-captains");
+    let fleet = [("nav1", "Nova", Some(140)), ("nav2", "Sage", Some(-100)), ("nav3", "Atlas", None)];
+    for (id, name, shift) in fleet {
+        let card = format!("#mission-card-{id}");
+        assert!(app.find(&format!("{card} >> \"{name}\"")).is_some(), "{card} {name}");
+        assert_eq!(horizon_portrait_shift(&mut app, &card), shift, "{name}");
+    }
+    assert_horizon_card_sky(&mut app, "nav1", [0xf9a4a4, 0xdd3636, 0x794225, 0x281313]);
+    assert_horizon_card_sky(&mut app, "nav2", [0xa4f9a4, 0x36dd36, 0x257942, 0x132813]);
+    assert_horizon_card_sky(&mut app, "nav3", GLACIER_SKY);
+    assert!(text_box(&mut app, "#mission-review-nav2", "Sage").is_some());
+    app.click("#mission-agents");
+    app.frames(20);
+    assert!(text_box(&mut app, "#mission-agent-nav1", "Nova").is_some());
+    app.click("#mission-navigators");
+    app.frames(20);
+    app.click("#mission-gallery");
+    app.frames(25);
+    for (id, name, shift) in fleet {
+        let tile = format!("#mission-gallery-{id}");
+        assert_eq!(app.text(&tile), name);
+        assert_eq!(horizon_portrait_shift(&mut app, &tile), shift);
+    }
+    app.click("#mission-gallery-nav1");
+    app.frames(30);
+    assert_horizon_captain(&mut app, "Nova", Some(140), [0.964, 0.316, 0.316]);
+
+    // A feed update must recolor the mounted hub, even when its image URL and chat ID stay put.
+    let hub = app.target("#horizon-instrument").unwrap();
+    now["chats"][0]["navigator"]["name"] = "Indigo".into();
+    now["chats"][0]["navigator"]["accentHue"] = 240.into();
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    app.frames(20);
+    assert_eq!(app.target("#horizon-instrument").unwrap(), hub);
+    assert_horizon_captain(&mut app, "Indigo", Some(20), [0.316, 0.316, 0.964]);
+    app.click("#mission-dock-home");
+    app.frames(30);
+    app.click("#mission-card-nav2");
+    app.frames(30);
+    assert_horizon_captain(&mut app, "Sage", Some(-100), [0.316, 0.964, 0.316]);
+    app.click("#mission-dock-home");
+    app.frames(30);
+    app.click("#mission-card-nav3");
+    app.frames(30);
+    assert_horizon_captain(&mut app, "Atlas", None, [0.24, 0.85, 1.]);
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+fn horizon_identity_writes(app: &TestApp) -> Vec<serde_json::Value> {
+    state_of(app, "settings_stub_calls")
+        .list()
+        .iter()
+        .filter_map(|entry| {
+            let zgx_script::Value::Str(s) = entry else { return None };
+            let payload = s.strip_prefix("sessions.set_navigator:")?;
+            payload.starts_with('{').then(|| serde_json::from_str(payload).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn cielon_horizon_navigator_identity_dialog_saves_and_resets_independent_fields() {
+    let (mut app, mut now) = horizon_navigators("horizon-edit-navigator");
+    let edit = |app: &mut TestApp| {
+        app.hover("#mission-card-nav1");
+        app.frames(22);
+        assert!(app.shown("#mission-card-edit-nav1"));
+        app.click("#mission-card-edit-nav1");
+        app.frames(24);
+        assert!(app.shown("#mission-edit-navigator-dialog"), "{:?}", app.error());
+        assert!(app.find("#horizon-observatory").is_none(), "edit must not open the card");
+        assert!(app.find("#mission-edit-navigator-dialog >> role:slider").is_some());
+    };
+    let save = |app: &mut TestApp, n: usize| {
+        app.click("#mission-edit-navigator-save");
+        app.frames(25);
+        assert!(!app.shown("#mission-edit-navigator-dialog"), "{:?}", app.error());
+        let writes = horizon_identity_writes(app);
+        assert_eq!(writes.len(), n);
+        let last = writes.last().unwrap();
+        assert_eq!(last["kind"], "navigator");
+        assert_eq!(last["id"], "nav1");
+        last["navigator"].clone()
+    };
+    edit(&mut app);
+    assert_eq!(app.text("#navigator-identity-preview"), "Nova");
+    app.fill("#navigator-name-input", "  Sky    Lantern  ");
+    app.click("#navigator-color-try-another");
+    app.frames(10);
+    let another = horizon_portrait_shift(&mut app, "#navigator-identity-preview");
+    assert!(another.is_some() && another != Some(140));
+    app.click("#navigator-color-swatch-2");
+    app.frames(10);
+    let shift = horizon_portrait_shift(&mut app, "#navigator-identity-preview").unwrap();
+    let hue = (220 + shift).rem_euclid(360);
+
+    // An unrelated setting may change while the sheet is open.
+    now["chats"][0]["navigator"]["maxConcurrentWorkers"] = 6.into();
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    app.frames(8);
+    let mut expected = now["chats"][0]["navigator"].clone();
+    expected["name"] = "Sky Lantern".into();
+    expected["accentHue"] = hue.into();
+    let saved = save(&mut app, 1);
+    assert_eq!(saved, expected);
+
+    // The settings stub records writes. Feed each response back as the engine would.
+    now["chats"][0]["navigator"] = saved;
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    app.frames(15);
+    assert!(app.find("#mission-card-nav1 >> \"Sky Lantern\"").is_some());
+    assert_eq!(horizon_portrait_shift(&mut app, "#mission-card-nav1"), Some(shift));
+    edit(&mut app);
+    app.click("#navigator-color-reset");
+    app.frames(8);
+    assert_eq!(horizon_portrait_shift(&mut app, "#navigator-identity-preview"), None);
+    expected.as_object_mut().unwrap().remove("accentHue");
+    let reset = save(&mut app, 2);
+    assert_eq!(reset, expected);
+    now["chats"][0]["navigator"] = reset;
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    app.frames(15);
+    assert_horizon_card_sky(&mut app, "nav1", GLACIER_SKY);
+    assert_eq!(horizon_portrait_shift(&mut app, "#mission-card-nav1"), None);
+    edit(&mut app);
+    app.fill("#navigator-name-input", "   ");
+    app.fill("#navigator-color-hex", "#ff0000");
+    app.frames(8);
+    assert_eq!(app.text("#navigator-identity-preview"), "Atlas");
+    expected.as_object_mut().unwrap().remove("name");
+    expected["accentHue"] = 0.into();
+    assert_eq!(save(&mut app, 3), expected);
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_navigator_identity_menu_routes_share_the_editor() {
+    let (mut app, mut now) = horizon_navigators("horizon-identity-routes");
+    let menu = |app: &mut TestApp, selector: &str, open: &str| {
+        let id = app.target(selector).unwrap();
+        let point = middle(app.ui.scene.borrow().hit_bounds(id));
+        zgx_script::driver::right_click_at(&mut app.ui, point);
+        app.frames(18);
+        assert!(app.find(&format!("role:menuitem \"{open}\"")).is_some(), "{selector} {:?}", app.error());
+        app.click("role:menuitem \"Rename & color…\"");
+    };
+    let cancel = |app: &mut TestApp, name: &str| {
+        app.frames(30);
+        assert!(app.shown("#mission-edit-navigator-dialog"), "{:?}", app.error());
+        assert_eq!(app.text("#navigator-identity-preview"), name);
+        app.keys("Escape");
+        app.frames(20);
+        assert!(!app.shown("#mission-edit-navigator-dialog"));
+        assert!(horizon_identity_writes(app).is_empty());
+    };
+
+    menu(&mut app, "#mission-card-nav1", "Open Navigator");
+    cancel(&mut app, "Nova");
+    app.click("#mission-gallery");
+    app.frames(25);
+    menu(&mut app, "#mission-gallery-nav2", "Open Navigator");
+    cancel(&mut app, "Sage");
+    assert!(!app.shown("#mission-gallery-grid"));
+    app.click("#mission-dock-chats");
+    app.frames(25);
+    assert_eq!(horizon_portrait_shift(&mut app, "#mission-recent-nav2"), Some(-100));
+    app.keys("Escape");
+    app.frames(20);
+
+    app.host.set_state("horizon_sidebar_mode", "rail".into()).unwrap();
+    app.click("#mission-card-nav1");
+    app.frames(30);
+    app.click("#horizon-obs-customize");
+    cancel(&mut app, "Nova");
+    menu(&mut app, "#horizon-obs-captain", "Open Navigator chat");
+    cancel(&mut app, "Nova");
+    assert!(app.shown("#horizon-observatory"), "cancel must not navigate away");
+    app.click("#horizon-breadcrumb");
+    app.frames(22);
+    assert_eq!(horizon_portrait_shift(&mut app, "#horizon-recent-item-nav2"), Some(-100));
+    app.keys("Escape");
+    app.frames(20);
+    app.click("#horizon-obs-captain");
+    app.frames(30);
+    for target in ["#horizon-open-observatory", "#horizon-back-observatory", "#constellation-nav-nav1"] {
+        assert_eq!(horizon_portrait_shift(&mut app, target), Some(140), "{target}");
+    }
+    assert!(app.find("#horizon-chat-switcher >> \"Nova\"").is_some());
+    app.click("#horizon-chat-switcher");
+    app.frames(22);
+    app.click("#horizon-switch-customize");
+    cancel(&mut app, "Nova");
+
+    // Edit a different Navigator without switching chats. An overflow entry uses flattened data.
+    menu(&mut app, "#constellation-nav-nav2", "Open Observatory");
+    cancel(&mut app, "Sage");
+    assert_eq!(state_of(&app, "fixture_open_chat"), "nav1".into());
+    for i in 4..=5 {
+        now["chats"].as_array_mut().unwrap().push(serde_json::json!({
+            "id": format!("nav{i}"), "kind": "navigator", "title": format!("Mission {i}"), "updated": 5 - i,
+            "navigator_avatar": "navigator_agent_01_glacier_blue", "navigator_name": format!("Pilot {i}"),
+            "navigator_accent_hue": 240
+        }));
+    }
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    app.frames(20);
+    app.click("#constellation-recent-chats");
+    app.frames(20);
+    assert_eq!(horizon_portrait_shift(&mut app, "#constellation-recent-nav2"), Some(-100));
+    app.keys("Escape");
+    app.frames(20);
+    app.click("#constellation-nav-overflow");
+    app.frames(20);
+    assert_eq!(horizon_portrait_shift(&mut app, "#constellation-overflow-nav-nav5"), Some(20));
+    assert_eq!(app.text("#constellation-overflow-nav-nav5"), "Pilot 5 · Mission 5");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_sidebar_mode_and_dock_preference_persist_independently() {
+    let root = scratch("horizon-sidebar");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let fixture = compose(&t, "cielon-horizon").join("shell_fixture.luau");
+    let storage = root.join("state");
+    let mut app = mount_at(&fixture, &storage);
+    assert!(app.host.run_command("shell.toggle_sidebar"));
+    app.frames(30);
+    app.click("#horizon-sidebar-mode-rail");
+    app.frames(30);
+    assert!(app.bounds("#horizon-constellation-rail").width > 50.);
+    assert!(app.find("#mission-dock").is_some());
+    app.click("#constellation-mission-control");
+    app.frames(30);
+    assert!(app.bounds("#horizon-constellation-rail").width < 1.);
+    assert!(app.host.run_command("horizon.design"));
+    app.frames(25);
+    app.click("#mission-show-dock");
+    app.click("#mission-apply");
+    app.frames(25);
+    assert!(app.find("#mission-dock").is_some(), "Mission Control always keeps its dock");
+    app.host.save();
+    drop(app);
+
+    let mut app = mount_at(&fixture, &storage);
+    assert!(app.host.run_command("shell.session_1"));
+    app.frames(30);
+    assert!(app.find("#horizon-regular-pill").is_some());
+    assert!(app.bounds("#horizon-constellation-rail").width > 50.);
+    assert!(app.find("#mission-dock").is_none());
+    assert!(app.host.run_command("shell.toggle_sidebar"));
+    app.frames(30);
+    app.click("#horizon-sidebar-mode-hidden");
+    app.frames(30);
+    assert!(app.bounds("#horizon-constellation-rail").width < 1.);
+    assert!(app.bounds("#shell-sidebar").width < 1.);
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -624,6 +1165,7 @@ fn cielon_horizon_promotes_a_chat_without_retargeting_the_pending_draft() {
     assert_eq!(state_of(&app, "navigator_new_kind").to_json(), r#""navigator""#);
     let cargo = state_of(&app, "chat.composer.cargo").to_json();
     assert!(cargo.contains(r#""a1""#), "{cargo}");
+    assert_horizon_dock_only(&mut app);
     app.click("#mission-dock-home");
     app.frames(25);
     app.click("#mission-dock-new");
@@ -744,25 +1286,32 @@ fn cielon_horizon_constellation_rail_drawer_and_horizon_deck() {
     let mut app = mount_at(&live.join("shell_fixture.luau"), &root.join("state"));
     app.frames(40);
 
-    // Starts with slim Constellation Rail (54px) and collapsed floating drawer.
-    let rail = app.bounds("#horizon-constellation-rail");
-    assert!((rail.width - 54.).abs() < 1.0, "constellation rail width: {rail:?}");
-    assert!(app.bounds("#shell-sidebar").width < 1.0, "sidebar starts collapsed in floating drawer");
+    assert_eq!(state_of(&app, "horizon_sidebar_mode"), zgx_script::Value::from("hidden"));
+    assert!(app.find("#chat-home").is_some());
+    assert_horizon_dock_only(&mut app);
 
-    // Toggle floating sidebar drawer open, then dismiss with Escape.
-    assert!(app.host.run_command("shell.toggle_sidebar"));
+    app.click("#titlebar >> role:button \"Toggle sidebar\"");
     app.frames(40);
     assert!(app.bounds("#shell-sidebar").width > 200., "floating drawer opened");
     assert!(app.find("#horizon-pin-sidebar").is_some());
-
-    // Pin full sidebar, then unpin back to Constellation Rail.
-    app.click("#horizon-pin-sidebar");
+    for mode in ["hidden", "rail", "pinned"] {
+        let button = app.bounds(&format!("#horizon-sidebar-mode-{mode}"));
+        assert!(button.width > 50. && button.y + button.height <= H, "{mode} {button:?}");
+    }
+    app.click("#horizon-sidebar-mode-pinned");
     app.frames(40);
     assert!(app.bounds("#horizon-constellation-rail").width < 1.0, "rail hides while sidebar is pinned");
     assert!(app.bounds("#shell-sidebar").width > 200., "pinned sidebar docked");
     app.click("#horizon-unpin-sidebar");
     app.frames(40);
-    assert!(app.bounds("#horizon-constellation-rail").width > 50., "rail restored on unpin");
+    assert_eq!(state_of(&app, "horizon_sidebar_mode"), zgx_script::Value::from("hidden"));
+    assert!(app.bounds("#horizon-constellation-rail").width < 1.);
+    assert!(app.host.run_command("shell.toggle_sidebar"));
+    app.frames(40);
+    app.click("#horizon-sidebar-mode-rail");
+    app.frames(40);
+    assert!(near(app.bounds("#horizon-constellation-rail").width, 54.));
+    assert!(app.bounds("#shell-sidebar").width < 1.);
 
     // Regular solo chat shows quiet Bridge Pill and no Fleet Observatory.
     assert!(app.host.run_command("shell.session_1"));
@@ -784,6 +1333,7 @@ fn cielon_horizon_constellation_rail_drawer_and_horizon_deck() {
     assert!(app.find("#horizon-obs-captain").is_some(), "3D captain beacon visible at center");
     assert!(app.find("#horizon-obs-composer").is_some(), "floating bottom composer mounted on observatory");
     assert!(app.find("#horizon-open-mission").is_none(), "no redundant Mission button while on Observatory page");
+    assert!(app.find("#horizon-open-observatory").is_none());
     assert!(app.bounds("#shell-files").width < 1.0, "right panel must not auto-open in Horizon");
 
     // Click Captain beacon -> transitions to full-height Captain chat with two-part breadcrumb.
@@ -793,6 +1343,7 @@ fn cielon_horizon_constellation_rail_drawer_and_horizon_deck() {
     assert!(app.find("#horizon-back-observatory").is_some(), "chat shows <- Observatory pill in breadcrumb");
     assert!(app.find("#horizon-chat-switcher").is_some(), "chat shows Captain/worker switcher in breadcrumb");
     assert!(app.find("#horizon-open-mission").is_some(), "companion Mission toggle appears inside chat view");
+    assert!(app.find("#horizon-open-observatory").is_some());
 
     // Click <- Observatory -> returns cleanly to the full-page 3D Observatory.
     app.click("#horizon-back-observatory");
@@ -812,8 +1363,41 @@ fn cielon_horizon_constellation_rail_drawer_and_horizon_deck() {
 }
 
 #[test]
+fn cielon_horizon_observatory_is_one_click_away_with_multiple_tabs() {
+    let root = scratch("horizon-observatory-tabs");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("navigator_chats"));
+    app.click("#mission-dock-home");
+    app.frames(30);
+    app.click("#mission-card-nav1");
+    app.frames(30);
+    app.click("#horizon-obs-captain");
+    app.frames(30);
+
+    // A second tab with a saved split takes the breadcrumb's titlebar space.
+    let tabs = serde_json::json!([
+        {"kind": "row", "key": "b1", "children": [{"kind": "leaf", "id": "b1"}, {"kind": "leaf", "id": "b2"}]},
+        {"kind": "leaf", "id": "nav1"}
+    ]);
+    app.host.set_state("inset_split_trees", crate::plugins::json_value(&tabs)).unwrap();
+    app.frames(35);
+    assert!(app.find("#session-tab-b1").is_some() && app.find("#session-tab-nav1").is_some());
+    assert!(app.find("#horizon-back-observatory").is_none());
+    let action = app.bounds("#titlebar-actions >> #horizon-open-observatory");
+    let strip = app.bounds("#session-tabs-scroll");
+    assert!(action.x >= strip.x + strip.width && action.width > 50.);
+    app.click("#horizon-open-observatory");
+    app.frames(30);
+    assert!(app.find("#horizon-observatory").is_some());
+    assert!(app.find("#horizon-open-observatory").is_none());
+    assert!(app.find("#session-tab-b1").is_some(), "the other split stays open");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
 fn cielon_horizon_solid_chat_continues_the_window_background() {
-    use zgx::scene::NodeKind;
     let root = scratch("horizon-paper");
     let t = root.join("templates");
     live::sync_zeron(&ui(), &t).unwrap();
@@ -841,8 +1425,9 @@ fn cielon_horizon_instrument_opens_and_animates_only_with_motion() {
     live::sync_zeron(&ui(), &t).unwrap();
     let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
     assert!(app.host.run_command("navigator_chats"));
-    app.frames(20);
-    app.click("#constellation-nav-nav1");
+    app.click("#mission-dock-home");
+    app.frames(25);
+    app.click("#mission-card-nav1");
     app.frames(10);
     let hub = app.target("#horizon-instrument").unwrap();
     let chart = app.target("#horizon-chart").unwrap();
@@ -894,8 +1479,9 @@ fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
     let live = compose(&t, "cielon-horizon");
     let mut app = mount_at(&live.join("shell_fixture.luau"), &root.join("state"));
     assert!(app.host.run_command("navigator_chats"));
+    app.click("#mission-dock-home");
     app.frames(30);
-    app.click("#constellation-nav-nav1");
+    app.click("#mission-card-nav1");
     app.frames(30);
 
     // Inject an 8-task live mission (5 live/planned + 3 landed) with a live worker approval.
@@ -1047,6 +1633,12 @@ fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
     app.click("#horizon-switch-t2");
     app.frames(30);
     assert!(app.find("#horizon-observatory").is_none(), "hopping to sibling worker keeps full-height chat");
+    app.click("#horizon-open-observatory");
+    app.frames(35);
+    assert!(app.find("#horizon-observatory").is_some());
+    assert!(app.host.run_command("horizon.toggle_deck"));
+    app.frames(35);
+    assert_eq!(state_of(&app, "fixture_open_chat"), zgx_script::Value::from("a2"));
 
     // Companion Mission panel opens slim (~310px) inside chat, and auto-closes when returning to Observatory.
     app.click("#horizon-open-mission");
@@ -1061,6 +1653,14 @@ fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
     app.click("#horizon-split-captain");
     app.frames(35);
     assert!(app.find("#horizon-solo-captain").is_some(), "solo captain control appears in split view");
+    app.click("#horizon-open-observatory");
+    app.frames(35);
+    assert!(app.find("#horizon-observatory").is_some(), "the split returns to its Navigator");
+    assert!(app.bounds("#shell-files").width < 1.);
+    assert!(app.host.run_command("horizon.toggle_deck"));
+    app.frames(35);
+    app.click("#horizon-split-captain");
+    app.frames(35);
     app.click("#horizon-solo-captain");
     app.frames(35);
     assert!(app.find("#horizon-solo-captain").is_none(), "returned to solo Captain chat");
@@ -1086,6 +1686,7 @@ fn cielon_horizon_constellation_rail_caps_idle_navigators_with_overflow_pill() {
     assert!(app.host.run_command("navigator_chats"));
     app.frames(25);
 
+    app.host.set_state("horizon_sidebar_mode", "rail".into()).unwrap();
     // Inject 7 Navigators: 1 actively working + 6 idle/done -> rail caps to 4 and shows +3 pill.
     let avatars = [
         "navigator_agent_01_glacier_blue",
@@ -1165,8 +1766,8 @@ fn cielon_horizon_settings_shows_nav_and_toggles_cleanly() {
     let mut app = mount_at(&live.join("shell_fixture.luau"), &root.join("state"));
     app.frames(35);
 
-    // Open Settings from the Constellation Rail while sidebar is unpinned (default in Horizon).
-    app.click("#constellation-settings");
+    // Settings still has its own navigation when the workspace sidebar is hidden.
+    app.click("#mission-dock-settings");
     app.frames(40);
     assert!(app.find("#shell-settings").is_some(), "settings view must mount");
     let nav = app.bounds("#settings-nav");
@@ -2680,4 +3281,322 @@ fn passes_per_text_input() {
         let measures = log.iter().filter(|l| l.0 != u32::MAX).count();
         eprintln!("INPUTS {n}: {:.1} layout passes a frame, {} measures a frame, {ms:.3} ms a frame", passes.len() as f64 / 20., measures / 20);
     }
+}
+
+#[test]
+fn cielon_horizon_captain_looks_up_once_for_a_live_approval() {
+    let (mut app, mut now) = horizon_navigators("horizon-portrait-approval");
+    now["children"]["nav1"] = serde_json::json!([{
+        "id":"test-worker","parent":"nav1","title":"Run checks","status":"working"
+    }]);
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    app.click("#mission-card-nav1");
+    app.frames(40);
+    let pose = |app: &mut TestApp| {
+        let hub = app.target("#horizon-obs-captain").unwrap();
+        let scene = app.ui.scene.borrow();
+        let mut pose = None;
+        scene.walk(hub, |item| {
+            if let Some(layer) = scene.layer_shader(item.id).filter(|l| l.shader.is_some()) {
+                pose = Some(layer.uniforms.params[1]);
+            }
+            true
+        });
+        pose.expect("custom portrait layer")
+    };
+    let asks = serde_json::json!({"test-worker": "approval"});
+    let empty = serde_json::json!({});
+    assert_eq!(pose(&mut app), [0.; 4]);
+    app.host.set_state("chat.asks", crate::plugins::json_value(&asks)).unwrap();
+    app.frames(13);
+    assert!(pose(&mut app)[2] > 0.3, "react to the first approval");
+    app.frames(78);
+    now["chats"][0]["updated"] = 4.into();
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    app.frames(12);
+    assert_eq!(pose(&mut app), [0.; 4], "feed refresh must not replay the look");
+    app.host.set_state("chat.asks", crate::plugins::json_value(&empty)).unwrap();
+    app.frames(5);
+    app.host.set_state("chat.asks", crate::plugins::json_value(&asks)).unwrap();
+    app.frames(13);
+    assert!(pose(&mut app)[2] > 0.3);
+    app.host.set_state("motion_reduce", true.into()).unwrap();
+    app.frames(2);
+    assert_eq!(pose(&mut app), [0.; 4], "Reduce Motion interrupts an active gesture");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_portrait_activity_stops_when_motion_is_minimal() {
+    let (mut app, _) = horizon_navigators("horizon-portrait-idle");
+    app.host.set_state("horizon_motion_style", "expressive".into()).unwrap();
+    app.click("#mission-card-nav1");
+    app.frames(70);
+    let hub = app.target("#horizon-obs-captain").unwrap();
+    let pose = |app: &TestApp| {
+        let scene = app.ui.scene.borrow();
+        let mut pose = None;
+        scene.walk(hub, |item| {
+            if let Some(layer) = scene.layer_shader(item.id).filter(|l| l.shader.is_some()) {
+                pose = Some(layer.uniforms.params[1]);
+            }
+            true
+        });
+        pose.expect("custom portrait layer")
+    };
+    let blink = (0..360).any(|_| {
+        app.frame();
+        pose(&app)[0] > 0.6
+    });
+    assert!(blink, "a visible idle Navigator should blink");
+    app.frames(15);
+    assert!(pose(&app)[1].abs() > 0.01, "a small head turn follows the blink");
+    app.host.set_state("horizon_motion_style", "minimal".into()).unwrap();
+    app.frames(3);
+    assert_eq!(pose(&app), [0.; 4]);
+    app.frames(180);
+    assert_eq!(pose(&app), [0.; 4]);
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_mission_motion_tracks_real_handoffs_and_completion() {
+    let root = scratch("horizon-mission-motion");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("navigator_chats"));
+    app.click("#mission-dock-home");
+    app.frames(30);
+    app.click("#mission-card-nav1");
+    app.frames(80);
+    let chart = app.target("#horizon-chart").unwrap();
+    let clock = |app: &TestApp| app.ui.scene.borrow().shader_uniforms(chart).time;
+    let radius = |app: &TestApp| app.ui.scene.borrow().shader_uniforms(chart).params[2][0];
+    let board = |app: &mut TestApp, id: &str, mission: &str, first: &str, second: &str| {
+        let session = serde_json::json!({
+            "id": "nav1", "kind": "navigator", "state": "ready", "title": "Build",
+            "mission": {
+                "missionId": id, "status": mission, "tasks": [
+                    { "id": "a", "title": "Build", "workerChatId": "build", "status": first },
+                    { "id": "b", "title": "Test", "workerChatId": "test", "status": second, "dependsOn": ["a"] }
+                ]
+            }
+        });
+        app.host.set_state("chat.session", zgx_script::Value::from_json(&session.to_string()).unwrap()).unwrap();
+        app.frames(10);
+    };
+    board(&mut app, "m", "active", "running", "planned");
+    assert_eq!(clock(&app), 0., "no handoff on initial snapshot");
+    board(&mut app, "m", "active", "landed", "running");
+    // The live worker now occupies the first seat. The completed one moved to the second.
+    assert!(clock(&app) > 2. && clock(&app) < 3., "pulse follows the new seat order: {}", clock(&app));
+    app.frames(44);
+    let settled = clock(&app);
+    board(&mut app, "m", "active", "landed", "running");
+    assert_eq!(clock(&app), settled, "repeated snapshot must not replay a handoff");
+    let rest = radius(&app);
+    board(&mut app, "m", "completed", "landed", "landed");
+    assert!(clock(&app) > 65. && clock(&app) < 66., "the mission completed");
+    assert!(radius(&app) < rest, "the workers converge");
+    app.frames(70);
+    assert_eq!(radius(&app), rest);
+    board(&mut app, "n", "active", "running", "planned");
+    board(&mut app, "n", "active", "failed", "running");
+    assert_eq!(clock(&app), 0., "failed dependencies cannot signal a successful handoff");
+    board(&mut app, "n", "stopped", "failed", "cancelled");
+    assert_eq!(clock(&app), 0., "a stopped mission is not a success");
+    board(&mut app, "o", "active", "landed", "running");
+    board(&mut app, "o", "completed", "landed", "landed");
+    assert!(radius(&app) < rest);
+    app.host.set_state("horizon_motion_style", "minimal".into()).unwrap();
+    app.frames(3);
+    assert_eq!(clock(&app), 0., "switching to Minimal stops a running effect");
+    assert_eq!(radius(&app), rest);
+    app.host.set_state("horizon_motion_style", "expressive".into()).unwrap();
+    app.frames(10);
+    assert_eq!(clock(&app), 0., "restoring motion must not replay a completion");
+    app.host.set_state("motion_reduce", true.into()).unwrap();
+    board(&mut app, "p", "active", "running", "planned");
+    board(&mut app, "p", "active", "landed", "running");
+    board(&mut app, "p", "completed", "landed", "landed");
+    assert_eq!(clock(&app), 0.);
+    assert_eq!(radius(&app), rest);
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_palette_and_drawer_follow_motion_preferences() {
+    let root = scratch("horizon-interface-motion");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("shell.palette"));
+    app.frames(2);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    let palette = app.find("#command-palette").unwrap();
+    let opening = app.ui.scene.borrow().transformed_bounds(palette);
+    app.frames(36);
+    let settled = app.ui.scene.borrow().transformed_bounds(palette);
+    assert!(opening.width < settled.width, "palette did not settle: {opening:?} -> {settled:?}");
+    app.keys("Escape");
+    app.frames(22);
+    assert!(app.find("#horizon-palette-backdrop").is_none());
+    assert!(app.host.run_command("shell.toggle_sidebar"));
+    app.frames(3);
+    let opening = app.opacity("#horizon-sidebar-drawer");
+    assert!(opening > 0. && opening < 1.);
+    assert!(app.host.run_command("shell.toggle_sidebar"));
+    app.frames(25);
+    assert_eq!(app.opacity("#horizon-sidebar-drawer"), 0.);
+    app.host.set_state("motion_reduce", true.into()).unwrap();
+    assert!(app.host.run_command("shell.toggle_sidebar"));
+    app.frames(2);
+    assert_eq!(app.opacity("#horizon-sidebar-drawer"), 1.);
+    assert!(app.host.run_command("shell.palette"));
+    app.frames(2);
+    assert!(app.find("#horizon-palette-backdrop").is_none());
+    assert_eq!(app.opacity("#command-palette"), 1.);
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_only_new_replies_settle() {
+    use zgx_script::Value;
+    let root = scratch("horizon-message-motion");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    let session = r#"{"id":"a1","state":"ready","title":"Test","harness":"claude-code","device":"mac","project":"atlas"}"#;
+    app.host.shared("chat.session", Value::Nil).set(Value::from_json(session).unwrap());
+    assert!(app.host.run_command("shell.session_1"));
+    let messages = app.host.shared("chat.messages", Value::Nil);
+    let publish = |text: Option<&str>| {
+        let mut rows = vec![serde_json::json!({"id":"u1","role":"user","text":"Summarize"})];
+        if let Some(text) = text {
+            rows.push(serde_json::json!({"id":"r1","role":"assistant","text":text}));
+        }
+        messages.set(Value::from_json(&serde_json::to_string(&rows).unwrap()).unwrap());
+    };
+    publish(None);
+    app.frames(40);
+    publish(Some("Report"));
+    app.frames(2);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    let reply = app.target("#transcript >> .message-assistant").unwrap();
+    let inner = app.ui.scene.borrow().parent(reply).unwrap();
+    let start = app.ui.scene.borrow().effects(inner).opacity;
+    assert!(start > 0. && start < 1., "no arrival fade: {start}");
+    app.frames(24);
+    let at_rest = app.ui.scene.borrow().effects(inner).opacity;
+    assert_eq!(at_rest, 1.);
+    publish(Some("Report updated"));
+    app.frames(2);
+    assert_eq!(app.ui.scene.borrow().effects(inner).opacity, 1.);
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_motion_transfers_the_selected_card_to_the_hub() {
+    let (mut app, _) = horizon_navigators("mission-flight");
+    let start = app.bounds("#mission-card-portrait-nav1");
+    app.click("#mission-card-nav1");
+    app.frames(2);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    let portrait = app.target("#horizon-hub-portrait").unwrap();
+    let flight = app.target("#horizon-flight").unwrap();
+    let entering = app.ui.scene.borrow().transformed_bounds(flight);
+    app.frames(38);
+    assert!(app.find("#horizon-flight").is_none());
+    let settled = app.ui.scene.borrow().transformed_bounds(portrait);
+    let gap = |a: Rect, b: Rect| (middle(a).0 - middle(b).0).hypot(middle(a).1 - middle(b).1);
+    assert!(gap(entering, start) < gap(settled, start) * 0.75, "start {start:?}, entering {entering:?}, settled {settled:?}");
+    app.click("#mission-dock-home");
+    app.frames(2);
+    let back = app.target("#mission-card-portrait-nav1").unwrap();
+    let returning = app.target("#horizon-flight").unwrap();
+    let leaving = app.ui.scene.borrow().transformed_bounds(returning);
+    assert!(gap(leaving, settled) < gap(settled, start) * 0.75, "reverse {leaving:?}, settled {settled:?}");
+    app.frames(28);
+    assert!(gap(app.ui.scene.borrow().transformed_bounds(back), start) < 1.);
+
+    // Reversing before landing should pick up the visible portrait in flight.
+    app.click("#mission-card-nav1");
+    app.frames(5);
+    let mid = app.target("#horizon-flight").unwrap();
+    let before = app.ui.scene.borrow().transformed_bounds(mid);
+    app.click("#mission-dock-home");
+    app.frames(1);
+    let mid = app.target("#horizon-flight").unwrap();
+    let after = app.ui.scene.borrow().transformed_bounds(mid);
+    assert!(gap(before, after) < gap(start, settled) * 0.2, "interrupted {before:?}, resumed {after:?}");
+    app.frames(28);
+    assert!(app.find("#horizon-flight").is_none());
+    assert!(app.host.run_command("horizon.design"));
+    app.frames(25);
+    app.click("#mission-motion >> \"Minimal\"");
+    app.click("#mission-apply");
+    app.frames(25);
+    assert_eq!(state_of(&app, "horizon_motion_style"), "minimal".into());
+    app.click("#mission-card-nav1");
+    app.frames(2);
+    let hub = app.target("#horizon-hub-portrait").unwrap();
+    assert!(app.find("#horizon-flight").is_none());
+    let initial = app.ui.scene.borrow().transformed_bounds(hub);
+    app.frames(30);
+    assert_eq!(initial, app.ui.scene.borrow().transformed_bounds(hub));
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_motion_swipes_one_navigator_and_keeps_drafts_local() {
+    let (mut app, _) = horizon_navigators("mission-travel");
+    app.click("#mission-card-nav1");
+    app.frames(30);
+    app.fill("#horizon-obs-input", "Check my build");
+    app.click("#horizon-obs-mission-pill");
+    let (x, y) = middle(app.bounds("#horizon-chart"));
+    let scroll = |app: &mut TestApp, dx| {
+        pointer(app, InputEvent::Scroll { x, y, delta_x: dx, delta_y: 0. });
+    };
+    scroll(&mut app, 19.);
+    assert_eq!(app.text("#horizon-obs-captain"), "Nova");
+    scroll(&mut app, 32.);
+    assert_eq!(app.text("#horizon-obs-captain"), "Sage");
+    assert!(app.opacity("#horizon-chart") < 1.);
+    for n in [42., 35., 21., 12., 6., 3.] {
+        scroll(&mut app, n);
+    }
+    app.frames(30);
+    assert_eq!(app.text("#horizon-obs-captain"), "Sage", "ignore momentum");
+    app.fill("#horizon-obs-input", "Review fixes");
+    app.click("#horizon-obs-mission-pill");
+    app.keys("alt+ArrowLeft");
+    app.frames(30);
+    assert_eq!(app.text("#horizon-obs-captain"), "Nova");
+    app.click("#horizon-obs-send");
+    app.frames(10);
+    let sent: serde_json::Value = serde_json::from_str(&state_of(&app, "fixture_sent").to_json()).unwrap();
+    assert_eq!(sent[0]["text"], "Check my build");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_motion_prompt_expands_from_the_dock() {
+    let (mut app, _) = horizon_navigators("mission-prompt");
+    app.click("#mission-dock-new");
+    app.frames(2);
+    let prompt = app.target("#chat-composer").unwrap();
+    let opening = app.ui.scene.borrow().transformed_bounds(prompt);
+    app.frames(30);
+    let ready = app.ui.scene.borrow().transformed_bounds(prompt);
+    assert!(opening.width < ready.width * 0.9 && middle(opening).1 > middle(ready).1, "opening {opening:?}, ready {ready:?}");
+    app.click("#mission-dock-home");
+    app.host.set_state("motion_reduce", true.into()).unwrap();
+    app.frames(25);
+    app.click("#mission-dock-new");
+    app.frames(2);
+    let prompt = app.target("#chat-composer").unwrap();
+    assert_eq!(app.ui.scene.borrow().transformed_bounds(prompt), ready);
+    assert!(app.error().is_none(), "{:?}", app.error());
 }

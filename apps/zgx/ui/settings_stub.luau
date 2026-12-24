@@ -1177,6 +1177,9 @@ ui.command {
 			link = require("@ds/look").accented_ink(nil)(),
 			accented_ink = ui.theme.get("zeron.accented.ink"),
 			accent_ink = ui.theme.get("accent"),
+			theme_sans = ui.theme.get("font.sans"),
+			theme_mono = ui.theme.get("font.mono"),
+			code_family = require("@ds/look").code_family(),
 		})
 	end,
 }

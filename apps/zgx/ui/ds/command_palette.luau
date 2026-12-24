@@ -1853,6 +1853,18 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		inset_shadow = "$zeron.highlight",
 		shadow = "$zeron.menu.shadow",
 		on_mount = function(el)
+			if motion.horizon then
+				local level = motion.level_now()
+				if level == 0 then return end
+				local expressive = level == 2
+				anime.animate(el, {
+					opacity = { from = 0, to = 1, duration = 105, ease = "outQuad" },
+					scale = { if expressive then 0.94 else 0.975, 1 },
+					y = { if expressive then 13 else 7, 0 },
+					ease = anime.createSpring { stiffness = 660, damping = if expressive then 34 else 42 },
+				})
+				return
+			end
 			local opening: ElementParams = { opacity = { 0, 1 }, scale = { 0.97, 1 }, duration = OPEN.duration, ease = OPEN.ease }
 			anime.animate(el, motion.params(opening))
 		end,

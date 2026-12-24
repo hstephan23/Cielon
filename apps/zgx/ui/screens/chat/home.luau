@@ -11,6 +11,7 @@ local Icon = require("@ds/icon")
 local material = require("@ds/material")
 local navigator = require("@account/navigator")
 local AvatarPicker = require("@app/screens/chat/navigator_avatar_picker")
+local NavIdentity = require("@app/screens/chat/navigator_identity")
 local NavigatorRobot = require("@app/screens/chat/navigator_robot")
 local HorizonArc = require("@app/screens/chat/horizon_arc")
 local Compass = require("@app/screens/chat/home_compass")
@@ -208,6 +209,71 @@ local HomeKindSwitcher = ui.component(function(props: { value: State<any>, progr
 	}
 end)
 
+local function identity_editor(on_customize: (() -> ())?): Node
+	local original = ui.use_state(navigator.new_accent_mode:peek() == "original")
+	local name = navigator.new_name:peek()
+	return NavIdentity.Editor {
+		avatar_id = navigator.home_avatar_id,
+		project_id = function(): string? return route.current:get().project end,
+		name = navigator.new_name,
+		hue = navigator.new_accent_hue,
+		is_original = original,
+		on_customize = on_customize,
+		on_change = function()
+			-- Editing a name alone leaves an automatic color automatic.
+			if name ~= navigator.new_name:peek() then
+				name = navigator.new_name:peek()
+				return
+			end
+			navigator.new_accent_explicit:set(true)
+			navigator.new_accent_mode:set(if original:peek() then "original" else "custom")
+		end,
+	}
+end
+
+local function identity_control(open: State<boolean>, palette: State<navigator.NavigatorPalette>): Node
+	local trigger = ds.Button {
+		id = "home-navigator-identity",
+		size = "xs",
+		tone = "ghost",
+		shape = "pill",
+		label = "Navigator name and color",
+		tooltip = "Edit Navigator name and color",
+		tooltip_placement = { side = "bottom", align = "center", offset = 6 },
+		expanded = open,
+		min_w = 0,
+		gap = "$zeron.space.tight",
+		border = 1,
+		border_color = "$border.subtle",
+		on_click = function() open:toggle() end,
+		ui.div {
+			w = 8, h = 8, shrink = 0,
+			rounded = "$radius.full",
+			bg = function(): string return ui.raw(palette:get().color, "the Navigator's selected accent") end,
+			border = 1, border_color = "$border.subtle",
+		},
+		ds.FadeText {
+			function(): string
+				return navigator.display_name(navigator.new_name:get(), navigator.home_avatar_id(), nil)
+			end,
+			shrink = 1,
+			max_w = ui.raw(116, "leave room for fleet and mission options beside long names"),
+			text_size = "$font.size.sm",
+		},
+		ds.Icon { name = "pen", size = 12, color = "$text.tertiary" },
+	}
+	return ui.popover(ds.Menu.panel {
+		id = "home-navigator-identity-popover",
+		open = open,
+		anchor = trigger,
+		label = "Navigator name and color",
+		placement = { side = "top", align = "center" },
+		w = ui.raw(304, "Navigator identity preview and six color choices"),
+		p = "$space.3",
+		build = function(): Node return identity_editor(nil) end,
+	})
+end
+
 -- Anchor to the Captain so the picker can flip on short screens and return focus.
 local function avatar_picker(trigger: Node, picking_avatar: State<boolean>): Node
 	return ui.popover(ds.Menu.panel {
@@ -218,21 +284,40 @@ local function avatar_picker(trigger: Node, picking_avatar: State<boolean>): Nod
 		w = ui.raw(416, "eight avatar choices per row with room to cover the headline"),
 		p = "$space.3",
 		build = function(): Node
-			return ui.div {
+			local customize = ui.use_state(false)
+			return ui.column {
 				id = "home-avatar-picker",
 				w_full = true,
-				AvatarPicker.Picker {
-					value = function(): string?
-						local av = navigator.new_avatar:get()
-						return if av == "random" then nil else av
-					end,
-					include_random = true,
-					compact = true,
-					on_select = function(id: string?)
-						navigator.select_new_avatar(id)
-						picking_avatar:set(false)
-					end,
-				},
+				ui.show(customize, function(): Node
+					return ui.column {
+						w_full = true, gap = "$space.2",
+						ds.Button {
+							size = "xs", tone = "ghost", self = "start",
+							on_click = function() customize:set(false) end,
+							ds.Icon { name = "alt-arrow-left", size = 12 },
+							ui.text { "Navigator icon", literal = true },
+						},
+						identity_editor(nil),
+					}
+				end, function(): Node
+					return ui.column {
+						w_full = true, gap = "$space.2",
+						AvatarPicker.Picker {
+							value = function(): string?
+								local av = navigator.new_avatar:get()
+								return if av == "random" then nil else av
+							end,
+							include_random = true,
+							compact = true,
+							on_select = function(id: string?)
+								navigator.select_new_avatar(id)
+								picking_avatar:set(false)
+							end,
+						},
+						ds.Menu.Rule(),
+						identity_editor(function() customize:set(true) end),
+					}
+				end),
 			}
 		end,
 	})
@@ -272,33 +357,44 @@ local function option_row(label: string, control: Node): Node
 	}
 end
 
-local function mission_options(open: State<boolean>): Node
-	local trigger = ds.Button {
-		id = "home-navigator-options",
+local function option_trigger(
+	id: string,
+	label: string,
+	summary: () -> string,
+	open: State<boolean>,
+	toggle: () -> (),
+	arrow: (() -> string)?
+): Node
+	return ds.Button {
+		id = id,
 		size = "xs",
 		tone = "ghost",
-		label = "Mission options",
-		tooltip = "Mission options",
-		tooltip_side = "bottom",
+		label = label,
+		tooltip = label,
+		tooltip_placement = { side = "bottom", align = "center", offset = 6 },
 		expanded = open,
 		min_w = 0,
 		gap = "$space.1",
-		on_click = function()
-			open:toggle()
-		end,
-		ds.FadeText { mission_summary, shrink = 1, text_size = "$font.size.sm" },
+		on_click = toggle,
+		ds.FadeText { summary, shrink = 1, text_size = "$font.size.sm" },
 		ds.Icon {
 			name = "alt-arrow-down",
 			size = 12,
-			color = function(): string
-				local active = navigator.effective_new_reviewer()
-					or navigator.new_reviewer:get() ~= ""
-					or navigator.new_worker_access:get() ~= ""
-					or navigator.new_max_concurrent:get() > 0
-				return if active then "$accent" else "$text.tertiary"
-			end,
+			color = arrow or "$text.tertiary",
 		},
 	}
+end
+
+local function mission_options(open: State<boolean>): Node
+	local trigger = option_trigger("home-navigator-options", "Mission options", mission_summary, open, function()
+		open:toggle()
+	end, function(): string
+		local active = navigator.effective_new_reviewer()
+			or navigator.new_reviewer:get() ~= ""
+			or navigator.new_worker_access:get() ~= ""
+			or navigator.new_max_concurrent:get() > 0
+		return if active then "$accent" else "$text.tertiary"
+	end)
 	return ui.popover(ds.Menu.panel {
 		id = "home-navigator-options-popover",
 		open = open,
@@ -360,6 +456,9 @@ end
 local home_pane_w = ui.state("chat_home_pane_w", 960)
 local home_pane_h = ui.state("chat_home_pane_h", 680)
 local home_headline_entered = ui.state("chat_home_headline_entered", false)
+-- The sessions feed can lag behind a successful create. Keep recent picks
+-- across mounts so two quick consecutive drafts still get distinct hues.
+local recent_hues: { number } = {}
 
 local Home = ui.component(function(): Node
 	local zone = shared.drop_zone("home")
@@ -367,11 +466,16 @@ local Home = ui.component(function(): Node
 	local pane_h = home_pane_h
 	local headline_entered = home_headline_entered
 	local picking_avatar = ui.use_state(false)
+	local editing_identity = ui.use_state(false)
 	local wave_trigger = ui.use_state(0)
 	local options_open = ui.use_state(false)
 
 	local on_home = ui.computed(function(): boolean
 		return route.current:get().name == "home"
+	end)
+	local palette = ui.computed(function(): navigator.NavigatorPalette
+		local mode = navigator.new_accent_mode:get()
+		return navigator.palette_for(navigator.home_avatar_id(), if mode ~= "original" then navigator.new_accent_hue:get() else nil, nil)
 	end)
 
 	local home_token = {}
@@ -379,9 +483,16 @@ local Home = ui.component(function(): Node
 		local active = on_home:get() and navigator.new_kind:get() == "navigator"
 		if active then
 			navigator.enter_home(home_token)
+			if navigator.new_accent_mode:peek() == "auto" and navigator.new_accent_hue:peek() == nil then
+				local hue = NavIdentity.suggest_for_workspace(nil, route.current:peek().project, nil, recent_hues)
+				table.insert(recent_hues, hue)
+				if #recent_hues > 6 then table.remove(recent_hues, 1) end
+				navigator.new_accent_hue:set(hue)
+			end
 		else
 			navigator.leave_home(home_token, false)
 			picking_avatar:set(false)
+			editing_identity:set(false)
 			options_open:set(false)
 		end
 	end)
@@ -597,7 +708,7 @@ local Home = ui.component(function(): Node
 					end,
 					shrink = 0,
 					cursor = "pointer",
-					pointer_events = function(): string return if drafting:get() then "none" else "auto" end,
+					pointer_events = function(): PointerEvents return if drafting:get() then "none" else "auto" end,
 					tooltip = "Change Navigator icon",
 					role = "button",
 					label = "Change Navigator icon",
@@ -622,6 +733,7 @@ local Home = ui.component(function(): Node
 					ui.presence(navigator.home_avatar_id, function(id: string): Node
 						return NavigatorRobot.WavingRobot {
 							rig = navigator.waving_rig_for(id, nil),
+							palette = function(): navigator.NavigatorPalette return palette:get() end,
 							size = navigator_hero_size,
 							drafting = drafting,
 							wave_trigger = wave_trigger,
@@ -711,12 +823,19 @@ local Home = ui.component(function(): Node
 				ui.row {
 					items = "center",
 					min_w = 0,
-					gap = "$space.2",
+					max_w = "100%",
+					gap = "$space.1",
 					pointer_events = "auto",
+					identity_control(editing_identity, palette),
 					ds.Dropdown {
 						value = navigator.new_crew :: any,
 						label = "Fleet preset",
-						tone = "chip",
+						trigger = function(menu): Node
+							return option_trigger("home-navigator-fleet", "Fleet preset", function(): string
+								local preset = navigator.preset_for_chat(nil)
+								return if preset then preset.name else "Auto Fleet"
+							end, menu.open, menu.toggle, nil)
+						end,
 						search = false,
 						items = function(): { any }
 							local items = {}
@@ -738,6 +857,7 @@ local Home = ui.component(function(): Node
 						label = "Configure fleet",
 						on_click = function()
 							picking_avatar:set(false)
+							editing_identity:set(false)
 							options_open:set(false)
 							navigator.open_crew_settings(nil)
 						end,

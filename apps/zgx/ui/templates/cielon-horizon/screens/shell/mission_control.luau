@@ -2,14 +2,18 @@
 -- feed. Approvals and new prompts always use the owning chat's native controls.
 local ds = require("@ds")
 local control = require("@ds/control")
+local ContextMenu = require("@ds/context_menu")
 local Menu = require("@ds/menu")
+local motion = require("@ds/motion")
 local route = require("@app/screens/shell/route")
 local view = require("@app/screens/shell/view")
 local boundary = require("@app/screens/shell/boundary")
 local sessions = require("@account/sessions")
 local navigator = require("@account/navigator")
+local NavIdentity = require("@app/screens/chat/navigator_identity")
 local Data = require("@app/screens/shell/mission_data")
 local Cards = require("@app/screens/shell/mission_cards")
+local Travel = require("@app/screens/shell/mission_travel")
 local Deck = require("@app/screens/chat/horizon_deck")
 local constellation = require("@app/screens/shell/constellation")
 
@@ -18,11 +22,16 @@ local project = ui.state("mission_project", "")
 local agents = ui.state("mission_agents", false)
 local conversations = ui.state("mission_conversations", false)
 local gallery = ui.state("mission_gallery", false)
+local editing = ui.state("mission_edit_navigator", false)
+local edit_id = ""
 local design = ui.state("mission_design", false)
 local choosing = ui.state("mission_choosing", false)
 local show_all = ui.state("mission_all_decisions", false)
 M.show_dock = ui.persist("mission_dock_in_chats", true)
-local tint = ui.persist("mission_accent", "#c9c8ff")
+local wave = ui.persist("mission_dock_wave", true)
+local draft_wave = ui.state("mission_preview_wave", wave:peek())
+local draft_motion = ui.state("mission_preview_motion", motion.style:peek())
+local tint = ui.persist("mission_accent", "")
 local glow = ui.persist("mission_sky", 80)
 local shortcuts = ui.persist("mission_dock_shortcuts", { projects = true, chats = true, settings = true })
 local draft_tint = ui.state("mission_preview_accent", tint:peek())
@@ -30,8 +39,20 @@ local draft_glow = ui.state("mission_preview_sky", glow:peek())
 local draft_shortcuts = ui.state("mission_preview_items", table.clone(shortcuts:peek()))
 local draft_dock = ui.state("mission_preview_dock", M.show_dock:peek())
 
+local function current_tint(): string
+	return if design:get() then draft_tint:get() else tint:get()
+end
+
+local function is_theme_accent(): boolean
+	return current_tint() == ""
+end
+
 local function accent(): string
-	return ui.raw(if design:get() then draft_tint:get() else tint:get(), "Mission Control accent")
+	return if is_theme_accent() then "$accent" else ui.raw(current_tint(), "Mission Control accent")
+end
+
+local function accent_text(theme: boolean): string
+	return if theme then "$accent.text" else ui.raw("#12141d", "dark ink over light user swatches")
 end
 local function snapshot(): any
 	local id = project:get()
@@ -52,6 +73,7 @@ function M.visible(): boolean
 end
 
 local function home()
+	Travel.depart(Deck.active_nav_id:peek())
 	constellation.close_drawer()
 	route.overview()
 end
@@ -68,6 +90,7 @@ function M.new_chat(nav: boolean)
 end
 
 local function open_nav(id: string)
+	Travel.depart(id)
 	gallery:set(false)
 	Deck.open_observatory(id, true)
 end
@@ -78,6 +101,87 @@ local function open_chat(item: any)
 	else
 		route.open_session(item.id)
 	end
+end
+
+-- The target may be outside the current project filter, or open in a
+-- worker split. Looking it up must never switch the active conversation.
+local function navigator_for_edit(id: string): (any?, any?)
+	if not require("@app/screens/shell/streamer").chat_visible_peek(id) then return nil, nil end
+	local session = require("@app/screens/chat/store").session:peek()
+	local active = if session and session.id == id and session.kind == "navigator" then session else nil
+	for _, chat in sessions.now:peek().chats do
+		if chat.id == id and chat.kind == "navigator" then
+			local config = (active and active.navigator) or chat.navigator
+			-- Older rows may carry the avatar only on the chat. Keep that
+			-- portrait when the first edit writes a full Navigator config.
+			if chat.navigator_avatar and (not config or not config.avatar or config.avatar == "") then
+				config = if config then table.clone(config) else {}
+				config.avatar = chat.navigator_avatar
+			end
+			return chat, config
+		end
+	end
+	return active, active and active.navigator
+end
+
+function M.edit_navigator(chat_id: string)
+	if not navigator_for_edit(chat_id) then return end
+	edit_id = chat_id
+	gallery:set(false)
+	editing:set(true)
+end
+
+local function identity_dialog(): Node
+	local name = ui.use_state("")
+	local hue = ui.use_state(nil :: number?)
+	local original = ui.use_state(true)
+	local saving = ui.use_state(false)
+	local function save()
+		-- Re-read the config at commit time to keep changes to crew, access
+		-- or the portrait made while the dialog was open.
+		local chat, cur_nav = navigator_for_edit(edit_id)
+		if not chat then editing:set(false) return end
+		local clean = navigator.normalize_name(name:peek())
+		local accent_hue = if original:peek() then nil else hue:peek()
+		saving:set(true)
+		navigator.update_navigator_identity(edit_id, cur_nav, {
+			name = clean, clear_name = clean == nil,
+			accent_hue = accent_hue, clear_accent_hue = accent_hue == nil,
+		}):after(function()
+			saving:set(false)
+			editing:set(false)
+		end, function(err: any)
+			saving:set(false)
+			require("@ds/toast").show {
+				title = "Couldn’t save Navigator changes", tone = "danger",
+				body = if type(err) == "table" then err.message else tostring(err),
+			}
+		end)
+	end
+	local function busy(): boolean return saving:get() end
+	return ds.Dialog {
+		open = editing, title = "Customize Navigator", size = "md", close_button = true, hold = busy,
+		build = function(): Node
+			local id = edit_id
+			local chat, config = navigator_for_edit(id)
+			if not chat then return ui.div {} end
+			local avatar = navigator.avatar_for((config and config.avatar) or chat.navigator_avatar, id).id
+			local accent_hue = navigator.chat_accent_hue(chat, config)
+			name:set((config and config.name) or chat.navigator_name or "")
+			hue:set(accent_hue)
+			original:set(accent_hue == nil)
+			return ui.column {
+				id = "mission-edit-navigator-dialog", w_full = true,
+				NavIdentity.Editor {
+					avatar_id = function() return avatar end, seed = id, exclude_chat_id = id,
+					project_id = function() return chat.project end,
+					name = name, hue = hue, is_original = original,
+					show_name = true, show_save = false,
+				},
+			}
+		end,
+		confirm = { id = "mission-edit-navigator-save", label = "Save", keep_open = true, busy = busy, on_click = save },
+	}
 end
 
 -- Link the original conversation through the normal composer attachment path.
@@ -113,10 +217,13 @@ local function customize()
 	draft_glow:set(glow:peek())
 	draft_shortcuts:set(table.clone(shortcuts:peek()))
 	draft_dock:set(M.show_dock:peek())
+	draft_wave:set(wave:peek())
+	draft_motion:set(motion.style:peek())
 	design:set(true)
 end
 
 function M.register()
+	Travel.bind(function() return live:peek().cards end, Cards.remember)
 	-- Only decide once. A later feed update must never cover an active draft.
 	ui.effect(function()
 		if route.home_view:get() ~= "" or sessions.state:get() ~= "ready" then return end
@@ -138,9 +245,10 @@ function M.register()
 end
 
 function M.key(e: any): boolean
-	if e.editing or e.cmd or e.meta or e.ctrl or e.alt or view.palette:peek() or view.add_project:peek()
-		or choosing:peek() or gallery:peek() or conversations:peek() or design:peek() or constellation.drawer_open:peek()
+	if e.editing or e.cmd or e.meta or e.ctrl or view.palette:peek() or view.add_project:peek()
+		or choosing:peek() or gallery:peek() or editing:peek() or conversations:peek() or design:peek() or constellation.drawer_open:peek()
 		or route.current:peek().name == "settings" then return false end
+	if e.alt then return Deck.orbit_key(e) end
 	if M.visible() then
 		if not agents:peek() and Cards.key(e) then return true end
 		if e.key == "i" then M.new_chat(false) return true end
@@ -218,7 +326,7 @@ local function quiet(text: string, new_nav: boolean?): Node
 		w_full = true, h = 80, px = "$space.5", gap = "$space.3", items = "center", shrink = 0,
 		ds.Icon { name = if new_nav then "star" else "check-circle", size = 20, color = "$text.secondary" },
 		ds.FadeText { text, grow = 1, color = "$text.secondary", text_size = "$font.size.md" },
-		if new_nav then ds.Button { id = "mission-create", label = "New Navigator", on_click = function() M.new_chat(true) end } else nil,
+		if new_nav then ds.Button { id = "mission-create", "New Navigator", on_click = function() M.new_chat(true) end } else nil,
 	}
 end
 
@@ -317,7 +425,7 @@ M.View = ui.component(function(): Node
 		end,
 		ui.presence(accent, function(ink)
 			return ui.div {
-				w_full = true, h_full = true, pointer_events = "none", aria_hidden = true, bg_shader = SKY,
+				id = "mission-sky", w_full = true, h_full = true, pointer_events = "none", aria_hidden = true, bg_shader = SKY,
 				shader_params = { ink },
 				opacity = function(): number return (if design:get() then draft_glow:get() else glow:get()) / 100 end,
 			}
@@ -375,7 +483,10 @@ M.View = ui.component(function(): Node
 				ui.show(function() return not agents:get() end, function()
 					return ui.presence(function(): boolean return #live:get().cards > 0 end, function(any_cards)
 						if not any_cards then return quiet("Start a mission with a Navigator.", true) end
-						return Cards.View { items = function() return live:get().cards end, width = w, open = open_nav }
+						return Cards.View {
+							items = function() return live:get().cards end, width = w, open = open_nav,
+							edit = function(it) M.edit_navigator(it.id) end,
+						}
 					end, { w_full = true, shrink = 0 })
 				end),
 			},
@@ -383,45 +494,109 @@ M.View = ui.component(function(): Node
 	}
 end)
 
-local function dock_button(id: string, label: string, icon: any, run: () -> ()): Node
+local DOCK_SPRING = { stiffness = 980, damping = 54 }
+local DOCK_SIZE = 42
+
+local function lift_prompt(anchor: Ref)
+	local button = anchor:peek()
+	local level = motion.level_now()
+	if level == 0 or not button or not button.x or not button.y then return end
+	local shared = require("@app/screens/chat/shared")
+	shared.prompt_origin.x = button.x + DOCK_SIZE / 2
+	shared.prompt_origin.y = button.y + DOCK_SIZE / 2
+	anime.utils.remove(shared.prompt_lift)
+	anime.animate(shared.prompt_lift, { value = { 1, 0 }, duration = if level == 2 then 375 else 255, ease = "out(3)" })
+end
+
+local function dock_button(pointer: State<number>, id: string, label: string, icon: any, run: () -> ()): Node
+	local anchor = ui.ref()
+	local hovered = ui.use_state(false)
+	local pressed = ui.use_state(false)
 	local more = id == "new"
+	-- Measure the stationary hit box in window points. This also works when
+	-- Design Mode hides a shortcut or the workspace changes width.
+	local distance = ui.computed(function(): number?
+		local x = pointer:get()
+		if x < 0 or motion.level() == 0 then return nil end
+		local enabled = if design:get() then draft_wave:get() else wave:get()
+		if not enabled then return nil end
+		local el = anchor:peek()
+		if not el or not el.x then return nil end
+		return el.x + DOCK_SIZE / 2 - x
+	end)
+	local strength = ui.computed(function(): number
+		local dx = distance:get()
+		-- About half of the lift reaches the adjacent icon, very little the next.
+		return if dx then math.exp(-0.5 * (dx / (if motion.level() == 2 then 49 else 43.5)) ^ 2) else 0
+	end)
 	return ui.button {
 		id = "mission-dock-" .. id, label = label, tooltip = label, cursor = "pointer",
-		w = 42, h = 42, shrink = 0, rounded = ui.raw(14, "dock button"),
-		items = "center", justify = "center", focus = control.ring,
-		bg = function(): string
-			if more then return accent() end
-			return if id == "home" and M.visible() then "$hover" else "#00000000"
+		ref = anchor, relative = true, w = DOCK_SIZE, h = DOCK_SIZE, shrink = 0, rounded = ui.raw(14, "dock button"),
+		items = "center", justify = "center", focus = control.ring, p = 0, bg = "#00000000",
+		tooltip_delay = 420, tooltip_placement = { side = "top", align = "center", offset = 24 },
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
+			if not inside then pressed:set(false) end
 		end,
+		on_press = function() pressed:set(true) end,
+		on_release = function() pressed:set(false) end,
 		color = function(): string
-			if more then return ui.raw("#12141d", "dark ink over light user swatches") end
+			if more then return accent_text(is_theme_accent()) end
 			return if id == "home" and M.visible() then "$accent" else "$text.secondary"
 		end,
-		hover = if more then { opacity = 0.88 } else { bg = "$hover", color = "$text.primary" },
-		active = { opacity = 0.75 }, on_click = run,
-		ds.Icon { name = icon, size = if more then 22 else 19, glyph_stroke = true },
+		hover = if more then { bg = "#00000000" } else { color = "$text.primary" },
+		active = { opacity = 0.75 }, on_click = function()
+			if more then lift_prompt(anchor) end
+			run()
+		end,
+		ui.div {
+			absolute = true, left = 0, bottom = ui.raw(-8, "edge of dock"), w = DOCK_SIZE, h = 1,
+			pointer_events = "none", bg = accent,
+			mask_gradient = { angle = 90, stops = { "#00000000", "#ffffffff", "#00000000" } },
+			opacity = ui.spring(ui.computed(function(): number return strength:get() ^ 3 end), DOCK_SPRING),
+		},
+		ui.div {
+			id = "mission-dock-face-" .. id, pointer_events = "none",
+			w = DOCK_SIZE, h = DOCK_SIZE, shrink = 0, rounded = ui.raw(14, "dock button"), items = "center", justify = "center",
+			bg = function(): string
+				if more then return accent() end
+				return if hovered:get() or (id == "home" and M.visible()) then "$hover" else "#00000000"
+			end,
+			x = ui.spring(ui.computed(function(): number
+				return (distance:get() or 0) * 0.245 * strength:get()
+			end), DOCK_SPRING),
+			y = ui.spring(ui.computed(function(): number
+				return (if pressed:get() then -9.6 else -12.6) * strength:get()
+			end), DOCK_SPRING),
+			scale = ui.spring(ui.computed(function(): number
+				return 1 + (if pressed:get() then 0.175 else 0.28) * strength:get()
+			end), DOCK_SPRING),
+			ds.Icon { name = icon, size = if more then 22 else 19, glyph_stroke = true },
+		},
 	}
 end
 
-local function optional(id: string, label: string, icon: any, run: () -> ()): Node
-	return ui.show(function(): boolean
-		return (if design:get() then draft_shortcuts:get() else shortcuts:get())[id] == true
-	end, function(): Node return dock_button(id, label, icon, run) end)
-end
-
 M.Dock = ui.component(function(): Node
+	local pointer = ui.use_state(-1)
+	local function optional(id: string, label: string, icon: any, run: () -> ()): Node
+		return ui.show(function(): boolean
+			return (if design:get() then draft_shortcuts:get() else shortcuts:get())[id] == true
+		end, function(): Node return dock_button(pointer, id, label, icon, run) end)
+	end
 	return ui.row {
 		w_full = true, h = 68, shrink = 0, justify = "center", items = "center", pointer_events = "none",
 		ui.row {
 			id = "mission-dock", role = "toolbar", label = "Mission Control dock",
+			on_pointer_move = function(e) pointer:set(e.x) end,
+			on_hover = function(inside: boolean) if not inside then pointer:set(-1) end end,
 			pointer_events = "auto", shrink = 0, items = "center", gap = "$space.2", p = "$space.2",
 			rounded = ui.raw(22, "floating dock corners"), bg = "$surface.raised", border = 1, border_color = "$border",
-			dock_button("home", "Mission Control", "widget", home),
+			dock_button(pointer, "home", "Mission Control", "widget", home),
 			optional("projects", "Projects", "folder", function()
 				home()
 				choosing:set(true)
 			end),
-			dock_button("new", "Quick prompt", "plus", function() M.new_chat(false) end),
+			dock_button(pointer, "new", "Quick prompt", "plus", function() M.new_chat(false) end),
 			optional("chats", "Conversations", "chat-round-line", function() conversations:set(true) end),
 			optional("settings", "Settings", "settings-minimalistic", function() route.settings() end),
 		},
@@ -447,19 +622,33 @@ local function gallery_content(): Node
 			local tiles: any = { w_full = true, gap = "$space.2" }
 			for k, card in first.cards do
 				local function cur() return (row:get() or first).cards[k] or card end
-				table.insert(tiles, ui.button {
-					id = "mission-gallery-" .. card.id, grow = 1, basis = 0, min_w = 0, h = 140, bg = "#00000000",
+				local function open() open_nav(cur().id) end
+				local function edit() M.edit_navigator(cur().id) end
+				local hovered = ui.use_state(false)
+				local tile = ui.button {
+					id = "mission-gallery-" .. card.id, w_full = true, min_w = 0, h = 140, bg = "#00000000",
 					cursor = "pointer", label = function() return cur().name .. " · " .. cur().title end,
 					rounded = "$radius.lg", hover = { bg = "$hover" }, focus = control.ring,
-					items = "center", justify = "center", on_click = function() open_nav(cur().id) end,
+					items = "center", justify = "center", on_click = open,
+					on_hover = function(inside: boolean) hovered:set(inside) end,
+					border = 1, border_color = function(): string
+						return if hovered:get() then ui.raw(cur().palette.color, "Navigator portrait accent") else "#00000000"
+					end,
 					ui.column {
 						min_w = 0, w_full = true, gap = "$space.1", items = "center",
-						ui.presence(function() return cur().avatar end, function(id)
-							return ui.image { src = navigator.avatar_src(id), w = 96, h = 96, fit = "contain" }
-						end),
-						ui.text { function() return cur().name end, literal = true, weight = "$font.weight.medium", color = "$text.primary" },
+						ui.image {
+							src = function() return navigator.avatar_src(cur().avatar) end, w = 96, h = 96, fit = "contain",
+							layer_shader = NavIdentity.PORTRAIT_TINT,
+							layer_on = function() return cur().palette.is_custom end,
+							layer_params = function() return NavIdentity.tint_params(cur().palette) end,
+						},
+						ui.text { function() return cur().name end, literal = true, truncate = true, max_w = "100%", weight = "$font.weight.medium", color = "$text.primary" },
 						ui.text { function() return cur().title end, literal = true, text_size = "$font.size.xs", truncate = true, color = "$text.secondary" },
 					},
+				}
+				table.insert(tiles, ContextMenu {
+					grow = 1, basis = 0, min_w = 0, items = function() return Cards.menu_items(open, edit) end,
+					tile,
 				})
 			end
 			for _ = #first.cards + 1, first.columns do table.insert(tiles, ui.div { grow = 1, basis = 0 }) end
@@ -473,27 +662,29 @@ local function gallery_content(): Node
 end
 
 local function design_content(): Node
-	local colors: any = { items = "center", gap = "$space.3" }
-	for i, swatch in { "#c9c8ff", "#a1d0ff", "#8fded5", "#c5ee9f", "#ffcb8a", "#ffafcd" } do
-		table.insert(colors, ui.button {
-			id = "mission-swatch-" .. i, label = ({ "Lavender", "Ice", "Teal", "Mint", "Amber", "Rose" })[i],
+	local function swatch(i: number, label: string, value: string): Node
+		local theme = value == ""
+		return ui.button {
+			id = "mission-swatch-" .. i, label = label, tooltip = label,
 			rounded = "$radius.full", w = 30, h = 30, cursor = "pointer", items = "center", justify = "center",
-			bg = ui.raw(swatch, "Mission Control swatch"), focus = control.ring,
-			on_click = function() draft_tint:set(swatch) end,
-			ui.show(function() return draft_tint:get() == swatch end, ds.Icon {
-				name = "check", size = 16, color = ui.raw("#12141d", "dark ink on light swatch"),
+			bg = if theme then "$accent" else ui.raw(value, "Mission Control swatch"), focus = control.ring,
+			on_click = function() draft_tint:set(value) end,
+			ui.show(function() return draft_tint:get() == value end, ds.Icon {
+				name = "check", size = 16, color = accent_text(theme),
 			}),
-		})
+		}
 	end
 	local function toggle(key: string, label: string): Node
 		return Menu.Row {
 			id = "mission-show-" .. key, label = label, bare = true,
 			checked = function()
 				if key == "dock" then return draft_dock:get() end
+				if key == "wave" then return draft_wave:get() end
 				return draft_shortcuts:get()[key] == true
 			end,
 			on_click = function()
 				if key == "dock" then draft_dock:set(not draft_dock:peek()) return end
+				if key == "wave" then draft_wave:set(not draft_wave:peek()) return end
 				local t = table.clone(draft_shortcuts:peek())
 				t[key] = not t[key]
 				draft_shortcuts:set(t)
@@ -502,10 +693,35 @@ local function design_content(): Node
 	end
 	return ui.column {
 		id = "mission-design", w_full = true, gap = "$space.2",
-		Menu.Heading { "Accent", first = true }, ui.row(colors),
+		Menu.Heading { "Accent", first = true },
+		ui.row {
+			items = "center", gap = "$space.3",
+			swatch(0, "Theme", ""), swatch(1, "Lavender", "#c9c8ff"), swatch(2, "Ice", "#a1d0ff"),
+			swatch(3, "Teal", "#8fded5"), swatch(4, "Mint", "#c5ee9f"),
+			swatch(5, "Amber", "#ffcb8a"), swatch(6, "Rose", "#ffafcd"),
+		},
 		Menu.Heading { "Ambient glow" },
 		ds.Slider { value = draft_glow, label = "Ambient glow", min = 0, max = 100, step = 5, w = 230 },
+		Menu.Heading { "Motion" },
+		ds.Segmented {
+			id = "mission-motion", label = "Motion", value = draft_motion, fill = true, size = "md",
+			options = {
+				{ value = "minimal", label = "Minimal" },
+				{ value = "balanced", label = "Balanced" },
+				{ value = "expressive", label = "Expressive" },
+			},
+		},
+		ui.text {
+			function(): string
+				if motion.accessibility_reduced() then return "Reduce Motion is on. Your choice will apply when it’s off." end
+				if draft_motion:get() == "minimal" then return "Keep state changes clear with minimal movement." end
+				if draft_motion:get() == "expressive" then return "Add more depth, longer transitions and livelier portraits." end
+				return "Use brief transitions to follow navigation and task progress."
+			end,
+			literal = true, text_size = "$font.size.sm", color = "$text.secondary", wrap = true,
+		},
 		Menu.Heading { "Floating dock" },
+		toggle("wave", "Wave magnification on hover"),
 		toggle("projects", "Projects"), toggle("chats", "Conversations"), toggle("settings", "Settings"),
 		toggle("dock", "Show the dock in chats and Navigator workspaces"),
 	}
@@ -520,20 +736,23 @@ local function recent_content(): Node
 		end },
 		Menu.Rule {},
 		ui.each(constellation.recent, function(first, _, row)
+			local function cur() return row:get() or first end
 			return Menu.Row {
-				id = "mission-recent-" .. first.id, icon = if first.is_navigator then "star" else "chat-round-line",
-				label = function() return row:get().title end, on_click = function()
+				id = "mission-recent-" .. first.id, icon = "chat-round-line",
+				lead = if first.is_navigator then constellation.portrait(cur, 18) else nil,
+				label = function() return constellation.entry_title(cur()) end, on_click = function()
 					conversations:set(false)
-					if first.is_navigator then open_nav(first.id) else route.open_session(first.id) end
+					if cur().is_navigator then open_nav(first.id) else route.open_session(first.id) end
 				end,
 			}
-		end, { key = function(item) return item.id end, w_full = true }),
+		end, { key = function(item) return if item.is_navigator then "nav:" .. item.id else item.id end, w_full = true }),
 	}
 end
 
 M.Dialogs = ui.component(function(): Node
 	return ui.div {
 		absolute = true, w = 0, h = 0, pointer_events = "none",
+		identity_dialog(),
 		ds.Dialog {
 			open = conversations, title = "Recent conversations", size = "md", close_button = true, cancel = false,
 			build = recent_content,
@@ -551,6 +770,8 @@ M.Dialogs = ui.component(function(): Node
 				glow:set(draft_glow:peek())
 				shortcuts:set(table.clone(draft_shortcuts:peek()))
 				M.show_dock:set(draft_dock:peek())
+				wave:set(draft_wave:peek())
+				motion.style:set(draft_motion:peek())
 			end },
 		},
 	}

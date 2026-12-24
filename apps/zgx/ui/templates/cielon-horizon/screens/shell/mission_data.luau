@@ -11,27 +11,8 @@ local asks = ui.shared("chat.asks", {} :: { [string]: string })
 local details = ui.shared("chat.ask_details", {} :: { [string]: any })
 local NO_PROJECT = "::no_project"
 
-local NAMES: { [string]: string } = {
-	navigator_agent_01_glacier_blue = "Atlas",
-	navigator_agent_02_golden_amber = "Aurelia",
-	navigator_agent_03_lime_mint = "Mint",
-	navigator_agent_04_cyberpunk_violet = "Iris",
-	navigator_agent_05_sakura_pink = "Sakura",
-	navigator_agent_06_coral_sunset = "Sol",
-	navigator_agent_07_volcanic_ruby = "Ember",
-	navigator_agent_08_ocean_teal = "Reef",
-	navigator_agent_09_cyber_charcoal = "Onyx",
-	navigator_agent_10_steampunk_bronze = "Brass",
-	navigator_agent_11_lavender_sky = "Luna",
-	navigator_agent_12_forest_moss = "Fern",
-	navigator_agent_13_snow_white = "Polar",
-	navigator_agent_14_cosmic_navy = "Vega",
-	navigator_agent_15_autumn_amber = "Maple",
-	navigator_agent_16_matrix_green = "Neo",
-}
-
-function M.captain_name(id: string): string?
-	return NAMES[id]
+function M.captain_name(id: string): string
+	return navigator.default_name_for(id, nil)
 end
 
 local LABELS: { [string]: string } = {
@@ -99,12 +80,12 @@ function M.snapshot(project_id: string?): any
 		local project = if group then group.name else "Chats"
 		local owner = if root.kind == "navigator" then root.id else nil
 		local title = text(root.title) or (if owner then "Navigator" else "Untitled chat")
+		local config = if type(root.navigator) == "table" then root.navigator else nil
 		local avatar, name = "", ""
 		if owner then
-			local config = root.navigator
-			local spec = navigator.avatar_for((if type(config) == "table" then text(config.avatar) else nil) or root.navigator_avatar, owner)
+			local spec = navigator.avatar_for((config and text(config.avatar)) or root.navigator_avatar, owner)
 			avatar = spec.id
-			name = NAMES[avatar] or spec.label
+			name = navigator.chat_name(root, config)
 		end
 
 		-- Descendants are keyed separately from top-level sessions. Walk the
@@ -177,8 +158,11 @@ function M.snapshot(project_id: string?): any
 			table.insert(agents, row)
 		end
 		if owner then
+			local raw_name = (config and config.name) or root.navigator_name
 			table.insert(cards, {
 				id = owner, name = name, avatar = avatar, title = title, project = project,
+				custom_name = raw_name, accent_hue = navigator.chat_accent_hue(root, config),
+				palette = navigator.chat_palette(root, config), nav_config = config, project_id = root.project,
 				count = math.max(count, (root.running_subagents or 0) + (root.working_side_chats or 0)), marks = marks, updated = updated,
 				status = if need then LABELS[need] elseif working then "Working" else LABELS[root.status or ""] or "Idle",
 				needs = need ~= nil, working = working,

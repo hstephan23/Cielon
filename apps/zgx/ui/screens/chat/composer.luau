@@ -143,11 +143,12 @@ local function Composer(): Node
 	local decoration = if finish then finish.composer(shown_new, function(): boolean
 		return route.needs_project:get()
 	end) else nil
-	local function open(): store.Session?
+	type ComposerSession = store.Session & { waiting: { any }?, steers: boolean? }
+	local function open(): ComposerSession?
 		local s = store.session:get()
 		local id = session_id:get()
 		if s and id and s.id == id and s.state == "ready" then
-			return s
+			return s :: ComposerSession
 		end
 		return nil
 	end
@@ -508,7 +509,7 @@ local function Composer(): Node
 			own_notice:set { tone = tone, key = key, dismissable = true }
 		end,
 	}
-	local ask, queue = asks.ask, asks.queue
+	local queue = asks.queue
 	local tasks = ui.computed(function(): { any }
 		local out: { any } = {}
 		local shown = store.session:get()
@@ -665,7 +666,7 @@ local function Composer(): Node
 			or (multiplayer.peek_share_for(chat) == nil and current_session ~= nil and current_session.id == chat and current_session.role == "viewer")
 		if (not is_human and multiplayer.peek_is_composer_blocked(chat, current_session)) or removed_non_owner then
 			local sh = multiplayer.peek_share_for(chat)
-			local odr = if not removed_non_owner and sh and sh.role == "viewer" and not sh.frozen
+			local odr: string? = if not removed_non_owner and sh and sh.role == "viewer" and not sh.frozen
 				then multiplayer.peek_resolved_owner_driven_reason(chat, sh, current_session)
 				else nil
 			local msg = if odr ~= nil
@@ -697,19 +698,20 @@ local function Composer(): Node
 				return
 			end
 			MentionAccess.sent(chat, taken.mention_access)
-			if taken.staged_review then
+			local review: Comments.StagedReview? = taken.staged_review
+			if review then
 				local fallback = if type(req_out) == "table" then (req_out :: any).message_id else nil
 				local sent_id, is_queued = Comments.extract_send_id(res, fallback)
 				if sent_id and sent_id ~= "" then
-					Comments.on_review_sent(chat, taken.staged_review.comment_id, sent_id, {
+					Comments.on_review_sent(chat, review.comment_id, sent_id, {
 						queued = is_queued,
-						base_request_message_id = taken.staged_review.base_request_message_id,
-						proposal_id = taken.staged_review.proposal_id,
+						base_request_message_id = review.base_request_message_id,
+						proposal_id = review.proposal_id,
 						acknowledge_stale = true,
-						expected_rev_seq = taken.staged_review.expected_rev_seq,
-						reviewed_room_head_seq = taken.staged_review.reviewed_room_head_seq,
-						reviewed_conflict_files = taken.staged_review.reviewed_conflict_files,
-						reviewed_conflict_proposal_ids = taken.staged_review.reviewed_conflict_proposal_ids,
+						expected_rev_seq = review.expected_rev_seq,
+						reviewed_room_head_seq = review.reviewed_room_head_seq,
+						reviewed_conflict_files = review.reviewed_conflict_files,
+						reviewed_conflict_proposal_ids = review.reviewed_conflict_proposal_ids,
 					})
 				end
 			end
@@ -920,7 +922,7 @@ local function Composer(): Node
 		end)
 	end)
 
-	local function send(text: string, opts: { running_mode: string? }?)
+	local function send(text: string, opts: { running_mode: string? }?): ...boolean
 		local sid = session_id:peek()
 		if sid then
 			local s = store.session:peek()
@@ -1158,8 +1160,9 @@ local function Composer(): Node
 					if list:index_of("id", mid) == nil then
 						if sw and list:len() > 0 then
 							local tail = list:at(list:len())
-							if (not tail or tail.role ~= "switch") and list:index_of("id", sw.id) == nil then
-								list:push(sw)
+							local switch = sw :: T.Message
+							if (not tail or tail.role ~= "switch") and list:index_of("id", switch.id) == nil then
+								list:push(switch)
 							end
 						end
 						list:push {
@@ -1237,6 +1240,11 @@ local function Composer(): Node
 		end
 		local dispatch_roles_after_create = not is_nav and fleet_mode == "dispatch_role"
 		local function deliver_first_after_create(chat_id: string)
+			-- Both local and cloud creation have succeeded by this point.
+			-- Keep the identity intact when creation fails and Home is retried.
+			if is_nav then
+				navigator.clear_new_identity()
+			end
 			if dispatch_roles_after_create then
 				SendDestination.send_fleet {
 					mode = "dispatch_role",
@@ -1457,7 +1465,8 @@ local function Composer(): Node
 	end
 
 	local dictation = Dictation.bind(shared.text, function(): string
-		return `{session_id:get() or ""}|{if editing:get() then editing:get().item else ""}|{route.current:get().name}`
+		local edit = editing:get()
+		return `{session_id:get() or ""}|{if edit then edit.item else ""}|{route.current:get().name}`
 	end, function(): boolean
 		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.current:get().name == "plugin"
 	end, "main")
@@ -1555,7 +1564,7 @@ local function Composer(): Node
 			local_command = is_slash and completions.command_of(raw) ~= nil,
 			access_plan = access_plan:get(),
 			is_unsent = id == nil,
-		}
+		} :: ds.ComposerDestination?
 	end)
 
 	local guest_origin = ui.computed(function(): ds.ComposerOrigin?
@@ -1641,7 +1650,8 @@ local function Composer(): Node
 				return store.catalog:get().harnesses
 			end,
 			models_loading = function(): boolean
-				return store.catalog:get().complete ~= true
+				local catalog = store.catalog:get() :: store.Catalog & { complete: boolean? }
+				return catalog.complete ~= true
 			end,
 			model_label = function(): string?
 				local s = open()
@@ -1725,7 +1735,8 @@ local function Composer(): Node
 				return true
 			end,
 			drop_overlay = false,
-			on_send = send,
+			-- The composer also accepts false to leave a blocked draft in place.
+			on_send = send :: (string, { running_mode: string? }?) -> (),
 			on_stop = function()
 				local id = session_id:peek()
 				if id then
@@ -1784,7 +1795,8 @@ local function Composer(): Node
 			end,
 			on_queue_review = function(_row: string, proposal_id: string)
 				local chat = session_id:peek()
-				local proposals_mod: any = require("@app/screens/shell/boundary").load("@app/screens/chat/proposals")
+				local proposals_mod: { open_proposals_tab: (string?, string?) -> () }? =
+					require("@app/screens/shell/boundary").load("@app/screens/chat/proposals")
 				if proposals_mod and proposals_mod.open_proposals_tab then
 					proposals_mod.open_proposals_tab(chat, proposal_id)
 				end
@@ -1924,6 +1936,19 @@ local function Composer(): Node
 	end
 
 	local page = ui.ref()
+	local prompt_box = ui.ref()
+	local function travel(): number
+		local t = shared.prompt_lift:get()
+		return if t > 0 and new_chat() and not motion.reduced() then t else 0
+	end
+	local function from_dock(axis: "x" | "y"): number
+		local t = travel()
+		if t == 0 then return 0 end
+		local box = prompt_box:peek()
+		if not box then return 0 end
+		if axis == "x" then return (shared.prompt_origin.x - (box.x or 0) - (box.width or 0) / 2) * t end
+		return (shared.prompt_origin.y - (box.y or 0) - (box.height or 0) / 2) * t
+	end
 	local page_h = ui.state("chat_page_h", 0)
 	local composer_zone = shared.drop_zone("composer")
 	local counted = false
@@ -2020,8 +2045,9 @@ local function Composer(): Node
 			local tall = presented_height()
 			if model_open:get() then
 				cancel_hold()
-				held_tall = held_tall or tall
-				hold:set(held_tall - tall)
+				local height = held_tall or tall
+				held_tall = height
+				hold:set(height - tall)
 			elseif held_tall then
 				held_tall = nil
 				cancel_hold()
@@ -2096,6 +2122,7 @@ local function Composer(): Node
 				return at + hold:get()
 			end,
 			ui.column {
+				ref = prompt_box,
 				w_full = true,
 				pointer_events = "none",
 				max_w = ui.spring(
@@ -2117,6 +2144,10 @@ local function Composer(): Node
 				end)),
 				ui.div {
 					id = "chat-composer",
+					x = if motion.horizon then function() return from_dock("x") end else nil,
+					y = if motion.horizon then function() return from_dock("y") end else nil,
+					scale = if motion.horizon then function() return 1 - 0.86 * travel() end else nil,
+					opacity = if motion.horizon then function() return 1 - travel() ^ 2 end else nil,
 					hook = "chat.composer",
 					on_pointer_move = if decoration then decoration.move else nil,
 					if decoration then decoration.frame else nil,

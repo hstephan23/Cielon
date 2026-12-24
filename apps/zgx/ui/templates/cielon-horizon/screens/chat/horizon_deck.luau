@@ -8,7 +8,8 @@ local toast = require("@ds/toast")
 local control = require("@ds/control")
 local field = require("@ds/field")
 local motion = require("@ds/motion")
-local MissionData = require("@app/screens/shell/mission_data")
+local Travel = require("@app/screens/shell/mission_travel")
+local NavIdentity = require("@app/screens/chat/navigator_identity")
 local streamer = require("@app/screens/shell/streamer")
 local Orbits = require("@app/screens/chat/horizon_orbits")
 local chat_store = require("@app/screens/chat/store")
@@ -261,7 +262,11 @@ local nav_snapshot = ui.computed(function(): any
 	local live_s = chat_store.session:get()
 	local cached = nav_cache[nav_id]
 	local is_live = type(live_s) == "table" and live_s.id == nav_id
-	local nav_cfg = if is_live and live_s.navigator then live_s.navigator elseif cached and cached.navigator then cached.navigator elseif nav_chat then nav_chat.navigator else nil
+	-- A worker can outlive the last cached Captain snapshot. Prefer the
+	-- current session feed over that cache for renames, recolors and resets.
+	local nav_cfg = if is_live and live_s.navigator then live_s.navigator
+		elseif nav_chat and nav_chat.navigator then nav_chat.navigator
+		elseif cached then cached.navigator else nil
 	local board = if is_live and live_s.mission then live_s.mission elseif cached and cached.mission then cached.mission else nil
 	local api_usage = if is_live then live_s.api_usage elseif cached then cached.api_usage else nil
 	local access = if is_live then live_s.access elseif cached then cached.access else nil
@@ -282,10 +287,14 @@ local nav_snapshot = ui.computed(function(): any
 
 	local avatar_id = if type(nav_cfg) == "table" and type(nav_cfg.avatar) == "string" and nav_cfg.avatar ~= ""
 		then nav_cfg.avatar
+		elseif nav_chat and type(nav_chat.navigator) == "table" and type(nav_chat.navigator.avatar) == "string" and nav_chat.navigator.avatar ~= ""
+		then nav_chat.navigator.avatar
 		elseif nav_chat and type(nav_chat.navigator_avatar) == "string" and nav_chat.navigator_avatar ~= ""
 		then nav_chat.navigator_avatar
 		else nil
 	local avatar_spec = navigator.avatar_for(avatar_id, nav_id)
+	nav_chat = nav_chat or { id = nav_id }
+	local palette = navigator.chat_palette(nav_chat, nav_cfg)
 
 	local children_list = if type(now.children) == "table" and type(now.children[nav_id]) == "table" then now.children[nav_id] else {}
 	local child_by_id: { [string]: any } = {}
@@ -506,9 +515,12 @@ local nav_snapshot = ui.computed(function(): any
 		preset_id = preset_id,
 		preset_label = preset_label,
 		access_label = access_label,
-		captain = MissionData.captain_name(avatar_spec.id) or avatar_spec.label,
+		captain = navigator.chat_name(nav_chat, nav_cfg),
 		avatar_src = avatar_spec.src,
-		glow = avatar_spec.rig.glow,
+		palette = palette,
+		glow = palette.glow,
+		accent_color = palette.color,
+		accent_hue = navigator.chat_accent_hue(nav_chat, nav_cfg),
 		cost = format_usd(api_usage),
 		stations = ordered,
 		approvals = approvals,
@@ -647,13 +659,47 @@ local function station_slot_mode(vm: StationVM?): number
 end
 
 -- =============================================================================
--- Titlebar Right-Side Controls (Smart Mission Pairing + Split/Solo)
+-- Titlebar controls
 -- =============================================================================
+
+local function edit_navigator(nav_id: string)
+	local Control: any = boundary.load("@app/screens/shell/mission_control")
+	if Control then Control.edit_navigator(nav_id) end
+end
+
+local function observatory_avatar(size: (() -> number)?): Node
+	return ui.presence(function(): string
+		local st = nav_snapshot:get()
+		return if st then st.avatar_src else ""
+	end, function(src: string): Node
+		if src == "" then
+			return ds.Icon { name = "star", size = if size then 24 else 12, color = "$accent" }
+		end
+		if size then
+			return NavIdentity.HubPortrait { src = src, size = size, snapshot = nav_snapshot }
+		end
+		return ui.image {
+			src = src, w = 16, h = 16, fit = "cover", rounded = "$radius.full", shrink = 0,
+			layer_shader = NavIdentity.PORTRAIT_TINT,
+			layer_on = function(): boolean
+				local st = nav_snapshot:get()
+				return st ~= nil and st.palette.is_custom
+			end,
+			layer_params = function(): { { number } }
+				local st = nav_snapshot:get()
+				return if st then NavIdentity.tint_params(st.palette) else {}
+			end,
+		}
+	end)
+end
+
+local function return_to_observatory()
+	M.open_observatory(nil, false)
+end
 
 M.TitleActions = ui.component(function(): Node
 	local size = ds.island.metrics().control
 	return ui.show(function(): boolean
-		-- On the Observatory page itself, the canvas IS Mission Control — hide redundant controls.
 		return M.active_nav_id:get() ~= nil
 			and route.current:get().name == "session"
 			and not M.observatory_open:get()
@@ -723,6 +769,20 @@ M.TitleActions = ui.component(function(): Node
 					end
 				end,
 			}),
+			-- Tabs replace the breadcrumb, so keep this route back in the actions.
+			ui.button {
+				id = "horizon-open-observatory", label = "Observatory",
+				tooltip = `Return to Fleet Observatory ({ui.shortcut_text("cmd+shift+d")})`,
+				tooltip_placement = { side = "bottom", align = "center", offset = 6 },
+				h = size, px = "$space.2", gap = "$space.1", shrink = 0, items = "center",
+				cursor = "pointer", rounded = "$radius.full", focus = control.ring,
+				border = 1, border_color = "$zeron.tone.accent.edge", bg = "$zeron.tone.accent.wash",
+				hover = { border_color = "$accent" }, active = { bg = "$pressed" },
+				on_click = return_to_observatory,
+				observatory_avatar(),
+				ui.text { "Observatory", literal = true, text_size = "$font.size.xs",
+					weight = "$font.weight.medium", color = "$text.primary" },
+			},
 			-- Companion slim Mission Board toggle (only inside Chat view)
 			ui.button {
 				id = "horizon-open-mission",
@@ -1174,6 +1234,15 @@ M.Observatory = ui.component(function(): Node
 	local overflow_pop_open = ui.use_state(false)
 	local cap_hovered = ui.use_state(false)
 	local draft = ui.use_state("")
+	local drafts: { [string]: string } = {}
+	local draft_owner: string? = nil
+	ui.effect(function()
+		local nav = M.active_nav_id:get()
+		if nav == draft_owner then return end
+		if draft_owner then drafts[draft_owner] = if draft:peek() ~= "" then draft:peek() else nil end
+		draft_owner = nav
+		draft:set(if nav then drafts[nav] or "" else "")
+	end)
 	local busy = ui.use_state(false)
 
 	local last_nav_seen: string? = nil
@@ -1290,6 +1359,9 @@ M.Observatory = ui.component(function(): Node
 	end
 	local axis = Orbits.axis(field_ref, nav_id_getter, function()
 		return layout_vm:get().seats
+	end, function()
+		local st = nav_snapshot:get()
+		return if st then st.board else nil
 	end)
 	local cap_visible = Orbits.clock(cap_shader_ref, 60, function(): boolean return count() == 0 end)
 	local function selected(): StationVM?
@@ -1301,9 +1373,33 @@ M.Observatory = ui.component(function(): Node
 		end
 		return nil
 	end
+	local function blocked(): boolean
+		return input_focused:peek() or alert_pop_open:peek() or overflow_pop_open:peek() or landed_pop_open:peek()
+	end
+	local travel = Travel.navigation(nav_id_getter, function(id: string)
+		M.open_observatory(id, false)
+	end, function(): boolean
+		return blocked() or axis.held:peek() or #splits.members:peek() > 1
+	end)
+	local entering = ui.use_state(0)
+	local was_open = false
+	ui.effect(function()
+		local shown = M.is_observatory_open()
+		local level = motion.level()
+		if not shown or level == 0 then
+			travel.reset(shown)
+			anime.utils.remove(entering)
+			entering:set(0)
+		elseif not was_open then
+			anime.animate(entering, { value = { 1, 0 }, duration = if level == 2 then 490 else 330, ease = "out(3)" })
+		end
+		was_open = shown
+	end)
+	ui.on_cleanup(function() anime.utils.remove(entering) end)
 	local function handle_key(e: KeyEvent): boolean
-		if input_focused:peek() or alert_pop_open:peek() or overflow_pop_open:peek() or landed_pop_open:peek() then
-			return false
+		if blocked() then return false end
+		if e.alt and not e.shift and (e.key == "ArrowLeft" or e.key == "ArrowRight") then
+			return e["repeat"] or travel.step(if e.key == "ArrowLeft" then -1 else 1)
 		end
 		return axis.key(e)
 	end
@@ -1319,13 +1415,76 @@ M.Observatory = ui.component(function(): Node
 		return ui.raw(l.diameter * (if l.count == 0 then 90 / 256 else 0.63), "full portrait inside the orbit")
 	end
 
+	local function captain_hub(): Node
+		local function menu(): { ContextMenu.Entry }
+			local st = nav_snapshot:peek()
+			if not st then return {} end
+			return {
+				{ label = "Open Navigator chat", icon = "chat-round-line", on_select = function()
+					M.open_chat(st.nav_id, st.nav_id)
+				end },
+				{ label = "Rename & color…", icon = "pen", on_select = function()
+					edit_navigator(st.nav_id)
+				end },
+			}
+		end
+		return ContextMenu {
+			shrink = 0, items = menu,
+			ui.button {
+				id = "horizon-obs-captain",
+				w = hub_size, h = hub_size, shrink = 0, relative = true,
+				items = "center", justify = "center", rounded = "$radius.full",
+				cursor = "pointer", bg = "#00000000", focus = control.ring,
+				label = "Open Navigator chat", tooltip = "Open Navigator chat",
+				tooltip_placement = { side = "bottom", align = "center", offset = 6 },
+				on_hover = function(inside: boolean) cap_hovered:set(inside) end,
+				on_click = function()
+					local st = nav_snapshot:peek()
+					if st and axis.enter() then M.open_chat(st.nav_id, st.nav_id) end
+				end,
+				ui.column {
+					items = "center", justify = "center", w_full = true,
+					y = function(): number return if count() == 0 then 0 else -8 end,
+					ui.presence(nav_id_getter, function(id: string): Node
+						return ui.div {
+							w = portrait_size, h = portrait_size, pointer_events = "none",
+							Travel.portrait(id, "horizon-hub-portrait", observatory_avatar(portrait_size)),
+						}
+					end),
+				},
+				ui.div {
+					id = "horizon-instrument", ref = cap_shader_ref,
+					absolute = true, left = 0, right = 0, top = 0, bottom = 0,
+					pointer_events = "none", aria_hidden = true, bg_shader = Orbits.instrument,
+					shader_params = { { 0.24, 0.85, 1, 0 }, "$text.primary", { 0, 0, 1, 0 }, {} },
+					on_visible = cap_visible,
+				},
+				-- Keep the name below the animated rings for an empty fleet
+				-- and just beneath the portrait inside a populated hub.
+				ui.text {
+					function(): string
+						local st = nav_snapshot:get()
+						return if st then st.captain else "Navigator"
+					end,
+					absolute = true, left = "12.5%", w = "75%", align = "center",
+					top = function(): number
+						local l = axis.layout:get()
+						return ui.raw(if l.count == 0 then l.diameter + 2 else l.diameter * 0.79 - 8, "captain label")
+					end,
+					literal = true, text_size = "$font.size.sm", weight = "$font.weight.semibold",
+					color = "$text.primary", truncate = true, pointer_events = "none",
+				},
+			},
+		}
+	end
+
 	-- Leave the theme's entire RGBA vector to the theme resolver. The
 	-- Navigator's status occupies separate slots, including on initial mount.
 	ui.effect(function()
 		local st = nav_snapshot:get()
 		local chart, hub = field_ref:get(), cap_shader_ref:get()
 		if not st then return end
-		local g = st.glow
+		local g = st.palette.glow
 		if chart then
 			anime.utils.set(chart, { shaderParam0 = g[1], shaderParam1 = g[2], shaderParam2 = g[3] })
 		end
@@ -1445,6 +1604,15 @@ M.Observatory = ui.component(function(): Node
 				top = function(): number return ui.raw(pose:get().y, "chat orbit y") end,
 				w = function(): number return ui.raw(pose:get().w, "projected chat width") end,
 				h = function(): number return ui.raw(pose:get().h, "projected chat height") end,
+				x = function(): number
+					local p = pose:get()
+					return (axis.layout:get().cx - p.x - p.w / 2) * entering:get() * 0.36 + travel.offset:get() * 26
+				end,
+				y = function(): number
+					local p = pose:get()
+					return (axis.layout:get().cy - p.y - p.h / 2) * entering:get() * 0.36
+				end,
+				opacity = function(): number return 1 - entering:get() end,
 				WorkerCard {
 					port = i, nav_id = nav_id_getter,
 					height = function(): number return ui.raw(pose:get().h, "orbit card height") end,
@@ -1682,16 +1850,37 @@ M.Observatory = ui.component(function(): Node
 								local wave = if st.wave then `Wave {st.wave}` else st.access_label
 								local n = st.chat_count
 								local chats = if n == 1 then "1 agent chat" else `{n} agent chats`
-								return `{project}   ·   {chats}   ·   {wave}   ·   {st.active_count} active`
+								return `{st.captain}   ·   {project}   ·   {chats}   ·   {wave}   ·   {st.active_count} active`
 							end,
 							w_full = true, text_size = "$font.size.xs", color = "$text.secondary",
 						},
 					},
-					-- Right status pills (Approvals popover, Landed popover, Cost, Replay 3D)
+					-- Navigator customization, orbit controls and mission status.
 					ui.row {
 						shrink = 0,
 						items = "center",
 						gap = "$space.2",
+						ui.button {
+							id = "horizon-obs-customize", label = "Customize Navigator", tooltip = "Rename or change color",
+							h = 28, px = "$space.2", gap = "$space.2", items = "center", cursor = "pointer",
+							rounded = "$radius.full", bg = "$surface.overlay", border = 1, border_color = "$border.subtle",
+							hover = { bg = "$hover" }, focus = control.ring,
+							on_click = function()
+								local st = nav_snapshot:peek()
+								if st then edit_navigator(st.nav_id) end
+							end,
+							ui.div {
+								w = 10, h = 10, rounded = "$radius.full",
+								bg = function(): string
+									local st = nav_snapshot:get()
+									return if st then ui.raw(st.palette.color, "Navigator portrait accent") else "$accent"
+								end,
+							},
+							ui.show(function(): boolean return (pane.width or 900) >= 840 end, ui.text {
+								"Customize", literal = true, text_size = "$font.size.xs", color = "$text.secondary",
+							}),
+							ds.Icon { name = "pen", size = 12, color = "$text.secondary" },
+						},
 						ui.show(function(): boolean
 							return count() > 0 and (pane.width or 900) >= 670
 						end, function(): Node
@@ -1912,6 +2101,10 @@ M.Observatory = ui.component(function(): Node
 					relative = true, items = "center", overflow = "hidden",
 					ui.row {
 						id = "horizon-chart",
+						x = function(): number return travel.offset:get() * math.min(156, (pane.width or 900) * .18) end,
+						scale = function(): number return 1 - .045 * math.abs(travel.offset:get()) end,
+						rotate_y = function(): number return -travel.offset:get() * (if motion.level() == 2 then 13 else 7) end,
+						opacity = function(): number return 1 - .7 * math.abs(travel.offset:get()) end,
 						left = function(): number return ui.raw(axis.x:get(), "orbit pan x") end,
 						top = function(): number return ui.raw(axis.y:get(), "orbit pan y") end,
 						ref = field_ref, relative = true, grow = 1, min_w = 0, h_full = true,
@@ -1922,7 +2115,9 @@ M.Observatory = ui.component(function(): Node
 							return if axis.held:get() then "grabbing" else "grab"
 						end,
 						on_press = axis.press, on_pointer_move = axis.move,
-						on_release = axis.release, on_wheel = axis.wheel,
+						on_release = axis.release, on_wheel = function(e: WheelEvent): boolean?
+							return travel.wheel(e) or axis.wheel(e)
+						end,
 						Orbits.Links {
 							endpoint = function(i: number): (number, number)
 								local l, card = axis.layout:get(), poses[i]:get()
@@ -1940,50 +2135,7 @@ M.Observatory = ui.component(function(): Node
 							end,
 						},
 
-						-- The hub never moves when a chat changes depth.
-						ui.button {
-							id = "horizon-obs-captain",
-							w = hub_size, h = hub_size, shrink = 0, relative = true,
-							items = "center", justify = "center", rounded = "$radius.full",
-							cursor = "pointer", bg = "#00000000", focus = control.ring,
-							label = "Open Navigator chat", tooltip = "Open Navigator chat",
-							tooltip_placement = { side = "bottom", align = "center", offset = 6 },
-							on_hover = function(inside: boolean) cap_hovered:set(inside) end,
-							on_click = function()
-								local st = nav_snapshot:peek()
-								if st and axis.enter() then M.open_chat(st.nav_id, st.nav_id) end
-							end,
-							ui.column {
-								items = "center", justify = "center", w_full = true,
-								ui.presence(function(): string
-									local st = nav_snapshot:get()
-									return if st then st.avatar_src else ""
-								end, function(src: string): Node
-									if src == "" then return ds.Icon { name = "star", size = 24, color = "$accent" } end
-									return ui.image { src = src, fit = "contain", w = portrait_size, h = portrait_size }
-								end),
-								ui.show(function(): boolean
-									local l = axis.layout:get()
-									return l.count > 0 and l.diameter > 108
-								end, function(): Node
-									return ui.text {
-										function(): string
-											local st = nav_snapshot:get()
-											return if st then st.captain else "Navigator"
-										end,
-										literal = true, text_size = "$font.size.sm", weight = "$font.weight.semibold",
-										color = "$text.primary", truncate = true, max_w = "75%",
-									}
-								end),
-							},
-							ui.div {
-								id = "horizon-instrument", ref = cap_shader_ref,
-								absolute = true, left = 0, right = 0, top = 0, bottom = 0,
-								pointer_events = "none", aria_hidden = true, bg_shader = Orbits.instrument,
-								shader_params = { { 0.24, 0.85, 1, 0 }, "$text.primary", { 0, 0, 1, 0 }, {} },
-								on_visible = cap_visible,
-							},
-						},
+						captain_hub(),
 						station(1), station(2), station(3), station(4),
 						station(5), station(6), station(7), station(8),
 					},
@@ -2147,73 +2299,39 @@ M.BridgePill = ui.component(function(): Node
 	local recent_pop_open = ui.use_state(false)
 
 	local function build_recent_chats_menu(): Node
-		local now = sessions.now:peek()
-		local proj_names: { [string]: string } = {}
-		for _, p in now.projects or {} do
-			if type(p) == "table" and type(p.id) == "string" then
-				proj_names[p.id] = p.name or "Project"
-			end
-		end
-		local asks = child_asks:peek() or {}
-		local items: { { id: string, title: string, sub: string, is_nav: boolean, status: string?, updated: number } } = {}
-		for _, c in now.chats or {} do
-			if type(c) ~= "table" or type(c.id) ~= "string" then
-				continue
-			end
-			local is_nav = c.kind == "navigator"
-			local st = c.status
-			if asks[c.id] == "approval" or asks[c.id] == "input" then
-				st = asks[c.id]
-			end
-			local pname = if c.project then proj_names[c.project] else nil
-			local sub = if pname and type(c.branch) == "string" and c.branch ~= ""
-				then `{pname} · {c.branch}`
-				elseif pname
-				then pname
-				elseif is_nav
-				then "Navigator"
-				else ""
-			table.insert(items, {
-				id = c.id,
-				title = if type(c.title) == "string" and c.title ~= "" then c.title else (if is_nav then "Navigator" else "Untitled chat"),
-				sub = sub,
-				is_nav = is_nav,
-				status = st,
-				updated = if type(c.updated) == "number" then c.updated else 0,
-			})
-		end
-		table.sort(items, function(a, b)
-			local function prio(x: any): number
-				if x.status == "approval" or x.status == "input" then return 1 end
-				if x.status == "working" or x.status == "connecting" or x.status == "waiting" then return 2 end
-				return 3
-			end
-			local pa, pb = prio(a), prio(b)
-			if pa ~= pb then return pa < pb end
-			return a.updated > b.updated
+		local items = ui.computed(function()
+			local recent = constellation.recent:get()
+			return if #recent <= 12 then recent else { table.unpack(recent, 1, 12) }
 		end)
-		local cur_sid = route.chat:peek().session
-		local rows: { Node } = {}
-		for i = 1, math.min(#items, 12) do
-			local it = items[i]
-			table.insert(rows, Menu.Row {
-				id = `horizon-recent-item-{it.id}`,
-				icon = if it.is_nav then "star" else "chat-round-line",
-				label = if it.sub ~= "" then `{it.title} · {it.sub}` else it.title,
-				checked = cur_sid == it.id,
-				on_click = function()
-					recent_pop_open:set(false)
-					if it.is_nav then
-						M.open_observatory(it.id, false)
-					else
-						route.open_session(it.id)
-					end
-				end,
-			})
-		end
-		if #rows > 0 then
-			table.insert(rows, Menu.Rule {})
-		end
+		local rows: { Node } = {
+			ui.each(items, function(first, _, row)
+				local function cur() return row:get() or first end
+				return Menu.Row {
+					id = `horizon-recent-item-{first.id}`,
+					icon = "chat-round-line",
+					lead = if first.is_navigator then constellation.portrait(cur, 18) else nil,
+					label = function(): string
+						local it = cur()
+						local title = constellation.entry_title(it)
+						if it.project_name then
+							title ..= ` · {it.project_name}`
+							if it.branch then title ..= ` · {it.branch}` end
+						end
+						return title
+					end,
+					checked = function() return route.chat:get().session == first.id end,
+					on_click = function()
+						recent_pop_open:set(false)
+						if cur().is_navigator then
+							M.open_observatory(first.id, false)
+						else
+							route.open_session(first.id)
+						end
+					end,
+				}
+			end, { key = function(item) return if item.is_navigator then "nav:" .. item.id else item.id end, w_full = true }),
+			ui.show(function() return #items:get() > 0 end, Menu.Rule {}),
+		}
 		table.insert(rows, Menu.Row {
 			id = "horizon-recent-open-palette",
 			icon = "search",
@@ -2294,7 +2412,7 @@ M.BridgePill = ui.component(function(): Node
 		end
 		local sid = route.chat:get().session
 		if not sid or sid == st.nav_id then
-			return "Navigator"
+			return st.captain
 		end
 		for _, vm in st.stations do
 			if vm.chat_id == sid then
@@ -2477,28 +2595,11 @@ M.BridgePill = ui.component(function(): Node
 						active = { bg = "$pressed" },
 						focus = control.ring,
 						label = "Back to Fleet Observatory",
-						tooltip = `Return to 3D Fleet Observatory ({ui.shortcut_text("cmd+shift+d")})`,
+						tooltip = `Return to Fleet Observatory ({ui.shortcut_text("cmd+shift+d")})`,
 						tooltip_placement = { side = "bottom", align = "start", offset = 6 },
-						on_click = function()
-							M.open_observatory(nil, false)
-						end,
+						on_click = return_to_observatory,
 						ds.Icon { name = "arrow-left", size = 11, color = "$text.tertiary" },
-						ui.presence(function(): string
-							local st = nav_snapshot:get()
-							return if st then st.avatar_src else ""
-						end, function(src: string): Node
-							if src == "" then
-								return ds.Icon { name = "star", size = 12, color = "$accent" }
-							end
-							return ui.image {
-								src = src,
-								w = 16,
-								h = 16,
-								fit = "cover",
-								rounded = "$radius.full",
-								shrink = 0,
-							}
-						end),
+						observatory_avatar(),
 						ui.text {
 							"Observatory",
 							literal = true,
@@ -2559,12 +2660,19 @@ M.BridgePill = ui.component(function(): Node
 							local rows: { Node } = {
 								Menu.Row {
 									id = "horizon-switch-captain",
-									icon = "star",
-									label = `Navigator · {st.title}`,
+									lead = observatory_avatar(),
+									label = if st.title == st.captain then st.captain else `{st.captain} · {st.title}`,
 									checked = cur_sid == st.nav_id,
 									on_click = function()
 										switcher_open:set(false)
 										M.open_chat(st.nav_id, st.nav_id)
+									end,
+								},
+								Menu.Row {
+									id = "horizon-switch-customize", icon = "pen", label = "Rename & color…",
+									on_click = function()
+										switcher_open:set(false)
+										edit_navigator(st.nav_id)
 									end,
 								},
 							}

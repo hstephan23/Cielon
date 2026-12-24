@@ -13,6 +13,7 @@ local lanes = require("@app/screens/chat/lanes")
 local sessions = require("@account/sessions")
 local navigator = require("@account/navigator")
 local AvatarPicker = require("@app/screens/chat/navigator_avatar_picker")
+local NavIdentity = require("@app/screens/chat/navigator_identity")
 local splits = require("@app/screens/shell/split")
 
 local M = {}
@@ -463,7 +464,7 @@ local function build_task_vm(
 end
 
 local function save_navigator_config(cid: string, next_nav: { [string]: any }, err_title: string)
-	local p = navigator.set_chat_navigator(cid, "navigator", next_nav)
+	local p: Promise<any>? = navigator.set_chat_navigator(cid, "navigator", next_nav)
 	if p and p.after then
 		p:after(function() end, function(err: any)
 			toast.show {
@@ -593,7 +594,7 @@ local function approval_card(
 			return
 		end
 		sending_map:set_key({ child_id }, true)
-		local p = chat.respond_child(item.child_id, item.req_id, decision)
+		local p: Promise<any>? = chat.respond_child(item.child_id, item.req_id, decision)
 		if p and p.after then
 			p:after(function()
 				sending_map:set_key({ child_id }, ui.null)
@@ -723,7 +724,7 @@ local function task_row(parent_id: string, first: TaskVM, now: State<any>, busy_
 	end
 	local function discard_task()
 		busy_map:set_key({ tid }, true)
-		local p = navigator.discard_task(parent_id, tid, "Cancelled from Mission Board")
+		local p: Promise<any>? = navigator.discard_task(parent_id, tid, "Cancelled from Mission Board")
 		if p and p.after then
 			p:after(function()
 				busy_map:set_key({ tid }, ui.null)
@@ -742,7 +743,7 @@ local function task_row(parent_id: string, first: TaskVM, now: State<any>, busy_
 	local function land_task()
 		local vm = peek_cur()
 		busy_map:set_key({ tid }, true)
-		local p = navigator.land_task(parent_id, tid)
+		local p: Promise<any>? = navigator.land_task(parent_id, tid)
 		if p and p.after then
 			p:after(function(res: any)
 				busy_map:set_key({ tid }, ui.null)
@@ -766,7 +767,7 @@ local function task_row(parent_id: string, first: TaskVM, now: State<any>, busy_
 	local function restore_worktree()
 		local vm = peek_cur()
 		busy_map:set_key({ tid }, true)
-		local p = navigator.restore_worktree(parent_id, tid)
+		local p: Promise<any>? = navigator.restore_worktree(parent_id, tid)
 		if p and p.after then
 			p:after(function()
 				busy_map:set_key({ tid }, ui.null)
@@ -831,7 +832,7 @@ local function task_row(parent_id: string, first: TaskVM, now: State<any>, busy_
 				min_w = 0,
 				gap = "$space.2",
 				items = "start",
-				cursor = function(): string
+				cursor = function(): Cursor
 					return if cur().chat_id then "pointer" else "default"
 				end,
 				on_click = open_task_chat,
@@ -1184,12 +1185,47 @@ local function mission_goal(goal: string): Node
 	}
 end
 
+type BoardSnapshot = {
+	s: chat.Session,
+	nav: any,
+	preset_id: string,
+	preset_label: string,
+	avatar_id: string,
+	avatar_src: string,
+	name: string,
+	palette: navigator.NavigatorPalette,
+	eff_threads: number?,
+	crew_default_policy: string,
+	has_access_override: boolean,
+	eff_policy: string,
+	eff_reviewer: boolean,
+	access_badge_label: string,
+	write_policy: string,
+	write_unlocked: boolean,
+	is_paused: boolean,
+	pause_reason: any,
+	action_label: string?,
+	continue_opts: { [string]: any }?,
+	goal: string,
+	wave: number?,
+	cost: string?,
+	active_count: number,
+	total_tasks: number,
+	needs_count: number,
+	approvals: { ApprovalVM },
+	working_tasks: { TaskVM },
+	planned_tasks: { TaskVM },
+	completed_tasks: { TaskVM },
+	crew_ids: { string },
+}
+
 local ChatMissionView = ui.component(function(props: { cid: string }): Node
 	local cid = props.cid
 	local busy_map = ui.use_state({} :: { [string]: boolean })
 	local sending_map = ui.use_state({} :: { [string]: boolean })
 	local continuing = ui.use_state(false)
 	local picking_avatar = ui.use_state(false)
+	local editing_identity = ui.use_state(false)
 	local hovering_avatar = ui.use_state(false)
 	local picking_access = ui.use_state(false)
 	local picking_crew = ui.use_state(false)
@@ -1199,12 +1235,11 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 	local open_completed = ui.use_state(false)
 	local completed_touched = ui.use_state(false)
 
-	local snapshot = ui.computed(function()
-		local s = chat.session:get()
-		if type(s) ~= "table" or s.id ~= cid then
-			s = { id = cid }
-		end
+	local snapshot = ui.computed(function(): BoardSnapshot
+		local current = chat.session:get()
+		local s: chat.Session = if current and current.id == cid then current else { id = cid, state = "idle" }
 		local nav = s.navigator
+		local avatar = navigator.avatar_for(type(nav) == "table" and nav.avatar or nil, cid)
 		local board = s.mission
 		local nav_settings = navigator.settings:get()
 		local preset_id = if type(nav) == "table" and type(nav.crewPresetId) == "string" and nav.crewPresetId ~= ""
@@ -1303,11 +1338,12 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 		return {
 			s = s,
 			nav = nav,
-			board = board,
 			preset_id = preset_id,
-			preset = preset,
 			preset_label = preset_label,
-			avatar_src = navigator.avatar_src(type(nav) == "table" and nav.avatar or nil, cid),
+			avatar_id = avatar.id,
+			avatar_src = avatar.src,
+			name = navigator.chat_name(s, nav),
+			palette = navigator.chat_palette(s, nav),
 			eff_threads = eff_threads,
 			crew_default_policy = crew_default_policy,
 			has_access_override = has_access_override,
@@ -1361,6 +1397,107 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 		end
 	end)
 
+	local function identity_editor(open: State<boolean>): Node
+		local initial = snap_peek()
+		local initial_name = navigator.normalize_name(if type(initial.nav) == "table" then initial.nav.name else nil)
+		local initial_hue = navigator.chat_accent_hue(initial.s, initial.nav)
+		local name = ui.use_state(initial_name or "")
+		local hue = ui.use_state(initial_hue)
+		local original = ui.use_state(initial_hue == nil)
+		local saving = false
+		return NavIdentity.Editor {
+			avatar_id = function(): string return snap().avatar_id end,
+			exclude_chat_id = cid,
+			seed = cid,
+			project_id = function(): string? return snap().s.project end,
+			name = name,
+			hue = hue,
+			is_original = original,
+			show_save = true,
+			on_save = function()
+				if saving then return end
+				-- Only patch edited fields on the latest config. Other settings
+				-- may have changed in a different window while this was open.
+				local next_name = navigator.normalize_name(name:peek())
+				local next_hue = if original:peek() then nil else hue:peek()
+				if next_name == initial_name and next_hue == initial_hue then
+					open:set(false)
+					return
+				end
+				local patch: navigator.NavigatorIdentityPatch = {}
+				if next_name ~= initial_name then
+					patch.name = next_name
+					patch.clear_name = next_name == nil
+				end
+				if next_hue ~= initial_hue then
+					patch.accent_hue = next_hue
+					patch.clear_accent_hue = next_hue == nil
+				end
+				saving = true
+				local cur_nav = snap_peek().nav
+				navigator.update_navigator_identity(cid, cur_nav, patch):after(function()
+					open:set(false)
+				end, function(err: any)
+					saving = false
+					toast.show {
+						title = "Could not update Navigator name and color",
+						body = err_message(err),
+						tone = "danger",
+					}
+				end)
+			end,
+		}
+	end
+
+	local horizon_chrome = ui.state("horizon_chrome_active", false)
+	local function accent(): string
+		return ui.raw(snap().palette.color, "the Navigator's selected accent")
+	end
+	local identity_trigger = ui.button {
+		id = "mission-navigator-identity",
+		label = "Navigator name and color",
+		tooltip = "Edit Navigator name and color",
+		expanded = editing_identity,
+		items = "center", justify = "start",
+		min_w = 0, max_w = "100%",
+		gap = "$space.1", p = 0,
+		cursor = "pointer",
+		rounded = "$radius.sm",
+		color = "$text.primary",
+		bg = "#00000000",
+		hover = { bg = "$hover" },
+		active = { bg = "$pressed" },
+		focus = control.ring,
+		on_click = function()
+			editing_identity:toggle()
+			picking_avatar:set(false)
+			picking_crew:set(false)
+			picking_access:set(false)
+		end,
+		ui.show(horizon_chrome, ui.div {
+			w = 8, h = 8, shrink = 0,
+			bg = accent, rounded = "$radius.full",
+			border = 1, border_color = "$border.subtle",
+		}),
+		ds.FadeText {
+			function(): string return snap().name end,
+			shrink = 1,
+			text_size = "$font.size.md",
+			weight = "$font.weight.semibold",
+		},
+		ds.Icon { name = "pen", size = 12, color = "$text.tertiary" },
+	}
+	local identity_control = ui.popover(Menu.panel {
+		id = "mission-navigator-identity-popover",
+		label = "Navigator name and color",
+		open = editing_identity,
+		anchor = identity_trigger,
+		placement = { side = "bottom", align = "center", offset = 6 },
+		w = ui.raw(256, "keep both identity panels within a narrow Mission Board"),
+		p = "$space.3",
+		build = function(): Node return identity_editor(editing_identity) end,
+	})
+
 	local avatar_trigger = ui.button {
 		id = "mission-navigator-logo",
 		cursor = "pointer",
@@ -1373,6 +1510,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 		border = 1,
 		border_over = true,
 		border_color = function(): string
+			if snap().palette.is_custom then return accent() end
 			return if picking_avatar:get() then "$accent" elseif hovering_avatar:get() then "$border" else "$border.subtle"
 		end,
 		label = "Change Navigator icon",
@@ -1385,6 +1523,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			local next_open = not picking_avatar:peek()
 			picking_avatar:set(next_open)
 			if next_open then
+				editing_identity:set(false)
 				picking_access:set(false)
 				picking_crew:set(false)
 			end
@@ -1398,6 +1537,9 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 				h = 50,
 				fit = "cover",
 				rounded = "$radius.xl",
+				layer_shader = NavIdentity.PORTRAIT_TINT,
+				layer_on = function(): boolean return snap().palette.is_custom end,
+				layer_params = function(): { { number } } return NavIdentity.tint_params(snap().palette) end,
 			}
 		end),
 	}
@@ -1409,39 +1551,58 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			open = picking_avatar,
 			anchor = avatar_trigger,
 			placement = { side = "bottom", align = "start", offset = 6 },
-			w = ui.raw(184, "four compact avatar buttons with gaps and panel padding"),
-			p = "$space.2",
+			w = ui.raw(256, "four avatars per row or the name and color editor"),
+			p = "$space.3",
 			build = function(): Node
+				local customize = ui.use_state(false)
 				return ui.column {
 					w_full = true,
 					gap = "$space.2",
-					ui.text {
-						"Navigator icon",
-						literal = true,
-						px = "$space.1",
-						text_size = "$font.size.xs",
-						weight = "$font.weight.medium",
-						color = "$text.tertiary",
-					},
-					AvatarPicker.Picker {
-						value = function(): string?
-							local nav = snap().nav
-							return if type(nav) == "table" then nav.avatar else nil
-						end,
-						include_random = false,
-						compact = true,
-						columns = 4,
-						on_select = function(id: string?)
-							if not id then
-								return
-							end
-							local cur_nav = snap_peek().nav
-							local next_nav: { [string]: any } = if type(cur_nav) == "table" then table.clone(cur_nav) else {}
-							next_nav.avatar = id
-							picking_avatar:set(false)
-							save_navigator_config(cid, next_nav, "Could not update Navigator icon")
-						end,
-					},
+					ui.show(customize, function(): Node
+						return ui.column {
+							w_full = true, gap = "$space.2",
+							ds.Button {
+								size = "xs", tone = "ghost", self = "start",
+								on_click = function() customize:set(false) end,
+								ds.Icon { name = "alt-arrow-left", size = 12 },
+								ui.text { "Navigator icon", literal = true },
+							},
+							identity_editor(picking_avatar),
+						}
+					end, function(): Node
+						return ui.column {
+							w_full = true, gap = "$space.2",
+							ui.text {
+								"Navigator icon",
+								literal = true,
+								text_size = "$font.size.xs",
+								weight = "$font.weight.medium",
+								color = "$text.tertiary",
+							},
+							AvatarPicker.Picker {
+								value = function(): string return snap().avatar_id end,
+								include_random = false,
+								compact = true,
+								columns = 4,
+								on_select = function(id: string?)
+									if not id then return end
+									local cur_nav = snap_peek().nav
+									local next_nav: { [string]: any } = if type(cur_nav) == "table" then table.clone(cur_nav) else {}
+									next_nav.avatar = id
+									picking_avatar:set(false)
+									save_navigator_config(cid, next_nav, "Could not update Navigator icon")
+								end,
+							},
+							Menu.Rule(),
+							ds.Button {
+								size = "xs", tone = "ghost", w_full = true,
+								on_click = function() customize:set(true) end,
+								ui.div { w = 8, h = 8, rounded = "$radius.full", bg = accent },
+								ui.text { "Name & color", literal = true, grow = 1 },
+								ds.Icon { name = "alt-arrow-right", size = 12 },
+							},
+						}
+					end),
 				}
 			end,
 		}),
@@ -1462,6 +1623,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			local next_open = not picking_crew:peek()
 			picking_crew:set(next_open)
 			if next_open then
+				editing_identity:set(false)
 				picking_avatar:set(false)
 				picking_access:set(false)
 			end
@@ -1561,6 +1723,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			local next_open = not picking_access:peek()
 			picking_access:set(next_open)
 			if next_open then
+				editing_identity:set(false)
 				picking_avatar:set(false)
 				picking_crew:set(false)
 			end
@@ -1654,8 +1817,6 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 		}),
 	}
 
-	local horizon_chrome = ui.state("horizon_chrome_active", false)
-
 	return ui.column {
 		w_full = true,
 		h_full = true,
@@ -1672,29 +1833,27 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 			py = function(): any
 				return if horizon_chrome:get() then "$space.2" else "$space.3"
 			end,
-			-- Navigator, mission title and fleet controls (standard shell only; Horizon puts identity in the top bar)
-			ui.show(function(): boolean
-				return not horizon_chrome:get()
-			end, ui.row {
+			-- Horizon has its own portrait in the top bar. Keep the name and
+			-- accent editable here in both shells.
+			ui.row {
 				w_full = true,
 				min_w = 0,
 				items = "center",
 				gap = "$space.2",
-				avatar_control,
+				ui.show(function(): boolean return not horizon_chrome:get() end, avatar_control),
 				ui.column {
 					grow = 1,
 					min_w = 0,
 					gap = "$zeron.space.hair",
-					ds.FadeText {
-						function(): string
-							local w = snap().wave
-							return if w then `Mission · Wave {w}` else "Navigator Mission"
-						end,
-						w_full = true,
-						text_size = "$font.size.sm",
-						weight = "$font.weight.semibold",
-						color = "$text.primary",
-					},
+					identity_control,
+					ui.presence(function(): number? return snap().wave end, function(w: number): Node
+						return ui.text {
+							`Mission · Wave {w}`,
+							literal = true,
+							text_size = "$font.size.xs",
+							color = "$text.secondary",
+						}
+					end),
 					crew_control,
 				},
 				ds.Button {
@@ -1710,30 +1869,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 					end,
 					ds.Icon { name = "tuning", size = 14 },
 				},
-			}),
-			-- Compact 1-row fleet preset & configure bar in Horizon (avoids duplicating the tab title)
-			ui.show(function(): boolean
-				return horizon_chrome:get()
-			end, ui.row {
-				w_full = true,
-				min_w = 0,
-				items = "center",
-				gap = "$space.2",
-				ui.div { grow = 1, min_w = 0, crew_control },
-				ds.Button {
-					id = "mission-configure-crew",
-					tone = "ghost",
-					size = "xs",
-					icon = true,
-					shrink = 0,
-					label = "Configure fleet",
-					tooltip = "Configure fleet preset & guardrails",
-					on_click = function()
-						navigator.open_crew_settings(snap_peek().preset_id)
-					end,
-					ds.Icon { name = "tuning", size = 14 },
-				},
-			}),
+			},
 			-- Worker access and effective policy
 			ui.row {
 				w_full = true,
@@ -1872,7 +2008,7 @@ local ChatMissionView = ui.component(function(props: { cid: string }): Node
 												return
 											end
 											continuing:set(true)
-											local p = navigator.continue_mission(cid, continue_opts :: any)
+											local p: Promise<any>? = navigator.continue_mission(cid, continue_opts :: any)
 											if p and p.after then
 												p:after(function()
 													continuing:set(false)

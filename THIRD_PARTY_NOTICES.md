@@ -532,6 +532,8 @@ licensed under `LICENSE`, like the rest of the repository.
 | Font | License | Source | Licence file |
 | --- | --- | --- | --- |
 | Geist and Geist Mono | OFL-1.1 | https://github.com/vercel/geist-font | `Geist-OFL.txt` |
+| Exo 2 | OFL-1.1 | https://github.com/NDISCOVER/Exo-2.0 | `Exo2-OFL.txt` |
+| Azeret Mono | OFL-1.1 | https://github.com/displaay/Azeret | `AzeretMono-OFL.txt` |
 | Instrument Serif | OFL-1.1 | https://github.com/Instrument/instrument-serif | `InstrumentSerif-OFL.txt` |
 
 **Solar icons.** Most interface glyphs, in `apps/zgx/ui/assets/icons/ui/`

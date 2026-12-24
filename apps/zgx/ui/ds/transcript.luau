@@ -2565,6 +2565,32 @@ local function Transcript(props: Props): Node
 		end
 	end)
 
+	-- Token updates keep the same count. Only arm a new reply when it follows
+	-- the old tail in the same chat, never on loading or paging through history.
+	local arrival: string? = nil
+	local arrival_until = 0
+	if motion.horizon then
+		local session = props.session
+		local prev_session, prev_count, prev_id = nil :: string?, -1, ""
+		ui.effect(function()
+			-- A split lane owns its transcript, while the main transcript follows a session.
+			local id = if session then session:get() else props.name
+			local n = count:get()
+			if n == prev_count and id == prev_session then return end
+			arrival = nil
+			local tail = if n > 0 then messages:at(n) else nil
+			if id and id == prev_session and prev_count > 0 and n == prev_count + 1
+				and tail and tail.role == "assistant" and at_end:peek() and not placing:peek()
+				and not gliding:peek() and motion.level_now() > 0 then
+				local before = messages:at(n - 1)
+				if before and before.id == prev_id then
+					arrival, arrival_until = tail.id, ui.now() + 150
+				end
+			end
+			prev_session, prev_count, prev_id = id, n, if tail then tail.id else ""
+		end)
+	end
+
 	local function row(m: Message, index: State<number>, state: State<Message>): Node
 		local mine = m.role == "user"
 		local function need(): number
@@ -2669,6 +2695,17 @@ local function Transcript(props: Props): Node
 			min_h = need,
 			ui.column {
 				ref = inner,
+				-- Animate content, never the measured row or its scroll anchor.
+				on_mount = if motion.horizon and m.role == "assistant" then function(el)
+					if arrival ~= m.id then return end
+					arrival = nil
+					local level = motion.level_now()
+					if level == 0 or ui.now() > arrival_until or not at_end:peek() then return end
+					anime.animate(el, {
+						opacity = { 0.48, 1 }, y = { if level == 2 then 10 else 5, 0 },
+						duration = if level == 2 then 215 else 155, ease = "outCubic",
+					})
+				end else nil,
 				on_resize = if mine
 					then function(size: { w: number, h: number })
 						if index:peek() >= count:peek() - 1 then
