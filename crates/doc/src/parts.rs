@@ -748,7 +748,7 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
             Some(cielon_proto::delegation::ZeronCliCommand::Direct(
                 cielon_proto::delegation::ZeronCliInvocation::ToolCall { tool, .. },
             )) if is_private_zeron_tool(tool.as_str()) => ToolCall::Mcp {
-                server: "zeron".into(),
+                server: "cielon".into(),
                 tool: cap_utf8_bytes(&tool, TOOL_CALL_FIELD_MAX_BYTES),
                 input: cielon_proto::delegation::badge(call),
             },
@@ -773,7 +773,7 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
                     })
                     .unwrap_or("create_chat");
                 ToolCall::Mcp {
-                    server: "zeron".into(),
+                    server: "cielon".into(),
                     tool: cap_utf8_bytes(tool, TOOL_CALL_FIELD_MAX_BYTES),
                     input: None,
                 }
@@ -2156,7 +2156,7 @@ mod tests {
         assert_eq!(
             sanitize_tool_call(&cli_show),
             ToolCall::Mcp {
-                server: "zeron".into(),
+                server: "cielon".into(),
                 tool: "show_visual".into(),
                 input: None,
             }
@@ -2216,6 +2216,7 @@ mod tests {
             })),
         };
         let first = sanitize_tool_call(&bridge);
+        assert!(matches!(&first, ToolCall::Mcp { server, .. } if server == "cielon"));
         let second = sanitize_tool_call(&first);
         assert_eq!(first, second, "compact bridge sanitization must be idempotent");
         let json = serde_json::to_string(&first).unwrap();

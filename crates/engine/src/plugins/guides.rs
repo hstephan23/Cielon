@@ -7,7 +7,7 @@ pub const THEMES: &str = include_str!("../../../../apps/zgx/docs/themes.md");
 pub const DIR: &str = "docs";
 pub const README: &str = "README.md";
 
-pub const PLUGINS_SUMMARY: &str = "How to write a Cielon plugin: the manifest and permissions, placing by selector (zeron.place, the stable element names and what each provides), context (zeron.context, need, live; records per grant), actions, tools for agents, commands, services (service.luau run headless on each device, zeron.service(device):call from windows, failure reasons), the loop (create_plugin, edit, plugin_status with snapshot, fix) and three worked examples.";
+pub const PLUGINS_SUMMARY: &str = "How to write a Cielon plugin: the manifest and permissions, placing by selector (cielon.place, the stable element names and what each provides), context (cielon.context, need, live; records per grant), actions, tools for agents, commands, services (service.luau run headless on each device, cielon.service(device):call from windows, failure reasons), the loop (create_plugin, edit, plugin_status with snapshot, fix) and three worked examples.";
 pub const TEMPLATES_SUMMARY: &str = "How to write a Cielon template: how it's laid over Cielon's own with per-file fallback, the folder map (app.luau, screens/, ds/ tokens and themes), the rules (tokens, concentric corners, data in place, reloads, keeping element names), what's never templated, the loop (create_template, use_template, edit, template_status) and two worked examples.";
 
 pub fn ensure(data_dir: &Path) -> (PathBuf, PathBuf) {
@@ -58,7 +58,7 @@ mod tests {
         let (plugins, templates) = ensure(&data);
         assert_eq!(std::fs::read_to_string(&plugins).unwrap(), PLUGINS);
         assert_eq!(std::fs::read_to_string(&templates).unwrap(), TEMPLATES);
-        assert!(PLUGINS.contains("zeron.place") && TEMPLATES.contains("template_status"));
+        assert!(PLUGINS.contains("cielon.place") && TEMPLATES.contains("template_status"));
         assert!(plugin_readme("Focus", &plugins).contains(&plugins.display().to_string()));
         assert!(template_readme("Dusk", &templates).contains("isn't part of the interface"));
         let _ = std::fs::remove_dir_all(&data);

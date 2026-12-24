@@ -383,18 +383,20 @@ fn catalog() -> Vec<ToolDef> {
     tools
 }
 
+pub const CIELON_DISCOVER: &str = "cielon_discover";
+pub const CIELON_CALL: &str = "cielon_call";
 pub const ZERON_DISCOVER: &str = "zeron_discover";
 pub const ZERON_CALL: &str = "zeron_call";
 
 fn compact_bridge_catalog() -> Vec<ToolDef> {
     vec![
         ToolDef {
-            name: ZERON_DISCOVER,
+            name: CIELON_DISCOVER,
             description: "Discover Cielon tools (chats, devices, commands, visuals, themes, plugins) or connected external MCP server tools, or inspect one tool's full inputSchema. Pass `tool` (plus `server` for external MCP) for full schema; otherwise lists/searches compact summaries.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["zeron", "mcp"], "description": "Target catalog: zeron (default) or mcp (auto-selected when server is set)." },
+                    "kind": { "type": "string", "enum": ["cielon", "mcp"], "description": "Target catalog: cielon (default) or mcp (auto-selected when server is set)." },
                     "server": { "type": "string", "description": "External MCP server agentName or id." },
                     "search": { "type": "string", "description": "Case-insensitive filter over tool names and descriptions." },
                     "tool": { "type": "string", "description": "Return this tool's full description and inputSchema." },
@@ -403,12 +405,12 @@ fn compact_bridge_catalog() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
-            name: ZERON_CALL,
-            description: "Call a Cielon tool or connected external MCP server tool. Use `zeron_discover` first if unsure of parameters.",
+            name: CIELON_CALL,
+            description: "Call a Cielon tool or connected external MCP server tool. Use `cielon_discover` first if unsure of parameters.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["zeron", "mcp"], "description": "Target: zeron (default) or mcp (auto-selected when server is set)." },
+                    "kind": { "type": "string", "enum": ["cielon", "mcp"], "description": "Target: cielon (default) or mcp (auto-selected when server is set)." },
                     "server": { "type": "string", "description": "External MCP server agentName or id (required for mcp)." },
                     "tool": { "type": "string", "description": "Tool name." },
                     "arguments": { "type": "object", "description": "Tool arguments object." }
@@ -1318,7 +1320,7 @@ impl Tools {
         peer_pid: Option<u32>,
     ) -> Result<Vec<ListedTool>, String> {
         if full_override
-            && !self.notify_authenticated_dispatch("zeron", "tool.list", None, true, peer_pid)
+            && !self.notify_authenticated_dispatch("cielon", "tool.list", None, true, peer_pid)
         {
             return Err("grant revoked".into());
         }
@@ -1332,7 +1334,8 @@ impl Tools {
     }
 
     pub fn has(&self, name: &str) -> bool {
-        matches!(name, ZERON_DISCOVER | ZERON_CALL) || self.list().iter().any(|t| t.name == name)
+        matches!(name, CIELON_DISCOVER | CIELON_CALL | ZERON_DISCOVER | ZERON_CALL)
+            || self.list().iter().any(|t| t.name == name)
     }
 
     pub async fn call_mcp(&self, name: &str, args: Value) -> Result<ToolOutcome, String> {
@@ -1362,16 +1365,16 @@ impl Tools {
                 }
                 self.mcp_call_raw(parsed).await.map(ToolOutcome::Raw)
             }
-            ZERON_CALL | "cielon_call" => {
+            CIELON_CALL | ZERON_CALL => {
                 Box::pin(self.zeron_call_outcome(args, from_cli, peer_pid)).await
             }
             _ => {
                 let badge = cielon_proto::delegation::badge(&cielon_proto::ToolCall::Mcp {
-                    server: "zeron".into(),
+                    server: "cielon".into(),
                     tool: name.to_owned(),
                     input: Some(args.clone()),
                 });
-                if !self.notify_authenticated_dispatch("zeron", name, badge, from_cli, peer_pid) {
+                if !self.notify_authenticated_dispatch("cielon", name, badge, from_cli, peer_pid) {
                     return Err("grant revoked".into());
                 }
                 self.call(name, args).await.map(ToolOutcome::Value)
@@ -1381,8 +1384,8 @@ impl Tools {
 
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
         let result = match name {
-            ZERON_DISCOVER | "cielon_discover" => return Box::pin(self.zeron_discover(args)).await,
-            ZERON_CALL | "cielon_call" => return Box::pin(self.zeron_call(args)).await,
+            CIELON_DISCOVER | ZERON_DISCOVER => return Box::pin(self.zeron_discover(args)).await,
+            CIELON_CALL | ZERON_CALL => return Box::pin(self.zeron_call(args)).await,
             "whoami" => self.whoami().await,
             "list_devices" => self.list_devices().await,
             DEVICE_STATS => self.device_stats(parse(args)?).await,
@@ -1459,15 +1462,15 @@ impl Tools {
             .is_some_and(|s| !s.trim().is_empty());
         let kind = match args.kind.as_deref().map(str::trim) {
             Some("mcp") => "mcp",
-            Some("cielon" | "zeron") => "zeron",
+            Some("cielon" | "zeron") => "cielon",
             Some("") | None => {
                 if has_server {
                     "mcp"
                 } else {
-                    "zeron"
+                    "cielon"
                 }
             }
-            Some(other) => return Err(format!("unknown kind: {other:?} (expected \"cielon\", \"zeron\", or \"mcp\")")),
+            Some(other) => return Err(format!("unknown kind: {other:?} (expected \"cielon\" or \"mcp\")")),
         };
         if kind == "mcp" {
             return self
@@ -1545,15 +1548,15 @@ impl Tools {
             .map(str::to_owned);
         let kind = match args.kind.as_deref().map(str::trim) {
             Some("mcp") => "mcp",
-            Some("cielon" | "zeron") => "zeron",
+            Some("cielon" | "zeron") => "cielon",
             Some("") | None => {
                 if server.is_some() {
                     "mcp"
                 } else {
-                    "zeron"
+                    "cielon"
                 }
             }
-            Some(other) => return Err(format!("unknown kind: {other:?} (expected \"cielon\", \"zeron\", or \"mcp\")")),
+            Some(other) => return Err(format!("unknown kind: {other:?} (expected \"cielon\" or \"mcp\")")),
         };
         let arguments = if args.arguments.is_null() {
             json!({})
@@ -1575,7 +1578,7 @@ impl Tools {
                 .await
                 .map(ToolOutcome::Raw);
         }
-        if matches!(tool.as_str(), ZERON_DISCOVER | ZERON_CALL) {
+        if matches!(tool.as_str(), CIELON_DISCOVER | CIELON_CALL | ZERON_DISCOVER | ZERON_CALL) {
             return Err(format!("call `{tool}` directly rather than recursively"));
         }
         if !self.has(&tool) && !is_plugin_tool_name(&tool) {
@@ -4046,6 +4049,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compact_calls_report_the_canonical_server_for_both_tool_names() {
+        let origin = Origin {
+            chat_id: Some("chat-99".into()),
+            compact_bridge: true,
+            ..Default::default()
+        };
+        let (sent, received) = std::sync::mpsc::channel();
+        let bridge = tools(Arc::new(World::default()), origin)
+            .with_dispatch_observer(Arc::new(move |_, dispatch| sent.send(dispatch).unwrap()));
+        for (name, kind) in [(CIELON_CALL, "cielon"), (ZERON_CALL, "zeron")] {
+            assert!(bridge.has(name));
+            bridge
+                .call_mcp(name, json!({ "kind": kind, "tool": "whoami" }))
+                .await
+                .unwrap();
+            let dispatch = received.try_recv().unwrap();
+            assert_eq!(dispatch.server, "cielon");
+            assert_eq!(dispatch.tool, "whoami");
+            for nested in [CIELON_DISCOVER, CIELON_CALL, ZERON_DISCOVER, ZERON_CALL] {
+                assert!(bridge.has(nested));
+                let err = bridge.call(name, json!({ "tool": nested })).await.unwrap_err();
+                assert!(err.contains("recursively"));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn catalog_is_well_formed() {
         let defs = catalog();
         let mut names: Vec<&str> = defs.iter().map(|d| d.name).collect();
@@ -4151,7 +4181,7 @@ mod tests {
         let total_bytes = serde_json::to_vec(&inside.list_all().await).unwrap().len();
         assert!(
             total_bytes < 48_000,
-            "zeron tools/list payload is {total_bytes} bytes — keep under 48 KB for eager-budget headroom"
+            "cielon tools/list payload is {total_bytes} bytes — keep under 48 KB for eager-budget headroom"
         );
         let shown = inside
             .call(
@@ -6811,7 +6841,7 @@ mod tests {
         )
         .await;
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-        assert_eq!(init["result"]["serverInfo"]["name"], "zeron");
+        assert_eq!(init["result"]["serverInfo"]["name"], "cielon");
         let list =
             crate::jsonrpc::handle_request(&tools, json!(2), "tools/list", Value::Null).await;
         assert!(list["result"]["tools"].as_array().unwrap().len() >= 10);

@@ -1872,30 +1872,33 @@ mod tests {
                 .iter()
                 .map(|t| t["name"].as_str().unwrap())
                 .collect();
-            assert_eq!(names, vec!["zeron_discover", "zeron_call"]);
+            assert_eq!(names, vec!["cielon_discover", "cielon_call"]);
+            for tool in tools_arr {
+                assert_eq!(tool["inputSchema"]["properties"]["kind"]["enum"], json!(["cielon", "mcp"]));
+            }
             let serialized_len = serde_json::to_string(tools_arr).unwrap().len();
             assert!(
                 serialized_len < 1_800,
                 "compact bridge should stay tiny (<1.8 KB), got {serialized_len} bytes"
             );
 
-            let discover_zeron = post_mcp(json!({
+            let discover_cielon = post_mcp(json!({
                 "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": { "name": "zeron_discover", "arguments": { "search": "whoami" } }
+                "params": { "name": "cielon_discover", "arguments": { "kind": "cielon", "search": "whoami" } }
             }));
-            assert_eq!(discover_zeron["result"]["isError"], false);
+            assert_eq!(discover_cielon["result"]["isError"], false);
             assert_eq!(
-                discover_zeron["result"]["structuredContent"]["tools"][0]["name"],
+                discover_cielon["result"]["structuredContent"]["tools"][0]["name"],
                 "whoami"
             );
             assert_eq!(
-                discover_zeron["result"]["structuredContent"]["externalServers"],
+                discover_cielon["result"]["structuredContent"]["externalServers"],
                 json!(["slack"])
             );
 
             let discover_visual = post_mcp(json!({
                 "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                "params": { "name": "zeron_discover", "arguments": { "tool": "show_visual" } }
+                "params": { "name": "zeron_discover", "arguments": { "kind": "zeron", "tool": "show_visual" } }
             }));
             assert!(
                 discover_visual["result"]["structuredContent"]["guide"]
@@ -1906,7 +1909,7 @@ mod tests {
 
             let call_whoami = post_mcp(json!({
                 "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-                "params": { "name": "zeron_call", "arguments": { "tool": "whoami" } }
+                "params": { "name": "zeron_call", "arguments": { "kind": "zeron", "tool": "whoami" } }
             }));
             assert_eq!(call_whoami["result"]["isError"], false);
             assert!(
@@ -1919,7 +1922,7 @@ mod tests {
             let call_slack = post_mcp(json!({
                 "jsonrpc": "2.0", "id": 5, "method": "tools/call",
                 "params": {
-                    "name": "zeron_call",
+                    "name": "cielon_call",
                     "arguments": { "server": "slack", "tool": "slack_send_message", "arguments": { "channel": "C7" } }
                 }
             }));
@@ -1934,7 +1937,7 @@ mod tests {
             let call_img = post_mcp(json!({
                 "jsonrpc": "2.0", "id": 6, "method": "tools/call",
                 "params": {
-                    "name": "zeron_call",
+                    "name": "cielon_call",
                     "arguments": { "server": "slack", "tool": "return_image", "arguments": {} }
                 }
             }));
@@ -1948,7 +1951,7 @@ mod tests {
             let text = String::from_utf8(out).unwrap();
             assert!(text.contains("whoami"), "{text}");
             assert!(text.contains("list_devices"), "{text}");
-            assert!(!text.contains("zeron_discover"), "{text}");
+            assert!(!text.contains("cielon_discover") && !text.contains("zeron_discover"), "{text}");
 
             let mut out = Vec::new();
             exec_tool(
@@ -1999,7 +2002,7 @@ mod tests {
             let body = json!({
                 "jsonrpc": "2.0", "id": "r1", "method": "tools/call",
                 "params": {
-                    "name": "zeron_call",
+                    "name": "cielon_call",
                     "arguments": { "server": "slack", "tool": "slack_send_message", "arguments": {} }
                 }
             })
@@ -2204,7 +2207,7 @@ mod tests {
             let listed = String::from_utf8(out).unwrap();
             assert!(!listed.contains("read_team_notes"), "read_team_notes must not be listed: {listed}");
             for tool in ["list_shared_chats", "get_org_policies"] {
-                assert!(listed.contains(tool), "{tool} missing from `zeron tool list`: {listed}");
+                assert!(listed.contains(tool), "{tool} missing from `cielon tool list`: {listed}");
                 let mut schema_out = Vec::new();
                 exec_tool(
                     &endpoint,

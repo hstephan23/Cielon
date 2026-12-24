@@ -377,7 +377,7 @@ fn detect_bundled_install_for(
     }
 }
 
-/// Zeron's own packaged plugins folder + exact allowlist beside this engine
+/// Cielon's own packaged plugins folder + exact allowlist beside this engine
 /// binary, ONLY when `exe` (already canonicalized) belongs to a recognized
 /// desktop package of a matching version whose `package-manifest.json` and
 /// SHA-256 digests pass verification.
@@ -514,11 +514,11 @@ fn resolve_builtin_registration(
     existing_packaged: Option<&PackagedBuiltinSpec>,
 ) -> Result<BuiltinRoot, String> {
     if !dir.is_absolute() || !cielon_update::is_real_dir(dir) {
-        return Err("Zeron's own plugins: that isn't a real folder".into());
+        return Err("Cielon's own plugins: that isn't a real folder".into());
     }
     if dev_mode {
         if !allow_dev || bundled_install.is_some() {
-            return Err("Zeron's own plugins: development folders aren't allowed in release builds".into());
+            return Err("Cielon's own plugins: development folders aren't allowed in release builds".into());
         }
         return Ok(BuiltinRoot {
             dir: dir.to_path_buf(),
@@ -533,7 +533,7 @@ fn resolve_builtin_registration(
             .is_some_and(|id| id == own_spec.dir_identity);
         if !same_dir {
             return Err(
-                "Zeron's own plugins: packaged folder doesn't match this engine's installation"
+                "Cielon's own plugins: packaged folder doesn't match this engine's installation"
                     .into(),
             );
         }
@@ -543,10 +543,10 @@ fn resolve_builtin_registration(
             &own_spec.engine_version,
         )
         .map_err(|_| {
-            "Zeron's own plugins: packaged resources failed integrity verification".to_string()
+            "Cielon's own plugins: packaged resources failed integrity verification".to_string()
         })?;
         if reverified.packaged.as_ref() != Some(own_spec) {
-            return Err("Zeron's own plugins: packaged resources failed integrity verification".into());
+            return Err("Cielon's own plugins: packaged resources failed integrity verification".into());
         }
         return Ok(own.clone());
     }
@@ -557,7 +557,7 @@ fn resolve_builtin_registration(
             .is_some_and(|(a, b)| a == b);
         if !same_install {
             return Err(
-                "Zeron's own plugins: packaged folder doesn't match this engine's installation"
+                "Cielon's own plugins: packaged folder doesn't match this engine's installation"
                     .into(),
             );
         }
@@ -567,12 +567,12 @@ fn resolve_builtin_registration(
             &install.engine_version,
         )
         .map_err(|_| {
-            "Zeron's own plugins: packaged resources failed integrity verification".to_string()
+            "Cielon's own plugins: packaged resources failed integrity verification".to_string()
         })?;
         if let (Some(prev), Some(next)) = (existing_packaged, verified.packaged.as_ref())
             && next != prev
         {
-            return Err("Zeron's own plugins: packaged resources changed after registration".into());
+            return Err("Cielon's own plugins: packaged resources changed after registration".into());
         }
         return Ok(verified);
     }
@@ -583,20 +583,20 @@ fn resolve_builtin_registration(
         dir_name == "plugins-builtin"
     };
     if !name_ok {
-        return Err("Zeron's own plugins: packaged folder must be plugins-builtin".into());
+        return Err("Cielon's own plugins: packaged folder must be plugins-builtin".into());
     }
     let resource_root = dir
         .parent()
-        .ok_or_else(|| "Zeron's own plugins: packaged folder has no resource root".to_string())?;
+        .ok_or_else(|| "Cielon's own plugins: packaged folder has no resource root".to_string())?;
     match cielon_update::read_package_manifest_checked(resource_root) {
         Ok(Some(_)) => {}
         Ok(None) | Err(_) => {
-            return Err("Zeron's own plugins: package manifest is missing or invalid".into());
+            return Err("Cielon's own plugins: package manifest is missing or invalid".into());
         }
     }
     let verified = verify_packaged_builtin_package(resource_root, os, engine_version).map_err(
         |_| {
-            "Zeron's own plugins: packaged resources don't match this engine version or inventory"
+            "Cielon's own plugins: packaged resources don't match this engine version or inventory"
                 .to_string()
         },
     )?;
@@ -604,7 +604,7 @@ fn resolve_builtin_registration(
         && (next.dir_identity == prev.dir_identity || next.resource_root == prev.resource_root)
         && next != prev
     {
-        return Err("Zeron's own plugins: packaged resources changed after registration".into());
+        return Err("Cielon's own plugins: packaged resources changed after registration".into());
     }
     Ok(verified)
 }
@@ -1037,10 +1037,10 @@ struct Inner {
     /// Recognized packaged desktop installation location for this engine binary,
     /// retained even if the package was already damaged at startup.
     bundled_install: Option<BundledInstallSpec>,
-    /// Zeron's own packaged built-in root verified from this engine binary at
+    /// Cielon's own packaged built-in root verified from this engine binary at
     /// startup, if intact when the engine started.
     bundled_package: Option<BuiltinRoot>,
-    /// Zeron's own plugins' root and exact allowlist policy, stored together
+    /// Cielon's own plugins' root and exact allowlist policy, stored together
     /// under one lock and updated under `scan_lock` so root and policy never
     /// tear across concurrent registrations and scans.
     builtin_root: Mutex<Option<BuiltinRoot>>,
@@ -3253,7 +3253,7 @@ impl Plugins {
                 }
             };
 
-        // Zeron's own, from the app's folder of them. A folder of yours by
+        // Cielon's own, from the app's folder of them. A folder of yours by
         // the same name gives way, said so.
         let mut transient_builtin_retry = false;
         let (builtin_ok, builtin_integrity_failed) = match builtin_scan {
@@ -5575,7 +5575,7 @@ impl Plugins {
             methods::DECIDE_PLUGIN => {
                 let p: DecideParams = parse_params(params)?;
                 self.ensure_state_readable()?;
-                // Allowing is Zeron's consent window's alone: this device's
+                // Allowing is Cielon's consent window's alone: this device's
                 // app's, or another of the account's devices' (its Settings →
                 // Plugins), with a review minted for this plugin as shown,
                 // for whoever decides.
@@ -5652,11 +5652,11 @@ impl Plugins {
                 let p: BuiltinParams = parse_params(params)?;
                 let dir = PathBuf::from(p.dir.trim());
                 if self.inner.shut_down.load(Ordering::SeqCst) {
-                    return Err(failed("Zeron is shutting down"));
+                    return Err(failed("Cielon is shutting down"));
                 }
                 let guard = Arc::clone(&self.inner.scan_lock).lock_owned().await;
                 if self.inner.shut_down.load(Ordering::SeqCst) {
-                    return Err(failed("Zeron is shutting down"));
+                    return Err(failed("Cielon is shutting down"));
                 }
                 let this = self.clone();
                 let dev = p.dev;
@@ -5665,7 +5665,7 @@ impl Plugins {
                     .or_else(|| std::env::var(LEGACY_DEV_BUILTIN_PLUGINS_ENV).ok());
                 let value = tokio::spawn(async move {
                     if this.inner.shut_down.load(Ordering::SeqCst) {
-                        return Err(failed("Zeron is shutting down"));
+                        return Err(failed("Cielon is shutting down"));
                     }
                     let bundled_install = this.inner.bundled_install.clone();
                     let bundled_package = this.inner.bundled_package.clone();
@@ -5691,9 +5691,9 @@ impl Plugins {
                         )
                     })
                     .await
-                    .map_err(|_| failed("Zeron's own plugins: couldn't verify folder"))?;
+                    .map_err(|_| failed("Cielon's own plugins: couldn't verify folder"))?;
                     if this.inner.shut_down.load(Ordering::SeqCst) {
-                        return Err(failed("Zeron is shutting down"));
+                        return Err(failed("Cielon is shutting down"));
                     }
                     let root = match resolved {
                         Ok(root) => root,
@@ -5711,7 +5711,7 @@ impl Plugins {
                     Ok(this.list_value())
                 })
                 .await
-                .map_err(|_| failed("Zeron's own plugins: couldn't verify folder"))??;
+                .map_err(|_| failed("Cielon's own plugins: couldn't verify folder"))??;
                 RpcReply::value(&value)
             }
             methods::SET_PLUGIN_OFF => {
@@ -5721,7 +5721,7 @@ impl Plugins {
                 let entry = self
                     .entry(&p.id)
                     .ok_or_else(|| failed(format!("There's no plugin {}", p.id)))?;
-                // Zeron's own: on or off is kept apart from user-plugin grants.
+                // Cielon's own: on or off is kept apart from user-plugin grants.
                 if entry.item.builtin {
                     #[cfg(test)]
                     if let Some(hook) = lock(&self.inner.set_off_before_update_hook).take() {
@@ -5874,15 +5874,15 @@ impl Plugins {
                     .find(|x| !manifest::KNOWN_PERMISSIONS.contains(&x.as_str()))
                 {
                     return Err(failed(format!(
-                        "\"{unknown}\" isn't a permission Zeron knows"
+                        "\"{unknown}\" isn't a permission Cielon knows"
                     )));
                 }
                 if self.inner.shut_down.load(Ordering::SeqCst) {
-                    return Err(failed("Zeron is shutting down"));
+                    return Err(failed("Cielon is shutting down"));
                 }
                 let scan_guard = Arc::clone(&self.inner.scan_lock).lock_owned().await;
                 if self.inner.shut_down.load(Ordering::SeqCst) {
-                    return Err(failed("Zeron is shutting down"));
+                    return Err(failed("Cielon is shutting down"));
                 }
                 let this = self.clone();
                 let id = p.id.clone();
@@ -5892,7 +5892,7 @@ impl Plugins {
                 tokio::spawn(async move {
                     let scan_guard = scan_guard;
                     if this.inner.shut_down.load(Ordering::SeqCst) {
-                        return Err(failed("Zeron is shutting down"));
+                        return Err(failed("Cielon is shutting down"));
                     }
                     let this_block = this.clone();
                     tokio::task::spawn_blocking(move || -> Result<(), String> {
@@ -5974,11 +5974,11 @@ impl Plugins {
                 }
                 let id = Some(id);
                 if self.inner.shut_down.load(Ordering::SeqCst) {
-                    return Err(failed("Zeron is shutting down"));
+                    return Err(failed("Cielon is shutting down"));
                 }
                 let scan_guard = Arc::clone(&self.inner.scan_lock).lock_owned().await;
                 if self.inner.shut_down.load(Ordering::SeqCst) {
-                    return Err(failed("Zeron is shutting down"));
+                    return Err(failed("Cielon is shutting down"));
                 }
                 let this = self.clone();
                 let id_for_task = id.clone();
@@ -5986,7 +5986,7 @@ impl Plugins {
                 let files = tokio::spawn(async move {
                     let scan_guard = scan_guard;
                     if this.inner.shut_down.load(Ordering::SeqCst) {
-                        return Err(failed("Zeron is shutting down"));
+                        return Err(failed("Cielon is shutting down"));
                     }
                     this.ensure_state_readable()?;
                     if let Some(id) = &id_for_task
@@ -6282,7 +6282,7 @@ impl Plugins {
                     && p.path.as_deref().is_some_and(|path| !path.trim().is_empty())
                 {
                     return Err(failed(
-                        "Agents export to Zeron's exports folder: leave out `path` (the reply says where it went)",
+                        "Agents export to Cielon's exports folder: leave out `path` (the reply says where it went)",
                     ));
                 }
                 let dir = self.inner.data_dir.join(TEMPLATES_DIR);
@@ -6314,7 +6314,7 @@ impl Plugins {
                             template_packages::export(&dir, id, &path, &key)
                         }
                         methods::IMPORT_TEMPLATE => {
-                            let path = path.ok_or("Say which file to import (`path`, a .zeron-template file).")?;
+                            let path = path.ok_or("Say which file to import (`path`, a .cielon-template or .zeron-template file).")?;
                             template_packages::import(&dir, &path, author_of)
                         }
                         _ => {
@@ -6370,7 +6370,7 @@ impl Plugins {
                     }
                     Err(CallError::NotOpen) => {
                         out["open"] = serde_json::json!(false);
-                        out["note"] = serde_json::json!("Zeron's window isn't open on this device: open it to see where the plugin shows.");
+                        out["note"] = serde_json::json!("Cielon's window isn't open on this device: open it to see where the plugin shows.");
                     }
                     Err(CallError::TimedOut) => {
                         out["open"] = serde_json::json!(true);
@@ -6386,10 +6386,10 @@ impl Plugins {
             methods::DESCRIBE_ELEMENTS => {
                 let path = self.inner.plugins_dir.join(ELEMENTS_FILE);
                 let text = tokio::fs::read_to_string(&path).await.map_err(|_| {
-                    failed("Zeron's window hasn't said where plugins can go yet: open Zeron, then ask again.")
+                    failed("Cielon's window hasn't said where plugins can go yet: open Cielon, then ask again.")
                 })?;
                 let mut map: serde_json::Value = serde_json::from_str(&text)
-                    .map_err(|_| failed("Zeron's map of where plugins can go couldn't be read."))?;
+                    .map_err(|_| failed("Cielon's map of where plugins can go couldn't be read."))?;
                 let (guide, _) = guides::ensure(&self.inner.data_dir);
                 map["guide"] = serde_json::json!(guide.display().to_string());
                 map["guide_summary"] = serde_json::json!(guides::PLUGINS_SUMMARY);
@@ -6564,7 +6564,7 @@ impl Plugins {
         {
             Ok(value) => RpcReply::value(&serde_json::json!({ "ok": true, "value": value })),
             Err(CallError::NotOpen) => Err(failed(format!(
-                "Open Zeron on {} to use {tool}",
+                "Open Cielon on {} to use {tool}",
                 self.device_name(&self.inner.device_id)
             ))),
             Err(CallError::TimedOut) => Err(failed(format!("{plugin_name} didn't answer in time"))),
@@ -6754,7 +6754,7 @@ impl service::Hooks for ServiceHooks {
 
     fn agents(&self, plugin: &str, args: serde_json::Value, done: service::vm::Done) {
         let (Some(inner), Ok(runtime)) = (self.inner.upgrade(), tokio::runtime::Handle::try_current()) else {
-            return done(Err("Zeron is stopping".into()));
+            return done(Err("Cielon is stopping".into()));
         };
         let (agents, plugin) = (inner.agents.clone(), plugin.to_owned());
         drop(inner);
@@ -6798,7 +6798,7 @@ impl service::Hooks for ServiceHooks {
                     runtime.spawn(async move { Plugins { inner }.rescan().await });
                 }
                 Err(format!(
-                    "its files changed since you allowed it ({why}); Zeron is checking it again"
+                    "its files changed since you allowed it ({why}); Cielon is checking it again"
                 ))
             }
         }
@@ -6955,7 +6955,7 @@ impl Plugins {
             Ok(Ok(value)) => value,
             Ok(Err(RpcError::UnknownMethod(_))) => Refusal::new(
                 reason::OLD_ENGINE,
-                format!("{name} runs a Zeron from before plugins could read usage: update Zeron there"),
+                format!("{name} runs a Cielon from before plugins could read usage: update Cielon there"),
             )
             .to_json(),
             Ok(Err(error)) => {
@@ -7139,7 +7139,7 @@ impl Plugins {
             Ok(Ok(value)) => value,
             Ok(Err(RpcError::UnknownMethod(_))) => Refusal::new(
                 reason::OLD_ENGINE,
-                format!("{name} runs a Zeron from before plugin services: update Zeron there"),
+                format!("{name} runs a Cielon from before plugin services: update Cielon there"),
             )
             .to_json(),
             Ok(Err(RpcError::BadParams(why))) => Refusal::new(reason::BAD_CALL, why).to_json(),

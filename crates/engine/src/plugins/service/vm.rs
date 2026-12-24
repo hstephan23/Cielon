@@ -88,7 +88,7 @@ pub trait Ops: Send + Sync + 'static {
     fn log(&self, line: &str);
     fn watch(&self, folders: Vec<PathBuf>, heard: Heard) -> Result<Box<dyn Send>, String> {
         let _ = (folders, heard);
-        Err("zeron.watch isn't something this service can do".into())
+        Err("cielon.watch isn't something this service can do".into())
     }
 }
 
@@ -600,7 +600,7 @@ fn natives(
                     _ => 0.0,
                 };
                 if !seconds.is_finite() {
-                    return Err(mlua::Error::runtime("zeron.sleep: seconds must be a finite number"));
+                    return Err(mlua::Error::runtime("cielon.sleep: seconds must be a finite number"));
                 }
                 let id = op_state.next_op.get();
                 op_state.next_op.set(id + 1);
@@ -667,11 +667,11 @@ fn natives(
         "watch",
         lua.create_function(move |_, (folders, quiet): (Vec<String>, Option<f64>)| {
             if folders.is_empty() || folders.iter().any(|f| f.trim().is_empty()) {
-                return Err(mlua::Error::runtime("zeron.watch: the folders to watch"));
+                return Err(mlua::Error::runtime("cielon.watch: the folders to watch"));
             }
             let quiet_ms = quiet.unwrap_or(250.0);
             if !quiet_ms.is_finite() {
-                return Err(mlua::Error::runtime("zeron.watch: quiet must be a finite number"));
+                return Err(mlua::Error::runtime("cielon.watch: quiet must be a finite number"));
             }
             let quiet = Duration::from_secs_f64(quiet_ms.clamp(0.0, 60_000.0) / 1000.0);
             let id = watch_state.next_watch.get();
@@ -729,10 +729,10 @@ fn natives(
                     Some(was) => map.insert(key, was),
                     None => map.remove(&key),
                 };
-                return Err(mlua::Error::runtime("zeron.store: that's more than 1 MB to keep"));
+                return Err(mlua::Error::runtime("cielon.store: that's more than 1 MB to keep"));
             }
             if let Some(path) = &set_state.store_path {
-                write_replace(path, &bytes).map_err(|e| mlua::Error::runtime(format!("zeron.store: couldn't save: {e}")))?;
+                write_replace(path, &bytes).map_err(|e| mlua::Error::runtime(format!("cielon.store: couldn't save: {e}")))?;
             }
             Ok(())
         })?,
@@ -869,7 +869,7 @@ fn describe(table: &Table) -> Result<Described, String> {
         let key: String = timer.get("key").map_err(fail)?;
         let seconds: f64 = timer.get("seconds").map_err(fail)?;
         if !seconds.is_finite() || !(0.0..=MAX_TIMER_SECONDS).contains(&seconds) {
-            return Err("zeron.every: seconds must be a finite number".into());
+            return Err("cielon.every: seconds must be a finite number".into());
         }
         described.timers.push((key, seconds.max(30.0)));
     }

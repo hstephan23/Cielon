@@ -4137,6 +4137,28 @@ mod tests {
     }
 
     #[test]
+    fn github_grant_upgrades_legacy_hosts_and_refreshes_cielon_hosts() {
+        let home = tempfile::tempdir().unwrap();
+        let hosts = gh_hosts_path(home.path());
+        std::fs::create_dir_all(hosts.parent().unwrap()).unwrap();
+        std::fs::write(
+            &hosts,
+            "# Managed by Zeron Cloud (GitHub grant) — delete this line to manage gh yourself.\ngithub.com:\n",
+        )
+        .unwrap();
+
+        for token in ["first-token", "updated-token"] {
+            write_gh_hosts(home.path(), &grant(token));
+            let body = std::fs::read_to_string(&hosts).unwrap();
+            assert_eq!(
+                body.lines().next(),
+                Some("# Managed by Cielon Cloud (GitHub grant) — delete this line to manage gh yourself.")
+            );
+            assert!(body.contains(&format!("oauth_token: {token}")));
+        }
+    }
+
+    #[test]
     fn is_managed_hosts_recognizes_cielon_and_legacy_zeron_markers() {
         let dir = tempfile::tempdir().unwrap();
         let cielon = dir.path().join("cielon-hosts.yml");

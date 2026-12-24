@@ -276,7 +276,7 @@ pub fn unwrap_compact_bridge(
     let canonical_server = if is_external {
         server.unwrap_or("mcp").to_owned()
     } else {
-        "zeron".to_owned()
+        "cielon".to_owned()
     };
     let args = input.get("arguments").cloned();
     Some((canonical_server, tool, args))
@@ -1684,14 +1684,15 @@ mod tests {
                 "arguments": { "title": "Audit", "harness": "codex", "mode": "wait" }
             })),
         };
+        assert_eq!(unwrap_compact_bridge(&bridge_create).unwrap().0, "cielon");
         let (kind, started) = delegating(&bridge_create).unwrap();
         assert_eq!(kind, DelegatingKind::Subagents);
         assert_eq!(started[0].title.as_deref(), Some("Audit"));
         assert!(is_blocking_wait(&bridge_create));
 
         let bridge_ext = crate::ToolCall::Mcp {
-            server: "zeron".into(),
-            tool: "zeron_call".into(),
+            server: "cielon".into(),
+            tool: "cielon_call".into(),
             input: Some(serde_json::json!({
                 "server": "linear",
                 "tool": "wait_for_turn",

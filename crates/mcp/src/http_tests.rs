@@ -226,7 +226,7 @@ async fn modern_requests_are_stateless_and_header_checked() {
     assert_eq!(listed["result"]["resultType"], "complete");
     assert_eq!(listed["result"]["cacheScope"], "private");
     assert!(listed["result"]["ttlMs"].is_u64());
-    assert_eq!(listed["result"]["_meta"][META_SERVER_INFO]["name"], "zeron");
+    assert_eq!(listed["result"]["_meta"][META_SERVER_INFO]["name"], "cielon");
 
     let call = modern(3, "tools/call", json!({ "name": "wait_on_background", "arguments": { "task_ids": ["t"] } }));
     for (headers, why) in [

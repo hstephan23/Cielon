@@ -527,7 +527,7 @@ pub fn write_private_in_existing_dir(dir: &Path, name: &str, bytes: &[u8]) -> Re
 /// Hidden per-transaction provenance marker written inside a privately staged
 /// `NewPlugin` directory before publication and removed once `.state.json.rollback`
 /// has been durably cleared. Ignored by plugin hashing, snapshots, exports, and
-/// file watching, so normal edits to scaffold files or `zeron-plugin.json` while
+/// file watching, so normal edits to scaffold files or `cielon-plugin.json` while
 /// a rollback journal is still on disk never invalidate publication evidence.
 pub const PUBLISH_TOKEN_FILE: &str = ".zeron-publish";
 const MAX_PUBLISH_TOKEN_BYTES: usize = 256;
@@ -699,7 +699,7 @@ fn published_evidence_matches_in_dir_handle(
 ///   unreadable).
 /// - Verify inside the SAME open directory handle whether `<pending_id>` was
 ///   published by THIS exact transaction (matching BOTH `staged_identity` AND
-///   `<pending_id>/zeron-plugin.json`'s SHA-256 digest), choosing `committed`
+///   `<pending_id>/cielon-plugin.json`'s SHA-256 digest), choosing `committed`
 ///   if published and `previous` otherwise (and failing closed on transient OS
 ///   read errors).
 /// - Heal disk inside the SAME directory handle by durably writing `name`
@@ -1337,7 +1337,7 @@ pub struct PinnedRoot {
     root_identity: DirIdentity,
 }
 
-/// Result of reading `zeron-plugin.json` directly from a [`PinnedRoot`].
+/// Result of reading `cielon-plugin.json` directly from a [`PinnedRoot`].
 pub(super) enum ManifestReadError {
     Missing,
     Link,
@@ -1543,7 +1543,7 @@ impl PinnedRoot {
         Ok(names)
     }
 
-    /// Read `zeron-plugin.json` directly inside this pinned plugin directory
+    /// Read `cielon-plugin.json` directly inside this pinned plugin directory
     /// handle without following symlinks/junctions, matching `scan::inspect`'s
     /// error classification.
     pub(super) fn read_manifest_for_inspect(&self) -> Result<Vec<u8>, ManifestReadError> {
@@ -1620,7 +1620,7 @@ impl PinnedRoot {
         }
     }
 
-    /// Hash every non-dot regular file (excluding `zeron-plugin.json`) strictly
+    /// Hash every non-dot regular file (excluding `cielon-plugin.json`) strictly
     /// relative to this pinned plugin directory handle without following links
     /// or junctions, matching `files::hash_files_checked` error classification.
     pub(super) fn hash_files_for_inspect(&self) -> Result<FileHashes, (String, bool)> {
@@ -2024,7 +2024,7 @@ impl PinnedRoot {
                             let bytes = read_bounded_checked(
                                 &mut file,
                                 MAX_MANIFEST_BYTES,
-                                "Its zeron-plugin.json can't be read",
+                                "Its cielon-plugin.json can't be read",
                             )?;
                             *legacy_manifest = Some(bytes);
                         } else {
@@ -2143,7 +2143,7 @@ impl PinnedRoot {
                             let bytes = read_bounded_checked(
                                 &mut file,
                                 MAX_MANIFEST_BYTES,
-                                "Its zeron-plugin.json can't be read",
+                                "Its cielon-plugin.json can't be read",
                             )?;
                             *legacy_manifest = Some(bytes);
                         } else {
