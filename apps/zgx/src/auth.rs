@@ -57,20 +57,22 @@ pub fn endpoint() -> Endpoint {
     endpoint_with(|key| std::env::var(key).ok().filter(|v: &String| !v.trim().is_empty()))
 }
 
+#[cfg(any(feature = "beta", test))]
+fn valid_beta_edge_url(edge: &str) -> Option<String> {
+    let trimmed = edge.trim().trim_end_matches('/');
+    cielon_cli::validate_remote_url(trimmed).ok()
+}
+
 #[cfg(feature = "beta")]
 fn endpoint_with(var: impl Fn(&str) -> Option<String>) -> Endpoint {
     if cfg!(feature = "community") || cfg!(feature = "selfhost") {
         return production();
     }
     let mut ep = production();
-    if let Some(edge) = var("CIELON_EDGE_URL") {
-        let trimmed = edge.trim().trim_end_matches('/');
-        if trimmed.starts_with("https://")
-            || trimmed.starts_with("http://127.0.0.1")
-            || trimmed.starts_with("http://localhost")
-        {
-            ep.edge = trimmed.to_string();
-        }
+    if let Some(edge) = var("CIELON_EDGE_URL")
+        && let Some(valid) = valid_beta_edge_url(&edge)
+    {
+        ep.edge = valid;
     }
     if let Some(mode) = var("CIELON_AUTH_MODE") {
         ep.auth_mode = Some(mode.trim().to_ascii_lowercase());
@@ -1583,16 +1585,27 @@ impl Auth {
             Session::SignedIn { user, .. } => user.clone(),
             _ => return Err("signed_out"),
         };
-        engine::get()
-            .switch_local()
+        let prepared = engine::get()
+            .prepare_local_switch()
             .await
             .map_err(|error| switch_org_error(&error))?;
+        let previous_session = self.session.borrow().clone();
+        let previous_org = match &previous_session {
+            Session::SignedIn { org, .. } => org.clone(),
+            _ => None,
+        };
         self.access.borrow_mut().take();
         crate::errors::set_bearer(None);
         self.refresh_active_edge(None);
         *self.session.borrow_mut() = Session::SignedIn { user, org: None };
-        engine::get().session(false);
         self.publish();
+        if let Err(error) = engine::get().commit_local_switch(prepared) {
+            *self.session.borrow_mut() = previous_session;
+            self.refresh_active_edge(previous_org.as_deref());
+            self.publish();
+            return Err(switch_org_error(&error));
+        }
+        engine::get().session(false);
         if self.is_native() {
             let _ = engine::get()
                 .call("SetActiveWorkspace", json!({ "kind": "local" }))
@@ -2214,5 +2227,33 @@ mod tests {
         assert_eq!(text(&value), long);
         assert_eq!(text(&Value::Nil), "");
         assert_eq!(text(&Value::Num(42.0)), "");
+    }
+
+    #[test]
+    fn beta_edge_url_validation_rejects_loopback_prefix_bypasses() {
+        for ok in [
+            "https://edge.cielon.dev/",
+            "http://127.0.0.1:27640",
+            "http://localhost:27640/",
+            "http://[::1]:27640",
+        ] {
+            assert_eq!(
+                valid_beta_edge_url(ok).as_deref(),
+                Some(ok.trim_end_matches('/')),
+                "expected valid beta edge URL {ok} to be accepted"
+            );
+        }
+        for bad in [
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example",
+            "http://127.0.0.10",
+            "http://localhost@evil.example",
+        ] {
+            assert_eq!(
+                valid_beta_edge_url(bad),
+                None,
+                "expected spoofed beta edge URL {bad} to be rejected"
+            );
+        }
     }
 }

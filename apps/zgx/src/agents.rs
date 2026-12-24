@@ -196,7 +196,9 @@ pub fn install(host: &ScriptHost) {
     let a = agents.clone();
     host.async_action("agents.update", move |id| {
         let params = a.addressed(json!({ "harness": text(&id) }));
+        let allowed = crate::plugins::preview::refuse("agents.update");
         async move {
+            allowed?;
             engine::get()
                 .call("ApplyHarnessUpdate", params)
                 .await
@@ -209,7 +211,9 @@ pub fn install(host: &ScriptHost) {
         let id = args.field("id").map(text).unwrap_or_default();
         let policy = args.field("policy").map(text).unwrap_or_default();
         let params = a.addressed(json!({ "harness": id, "policy": policy }));
+        let allowed = crate::plugins::preview::refuse("agents.set_update_policy");
         async move {
+            allowed?;
             if !matches!(policy.as_str(), "notify" | "auto-when-idle" | "off") {
                 return Err("invalid".to_string());
             }
@@ -234,7 +238,11 @@ pub fn install(host: &ScriptHost) {
         let a = a.clone();
         let key = args.field("device").map(text).unwrap_or_default();
         let (id, account) = harness_and_account(&args);
-        async move { a.switch_on(key, id, account).await.map_err(String::from) }
+        let allowed = crate::plugins::preview::refuse("agents.switch_on");
+        async move {
+            allowed?;
+            a.switch_on(key, id, account).await.map_err(String::from)
+        }
     });
     let a = agents.clone();
     host.action("agents.load", move |_| {
@@ -307,7 +315,11 @@ pub fn install(host: &ScriptHost) {
         let a = a.clone();
         let id = args.field("id").map(text).unwrap_or_default();
         let code = args.field("code").map(text).unwrap_or_default();
-        async move { a.complete(id, code).await.map_err(String::from) }
+        let allowed = crate::plugins::preview::refuse("agents.complete");
+        async move {
+            allowed?;
+            a.complete(id, code).await.map_err(String::from)
+        }
     });
     let a = agents.clone();
     host.action("agents.dismiss", move |id| {
@@ -321,13 +333,21 @@ pub fn install(host: &ScriptHost) {
         let a = a.clone();
         let id = args.field("id").map(text).unwrap_or_default();
         let enabled = matches!(args.field("enabled"), Some(Value::Bool(true)));
-        async move { a.set_enabled(id, enabled).await.map_err(String::from) }
+        let allowed = crate::plugins::preview::refuse("agents.set_enabled");
+        async move {
+            allowed?;
+            a.set_enabled(id, enabled).await.map_err(String::from)
+        }
     });
     let a = agents.clone();
     host.async_action("agents.switch", move |args| {
         let a = a.clone();
         let (id, account) = harness_and_account(&args);
-        async move { a.account_call("ActivateAgentAccount", id, account).await.map_err(String::from) }
+        let allowed = crate::plugins::preview::refuse("agents.switch");
+        async move {
+            allowed?;
+            a.account_call("ActivateAgentAccount", id, account).await.map_err(String::from)
+        }
     });
     let a = agents.clone();
     host.async_action("agents.remove", move |args| {
@@ -342,6 +362,9 @@ pub fn install(host: &ScriptHost) {
     });
     let a = agents.clone();
     host.action("agents.cancel_install", move |id| {
+        if crate::plugins::preview::refuse_aloud("agents.cancel_install") {
+            return;
+        }
         let id = text(&id);
         a.spawn_call("CancelInstall", json!({ "harness": id }));
     });
@@ -350,7 +373,11 @@ pub fn install(host: &ScriptHost) {
         let a = a.clone();
         let account = args.field("account").map(text).unwrap_or_default();
         let credit = args.field("credit").map(text).unwrap_or_default();
-        async move { a.use_reset(account, credit).await.map_err(String::from) }
+        let allowed = crate::plugins::preview::refuse("agents.use_reset");
+        async move {
+            allowed?;
+            a.use_reset(account, credit).await.map_err(String::from)
+        }
     });
     let a = agents;
     host.action("agents.dismiss_reset", move |account| {

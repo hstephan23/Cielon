@@ -30,7 +30,7 @@ pub fn never_templated(rel: &str) -> bool {
 }
 
 pub fn template_meta(rel: &str) -> bool {
-    matches!(rel, "zeron-template.json" | "preview.png" | "README.md")
+    matches!(rel, "cielon-template.json" | "zeron-template.json" | "preview.png" | "README.md")
 }
 
 pub fn hash(bytes: &[u8]) -> String {
@@ -154,7 +154,7 @@ pub fn sync_zeron(ui: &Path, templates: &Path) -> std::io::Result<usize> {
     let dir = templates.join(ZERON);
     let want = files(ui, |rel| !not_the_app(rel));
     let hashes = std::sync::Mutex::new(BTreeMap::new());
-    let changed = mirror_reading(&dir, &want, |rel| rel == "zeron-template.json", |rel, bytes| {
+    let changed = mirror_reading(&dir, &want, |rel| matches!(rel, "cielon-template.json" | "zeron-template.json"), |rel, bytes| {
         hashes.lock().unwrap_or_else(|p| p.into_inner()).insert(rel.to_string(), hash(bytes));
     })?;
     let hashes: BTreeMap<String, String> = hashes.into_inner().unwrap_or_else(|p| p.into_inner());
@@ -183,12 +183,16 @@ pub fn active(templates: &Path) -> String {
     chosen(templates)
 }
 
+pub fn has_template_manifest(dir: &Path) -> bool {
+    dir.join("cielon-template.json").is_file() || dir.join("zeron-template.json").is_file()
+}
+
 pub fn chosen(templates: &Path) -> String {
     let id = std::fs::read_to_string(templates.join(ACTIVE)).unwrap_or_default();
     let id = id.trim();
     let ok = !id.is_empty()
         && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        && templates.join(id).join("zeron-template.json").is_file();
+        && has_template_manifest(&templates.join(id));
     if ok { id.to_string() } else { BUILTIN.to_string() }
 }
 
@@ -553,11 +557,20 @@ fn read_json(path: &Path) -> serde_json::Value {
     std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+pub fn read_template_manifest(dir: &Path) -> serde_json::Value {
+    let primary = dir.join("cielon-template.json");
+    if primary.is_file() {
+        read_json(&primary)
+    } else {
+        read_json(&dir.join("zeron-template.json"))
+    }
+}
+
 pub fn installed(templates: &Path) -> Vec<Installed> {
-    let zeron = read_json(&templates.join(ZERON).join("zeron-template.json"));
+    let zeron = read_template_manifest(&templates.join(ZERON));
     let now = zeron["zeron_version"].as_str().unwrap_or("").to_string();
     let manifest = |dir: &Path, id: &str| -> Option<Installed> {
-        let m = read_json(&dir.join("zeron-template.json"));
+        let m = read_template_manifest(dir);
         if !m.is_object() {
             return None;
         }
@@ -602,7 +615,9 @@ pub fn pending(templates: &Path) -> Vec<serde_json::Value> {
         .filter_map(|e| {
             let file = e.file_name().to_string_lossy().into_owned();
             let name = file.strip_suffix(".json")?.to_string();
-            if !plain(&name) || !dir.join(format!("{name}.zeron-template")).is_file() {
+            let has_package = dir.join(format!("{name}.cielon-template")).is_file()
+                || dir.join(format!("{name}.zeron-template")).is_file();
+            if !plain(&name) || !has_package {
                 return None;
             }
             let mut about = read_json(&e.path());
@@ -1060,5 +1075,49 @@ mod tests {
         let (files_, dirs) = watched(&templates, &source);
         assert!(files_.contains(&source.join("app.luau")));
         assert!(dirs.contains(&source));
+    }
+
+    #[test]
+    fn cielon_and_legacy_zeron_template_manifests_and_packages_are_recognized() {
+        let t = setup("rebrand-templates");
+        assert!(template_meta("cielon-template.json"));
+        assert!(template_meta("zeron-template.json"));
+
+        // New `cielon-template.json` template
+        write(&t, "modern/cielon-template.json", r#"{"name":"Modern","author":"you","zeron_version":"0.3.0"}"#);
+        write(&t, "modern/screens/extra.luau", "-- modern");
+        // Both present: `cielon-template.json` takes precedence over legacy `zeron-template.json`
+        write(&t, "dual/cielon-template.json", r#"{"name":"Dual New"}"#);
+        write(&t, "dual/zeron-template.json", r#"{"name":"Dual Old"}"#);
+
+        // `chosen()` recognizes both `cielon-template.json` and legacy `zeron-template.json`
+        set_active(&t, "modern").unwrap();
+        assert_eq!(chosen(&t), "modern");
+        set_active(&t, "t").unwrap();
+        assert_eq!(chosen(&t), "t");
+
+        // `compose()` skips `cielon-template.json` metadata when building `.live`
+        compose(&t, "modern", &BTreeSet::new(), false).unwrap();
+        assert!(!t.join(LIVE).join("cielon-template.json").exists());
+        assert_eq!(read(&t.join(LIVE), "screens/extra.luau"), "-- modern");
+
+        // `installed()` lists builtin, legacy `t`, `modern`, and `dual` (preferring cielon-template.json)
+        let list = installed(&t);
+        let by_id: BTreeMap<&str, &str> = list.iter().map(|i| (i.id.as_str(), i.name.as_str())).collect();
+        assert_eq!(by_id.get("modern"), Some(&"Modern"));
+        assert_eq!(by_id.get("dual"), Some(&"Dual New"));
+        assert!(by_id.contains_key("t"));
+
+        // `pending()` recognizes both `.cielon-template` and legacy `.zeron-template` packages
+        write(&t, ".pending/newpkg.json", r#"{"pending":"newpkg","at":1}"#);
+        write(&t, ".pending/newpkg.cielon-template", "pkg");
+        write(&t, ".pending/oldpkg.json", r#"{"pending":"oldpkg","at":2}"#);
+        write(&t, ".pending/oldpkg.zeron-template", "pkg");
+        write(&t, ".pending/missingpkg.json", r#"{"pending":"missingpkg","at":3}"#);
+        let pend: Vec<String> = pending(&t)
+            .into_iter()
+            .filter_map(|v| v["pending"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(pend, vec!["newpkg", "oldpkg"]);
     }
 }

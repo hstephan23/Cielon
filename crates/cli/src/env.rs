@@ -57,7 +57,7 @@ fn is_loopback_authority(authority: &str) -> bool {
     }
 }
 
-pub(crate) fn validate_remote_url(text: &str) -> Result<String, String> {
+pub fn validate_remote_url(text: &str) -> Result<String, String> {
     let url = text.trim();
     if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("an address has no spaces".into());
@@ -327,18 +327,22 @@ mod url_tests {
             "http://localhost",
             "http://localhost/",
             "http://localhost:3000/mcp",
+            "http://localhost:27640",
             "http://localhost?a=1",
             "http://localhost#frag",
             "http://127.0.0.1",
             "http://127.0.0.1:8787/mcp",
+            "http://127.0.0.1:27640",
             "http://[::1]",
             "http://[::1]:8080/mcp",
+            "http://[::1]:27640",
         ] {
             assert!(validate_remote_url(ok).is_ok(), "rejected valid URL {ok}");
         }
         for bad in [
             "http://localhost.evil.example",
             "http://127.0.0.1.evil.example",
+            "http://127.0.0.10",
             "http://127.0.0.10:80",
             "http://localhost:80@evil.example",
             "http://localhost:80@evil.example/mcp",

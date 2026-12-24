@@ -28,6 +28,7 @@ local joining = ui.state("shell_org_join_open", false)
 local join_input = ui.state("shell_org_join_input", "")
 local join_name = ui.state("shell_org_join_name", "")
 local join_preview = ui.state("shell_org_join_preview", nil :: any)
+local join_preview_raw = ui.state("shell_org_join_preview_raw", "")
 local join_error = ui.state("shell_org_join_error", nil :: string?)
 local join_busy = ui.state("shell_org_join_busy", false)
 local app_link = ui.shared("app.link", { seq = 0 })
@@ -95,6 +96,21 @@ ui.effect(function()
 	end
 end)
 
+ui.effect(function()
+	local raw = string.match(join_input:get(), "^%s*(.-)%s*$") or ""
+	if raw ~= join_preview_raw:peek() then
+		if join_preview:peek() ~= nil then
+			join_preview:set(nil)
+		end
+		if join_preview_raw:peek() ~= "" then
+			join_preview_raw:set("")
+		end
+		if join_error:peek() ~= nil then
+			join_error:set(nil)
+		end
+	end
+end)
+
 local function submit_create()
 	if creating_busy:peek() then
 		return
@@ -153,9 +169,15 @@ local function preview_join()
 	join_busy:set(true)
 	join_error:set(nil)
 	join_preview:set(nil)
+	join_preview_raw:set("")
 	store.preview_team_invite(raw, function(preview: any?, err_msg: string?)
 		join_busy:set(false)
+		local current_raw = string.match(join_input:peek(), "^%s*(.-)%s*$") or ""
+		if current_raw ~= raw then
+			return
+		end
 		if preview then
+			join_preview_raw:set(raw)
 			join_preview:set(preview)
 		else
 			join_error:set(err_msg or store.says("failed"))
@@ -171,7 +193,7 @@ local function confirm_join()
 	if raw == "" then
 		return
 	end
-	if not join_preview:peek() then
+	if join_preview:peek() == nil or join_preview_raw:peek() ~= raw then
 		preview_join()
 		return
 	end
@@ -188,6 +210,7 @@ local function confirm_join()
 		join_input:set("")
 		join_name:set("")
 		join_preview:set(nil)
+		join_preview_raw:set("")
 		if type(res) == "table" and res.status == "pending_approval" then
 			toast.show { title = ui.t("shell.org_switcher.join_pending_approval"):get(), tone = "info" }
 		else
@@ -206,6 +229,7 @@ ui.effect(function()
 		join_input:set(link.join)
 		join_error:set(nil)
 		join_preview:set(nil)
+		join_preview_raw:set("")
 		joining:set(true)
 		ui.after(0, preview_join)
 	end
@@ -360,6 +384,7 @@ function M.open_join(prefill: string?)
 	join_input:set(prefill or "")
 	join_name:set("")
 	join_preview:set(nil)
+	join_preview_raw:set("")
 	join_error:set(nil)
 	joining:set(true)
 	if prefill and prefill ~= "" then
@@ -631,7 +656,8 @@ function M.Dialogs(): Node
 		size = "md",
 		confirm = {
 			label = function(): string
-				return if join_preview:get()
+				local raw = string.match(join_input:get(), "^%s*(.-)%s*$") or ""
+				return if join_preview:get() ~= nil and join_preview_raw:get() == raw
 					then ui.t("shell.org_switcher.join_confirm"):get()
 					else ui.t("shell.org_switcher.join_preview"):get()
 			end :: any,
@@ -655,7 +681,8 @@ function M.Dialogs(): Node
 				end,
 			},
 			ui.show(function(): boolean
-				return join_preview:get() ~= nil
+				local raw = string.match(join_input:get(), "^%s*(.-)%s*$") or ""
+				return join_preview:get() ~= nil and join_preview_raw:get() == raw
 			end, ui.column {
 				w_full = true,
 				gap = "$space.2",

@@ -3,7 +3,9 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
 
-pub const UNIX_DATA_FOLDER: &str = if cfg!(feature = "selfhost") {
+pub const UNIX_DATA_FOLDER: &str = if cfg!(feature = "community") {
+    ".cielon-community"
+} else if cfg!(feature = "selfhost") {
     ".cielon"
 } else {
     ".cielon-app"
@@ -346,6 +348,17 @@ mod tests {
             assert_eq!(DATA_FOLDER, "Cielon Selfhost");
         } else {
             assert_eq!(DATA_FOLDER, "Cielon");
+        }
+    }
+
+    #[test]
+    fn unix_data_folder_matches_edition() {
+        if cfg!(feature = "community") {
+            assert_eq!(UNIX_DATA_FOLDER, ".cielon-community");
+        } else if cfg!(feature = "selfhost") {
+            assert_eq!(UNIX_DATA_FOLDER, ".cielon");
+        } else {
+            assert_eq!(UNIX_DATA_FOLDER, ".cielon-app");
         }
     }
 }

@@ -425,7 +425,9 @@ impl Book {
 }
 
 pub fn manifest_in(snapshot: &Path) -> Option<Json> {
-    let text = std::fs::read_to_string(snapshot.join("zeron-plugin.json")).ok()?;
+    let text = std::fs::read_to_string(snapshot.join("cielon-plugin.json"))
+        .or_else(|_| std::fs::read_to_string(snapshot.join("zeron-plugin.json")))
+        .ok()?;
     serde_json::from_str(&text).ok()
 }
 
@@ -679,5 +681,27 @@ mod tests {
         m["settings_description"] = json!("Greets you warmly.");
         assert!(sync(&mut book, &[("demo", "Demo", "h2", m)]).list);
         assert_eq!(book.list()[0]["description"], "Greets you warmly.");
+    }
+
+    #[test]
+    fn manifest_in_reads_cielon_plugin_and_falls_back_to_legacy_zeron_plugin() {
+        let dir = scratch("manifest-rebrand");
+        let cielon_only = dir.join("cielon-only");
+        let zeron_only = dir.join("zeron-only");
+        let both = dir.join("both");
+        let empty = dir.join("empty");
+        for sub in [&cielon_only, &zeron_only, &both, &empty] {
+            std::fs::create_dir_all(sub).unwrap();
+        }
+        std::fs::write(cielon_only.join("cielon-plugin.json"), r#"{"id":"new","name":"New"}"#).unwrap();
+        std::fs::write(zeron_only.join("zeron-plugin.json"), r#"{"id":"legacy","name":"Legacy"}"#).unwrap();
+        std::fs::write(both.join("cielon-plugin.json"), r#"{"id":"primary","name":"Primary"}"#).unwrap();
+        std::fs::write(both.join("zeron-plugin.json"), r#"{"id":"stale","name":"Stale"}"#).unwrap();
+
+        assert_eq!(manifest_in(&cielon_only).unwrap()["id"], "new");
+        assert_eq!(manifest_in(&zeron_only).unwrap()["id"], "legacy");
+        assert_eq!(manifest_in(&both).unwrap()["id"], "primary", "cielon-plugin.json takes precedence");
+        assert_eq!(manifest_in(&empty), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
