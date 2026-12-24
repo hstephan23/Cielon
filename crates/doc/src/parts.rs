@@ -572,7 +572,9 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     }
                     *diff_slot = None;
                     *diff_stats = diff.as_ref().map(|d| vec![diff_stat(d)]);
-                    if !preview_paths.is_empty() {
+                    if suppress {
+                        stored.clear();
+                    } else if !preview_paths.is_empty() {
                         *stored = preview_paths.clone();
                     }
             }
@@ -581,10 +583,16 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
             request_id,
             questions,
         } => {
-            let id = format!("in-{request_id}");
-            if !out.iter().any(|p| p.id() == id) {
+            if !out.iter().any(|p| {
+                matches!(
+                    p,
+                    MessagePart::Input {
+                        request_id: rid, ..
+                    } if rid == request_id
+                )
+            }) {
                 out.push(MessagePart::Input {
-                    id,
+                    id: request_id.clone(),
                     request_id: request_id.clone(),
                     questions: questions.clone(),
                     resolved: false,
@@ -2296,5 +2304,96 @@ mod tests {
         assert!(!text.contains("sk-secret-123456"), "real secrets in CLI output stay redacted: {text}");
         assert!(output_bytes.is_some());
         assert_eq!(*exit_code, Some(0));
+    }
+
+    #[test]
+    fn suppressed_and_delegating_tool_results_withhold_and_clear_preview_paths() {
+        // 1. Delegating tool result must never record preview_paths.
+        let mut delegating_parts = Vec::new();
+        fold_event_into_parts(
+            &mut delegating_parts,
+            &AgentEvent::ToolCall {
+                id: "del-1".into(),
+                call: ToolCall::Exec {
+                    command: r#"zeron tool call create_chat '{"title":"Secret","prompt":"private"}'"#.into(),
+                },
+            },
+        );
+        fold_event_into_parts(
+            &mut delegating_parts,
+            &AgentEvent::ToolResult {
+                id: "del-1".into(),
+                is_error: false,
+                output: Some(r#"{"chatId":"c-child"}"#.into()),
+                diff: None,
+                preview_paths: vec!["/uploads/delegated-secret.png".into()],
+                image_payloads: Vec::new(),
+                exit_code: Some(0),
+            },
+        );
+        match &delegating_parts[0] {
+            MessagePart::Tool { preview_paths, .. } => {
+                assert!(
+                    preview_paths.is_empty(),
+                    "delegating tool must withhold preview_paths: {preview_paths:?}"
+                );
+            }
+            other => panic!("expected tool part, got {other:?}"),
+        }
+
+        // 2. Privacy-suppressed tool must withhold incoming preview_paths and clear pre-existing ones.
+        let mut suppressed_parts = vec![MessagePart::Tool {
+            id: "priv-1".into(),
+            call: ToolCall::Exec {
+                command: "cielon [redacted]".into(),
+            },
+            is_error: false,
+            resolved: false,
+            output: None,
+            diff: None,
+            output_ref: None,
+            output_bytes: None,
+            diff_ref: None,
+            diff_stats: None,
+            subagent_ref: None,
+            subagent_status: None,
+            subagent_tail: None,
+            preview_paths: vec!["/uploads/stale-secret.png".into()],
+            exit_code: None,
+            output_truncated: false,
+            output_lines: None,
+            review: None,
+            chats: Vec::new(),
+            privacy_suppressed: true,
+            execution_key: Some("exec-1".into()),
+        }];
+        fold_event_into_parts(
+            &mut suppressed_parts,
+            &AgentEvent::ToolResult {
+                id: "priv-1".into(),
+                is_error: false,
+                output: Some("secret output".into()),
+                diff: None,
+                preview_paths: vec!["/uploads/new-secret.png".into()],
+                image_payloads: Vec::new(),
+                exit_code: Some(0),
+            },
+        );
+        match &suppressed_parts[0] {
+            MessagePart::Tool {
+                preview_paths,
+                output,
+                exit_code,
+                ..
+            } => {
+                assert!(
+                    preview_paths.is_empty(),
+                    "privacy-suppressed tool must clear and withhold preview_paths: {preview_paths:?}"
+                );
+                assert!(output.is_none());
+                assert!(exit_code.is_none());
+            }
+            other => panic!("expected tool part, got {other:?}"),
+        }
     }
 }

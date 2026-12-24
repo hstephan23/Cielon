@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Error as WsError;
@@ -18,8 +17,6 @@ use crate::socket::CloseInfo;
 use crate::types::{StaticUrl, SyncError, UrlProvider};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
-const PING_INTERVAL: Duration = Duration::from_secs(15);
-const SILENCE_LEASE: Duration = Duration::from_secs(45);
 const BACKOFF_BASE: Duration = Duration::from_millis(250);
 const BACKOFF_CAP: Duration = Duration::from_secs(16);
 const STABLE_RESET: Duration = Duration::from_secs(30);
@@ -224,6 +221,35 @@ struct WsOrgConnector {
     env: SyncEnv,
 }
 
+fn spawn_ws_pipe<S>(ws: crate::socket::Connection<S>, env: SyncEnv) -> OrgPipe
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (out_tx, out_rx) = mpsc::channel::<String>(32);
+    let (in_tx, in_rx) = mpsc::channel::<String>(64);
+    let (close_tx, close_rx) = oneshot::channel();
+    tokio::spawn(async move {
+        crate::socket::pump_with_close_env(
+            ws,
+            out_rx,
+            in_tx,
+            WsMessage::Text,
+            |frame| match frame {
+                WsMessage::Text(text) if text != "pong" => Some(text),
+                _ => None,
+            },
+            close_tx,
+            env,
+        )
+        .await;
+    });
+    OrgPipe {
+        tx: out_tx,
+        rx: in_rx,
+        close_rx: Some(close_rx),
+    }
+}
+
 impl OrgConnector for WsOrgConnector {
     fn connect(&self) -> BoxFuture<'static, Result<OrgPipe, SyncError>> {
         let provider = self.provider.clone();
@@ -235,84 +261,7 @@ impl OrgConnector for WsOrgConnector {
                 DialOutcome::Forbidden(err) => return Err(SyncError::JoinRefused(err.to_string())),
                 DialOutcome::Retryable(err) => return Err(err),
             };
-            let (out_tx, mut out_rx) = mpsc::channel::<String>(32);
-            let (in_tx, in_rx) = mpsc::channel::<String>(64);
-            let (close_tx, close_rx) = oneshot::channel();
-            tokio::spawn(async move {
-                let progress = ws.progress;
-                let (mut sink, mut stream) = ws.socket.split();
-                let mut ping = env.beat_interval(PING_INTERVAL);
-                let mut close_tx = Some(close_tx);
-                loop {
-                    let next_msg = tokio::select! {
-                        biased;
-                        out = out_rx.recv() => match out {
-                            Some(text) => {
-                                let _writing = progress.writing();
-                                if !matches!(
-                                    progress
-                                        .while_progressing(SILENCE_LEASE, true, sink.send(WsMessage::Text(text)))
-                                        .await,
-                                    Ok(Ok(()))
-                                ) {
-                                    return;
-                                }
-                                continue;
-                            }
-                            None => {
-                                let _ = sink.close().await;
-                                return;
-                            }
-                        },
-                        _ = ping.tick() => {
-                            let _writing = progress.writing();
-                            if !matches!(
-                                progress
-                                    .while_progressing(SILENCE_LEASE, true, sink.send(WsMessage::Text("ping".into())))
-                                    .await,
-                                Ok(Ok(()))
-                            ) {
-                                return;
-                            }
-                            continue;
-                        }
-                        msg = progress.while_progressing(SILENCE_LEASE, false, stream.next()) => msg,
-                    };
-                    match next_msg {
-                        Ok(Some(Ok(WsMessage::Text(text)))) => {
-                            if text == "pong" {
-                                continue;
-                            }
-                            if in_tx.send(text).await.is_err() {
-                                let _ = sink.close().await;
-                                return;
-                            }
-                        }
-                        Ok(Some(Ok(WsMessage::Ping(payload)))) => {
-                            let _writing = progress.writing();
-                            let _ = sink.send(WsMessage::Pong(payload)).await;
-                        }
-                        Ok(Some(Ok(WsMessage::Close(frame)))) => {
-                            if let Some(tx) = close_tx.take()
-                                && let Some(cf) = frame
-                            {
-                                let _ = tx.send(CloseInfo {
-                                    code: cf.code.into(),
-                                    reason: cf.reason.to_string(),
-                                });
-                            }
-                            return;
-                        }
-                        Ok(Some(Ok(_))) => {}
-                        Ok(None) | Ok(Some(Err(_))) | Err(_) => return,
-                    }
-                }
-            });
-            Ok(OrgPipe {
-                tx: out_tx,
-                rx: in_rx,
-                close_rx: Some(close_rx),
-            })
+            Ok(spawn_ws_pipe(ws, env))
         })
     }
 }
@@ -1102,6 +1051,7 @@ async fn wait_token_change(rx: &mut Option<watch::Receiver<u64>>) {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use futures::{SinkExt, StreamExt};
     use tokio::net::TcpListener;
     use tokio_tungstenite::accept_hdr_async;
     use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
@@ -2013,5 +1963,183 @@ mod tests {
 
         client.shutdown().await;
         server.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn org_client_expires_silent_half_open_socket_after_silence_lease() {
+        use tokio_tungstenite::WebSocketStream;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        use crate::env::{Clock, NodeSignals, OsEntropy};
+        use crate::socket::{Connection, ProgressIo, SILENCE_LEASE};
+
+        struct PausedClock {
+            origin: tokio::time::Instant,
+            base_wall_ms: i64,
+        }
+
+        impl Clock for PausedClock {
+            fn wall_ms(&self) -> i64 {
+                self.base_wall_ms + self.origin.elapsed().as_millis() as i64
+            }
+
+            fn now(&self) -> tokio::time::Instant {
+                tokio::time::Instant::now()
+            }
+        }
+
+        // Offset base_wall_ms by 5s so 15s beats fire at t = 10s, 25s, 40s (all
+        // before the 45s SILENCE_LEASE expires).
+        let env = SyncEnv::new(
+            Arc::new(PausedClock {
+                origin: tokio::time::Instant::now(),
+                base_wall_ms: 5_000,
+            }),
+            Arc::new(OsEntropy),
+            NodeSignals::isolated(),
+        );
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let silent_pings_received = Arc::new(AtomicUsize::new(0));
+        let server_tasks = Arc::new(Mutex::new(Vec::<tokio::task::JoinHandle<()>>::new()));
+
+        struct HalfOpenWsConnector {
+            env: SyncEnv,
+            attempts: Arc<AtomicUsize>,
+            silent_pings_received: Arc<AtomicUsize>,
+            server_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+        }
+
+        impl OrgConnector for HalfOpenWsConnector {
+            fn connect(&self) -> BoxFuture<'static, Result<OrgPipe, SyncError>> {
+                let env = self.env.clone();
+                let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                let silent_pings = self.silent_pings_received.clone();
+                let tasks = self.server_tasks.clone();
+                Box::pin(async move {
+                    let (client_io, server_io) = tokio::io::duplex(4096);
+                    let (client_io, progress) = ProgressIo::new(client_io);
+                    let client_ws =
+                        WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+                    let mut server_ws =
+                        WebSocketStream::from_raw_socket(server_io, Role::Server, None).await;
+
+                    let task = tokio::spawn(async move {
+                        server_ws
+                            .send(WsMessage::Text(
+                                serde_json::json!({
+                                    "type": "hello",
+                                    "orgId": "org-1",
+                                    "shares": [],
+                                    "revocationEpoch": attempt as u64
+                                })
+                                .to_string(),
+                            ))
+                            .await
+                            .unwrap();
+
+                        if attempt == 1 {
+                            // Half-open peer: accepts every outbound "ping" frame so writes
+                            // succeed immediately, but never replies with "pong" or any frame.
+                            while let Some(Ok(frame)) = server_ws.next().await {
+                                if matches!(frame, WsMessage::Text(ref t) if t == "ping") {
+                                    silent_pings.fetch_add(1, Ordering::SeqCst);
+                                }
+                            }
+                        } else {
+                            // Healthy reconnect peer: stay open until client shuts down.
+                            while let Some(Ok(frame)) = server_ws.next().await {
+                                if matches!(frame, WsMessage::Text(ref t) if t == "ping") {
+                                    let _ = server_ws.send(WsMessage::Text("pong".into())).await;
+                                }
+                            }
+                        }
+                    });
+                    lock(&tasks).push(task);
+
+                    Ok(spawn_ws_pipe(
+                        Connection {
+                            socket: client_ws,
+                            progress,
+                        },
+                        env,
+                    ))
+                })
+            }
+        }
+
+        let connector = Arc::new(HalfOpenWsConnector {
+            env: env.clone(),
+            attempts: attempts.clone(),
+            silent_pings_received: silent_pings_received.clone(),
+            server_tasks: server_tasks.clone(),
+        });
+        let client = OrgClient::spawn_with_connector_and_env(connector, None, None, env);
+        let mut events = client.events();
+
+        // 1. Wait for initial Hello (epoch 1).
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let OrgRoomEvent::Hello {
+                    revocation_epoch: 1,
+                    ..
+                } = events.recv().await.unwrap()
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("received initial Hello on attempt 1");
+        let connected_at = tokio::time::Instant::now();
+
+        // 2. Under paused virtual time, wait for silence lease to expire despite periodic pings.
+        tokio::time::timeout(SILENCE_LEASE + Duration::from_secs(5), async {
+            loop {
+                if matches!(events.recv().await.unwrap(), OrgRoomEvent::Disconnected) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("silent half-open connection must disconnect once SILENCE_LEASE elapses");
+        let elapsed = connected_at.elapsed();
+        assert!(
+            elapsed >= SILENCE_LEASE,
+            "disconnected too early: {elapsed:?} < {SILENCE_LEASE:?}"
+        );
+        assert!(
+            elapsed < SILENCE_LEASE + Duration::from_secs(5),
+            "disconnected too late: {elapsed:?}"
+        );
+        assert!(
+            silent_pings_received.load(Ordering::SeqCst) >= 2,
+            "expected periodic text pings to be sent and accepted before timeout, saw {}",
+            silent_pings_received.load(Ordering::SeqCst)
+        );
+
+        // 3. Verify OrgClient automatically reconnects and receives Hello (epoch 2).
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let OrgRoomEvent::Hello {
+                    revocation_epoch: 2,
+                    ..
+                } = events.recv().await.unwrap()
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("reconnected and received Hello on attempt 2");
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(client.revocation_epoch(), 2);
+        assert!(client.connected());
+
+        client.shutdown().await;
+        for task in lock(&server_tasks).drain(..) {
+            task.abort();
+        }
     }
 }

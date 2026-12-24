@@ -978,6 +978,9 @@ impl DocsStore {
                     )?;
                 }
                 tx.commit()?;
+                if changed != 0 {
+                    self.clear_failed_publication(doc_id);
+                }
                 Ok(changed != 0)
             })?;
             if inserted {
@@ -1150,11 +1153,11 @@ impl DocsStore {
         let _waiter = OutboxWaiterGuard::enter(&self.outbox_gate);
         self.retry_conn(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if tx.execute(
+            let changed = tx.execute(
                 "INSERT OR IGNORE INTO chat_outbox_initialized(doc_id) VALUES (?1)",
                 params![doc_id],
-            )? != 0
-            {
+            )?;
+            if changed != 0 {
                 for bytes in updates {
                     tx.execute(
                         "INSERT INTO chat_outbox(doc_id,batch_id,bytes) VALUES (?1,?2,?3)",
@@ -1162,7 +1165,11 @@ impl DocsStore {
                     )?;
                 }
             }
-            tx.commit()
+            tx.commit()?;
+            if changed != 0 {
+                self.clear_failed_publication(doc_id);
+            }
+            Ok(())
         })?;
         if !updates.is_empty() {
             self.note_outbox_changed(doc_id);
@@ -1754,7 +1761,9 @@ impl DocsStore {
                 "DELETE FROM chat_outbox_initialized WHERE doc_id = ?1",
                 params![doc_id],
             )?;
-            tx.commit()
+            tx.commit()?;
+            self.clear_failed_publication(doc_id);
+            Ok(())
         })?;
         self.bases
             .lock()
@@ -1944,6 +1953,13 @@ impl DocsStore {
                 params![older_than_ms],
             )
         })
+    }
+
+    fn clear_failed_publication(&self, doc_id: &str) {
+        self.failed_publications
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(doc_id);
     }
 
     fn invalidate_failed_publication(
@@ -4079,5 +4095,118 @@ mod maintenance_tests {
         let reopened = DocsStore::open(dir.path()).unwrap();
         assert!(!reopened.is_local_owner_command("cmd-1").unwrap());
         assert!(reopened.is_local_owner_command("cmd-2").unwrap());
+    }
+
+    #[test]
+    fn failed_publications_clears_after_outbox_reinit_and_snapshot_delete() {
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocsStore::open(dir.path()).unwrap();
+
+        let doc = loro::LoroDoc::new();
+        doc.get_text("t").insert(0, "base").unwrap();
+        doc.commit();
+        let base_vv = doc.oplog_vv();
+        let base_bytes = doc.export(loro::ExportMode::Snapshot).unwrap();
+        doc.get_text("t").insert(4, " + delta").unwrap();
+        doc.commit();
+        let delta_bytes = doc.export(loro::ExportMode::updates(&base_vv)).unwrap();
+        let merged_bytes = doc.export(loro::ExportMode::Snapshot).unwrap();
+
+        // 1. Simulate an enqueue fault on "chat", then invalidate via save_snapshot.
+        store.initialize_chat_outbox("chat", &[]).unwrap();
+        store.set_fault_hook(Some(Arc::new(|op| {
+            (op == "conn").then_some(StoreFault::Full)
+        })));
+        assert!(store.enqueue_chat_update("chat", "b1", b"op").is_err());
+        store.set_fault_hook(None);
+
+        store.save_snapshot("chat", &base_bytes).unwrap();
+        assert!(
+            !store.chat_outbox_initialized("chat").unwrap(),
+            "first snapshot after enqueue fault must invalidate chat_outbox_initialized"
+        );
+
+        // If initialize_chat_outbox fails before committing, failed_publications must NOT clear.
+        store.set_fault_hook(Some(Arc::new(|op| {
+            (op == "conn").then_some(StoreFault::Full)
+        })));
+        assert!(
+            store
+                .initialize_chat_outbox("chat", &[b"reseed".to_vec()])
+                .is_err()
+        );
+        store.set_fault_hook(None);
+        assert!(!store.chat_outbox_initialized("chat").unwrap());
+        assert!(
+            store
+                .failed_publications
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains("chat")
+        );
+
+        // Recovery via initialize_chat_outbox commits and clears failed_publications.
+        store
+            .initialize_chat_outbox("chat", &[b"reseed".to_vec()])
+            .unwrap();
+        assert!(store.chat_outbox_initialized("chat").unwrap());
+
+        // Subsequent snapshot + delta saves must preserve chat_outbox_initialized.
+        let base = store.save_base_snapshot("chat", &base_bytes, 10, 2).unwrap();
+        assert!(store.chat_outbox_initialized("chat").unwrap());
+        assert!(
+            store
+                .append_snapshot_delta("chat", base, &delta_bytes, 11)
+                .unwrap()
+        );
+        assert!(store.chat_outbox_initialized("chat").unwrap());
+        store.save_snapshot("chat", &merged_bytes).unwrap();
+        assert!(store.chat_outbox_initialized("chat").unwrap());
+
+        // 2. initialize_chat_outbox_rejected also clears failed_publications after commit.
+        store.initialize_chat_outbox("chat-rej", &[]).unwrap();
+        store.set_fault_hook(Some(Arc::new(|op| {
+            (op == "conn").then_some(StoreFault::Full)
+        })));
+        assert!(store.enqueue_chat_update("chat-rej", "b1", b"op").is_err());
+        store.set_fault_hook(None);
+        store.save_snapshot("chat-rej", &base_bytes).unwrap();
+        assert!(!store.chat_outbox_initialized("chat-rej").unwrap());
+
+        store
+            .initialize_chat_outbox_rejected("chat-rej", b"oversized")
+            .unwrap();
+        assert!(store.chat_outbox_initialized("chat-rej").unwrap());
+        store.save_snapshot("chat-rej", &merged_bytes).unwrap();
+        assert!(store.chat_outbox_initialized("chat-rej").unwrap());
+
+        // 3. delete_snapshot clears failed_publications only after commit succeeds.
+        store.set_fault_hook(Some(Arc::new(|op| {
+            (op == "conn").then_some(StoreFault::Full)
+        })));
+        assert!(store.enqueue_chat_update("chat-del", "b1", b"op").is_err());
+        assert!(store.delete_snapshot("chat-del").is_err());
+        store.set_fault_hook(None);
+        assert!(
+            store
+                .failed_publications
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains("chat-del")
+        );
+
+        store.delete_snapshot("chat-del").unwrap();
+        assert!(
+            !store
+                .failed_publications
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains("chat-del")
+        );
+        store.initialize_chat_outbox("chat-del", &[]).unwrap();
+        store.save_snapshot("chat-del", &base_bytes).unwrap();
+        assert!(store.chat_outbox_initialized("chat-del").unwrap());
     }
 }

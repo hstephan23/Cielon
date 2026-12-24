@@ -204,7 +204,8 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
                 .to_owned()
             }),
             subagent_tail: subagent_tail.clone(),
-            preview_paths: (!preview_paths.is_empty()).then(|| preview_paths.clone()),
+            preview_paths: (!*privacy_suppressed && !preview_paths.is_empty())
+                .then(|| preview_paths.clone()),
             exit_code: *exit_code,
             output_truncated: output_truncated.then_some(true),
             output_lines: *output_lines,
@@ -1634,6 +1635,7 @@ impl SessionDoc {
                         "diff",
                         "diffRef",
                         "diffStats",
+                        "previewPaths",
                     ] {
                         if part.get(key).is_some() {
                             let _ = part.delete(key);
@@ -2535,6 +2537,7 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
                 "diff",
                 "diffRef",
                 "diffStats",
+                "previewPaths",
             ] {
                 if map.get(key).is_some() {
                     let _ = map.delete(key);
@@ -4427,5 +4430,225 @@ mod multiplayer_doc_m3_tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].duration_ms, Some(4_250));
         assert_eq!(entries[0].status, Some(MessageStatus::Complete));
+    }
+
+    #[test]
+    fn privacy_suppression_strips_preview_paths_on_retroactive_and_live_updates() {
+        let doc = SessionDoc::init("chat-priv-preview").unwrap();
+        let unsuppressed_tool = MessagePart::Tool {
+            id: "t1".into(),
+            call: cielon_proto::ToolCall::Exec {
+                command: "render-secret".into(),
+            },
+            is_error: false,
+            resolved: true,
+            output: Some("sensitive".into()),
+            diff: None,
+            output_ref: Some("chat-priv-preview/t1".into()),
+            output_bytes: Some(9),
+            diff_ref: None,
+            diff_stats: None,
+            subagent_ref: None,
+            subagent_status: None,
+            subagent_tail: None,
+            preview_paths: vec!["/uploads/secret-preview.png".into()],
+            exit_code: Some(0),
+            output_truncated: false,
+            output_lines: None,
+            review: None,
+            chats: Vec::new(),
+            privacy_suppressed: false,
+            execution_key: Some("exec-secret-1".into()),
+        };
+        doc.push_message(&SessionMessageEntry {
+            id: "m1".into(),
+            role: MessageRole::Assistant,
+            parts: vec![unsuppressed_tool.clone()],
+            created_at: 100,
+            device_id: "dev-1".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
+        })
+        .unwrap();
+
+        // Sanity: previewPaths is present before retroactive suppression.
+        match &doc.read_entries().unwrap()[0].parts[0] {
+            MessagePart::Tool { preview_paths, .. } => {
+                assert_eq!(preview_paths, &vec!["/uploads/secret-preview.png".to_string()]);
+            }
+            other => panic!("expected tool part, got {other:?}"),
+        }
+
+        // 1. Retroactive suppression via suppress_tool_parts_by_execution_keys strips previewPaths.
+        assert!(
+            doc.suppress_tool_parts_by_execution_keys(&["exec-secret-1"])
+                .unwrap()
+        );
+        match &doc.read_entries().unwrap()[0].parts[0] {
+            MessagePart::Tool {
+                privacy_suppressed,
+                preview_paths,
+                output,
+                ..
+            } => {
+                assert!(*privacy_suppressed);
+                assert!(preview_paths.is_empty(), "previewPaths must be stripped: {preview_paths:?}");
+                assert!(output.is_none());
+            }
+            other => panic!("expected tool part, got {other:?}"),
+        }
+        let raw_messages = doc.doc().get_list("messages").get_deep_value().to_json_value();
+        assert!(
+            raw_messages[0]["parts"][0].get("previewPaths").is_none(),
+            "raw Loro map must not retain previewPaths: {}",
+            raw_messages[0]["parts"][0]
+        );
+
+        // 2. Live update via SegmentWriter -> update_part_fields strips previously written previewPaths.
+        let mut writer = SegmentWriter::begin(&doc, "m2", "dev-1", 200).unwrap();
+        let mut live_tool = unsuppressed_tool;
+        if let MessagePart::Tool { id, execution_key, .. } = &mut live_tool {
+            *id = "t2".into();
+            *execution_key = Some("exec-secret-2".into());
+        }
+        writer.sync(std::slice::from_ref(&live_tool)).unwrap();
+        let raw_before = doc.doc().get_list("messages").get_deep_value().to_json_value();
+        assert!(raw_before[1]["parts"][0].get("previewPaths").is_some());
+
+        if let MessagePart::Tool {
+            privacy_suppressed, ..
+        } = &mut live_tool
+        {
+            *privacy_suppressed = true;
+        }
+        writer
+            .finish(&[live_tool], MessageStatus::Complete)
+            .unwrap();
+
+        match &doc.read_entries().unwrap()[1].parts[0] {
+            MessagePart::Tool {
+                privacy_suppressed,
+                preview_paths,
+                ..
+            } => {
+                assert!(*privacy_suppressed);
+                assert!(preview_paths.is_empty());
+            }
+            other => panic!("expected tool part, got {other:?}"),
+        }
+        let raw_after = doc.doc().get_list("messages").get_deep_value().to_json_value();
+        assert!(
+            raw_after[1]["parts"][0].get("previewPaths").is_none(),
+            "update_part_fields must delete previewPaths when privacy_suppressed is set: {}",
+            raw_after[1]["parts"][0]
+        );
+    }
+
+    #[test]
+    fn input_part_round_trip_deduplicates_and_preserves_id_for_part_patches() {
+        let questions = vec![cielon_proto::UserInputQuestion {
+            id: "q1".into(),
+            header: "Confirm".into(),
+            question: "Proceed?".into(),
+            options: vec![],
+            multi_select: false,
+            prefill: None,
+            multiline: false,
+            note: None,
+        }];
+        let request_event = cielon_proto::AgentEvent::InputRequested {
+            request_id: "req-42".into(),
+            questions: questions.clone(),
+        };
+
+        // 1. Live fold produces id == request_id ("req-42").
+        let mut live_parts = Vec::new();
+        crate::parts::fold_event_into_parts(&mut live_parts, &request_event);
+        assert_eq!(live_parts.len(), 1);
+        assert_eq!(live_parts[0].id(), "req-42");
+
+        // 2. Persist through Loro (to_doc_part) and read back (from_doc_part).
+        let live_entry = SessionMessageEntry {
+            id: "m-input".into(),
+            role: MessageRole::Assistant,
+            parts: live_parts,
+            created_at: 1_000,
+            device_id: "dev-a".into(),
+            status: Some(MessageStatus::Streaming),
+            continuation_of: None,
+            duration_ms: None,
+            author_user_id: None,
+            author_name: None,
+            human_only: false,
+        };
+        let doc = SessionDoc::init("chat-input-rt").unwrap();
+        doc.push_message(&live_entry).unwrap();
+        let mut loaded_entry = doc.read_entries().unwrap().remove(0);
+        assert_eq!(loaded_entry, live_entry);
+        assert_eq!(loaded_entry.parts[0].id(), "req-42");
+
+        // 3. Re-folding duplicate InputRequested does NOT duplicate the Input part.
+        crate::parts::fold_event_into_parts(&mut loaded_entry.parts, &request_event);
+        assert_eq!(loaded_entry.parts.len(), 1);
+
+        // Also deduplicates against any legacy Input part whose id differs from request_id.
+        let mut legacy_parts = vec![MessagePart::Input {
+            id: "in-req-42".into(),
+            request_id: "req-42".into(),
+            questions: questions.clone(),
+            resolved: false,
+            answers: None,
+        }];
+        crate::parts::fold_event_into_parts(&mut legacy_parts, &request_event);
+        assert_eq!(legacy_parts.len(), 1);
+
+        // 4. Resolving after Loro round-trip diffs cleanly via try_part_patches (no full upsert).
+        let picked = vec![cielon_proto::UserInputAnswer {
+            question_id: "q1".into(),
+            labels: vec!["Yes".into()],
+        }];
+        let mut resolved_entry = loaded_entry.clone();
+        crate::parts::fold_event_into_parts(
+            &mut resolved_entry.parts,
+            &cielon_proto::AgentEvent::InputResolved {
+                request_id: "req-42".into(),
+                answers: Some(picked.clone()),
+            },
+        );
+        let frame = crate::diff_transcript_with(
+            &[live_entry],
+            &[resolved_entry],
+            crate::DiffOptions { part_patches: true },
+        );
+        match frame {
+            crate::TranscriptFrame::Delta {
+                upsert,
+                append,
+                remove,
+                parts,
+                ..
+            } => {
+                assert!(upsert.is_empty(), "expected part patch, got upsert: {upsert:?}");
+                assert!(append.is_empty());
+                assert!(remove.is_empty());
+                assert_eq!(parts.len(), 1);
+                assert_eq!(parts[0].part.id(), "req-42");
+                assert!(matches!(
+                    &parts[0].part,
+                    MessagePart::Input {
+                        id,
+                        request_id,
+                        resolved: true,
+                        answers: Some(a),
+                        ..
+                    } if id == "req-42" && request_id == "req-42" && *a == picked
+                ));
+            }
+            other => panic!("expected delta frame with part patch, got {other:?}"),
+        }
     }
 }
