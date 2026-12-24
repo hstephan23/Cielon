@@ -1157,7 +1157,7 @@ fn cielon_horizon_navigator_identity_menu_routes_share_the_editor() {
     assert_eq!(horizon_portrait_shift(&mut app, "#horizon-recent-item-nav2"), Some(-100));
     app.keys("Escape");
     app.frames(20);
-    app.click("#horizon-obs-captain");
+    app.double_click("#horizon-obs-captain");
     app.frames(30);
     for target in ["#horizon-open-observatory", "#horizon-back-observatory", "#constellation-nav-nav1"] {
         assert_eq!(horizon_portrait_shift(&mut app, target), Some(140), "{target}");
@@ -1418,15 +1418,17 @@ fn cielon_horizon_constellation_rail_drawer_and_horizon_deck() {
     assert!(app.find("#horizon-observatory").is_some(), "navigator opens full-page 3D fleet observatory");
     assert!(app.find("#horizon-breadcrumb").is_some(), "observatory mounts editorial breadcrumb in titlebar");
     assert!(app.find("#horizon-obs-captain").is_some(), "3D captain beacon visible at center");
-    assert!(app.find("#horizon-obs-composer").is_some(), "floating bottom composer mounted on observatory");
+    assert!(app.find("#horizon-obs-composer").is_none(), "the orbit starts without a selection");
+    app.click("#horizon-obs-captain");
+    app.frames(12);
     let composer = app.bounds("#horizon-obs-composer");
     assert!(composer.y + composer.height <= app.bounds("#mission-dock").y);
     assert!(app.find("#horizon-open-mission").is_none(), "no redundant Mission button while on Observatory page");
     assert!(app.find("#horizon-open-observatory").is_none());
     assert!(app.bounds("#shell-files").width < 1.0, "right panel must not auto-open in Horizon");
 
-    // Click Captain beacon -> transitions to full-height Captain chat with two-part breadcrumb.
-    app.click("#horizon-obs-captain");
+    // Double-click the Navigator to open its full-height chat.
+    app.double_click("#horizon-obs-captain");
     app.frames(30);
     assert!(app.find("#horizon-observatory").is_none(), "observatory unmounts when entering Captain chat");
     assert!(app.find("#horizon-back-observatory").is_some(), "chat shows <- Observatory pill in breadcrumb");
@@ -1438,6 +1440,7 @@ fn cielon_horizon_constellation_rail_drawer_and_horizon_deck() {
     app.click("#horizon-back-observatory");
     app.frames(30);
     assert!(app.find("#horizon-observatory").is_some(), "clicking back pill returns to 3D observatory");
+    assert!(app.find("#horizon-obs-composer").is_none(), "returning clears the selection");
     assert!(app.find("#horizon-breadcrumb").is_some(), "observatory restores editorial breadcrumb");
     let hub = app.target("#horizon-instrument").unwrap();
     let reopened = app.ui.scene.borrow().shader_uniforms(hub);
@@ -1452,6 +1455,187 @@ fn cielon_horizon_constellation_rail_drawer_and_horizon_deck() {
 }
 
 #[test]
+fn cielon_horizon_observatory_selects_the_navigator_and_dismisses_before_leaving() {
+    let (mut app, _) = horizon_navigators("horizon-select-navigator");
+    app.click("#mission-card-nav1");
+    app.frames(35);
+    assert!(app.find("#horizon-obs-composer").is_none());
+    assert_eq!(app.text("#horizon-obs-captain-label"), "Open Navigator chat →");
+    app.click("#horizon-obs-captain");
+    app.frames(12);
+    assert!(app.shown("#horizon-obs-composer"));
+    assert_eq!(app.text("#horizon-obs-target"), "Nova");
+    assert_eq!(app.text("#horizon-obs-input"), "Describe the mission for Nova…");
+    app.fill("#horizon-obs-input", "Start the first wave");
+    app.click("#horizon-obs-composer-close");
+    app.frames(5);
+    assert!(app.find("#horizon-obs-composer").is_none());
+
+    let commands = app.host.commands().get();
+    let focus = commands.iter().find(|c| c.id == "shell.focus_composer").unwrap();
+    assert_eq!(focus.key.as_deref(), Some("cmd+l"));
+    assert!(app.host.run_command(&focus.id));
+    app.frames(12);
+    assert_eq!(app.text("#horizon-obs-target"), "Nova");
+    assert_eq!(app.ui.input.focused(), Some(app.target("#horizon-obs-input").unwrap()));
+    app.keys("Enter");
+    app.frames(6);
+    let sent: serde_json::Value = serde_json::from_str(&state_of(&app, "fixture_sent").to_json()).unwrap();
+    assert_eq!(sent.as_array().unwrap().len(), 1);
+    assert_eq!(sent[0]["session"], "nav1");
+    assert_eq!(sent[0]["text"], "Start the first wave");
+    app.keys("Escape");
+    app.frames(5);
+    assert!(app.find("#horizon-obs-composer").is_none());
+    assert!(app.shown("#horizon-observatory"));
+    app.keys("i");
+    app.frames(12);
+    assert_eq!(app.ui.input.focused(), Some(app.target("#horizon-obs-input").unwrap()));
+    app.keys("Escape");
+    app.frames(5);
+    assert!(app.find("#horizon-obs-input").is_none());
+    app.keys("Escape");
+    app.frames(30);
+    assert!(app.shown("#mission-control"));
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_observatory_opens_the_navigator_by_double_click_enter_or_empty_fleet_link() {
+    let (mut app, _) = horizon_navigators("horizon-open-navigator");
+    app.click("#mission-card-nav1");
+    app.frames(35);
+    for action in ["double-click", "keyboard", "link"] {
+        assert!(app.find("#horizon-obs-composer").is_none(), "{action}");
+        match action {
+            "double-click" => app.double_click("#horizon-obs-captain"),
+            "keyboard" => {
+                let hub = app.target("#horizon-obs-captain").unwrap();
+                assert!(app.ui.input.focus(&app.ui.scene, Some(hub)));
+                app.keys("Space");
+                app.frames(12);
+                assert_eq!(app.text("#horizon-obs-target"), "Nova");
+                app.keys("Enter");
+            }
+            _ => app.click("#horizon-obs-captain-label"),
+        }
+        app.frames(30);
+        assert!(app.find("#horizon-observatory").is_none(), "{action}");
+        assert_eq!(state_of(&app, "fixture_open_chat"), zgx_script::Value::from("nav1"));
+        app.click("#horizon-back-observatory");
+        app.frames(30);
+    }
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_observatory_sends_to_the_selected_worker_and_keeps_drafts_separate() {
+    let (mut app, mut now) = horizon_navigators("horizon-worker-message");
+    now["children"]["nav1"] = serde_json::json!([{
+        "id":"build","parent":"nav1","title":"Build checks","status":"working","harness":"codex"
+    }]);
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    app.click("#mission-card-nav1");
+    app.frames(40);
+    assert!(app.find("#horizon-obs-composer").is_none());
+    app.click("#horizon-obs-captain");
+    app.frames(12);
+    app.fill("#horizon-obs-input", "Plan next wave");
+    let worker = "#horizon-station-child-build";
+    app.click(worker);
+    app.frames(30);
+    assert!(app.shown("#horizon-orbit-inspector"));
+    assert_eq!(app.text("#horizon-obs-target"), "Build checks");
+    assert_eq!(app.text("#horizon-obs-input"), "Message Build checks…");
+    app.fill("#horizon-obs-input", "Check logs");
+    app.click("#horizon-obs-captain");
+    app.frames(12);
+    assert!(app.find("#horizon-orbit-inspector").is_none());
+    assert_eq!(app.text("#horizon-obs-target"), "Nova");
+    assert_eq!(app.text("#horizon-obs-input"), "Plan next wave");
+    app.click(worker);
+    app.frames(30);
+    assert!(app.host.run_command("shell.focus_composer"));
+    app.frames(5);
+    assert_eq!(app.ui.input.focused(), Some(app.target("#horizon-obs-input").unwrap()));
+    app.keys("Enter");
+    app.frames(6);
+    let sent: serde_json::Value = serde_json::from_str(&state_of(&app, "fixture_sent").to_json()).unwrap();
+    assert_eq!(sent.as_array().unwrap().len(), 1);
+    assert_eq!(sent[0]["session"], "build");
+    assert_eq!(sent[0]["text"], "Check logs");
+    let hub = app.target("#horizon-instrument").unwrap();
+    assert_eq!(app.ui.scene.borrow().shader_uniforms(hub).params[2][3], 0., "no Navigator pulse");
+    app.keys("Escape");
+    app.frames(6);
+    assert!(app.find("#horizon-obs-composer").is_none());
+    assert!(app.find("#horizon-orbit-inspector").is_none());
+    app.double_click(worker);
+    app.frames(30);
+    assert!(app.find("#horizon-observatory").is_none());
+    assert_eq!(state_of(&app, "fixture_open_chat"), zgx_script::Value::from("build"));
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_observatory_inspects_unavailable_chats_and_distinguishes_clicks_from_dragging() {
+    let (mut app, _) = horizon_navigators("horizon-inspect-only");
+    app.click("#mission-card-nav1");
+    app.frames(35);
+    let session = serde_json::json!({
+        "id": "nav1", "kind": "navigator", "state": "ready", "mission": { "tasks": [
+            { "id": "test", "title": "Run tests", "status": "running", "workerChatId": "tests" },
+            { "id": "docs", "title": "Write docs", "status": "planned" }
+        ] }
+    });
+    app.host.set_state("chat.session", crate::plugins::json_value(&session)).unwrap();
+    app.frames(25);
+    app.click("#horizon-station-docs");
+    app.frames(25);
+    assert!(app.shown("#horizon-orbit-inspector"));
+    assert!(app.find("#horizon-obs-composer").is_none());
+    app.keys("Escape");
+    app.frames(5);
+    assert!(app.find("#horizon-orbit-inspector").is_none());
+    app.click("#horizon-station-test");
+    app.frames(30);
+    assert_eq!(app.text("#horizon-obs-target"), "Run tests");
+    let chart = app.bounds("#horizon-chart");
+    let (x, y) = (chart.x + 20., chart.y + 20.);
+    zgx_script::driver::drag_between(&mut app.ui, (x, y), (x + 130., y));
+    app.frames(25);
+    assert!(app.shown("#horizon-obs-composer"), "a drag keeps the selection");
+    let button = PointerButton::Primary;
+    pointer(&mut app, InputEvent::PointerDown { x, y, button });
+    pointer(&mut app, InputEvent::PointerUp { x, y, button });
+    assert!(app.find("#horizon-obs-composer").is_none());
+    assert!(app.find("#horizon-orbit-inspector").is_none());
+
+    app.click("#horizon-station-test");
+    app.frames(30);
+    assert!(app.shown("#horizon-obs-composer"));
+    let allowed = crate::plugins::json_value(&serde_json::json!({ "nav1": true }));
+    app.host.set_state("screens/shell/streamer.luau::streamer_mode_allowed_chats", allowed).unwrap();
+    app.host.set_state("screens/shell/streamer.luau::streamer_mode_active", true.into()).unwrap();
+    app.frames(15);
+    assert!(app.shown("#horizon-orbit-inspector"));
+    assert!(app.find("#horizon-obs-composer").is_none());
+
+    // Let the first click lay out the composer before the second press at
+    // the same coordinates. Closing the inspector must not move the target away.
+    let (x, y) = middle(app.bounds("#horizon-obs-captain"));
+    app.ui.input.forget_clicks();
+    for _ in 0..2 {
+        pointer(&mut app, InputEvent::PointerDown { x, y, button });
+        pointer(&mut app, InputEvent::PointerUp { x, y, button });
+    }
+    app.frames(30);
+    assert!(app.find("#horizon-observatory").is_none());
+    assert_eq!(state_of(&app, "fixture_open_chat"), zgx_script::Value::from("nav1"));
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
 fn cielon_horizon_observatory_is_one_click_away_with_multiple_tabs() {
     let root = scratch("horizon-observatory-tabs");
     let t = root.join("templates");
@@ -1462,7 +1646,7 @@ fn cielon_horizon_observatory_is_one_click_away_with_multiple_tabs() {
     app.frames(30);
     app.click("#mission-card-nav1");
     app.frames(30);
-    app.click("#horizon-obs-captain");
+    app.double_click("#horizon-obs-captain");
     app.frames(30);
 
     // A second tab with a saved split takes the breadcrumb's titlebar space.
@@ -1524,7 +1708,9 @@ fn cielon_horizon_instrument_opens_and_animates_only_with_motion() {
     let start = app.ui.scene.borrow().shader_uniforms(hub);
     assert!((0.0..1.0).contains(&start.params[2][2]), "opening sweep");
     assert_eq!(start.params[2][1], 0., "a healthy fleet has no alert tint");
-    assert!(app.find("#horizon-obs-input").is_some(), "composer available during launch");
+    assert!(app.find("#horizon-obs-input").is_none());
+    app.click("#horizon-obs-captain");
+    assert!(app.find("#horizon-obs-input").is_some(), "can select the Navigator during launch");
     app.frames(80);
     let opened = app.ui.scene.borrow().shader_uniforms(hub);
     assert!(opened.time > start.time, "the orbital clock must advance");
@@ -1536,6 +1722,7 @@ fn cielon_horizon_instrument_opens_and_animates_only_with_motion() {
     assert_eq!(sent(&app), serde_json::json!([]), "leaving the field keeps the draft");
     app.click("#horizon-obs-send");
     app.frames(8);
+    assert_eq!(sent(&app)[0]["session"], "nav1");
     assert_eq!(sent(&app)[0]["text"], "Run the tests");
     let pulse = app.ui.scene.borrow().shader_uniforms(hub).params[2][3];
     assert!(pulse > 0. && pulse < 1., "sending a command launches a pulse");
@@ -1550,6 +1737,7 @@ fn cielon_horizon_instrument_opens_and_animates_only_with_motion() {
     app.fill("#horizon-obs-input", "Check the results");
     app.keys("Enter");
     app.frames(8);
+    assert_eq!(sent(&app)[1]["session"], "nav1");
     assert_eq!(sent(&app)[1]["text"], "Check the results");
     assert_eq!(app.ui.scene.borrow().shader_uniforms(hub).params[2][3], 0.);
     app.host.set_state("motion_reduce", false.into()).unwrap();
@@ -3645,6 +3833,9 @@ fn cielon_horizon_motion_swipes_one_navigator_and_keeps_drafts_local() {
     let (mut app, _) = horizon_navigators("mission-travel");
     app.click("#mission-card-nav1");
     app.frames(30);
+    app.click("#horizon-obs-captain");
+    app.frames(12);
+    assert_eq!(app.text("#horizon-obs-target"), "Nova");
     app.fill("#horizon-obs-input", "Check my build");
     app.click("#horizon-obs-mission-pill");
     let (x, y) = middle(app.bounds("#horizon-chart"));
@@ -3661,14 +3852,17 @@ fn cielon_horizon_motion_swipes_one_navigator_and_keeps_drafts_local() {
     }
     app.frames(30);
     assert_eq!(app.text("#horizon-obs-captain"), "Sage", "ignore momentum");
+    assert_eq!(app.text("#horizon-obs-target"), "Sage");
     app.fill("#horizon-obs-input", "Review fixes");
     app.click("#horizon-obs-mission-pill");
     app.keys("alt+ArrowLeft");
     app.frames(30);
     assert_eq!(app.text("#horizon-obs-captain"), "Nova");
+    assert_eq!(app.text("#horizon-obs-target"), "Nova");
     app.click("#horizon-obs-send");
     app.frames(10);
     let sent: serde_json::Value = serde_json::from_str(&state_of(&app, "fixture_sent").to_json()).unwrap();
+    assert_eq!(sent[0]["session"], "nav1");
     assert_eq!(sent[0]["text"], "Check my build");
     assert!(app.error().is_none(), "{:?}", app.error());
 }

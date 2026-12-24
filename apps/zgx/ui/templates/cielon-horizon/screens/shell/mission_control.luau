@@ -344,7 +344,8 @@ function M.key(e: any): boolean
 		if not agents:peek() and Cards.key(e) then return true end
 		if e.key == "i" then M.new_chat(false) return true end
 	elseif Deck.is_observatory_open() then
-		if Deck.orbit_key and Deck.orbit_key(e) then return true end
+		if e.key == "i" and not (e.shift or e["repeat"]) then return Deck.focus_composer() end
+		if Deck.orbit_key(e) then return true end
 		if e.key == "Escape" then home() return true end
 	end
 	return false

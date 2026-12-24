@@ -25,6 +25,7 @@ local CommandPalette = require("@ds/command_palette")
 local constellation = require("@app/screens/shell/constellation")
 local splits = require("@app/screens/shell/split")
 local Control = require("@app/screens/shell/mission_control")
+local HorizonDeck = require("@app/screens/chat/horizon_deck")
 
 local TITLE_H = 38
 
@@ -182,6 +183,7 @@ return function(): Node
 		if CommandPalette.type_path() or view.palette:peek() or view.add_project:peek() then
 			return
 		end
+		if HorizonDeck.focus_composer() then return end
 		local panel: any = boundary.load("@app/screens/panel")
 		if panel and panel.address_in_browser and (panel.address_in_browser :: any)() == true then
 			return
