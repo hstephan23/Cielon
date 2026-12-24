@@ -1020,8 +1020,8 @@ M.TitleActions = ui.component(function(): Node
 					hover = { bg = "$hover", color = "$text.primary" },
 					active = { bg = "$pressed" },
 					focus = control.ring,
-					label = "Split with Captain",
-					tooltip = "Open Captain beside this worker",
+					label = "Split with Navigator",
+					tooltip = "Open Navigator beside this worker",
 					tooltip_placement = { side = "bottom", align = "center", offset = 6 },
 					on_click = function()
 						local nav_id = M.active_nav_id:peek()
@@ -1045,8 +1045,8 @@ M.TitleActions = ui.component(function(): Node
 			end, ds.IconButton {
 				id = "horizon-solo-captain",
 				icon = "collapse-arrows",
-				label = "Solo Captain",
-				tooltip = "Return to solo Captain view",
+				label = "Solo Navigator",
+				tooltip = "Return to solo Navigator view",
 				tooltip_side = "bottom",
 				w = size,
 				h = size,
@@ -1368,7 +1368,7 @@ local WorkerCard = ui.component(function(props: {
 					})
 					table.insert(entries, {
 						icon = "split-columns",
-						label = "Split beside Captain",
+						label = "Split beside Navigator",
 						on_select = function()
 							if vm.chat_id then
 								open_worker_beside(nid, vm.chat_id)
@@ -1696,7 +1696,7 @@ M.Observatory = ui.component(function(): Node
 			session = st.nav_id,
 			text = text,
 		}):after(function()
-			toast.show("Sent to Captain", "success")
+			toast.show("Sent to Navigator", "success")
 		end, function(err: any)
 			toast.show(`Could not send: {err_message(err)}`, "error")
 		end)
@@ -2202,8 +2202,8 @@ M.Observatory = ui.component(function(): Node
 							cursor = "pointer",
 							bg = "#00000000",
 							focus = control.ring,
-							label = "Open Captain chat",
-							tooltip = "Click to open Captain's full-height chat",
+							label = "Open Navigator chat",
+							tooltip = "Click to open Navigator's full-height chat",
 							tooltip_placement = { side = "bottom", align = "center", offset = 6 },
 							on_hover = function(inside: boolean)
 								cap_hovered:set(inside)
@@ -2299,7 +2299,7 @@ M.Observatory = ui.component(function(): Node
 								ui.text {
 									function(): string
 										local st = nav_snapshot:get()
-										return if st then `Captain · {st.preset_label}` else "Captain"
+										return if st then `Navigator · {st.preset_label}` else "Navigator"
 									end,
 									literal = true,
 									text_size = "$font.size.xs",
@@ -2312,7 +2312,7 @@ M.Observatory = ui.component(function(): Node
 										if st and st.active_count > 0 then
 											return `Open chat · {st.active_count} active →`
 										end
-										return "Open Captain chat →"
+										return "Open Navigator chat →"
 									end,
 									literal = true,
 									text_size = ui.raw(10.5, "captain open hint"),
@@ -2426,11 +2426,11 @@ M.Observatory = ui.component(function(): Node
 							value = draft,
 							grow = 1,
 							min_w = 0,
-							label = "Steer Captain from Observatory",
+							label = "Steer Navigator from Observatory",
 							placeholder = function(): string
 								local st = nav_snapshot:get()
 								if st and st.active_count > 0 then
-									return "Steer Captain in place or dispatch a new worker…"
+									return "Steer Navigator in place or dispatch a new worker…"
 								end
 								return "Describe the mission to spin up Wave 1…"
 							end,
@@ -2450,7 +2450,7 @@ M.Observatory = ui.component(function(): Node
 							bg = "$text.primary",
 							color = "$background",
 							hover = { opacity = 0.88 },
-							label = "Send to Captain",
+							label = "Send to Navigator",
 							on_click = submit_observatory_prompt,
 							ds.Icon { name = "arrow-up", size = 14, color = "$background" },
 						},
@@ -2553,11 +2553,11 @@ M.BridgePill = ui.component(function(): Node
 	local current_chat_label = ui.computed(function(): string
 		local st = nav_snapshot:get()
 		if not st then
-			return "Captain"
+			return "Navigator"
 		end
 		local sid = route.chat:get().session
 		if not sid or sid == st.nav_id then
-			return "Captain"
+			return "Navigator"
 		end
 		for _, vm in st.stations do
 			if vm.chat_id == sid then
@@ -2599,8 +2599,8 @@ M.BridgePill = ui.component(function(): Node
 		hover = { bg = "$hover" },
 		active = { bg = "$pressed" },
 		focus = control.ring,
-		label = "Switch between Captain and workers",
-		tooltip = "Jump to Captain or sibling worker",
+		label = "Switch between Navigator and workers",
+		tooltip = "Jump to Navigator or sibling worker",
 		tooltip_placement = { side = "bottom", align = "start", offset = 6 },
 		on_click = function()
 			switcher_open:set(not switcher_open:peek())
@@ -2811,7 +2811,7 @@ M.BridgePill = ui.component(function(): Node
 								Menu.Row {
 									id = "horizon-switch-captain",
 									icon = "star",
-									label = `Captain · {st.title}`,
+									label = `Navigator · {st.title}`,
 									checked = cur_sid == st.nav_id,
 									on_click = function()
 										switcher_open:set(false)
