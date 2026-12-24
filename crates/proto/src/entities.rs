@@ -1488,6 +1488,14 @@ fn default_true() -> bool {
     true
 }
 
+/// Organization-scoped feature flags sent explicitly by Edge (`edge/src/org-features.ts`).
+///
+/// Wire contract note:
+/// - Modern Edge always emits all four boolean fields explicitly and enforces them
+///   fail-closed on the server (`false` when env vars are unset outside `AUTH_MODE=dev`).
+/// - Rust's [`Default`] intentionally defaults omitted fields to `true` for backwards
+///   compatibility with older Edge responses that omitted the `features` object and for
+///   local demo mode. Call [`OrgFeatures::all_disabled`] when fail-closed defaults are desired.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrgFeatures {
@@ -1499,6 +1507,28 @@ pub struct OrgFeatures {
     pub org_cloud: bool,
     #[serde(default = "default_true")]
     pub org_catalog: bool,
+}
+
+impl OrgFeatures {
+    /// Fail-closed feature set matching Edge's production unset-env default.
+    pub const fn all_disabled() -> Self {
+        Self {
+            multiplayer: false,
+            driving: false,
+            org_cloud: false,
+            org_catalog: false,
+        }
+    }
+
+    /// Normalize invariants matching `edge/src/org-features.ts` (`driving` requires `multiplayer`).
+    pub const fn normalized(self) -> Self {
+        Self {
+            multiplayer: self.multiplayer,
+            driving: self.multiplayer && self.driving,
+            org_cloud: self.org_cloud,
+            org_catalog: self.org_catalog,
+        }
+    }
 }
 
 impl Default for OrgFeatures {
@@ -2861,6 +2891,12 @@ pub struct SharedPeerGrant {
     pub allow_file_write: bool,
     pub allow_terminal: bool,
     pub owner_only_approvals: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_grant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_device_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3603,6 +3639,30 @@ mod org_policy_tests {
             serde_json::from_value::<OrgFeatures>(json).unwrap(),
             explicit
         );
+        assert_eq!(
+            OrgFeatures::all_disabled(),
+            OrgFeatures {
+                multiplayer: false,
+                driving: false,
+                org_cloud: false,
+                org_catalog: false,
+            }
+        );
+        assert_eq!(
+            (OrgFeatures {
+                multiplayer: false,
+                driving: true,
+                org_cloud: true,
+                org_catalog: true,
+            })
+            .normalized(),
+            OrgFeatures {
+                multiplayer: false,
+                driving: false,
+                org_cloud: true,
+                org_catalog: true,
+            }
+        );
     }
 
     #[test]
@@ -3963,6 +4023,7 @@ mod org_policy_tests {
             allow_file_write: true,
             allow_terminal: false,
             owner_only_approvals: true,
+            ..Default::default()
         };
         let grant_json = serde_json::to_value(&grant).unwrap();
         assert_eq!(
@@ -3982,6 +4043,21 @@ mod org_policy_tests {
         );
         assert_eq!(serde_json::from_value::<SharedPeerGrant>(grant_json).unwrap(), grant);
 
+        let temp_grant = SharedPeerGrant {
+            control_grant_id: Some("cgrant-42".into()),
+            expires_at: Some(1_700_000_900_000),
+            host_device_id: Some("org-cloud-dev-1".into()),
+            ..grant.clone()
+        };
+        let temp_json = serde_json::to_value(&temp_grant).unwrap();
+        assert_eq!(temp_json["controlGrantId"], "cgrant-42");
+        assert_eq!(temp_json["expiresAt"], 1_700_000_900_000i64);
+        assert_eq!(temp_json["hostDeviceId"], "org-cloud-dev-1");
+        assert_eq!(
+            serde_json::from_value::<SharedPeerGrant>(temp_json).unwrap(),
+            temp_grant
+        );
+
         let partial_grant: SharedPeerGrant = serde_json::from_value(serde_json::json!({
             "userId": "u-1",
             "role": "owner",
@@ -3994,6 +4070,9 @@ mod org_policy_tests {
         assert!(!partial_grant.allow_file_write);
         assert!(!partial_grant.allow_terminal);
         assert!(!partial_grant.owner_only_approvals);
+        assert_eq!(partial_grant.control_grant_id, None);
+        assert_eq!(partial_grant.expires_at, None);
+        assert_eq!(partial_grant.host_device_id, None);
 
         let author = CommandAuthor {
             command_id: "cmd-1".into(),

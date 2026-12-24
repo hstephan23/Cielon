@@ -71,26 +71,26 @@ impl<'de> Deserialize<'de> for Sdp {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Envelope<T> {
     pub target_device_id: String,
     pub payload: T,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Lease {
     pub host_device_id: String,
     pub voice: VoiceLease,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Capabilities {
     pub protocol: String,
     pub client_webrtc: bool,
     pub voices: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Prepare {
     pub attempt_key: AttemptKey,
     pub config: crate::ChatConfig,
@@ -98,7 +98,7 @@ pub struct Prepare {
     pub voice: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Prepared {
     pub lease: Lease,
     pub chat_id: String,
@@ -107,20 +107,20 @@ pub struct Prepared {
     pub lease_seconds: u64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Negotiate {
     pub lease: Lease,
     pub negotiation_id: AttemptKey,
     pub offer: Sdp,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Negotiated {
     pub negotiation_id: AttemptKey,
     pub answer: Sdp,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Confirm {
     pub lease: Lease,
     pub negotiation_id: AttemptKey,
@@ -134,7 +134,7 @@ pub enum MediaState {
     Closed,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Report {
     pub lease: Lease,
     pub sequence: u64,
@@ -142,12 +142,12 @@ pub struct Report {
     pub state: MediaState,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Ack {
     pub sequence: u64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Cancel {
     pub attempt_key: AttemptKey,
 }
@@ -168,13 +168,12 @@ mod tests {
             key
         );
         assert!(serde_json::from_str::<AttemptKey>("\"predictable\"").is_err());
-        assert!(
-            serde_json::from_str::<Cancel>(&format!(
-                r#"{{"attemptKey":"{}","extra":1}}"#,
-                key.expose()
-            ))
-            .is_err()
-        );
+        let cancel: Cancel = serde_json::from_str(&format!(
+            r#"{{"attemptKey":"{}","extra":1}}"#,
+            key.expose()
+        ))
+        .expect("unknown additive fields are ignored for forward compatibility");
+        assert_eq!(cancel.attempt_key, key);
     }
     #[test]
     fn routed_payload_stays_strict() {

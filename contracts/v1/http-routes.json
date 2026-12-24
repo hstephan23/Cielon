@@ -1,0 +1,841 @@
+{
+  "version": 1,
+  "routes": [
+    {
+      "group": "health",
+      "method": "GET",
+      "path": "/health",
+      "examplePath": "/health",
+      "auth": "public"
+    },
+    {
+      "group": "chat2",
+      "method": "GET",
+      "path": "/chat2/:chatId/ws",
+      "examplePath": "/chat2/chat_1/ws?device=dev_1",
+      "auth": "bearer",
+      "websocket": true
+    },
+    {
+      "group": "chat2",
+      "method": "GET",
+      "path": "/chat2/:chatId/checkpoint",
+      "examplePath": "/chat2/chat_1/checkpoint",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "POST",
+      "path": "/chat2/:chatId/checkpoint",
+      "examplePath": "/chat2/chat_1/checkpoint?seqCovered=5",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "POST",
+      "path": "/chat2/:chatId/checkpoint-upload-part",
+      "examplePath": "/chat2/chat_1/checkpoint-upload-part?offset=0&upload=u1",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "POST",
+      "path": "/chat2/:chatId/checkpoint-upload-commit",
+      "examplePath": "/chat2/chat_1/checkpoint-upload-commit?seqCovered=5&staged=1024&upload=u1",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "GET",
+      "path": "/chat2/:chatId/rows",
+      "examplePath": "/chat2/chat_1/rows?after=0&device=dev_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "POST",
+      "path": "/chat2/:chatId/rows",
+      "examplePath": "/chat2/chat_1/rows?batchId=b1&device=dev_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "GET",
+      "path": "/chat2/:chatId/comments",
+      "examplePath": "/chat2/chat_1/comments",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "POST",
+      "path": "/chat2/:chatId/comments",
+      "examplePath": "/chat2/chat_1/comments",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "PATCH",
+      "path": "/chat2/:chatId/comments/:commentId",
+      "examplePath": "/chat2/chat_1/comments/cmt_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "DELETE",
+      "path": "/chat2/:chatId/comments/:commentId",
+      "examplePath": "/chat2/chat_1/comments/cmt_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "POST",
+      "path": "/chat2/:chatId/comments/:commentId/request-review",
+      "examplePath": "/chat2/chat_1/comments/cmt_1/request-review",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "GET",
+      "path": "/chat2/:chatId/reactions",
+      "examplePath": "/chat2/chat_1/reactions",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "POST",
+      "path": "/chat2/:chatId/reactions",
+      "examplePath": "/chat2/chat_1/reactions",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "DELETE",
+      "path": "/chat2/:chatId/reactions",
+      "examplePath": "/chat2/chat_1/reactions",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "GET",
+      "path": "/chat2/:chatId/proposals",
+      "examplePath": "/chat2/chat_1/proposals",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "POST",
+      "path": "/chat2/:chatId/proposals",
+      "examplePath": "/chat2/chat_1/proposals",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "PATCH",
+      "path": "/chat2/:chatId/proposals/:proposalId",
+      "examplePath": "/chat2/chat_1/proposals/prop_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "GET",
+      "path": "/chat2/:chatId/control-grants",
+      "examplePath": "/chat2/chat_1/control-grants",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "POST",
+      "path": "/chat2/:chatId/control-grants",
+      "examplePath": "/chat2/chat_1/control-grants",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "POST",
+      "path": "/chat2/:chatId/control-grants/authorize-command",
+      "examplePath": "/chat2/chat_1/control-grants/authorize-command",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "PATCH",
+      "path": "/chat2/:chatId/control-grants/:grantId",
+      "examplePath": "/chat2/chat_1/control-grants/cgrant_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "POST",
+      "path": "/chat2/:chatId/command-authors",
+      "examplePath": "/chat2/chat_1/command-authors",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "GET",
+      "path": "/chat2/:chatId/command-authors/:commandId",
+      "examplePath": "/chat2/chat_1/command-authors/cmd_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "POST",
+      "path": "/chat2/:chatId/mentions",
+      "examplePath": "/chat2/chat_1/mentions",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "GET",
+      "path": "/chat2/:chatId/stats",
+      "examplePath": "/chat2/chat_1/stats",
+      "auth": "bearer"
+    },
+    {
+      "group": "chat2",
+      "method": "POST",
+      "path": "/chat2/:chatId/reset",
+      "examplePath": "/chat2/chat_1/reset",
+      "auth": "bearer"
+    },
+    {
+      "group": "registry",
+      "method": "GET",
+      "path": "/registry/:orgId/ws",
+      "examplePath": "/registry/org_1/ws?device=dev_1",
+      "auth": "bearer",
+      "websocket": true
+    },
+    {
+      "group": "registry",
+      "method": "GET",
+      "path": "/registry/:orgId/rows",
+      "examplePath": "/registry/org_1/rows?device=dev_1&beat=1",
+      "auth": "bearer"
+    },
+    {
+      "group": "registry",
+      "method": "POST",
+      "path": "/registry/:orgId/push",
+      "examplePath": "/registry/org_1/push?device=dev_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "registry",
+      "method": "POST",
+      "path": "/registry/:orgId/push-target",
+      "examplePath": "/registry/org_1/push-target?device=dev_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "registry",
+      "method": "DELETE",
+      "path": "/registry/:orgId/push-target",
+      "examplePath": "/registry/org_1/push-target?device=dev_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "registry",
+      "method": "GET",
+      "path": "/registry/:orgId/stats",
+      "examplePath": "/registry/org_1/stats",
+      "auth": "bearer"
+    },
+    {
+      "group": "registry",
+      "method": "POST",
+      "path": "/registry/:orgId/reset",
+      "examplePath": "/registry/org_1/reset",
+      "auth": "bearer"
+    },
+    {
+      "group": "device",
+      "method": "GET",
+      "path": "/device/:deviceId/ws",
+      "examplePath": "/device/dev_1/ws?role=client&connId=c1",
+      "auth": "bearer",
+      "websocket": true
+    },
+    {
+      "group": "device",
+      "method": "GET",
+      "path": "/device/:deviceId/status",
+      "examplePath": "/device/dev_1/status",
+      "auth": "bearer"
+    },
+    {
+      "group": "device",
+      "method": "POST",
+      "path": "/device/:deviceId/nudge",
+      "examplePath": "/device/dev_1/nudge",
+      "auth": "bearer"
+    },
+    {
+      "group": "device",
+      "method": "GET",
+      "path": "/device/:deviceId/sidecar/:name",
+      "examplePath": "/device/dev_1/sidecar/mcp",
+      "auth": "bearer"
+    },
+    {
+      "group": "device",
+      "method": "POST",
+      "path": "/device/:deviceId/sidecar/:name",
+      "examplePath": "/device/dev_1/sidecar/mcp",
+      "auth": "bearer"
+    },
+    {
+      "group": "device",
+      "method": "GET",
+      "path": "/org/:orgId/device/:deviceId/ws",
+      "examplePath": "/org/org_1/device/dev_1/ws?role=client&connId=c1&chatId=chat_1",
+      "auth": "bearer",
+      "websocket": true
+    },
+    {
+      "group": "device",
+      "method": "GET",
+      "path": "/org/:orgId/device/:deviceId/status",
+      "examplePath": "/org/org_1/device/dev_1/status",
+      "auth": "bearer"
+    },
+    {
+      "group": "device",
+      "method": "POST",
+      "path": "/org/:orgId/device/:deviceId/nudge",
+      "examplePath": "/org/org_1/device/dev_1/nudge",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "GET",
+      "path": "/org/:orgId/ws",
+      "examplePath": "/org/org_1/ws?device=dev_1",
+      "auth": "bearer",
+      "websocket": true
+    },
+    {
+      "group": "org",
+      "method": "GET",
+      "path": "/org/:orgId/policies",
+      "examplePath": "/org/org_1/policies",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "PATCH",
+      "path": "/org/:orgId/policies",
+      "examplePath": "/org/org_1/policies",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "GET",
+      "path": "/org/:orgId/shares",
+      "examplePath": "/org/org_1/shares",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "GET",
+      "path": "/org/:orgId/shares/:chatId",
+      "examplePath": "/org/org_1/shares/chat_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "PUT",
+      "path": "/org/:orgId/shares/:chatId",
+      "examplePath": "/org/org_1/shares/chat_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "DELETE",
+      "path": "/org/:orgId/shares/:chatId",
+      "examplePath": "/org/org_1/shares/chat_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "POST",
+      "path": "/org/:orgId/shares/children",
+      "examplePath": "/org/org_1/shares/children",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "DELETE",
+      "path": "/org/:orgId/shares/children/:childChatId",
+      "examplePath": "/org/org_1/shares/children/chat_child_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "POST",
+      "path": "/org/:orgId/shares/:chatId/members",
+      "examplePath": "/org/org_1/shares/chat_1/members",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "DELETE",
+      "path": "/org/:orgId/shares/:chatId/members/:userId",
+      "examplePath": "/org/org_1/shares/chat_1/members/user_2",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "POST",
+      "path": "/org/:orgId/shares/:chatId/pending-decision",
+      "examplePath": "/org/org_1/shares/chat_1/pending-decision",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "DELETE",
+      "path": "/org/:orgId/shares/:chatId/pending-decision/:decisionId",
+      "examplePath": "/org/org_1/shares/chat_1/pending-decision/dec_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "GET",
+      "path": "/org/:orgId/notifications",
+      "examplePath": "/org/org_1/notifications",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "POST",
+      "path": "/org/:orgId/notifications/read-all",
+      "examplePath": "/org/org_1/notifications/read-all",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "POST",
+      "path": "/org/:orgId/notifications/:notifId/read",
+      "examplePath": "/org/org_1/notifications/notif_1/read",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "GET",
+      "path": "/org/:orgId/visits",
+      "examplePath": "/org/org_1/visits",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "PUT",
+      "path": "/org/:orgId/visits/:chatId",
+      "examplePath": "/org/org_1/visits/chat_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "GET",
+      "path": "/org/:orgId/signing-keys",
+      "examplePath": "/org/org_1/signing-keys",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "POST",
+      "path": "/org/:orgId/signing-keys",
+      "examplePath": "/org/org_1/signing-keys",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "DELETE",
+      "path": "/org/:orgId/signing-keys/:key",
+      "examplePath": "/org/org_1/signing-keys/_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "GET",
+      "path": "/org/:orgId/catalog",
+      "examplePath": "/org/org_1/catalog",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "POST",
+      "path": "/org/:orgId/catalog",
+      "examplePath": "/org/org_1/catalog",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "PATCH",
+      "path": "/org/:orgId/catalog/:kind/:id/:version",
+      "examplePath": "/org/org_1/catalog/plugin/hello-plugin/1.0.0",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "DELETE",
+      "path": "/org/:orgId/catalog/:kind/:id/:version",
+      "examplePath": "/org/org_1/catalog/plugin/hello-plugin/1.0.0",
+      "auth": "bearer"
+    },
+    {
+      "group": "org",
+      "method": "GET",
+      "path": "/org/:orgId/catalog/:kind/:id/:version/artifact",
+      "examplePath": "/org/org_1/catalog/plugin/hello-plugin/1.0.0/artifact",
+      "auth": "bearer"
+    },
+    {
+      "group": "preview",
+      "method": "GET",
+      "path": "/preview/:orgId/ws",
+      "examplePath": "/preview/org_1/ws?device=dev_1",
+      "auth": "bearer",
+      "websocket": true
+    },
+    {
+      "group": "preview",
+      "method": "GET",
+      "path": "/preview/chat/:chatId/ws",
+      "examplePath": "/preview/chat/chat_1/ws?device=dev_1",
+      "auth": "bearer",
+      "websocket": true
+    },
+    {
+      "group": "auth",
+      "method": "POST",
+      "path": "/auth/exchange",
+      "examplePath": "/auth/exchange",
+      "auth": "public"
+    },
+    {
+      "group": "auth",
+      "method": "POST",
+      "path": "/auth/refresh",
+      "examplePath": "/auth/refresh",
+      "auth": "public"
+    },
+    {
+      "group": "auth",
+      "method": "GET",
+      "path": "/auth/orgs",
+      "examplePath": "/auth/orgs",
+      "auth": "bearer"
+    },
+    {
+      "group": "auth",
+      "method": "POST",
+      "path": "/auth/orgs",
+      "examplePath": "/auth/orgs",
+      "auth": "bearer"
+    },
+    {
+      "group": "auth",
+      "method": "GET",
+      "path": "/auth/me",
+      "examplePath": "/auth/me",
+      "auth": "bearer"
+    },
+    {
+      "group": "auth",
+      "method": "PATCH",
+      "path": "/auth/me",
+      "examplePath": "/auth/me",
+      "auth": "bearer"
+    },
+    {
+      "group": "auth",
+      "method": "DELETE",
+      "path": "/auth/me",
+      "examplePath": "/auth/me",
+      "auth": "bearer"
+    },
+    {
+      "group": "native_auth",
+      "method": "POST",
+      "path": "/auth/native/challenge",
+      "examplePath": "/auth/native/challenge",
+      "auth": "public"
+    },
+    {
+      "group": "native_auth",
+      "method": "POST",
+      "path": "/auth/native/token",
+      "examplePath": "/auth/native/token",
+      "auth": "public"
+    },
+    {
+      "group": "native_auth",
+      "method": "POST",
+      "path": "/auth/native/step-up",
+      "examplePath": "/auth/native/step-up",
+      "auth": "bearer"
+    },
+    {
+      "group": "native_auth",
+      "method": "GET",
+      "path": "/auth/native/devices",
+      "examplePath": "/auth/native/devices",
+      "auth": "bearer"
+    },
+    {
+      "group": "native_auth",
+      "method": "POST",
+      "path": "/auth/native/devices/:deviceId/revoke",
+      "examplePath": "/auth/native/devices/dev_1/revoke",
+      "auth": "bearer"
+    },
+    {
+      "group": "native_auth",
+      "method": "POST",
+      "path": "/auth/native/pair/start",
+      "examplePath": "/auth/native/pair/start",
+      "auth": "bearer"
+    },
+    {
+      "group": "native_auth",
+      "method": "POST",
+      "path": "/auth/native/pair/lookup",
+      "examplePath": "/auth/native/pair/lookup",
+      "auth": "public"
+    },
+    {
+      "group": "native_auth",
+      "method": "GET",
+      "path": "/auth/native/bookmarks",
+      "examplePath": "/auth/native/bookmarks",
+      "auth": "bearer"
+    },
+    {
+      "group": "native_auth",
+      "method": "PUT",
+      "path": "/auth/native/bookmarks",
+      "examplePath": "/auth/native/bookmarks",
+      "auth": "bearer"
+    },
+    {
+      "group": "native_auth",
+      "method": "POST",
+      "path": "/auth/invites/preview",
+      "examplePath": "/auth/invites/preview",
+      "auth": "bearer"
+    },
+    {
+      "group": "native_auth",
+      "method": "POST",
+      "path": "/auth/invites/redeem",
+      "examplePath": "/auth/invites/redeem",
+      "auth": "bearer"
+    },
+    {
+      "group": "vault",
+      "method": "GET",
+      "path": "/vault/:orgId",
+      "examplePath": "/vault/org_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "vault",
+      "method": "PUT",
+      "path": "/vault/:orgId/credentials/:provider",
+      "examplePath": "/vault/org_1/credentials/openai-key",
+      "auth": "bearer"
+    },
+    {
+      "group": "vault",
+      "method": "PATCH",
+      "path": "/vault/:orgId/credentials/:provider",
+      "examplePath": "/vault/org_1/credentials/openai-key",
+      "auth": "bearer"
+    },
+    {
+      "group": "vault",
+      "method": "DELETE",
+      "path": "/vault/:orgId/credentials/:provider",
+      "examplePath": "/vault/org_1/credentials/openai-key",
+      "auth": "bearer"
+    },
+    {
+      "group": "vault",
+      "method": "POST",
+      "path": "/vault/:orgId/devices/enroll",
+      "examplePath": "/vault/org_1/devices/enroll",
+      "auth": "bearer"
+    },
+    {
+      "group": "vault",
+      "method": "POST",
+      "path": "/vault/:orgId/devices/:deviceId/revoke",
+      "examplePath": "/vault/org_1/devices/dev_1/revoke",
+      "auth": "bearer"
+    },
+    {
+      "group": "vault",
+      "method": "POST",
+      "path": "/vault/:orgId/grant",
+      "examplePath": "/vault/org_1/grant",
+      "auth": "bearer"
+    },
+    {
+      "group": "vault",
+      "method": "POST",
+      "path": "/vault/:orgId/grants",
+      "examplePath": "/vault/org_1/grants",
+      "auth": "bearer"
+    },
+    {
+      "group": "vault",
+      "method": "GET",
+      "path": "/vault/:orgId/connections",
+      "examplePath": "/vault/org_1/connections",
+      "auth": "bearer"
+    },
+    {
+      "group": "vault",
+      "method": "POST",
+      "path": "/vault/:orgId/connections/grant",
+      "examplePath": "/vault/org_1/connections/grant",
+      "auth": "bearer"
+    },
+    {
+      "group": "vault",
+      "method": "POST",
+      "path": "/vault/:orgId/connections/grants",
+      "examplePath": "/vault/org_1/connections/grants",
+      "auth": "bearer"
+    },
+    {
+      "group": "vault",
+      "method": "GET",
+      "path": "/vault/org/:orgId",
+      "examplePath": "/vault/org/org_1",
+      "auth": "bearer"
+    },
+    {
+      "group": "vault",
+      "method": "POST",
+      "path": "/vault/org/:orgId/grant",
+      "examplePath": "/vault/org/org_1/grant",
+      "auth": "bearer"
+    },
+    {
+      "group": "vault",
+      "method": "POST",
+      "path": "/vault/org/:orgId/grants",
+      "examplePath": "/vault/org/org_1/grants",
+      "auth": "bearer"
+    },
+    {
+      "group": "plugin_keys",
+      "method": "GET",
+      "path": "/plugin-keys",
+      "examplePath": "/plugin-keys",
+      "auth": "bearer"
+    },
+    {
+      "group": "plugin_keys",
+      "method": "POST",
+      "path": "/plugin-keys",
+      "examplePath": "/plugin-keys",
+      "auth": "bearer"
+    },
+    {
+      "group": "plugin_keys",
+      "method": "GET",
+      "path": "/plugin-keys/:key",
+      "examplePath": "/plugin-keys/_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU",
+      "auth": "bearer"
+    },
+    {
+      "group": "plugin_keys",
+      "method": "DELETE",
+      "path": "/plugin-keys/:key",
+      "examplePath": "/plugin-keys/_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU",
+      "auth": "bearer"
+    }
+  ],
+  "deprecatedOrAbsentRoutes": [
+    {
+      "group": "chat2",
+      "method": "POST",
+      "path": "/chat2/:chatId/heal",
+      "examplePath": "/chat2/chat_1/heal",
+      "expectedStatus": 404,
+      "note": "Dead legacy route still probed by crates/engine/src/chat2_checkpoint.rs::post_heal_claim (which treats 404/405 as HealClaim::Unsupported). Edge chatRoute intentionally does NOT serve /heal."
+    }
+  ],
+  "errorCodes": [
+    {
+      "code": "invalid",
+      "status": 400
+    },
+    {
+      "code": "bad_request",
+      "status": 400
+    },
+    {
+      "code": "unauthenticated",
+      "status": 401
+    },
+    {
+      "code": "device_revoked",
+      "status": 401
+    },
+    {
+      "code": "forbidden",
+      "status": 403
+    },
+    {
+      "code": "feature_disabled",
+      "status": 403
+    },
+    {
+      "code": "provider_tos_owner_only",
+      "status": 403
+    },
+    {
+      "code": "membership_revoked",
+      "status": 403
+    },
+    {
+      "code": "session_frozen",
+      "status": 403
+    },
+    {
+      "code": "step_up_required",
+      "status": 403
+    },
+    {
+      "code": "local_vault_leases_disabled",
+      "status": 403
+    },
+    {
+      "code": "not_found",
+      "status": 404
+    },
+    {
+      "code": "gone",
+      "status": 410
+    },
+    {
+      "code": "too_large",
+      "status": 413
+    },
+    {
+      "code": "expected websocket",
+      "status": 426
+    },
+    {
+      "code": "rate_limited",
+      "status": 429
+    },
+    {
+      "code": "unavailable",
+      "status": 503
+    }
+  ]
+}

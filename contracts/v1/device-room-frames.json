@@ -1,0 +1,285 @@
+{
+  "version": 1,
+  "wireLayout": "uleb128(headerLen) || utf8(headerJson) || payloadBytes",
+  "kinds": {
+    "relay": " relay",
+    "nudge": "nudge",
+    "nudgeAck": "nudgeAck",
+    "echo": "echo",
+    "rpc": "rpc",
+    "rpcChunk": "rpc-chunk"
+  },
+  "closeCodes": {
+    "hostSuperseded": {
+      "code": 4409,
+      "reason": "superseded by new host connection"
+    },
+    "peerAccessRevoked": {
+      "code": 4403,
+      "reasons": [
+        "control_grant_expired",
+        "peer_access_revoked",
+        "membership_revoked",
+        "Recheck Driver access"
+      ]
+    },
+    "purged": {
+      "code": 4410,
+      "reason": "account deleted"
+    }
+  },
+  "relayErrors": [
+    "host_offline",
+    "host_closed",
+    "client_gone",
+    "client_closed",
+    "forbidden"
+  ],
+  "frameVectors": [
+    {
+      "name": "rpc_request_from_client",
+      "header": {
+        "s": "rpc.chunks",
+        "k": "rpc",
+        "from": "conn-1",
+        "fromDevice": "dev-client"
+      },
+      "payloadHex": "7b226964223a312c226d6574686f64223a224c6973744861726e6573736573222c22706172616d73223a7b2272656164696e65737350726f6265223a747275657d7d",
+      "wireHex": "467b2273223a227270632e6368756e6b73222c226b223a22727063222c2266726f6d223a22636f6e6e2d31222c2266726f6d446576696365223a226465762d636c69656e74227d7b226964223a312c226d6574686f64223a224c6973744861726e6573736573222c22706172616d73223a7b2272656164696e65737350726f6265223a747275657d7d"
+    },
+    {
+      "name": "rpc_reply_to_client",
+      "header": {
+        "s": "rpc",
+        "k": "rpc",
+        "to": "conn-1"
+      },
+      "payloadHex": "7b226964223a312c226f6b223a5b5d7d",
+      "wireHex": "237b2273223a22727063222c226b223a22727063222c22746f223a22636f6e6e2d31227d7b226964223a312c226f6b223a5b5d7d"
+    },
+    {
+      "name": "rpc_chunk_more",
+      "header": {
+        "s": "more",
+        "k": "rpc-chunk",
+        "to": "conn-1"
+      },
+      "payloadHex": "7b226964223a322c226f6b223a227061727431",
+      "wireHex": "2a7b2273223a226d6f7265222c226b223a227270632d6368756e6b222c22746f223a22636f6e6e2d31227d7b226964223a322c226f6b223a227061727431"
+    },
+    {
+      "name": "rpc_chunk_last",
+      "header": {
+        "s": "last",
+        "k": "rpc-chunk",
+        "to": "conn-1"
+      },
+      "payloadHex": "2d7061727432227d",
+      "wireHex": "2a7b2273223a226c617374222c226b223a227270632d6368756e6b222c22746f223a22636f6e6e2d31227d2d7061727432227d"
+    },
+    {
+      "name": "echo_ping",
+      "header": {
+        "s": "echo",
+        "k": "echo",
+        "from": "conn-1"
+      },
+      "payloadHex": "",
+      "wireHex": "277b2273223a226563686f222c226b223a226563686f222c2266726f6d223a22636f6e6e2d31227d"
+    },
+    {
+      "name": "echo_pong",
+      "header": {
+        "s": "echo",
+        "k": "echo",
+        "to": "conn-1"
+      },
+      "payloadHex": "",
+      "wireHex": "257b2273223a226563686f222c226b223a226563686f222c22746f223a22636f6e6e2d31227d"
+    },
+    {
+      "name": "nudge_with_receipt",
+      "header": {
+        "s": "chat-42",
+        "k": "nudge"
+      },
+      "payloadHex": "7b22636861744964223a22636861742d3432222c22746f6b656e223a22726370742d31227d",
+      "wireHex": "1b7b2273223a22636861742d3432222c226b223a226e75646765227d7b22636861744964223a22636861742d3432222c22746f6b656e223a22726370742d31227d"
+    },
+    {
+      "name": "nudge_ack",
+      "header": {
+        "s": "chat-42",
+        "k": "nudgeAck"
+      },
+      "payloadHex": "7b22636861744964223a22636861742d3432222c22746f6b656e223a22726370742d31227d",
+      "wireHex": "1e7b2273223a22636861742d3432222c226b223a226e7564676541636b227d7b22636861744964223a22636861742d3432222c22746f6b656e223a22726370742d31227d"
+    },
+    {
+      "name": "relay_host_offline",
+      "header": {
+        "s": "rpc.chunks",
+        "k": " relay"
+      },
+      "payloadHex": "7b226572726f72223a22686f73745f6f66666c696e65227d",
+      "wireHex": "1f7b2273223a227270632e6368756e6b73222c226b223a222072656c6179227d7b226572726f72223a22686f73745f6f66666c696e65227d"
+    },
+    {
+      "name": "relay_client_gone",
+      "header": {
+        "s": "rpc",
+        "k": " relay",
+        "to": "conn-9"
+      },
+      "payloadHex": "7b226572726f72223a22636c69656e745f676f6e65227d",
+      "wireHex": "267b2273223a22727063222c226b223a222072656c6179222c22746f223a22636f6e6e2d39227d7b226572726f72223a22636c69656e745f676f6e65227d"
+    },
+    {
+      "name": "relay_client_closed",
+      "header": {
+        "s": "",
+        "k": " relay",
+        "from": "conn-9"
+      },
+      "payloadHex": "7b226572726f72223a22636c69656e745f636c6f736564227d",
+      "wireHex": "257b2273223a22222c226b223a222072656c6179222c2266726f6d223a22636f6e6e2d39227d7b226572726f72223a22636c69656e745f636c6f736564227d"
+    },
+    {
+      "name": "relay_host_closed",
+      "header": {
+        "s": "",
+        "k": " relay"
+      },
+      "payloadHex": "7b226572726f72223a22686f73745f636c6f736564227d",
+      "wireHex": "157b2273223a22222c226b223a222072656c6179227d7b226572726f72223a22686f73745f636c6f736564227d"
+    },
+    {
+      "name": "multibyte_uleb128_header",
+      "header": {
+        "s": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "k": "rpc",
+        "from": "conn-long"
+      },
+      "payloadHex": "010203faff",
+      "wireHex": "ed017b2273223a227878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878222c226b223a22727063222c2266726f6d223a22636f6e6e2d6c6f6e67227d010203faff"
+    },
+    {
+      "name": "rpc_with_temporary_shared_peer_grant",
+      "header": {
+        "s": "rpc.chunks",
+        "k": "rpc",
+        "from": "conn-peer",
+        "fromDevice": "dev-peer",
+        "peerUserId": "u-viewer",
+        "peerGrant": {
+          "userId": "u-viewer",
+          "orgId": "org-1",
+          "chatId": "chat-root",
+          "rootChatId": "chat-root",
+          "spaceId": null,
+          "role": "driver",
+          "hostKind": "personal_cloud",
+          "allowFileWrite": true,
+          "allowTerminal": true,
+          "ownerOnlyApprovals": true,
+          "controlGrantId": "cgrant-42",
+          "expiresAt": 1700000900000,
+          "hostDeviceId": "cloud-dev-1"
+        }
+      },
+      "payloadHex": "7b226964223a372c226d6574686f64223a2252656164576f726b737061636546696c65222c22706172616d73223a7b22636861744964223a22636861742d726f6f74222c2270617468223a22524541444d452e6d64227d7d",
+      "wireHex": "93037b2273223a227270632e6368756e6b73222c226b223a22727063222c2266726f6d223a22636f6e6e2d70656572222c2266726f6d446576696365223a226465762d70656572222c2270656572557365724964223a22752d766965776572222c22706565724772616e74223a7b22757365724964223a22752d766965776572222c226f72674964223a226f72672d31222c22636861744964223a22636861742d726f6f74222c22726f6f74436861744964223a22636861742d726f6f74222c2273706163654964223a6e756c6c2c22726f6c65223a22647269766572222c22686f73744b696e64223a22706572736f6e616c5f636c6f7564222c22616c6c6f7746696c655772697465223a747275652c22616c6c6f775465726d696e616c223a747275652c226f776e65724f6e6c79417070726f76616c73223a747275652c22636f6e74726f6c4772616e744964223a22636772616e742d3432222c22657870697265734174223a313730303030303930303030302c22686f73744465766963654964223a22636c6f75642d6465762d31227d7d7b226964223a372c226d6574686f64223a2252656164576f726b737061636546696c65222c22706172616d73223a7b22636861744964223a22636861742d726f6f74222c2270617468223a22524541444d452e6d64227d7d"
+    }
+  ],
+  "sharedPeerGrants": {
+    "permanentDriver": {
+      "userId": "u-driver",
+      "orgId": "org-1",
+      "chatId": "chat-child",
+      "rootChatId": "chat-root",
+      "spaceId": "space-1",
+      "role": "driver",
+      "hostKind": "org_cloud",
+      "allowFileWrite": true,
+      "allowTerminal": false,
+      "ownerOnlyApprovals": true
+    },
+    "temporaryControlGrantDriver": {
+      "userId": "u-viewer",
+      "orgId": "org-1",
+      "chatId": "chat-root",
+      "rootChatId": "chat-root",
+      "spaceId": null,
+      "role": "driver",
+      "hostKind": "personal_cloud",
+      "allowFileWrite": true,
+      "allowTerminal": true,
+      "ownerOnlyApprovals": true,
+      "controlGrantId": "cgrant-42",
+      "expiresAt": 1700000900000,
+      "hostDeviceId": "cloud-dev-1"
+    },
+    "forwardCompatWithUnknownField": {
+      "userId": "u-viewer",
+      "orgId": "org-1",
+      "chatId": "chat-root",
+      "rootChatId": "chat-root",
+      "spaceId": null,
+      "role": "driver",
+      "hostKind": "personal_cloud",
+      "allowFileWrite": true,
+      "allowTerminal": true,
+      "ownerOnlyApprovals": true,
+      "controlGrantId": "cgrant-42",
+      "expiresAt": 1700000900000,
+      "hostDeviceId": "cloud-dev-1",
+      "futureGrantScope": "experimental_v2"
+    }
+  },
+  "wsUrlVectors": [
+    {
+      "name": "basic_client",
+      "edgeUrl": "https://edge.example/",
+      "deviceId": "dev-1",
+      "role": "client",
+      "connId": "c1",
+      "token": "tok",
+      "orgId": null,
+      "chatId": null,
+      "expected": "wss://edge.example/device/dev-1/ws?role=client&connId=c1&token=tok"
+    },
+    {
+      "name": "special_chars_percent_encoded",
+      "edgeUrl": "https://edge.example/",
+      "deviceId": "dev/a?b#c",
+      "role": "client",
+      "connId": "c 1&x=2",
+      "token": "tok+en/1=2&evil=1",
+      "orgId": null,
+      "chatId": null,
+      "expected": "wss://edge.example/device/dev%2Fa%3Fb%23c/ws?role=client&connId=c%201%26x%3D2&token=tok%2Ben%2F1%3D2%26evil%3D1"
+    },
+    {
+      "name": "org_scoped_host",
+      "edgeUrl": "https://edge.example",
+      "deviceId": "dev-1",
+      "role": "host",
+      "connId": null,
+      "token": "tok",
+      "orgId": "org_1",
+      "chatId": null,
+      "expected": "wss://edge.example/device/dev-1/ws?role=host&token=tok&scope=org"
+    },
+    {
+      "name": "org_chat_scoped_client",
+      "edgeUrl": "https://edge.example",
+      "deviceId": "dev-1",
+      "role": "client",
+      "connId": "conn-1",
+      "token": "tok",
+      "orgId": "org_1",
+      "chatId": "chat-99",
+      "expected": "wss://edge.example/org/org_1/device/dev-1/ws?role=client&connId=conn-1&token=tok&chatId=chat-99"
+    }
+  ]
+}

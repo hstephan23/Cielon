@@ -4,8 +4,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::{RpcClient, RpcError, RpcService, serve_connection};
@@ -26,6 +27,7 @@ pub const HOST_OFFLINE: &str = "host_offline";
 pub const HOST_CLOSED: &str = "host_closed";
 pub const CLIENT_GONE: &str = "client_gone";
 pub const CLIENT_CLOSED: &str = "client_closed";
+pub const HOST_SUPERSEDED_CLOSE_CODE: u16 = 4409;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -173,8 +175,15 @@ pub fn device_room_ws_url(
 ) -> String {
     let ws_base = edge_url.replacen("http", "ws", 1);
     let ws_base = ws_base.trim_end_matches('/');
-    let conn = conn_id.map(|c| format!("&connId={c}")).unwrap_or_default();
-    format!("{ws_base}/device/{device_id}/ws?role={role}{conn}&token={token}")
+    let conn = conn_id
+        .map(|c| format!("&connId={}", encode_url_segment(c)))
+        .unwrap_or_default();
+    format!(
+        "{ws_base}/device/{}/ws?role={}{conn}&token={}",
+        encode_url_segment(device_id),
+        encode_url_segment(role),
+        encode_url_segment(token)
+    )
 }
 
 pub fn device_room_ws_url_for_org(
@@ -286,6 +295,7 @@ impl TokenSource for StaticToken {
 }
 
 pub type NudgeHandler = Arc<dyn Fn(String) -> bool + Send + Sync>;
+pub type SupersededHandler = Arc<dyn Fn(String) + Send + Sync>;
 
 pub struct HostRelayConfig {
     pub edge_url: String,
@@ -294,7 +304,9 @@ pub struct HostRelayConfig {
     pub token: Arc<dyn TokenSource>,
     pub retry: Duration,
     pub max_jitter: Duration,
+    pub supersede_backoff: Duration,
     pub on_connected: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub on_superseded: Option<SupersededHandler>,
 }
 
 impl HostRelayConfig {
@@ -310,7 +322,9 @@ impl HostRelayConfig {
             token,
             retry: Duration::from_secs(5),
             max_jitter: Duration::from_secs(2),
+            supersede_backoff: HOST_SUPERSEDE_BACKOFF_MIN,
             on_connected: None,
+            on_superseded: None,
         }
     }
 }
@@ -358,6 +372,7 @@ impl HostRelay {
             let mut online = cielon_sync::wake::subscribe_online();
             let mut token_changes = config.token.subscribe();
             let mut delay = HOST_REJOIN_MIN;
+            let mut supersede_streak: u32 = 0;
             loop {
                 match config.token.token().await {
                     Ok(token) => {
@@ -383,7 +398,7 @@ impl HostRelay {
                                             tracing::info!(
                                                 "device-room: credentials removed; closing host session"
                                             );
-                                            break Ok(());
+                                            break Ok(HostSessionEnd::Ended);
                                         }
                                     }
                                 }
@@ -391,11 +406,33 @@ impl HostRelay {
                         };
                         let healthy = started.elapsed() >= HOST_HEALTHY_SESSION;
                         match outcome {
-                            Ok(()) => {
+                            Ok(HostSessionEnd::Superseded { reason }) => {
+                                supersede_streak = supersede_streak.saturating_add(1);
+                                let base = config.supersede_backoff.max(config.retry);
+                                let cap = HOST_SUPERSEDE_BACKOFF_MAX.max(base);
+                                delay = base
+                                    .saturating_mul(1u32 << (supersede_streak - 1).min(4))
+                                    .min(cap);
+                                tracing::warn!(
+                                    code = HOST_SUPERSEDED_CLOSE_CODE,
+                                    %reason,
+                                    streak = supersede_streak,
+                                    backoff_ms = delay.as_millis() as u64,
+                                    "device-room: host connection superseded; backing off to avoid reconnect storm"
+                                );
+                                if let Some(on_superseded) = &config.on_superseded {
+                                    on_superseded(reason);
+                                }
+                            }
+                            Ok(HostSessionEnd::Ended) => {
+                                supersede_streak = 0;
                                 tracing::info!("device-room: host session ended; reconnecting");
                                 delay = HOST_REJOIN_MIN;
                             }
                             Err(err) => {
+                                if healthy {
+                                    supersede_streak = 0;
+                                }
                                 tracing::warn!(error = %err, "device-room: host session failed");
                                 delay = if healthy {
                                     HOST_REJOIN_MIN
@@ -406,6 +443,7 @@ impl HostRelay {
                         }
                     }
                     Err(TokenError::SignedOut) => {
+                        supersede_streak = 0;
                         delay = config.retry;
                     }
                     Err(err) => {
@@ -416,9 +454,9 @@ impl HostRelay {
                 while online.try_recv().is_ok() {}
                 tokio::select! {
                     _ = tokio::time::sleep(delay + jitter(config.max_jitter)) => {}
-                    _ = wake.recv() => { delay = HOST_REJOIN_MIN; }
-                    _ = online.recv() => { delay = HOST_REJOIN_MIN; }
-                    _ = token_changed(&mut token_changes) => { delay = HOST_REJOIN_MIN; }
+                    _ = wake.recv() => { supersede_streak = 0; delay = HOST_REJOIN_MIN; }
+                    _ = online.recv() => { supersede_streak = 0; delay = HOST_REJOIN_MIN; }
+                    _ = token_changed(&mut token_changes) => { supersede_streak = 0; delay = HOST_REJOIN_MIN; }
                 }
             }
         });
@@ -433,9 +471,17 @@ impl Drop for HostRelay {
 }
 
 const HOST_REJOIN_MIN: Duration = Duration::from_millis(250);
+const HOST_SUPERSEDE_BACKOFF_MIN: Duration = Duration::from_secs(30);
+const HOST_SUPERSEDE_BACKOFF_MAX: Duration = Duration::from_secs(300);
 const DIAL_ATTEMPTS: u32 = 3;
 const DIAL_RETRY_SPACING: Duration = Duration::from_millis(1500);
 const HOST_HEALTHY_SESSION: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HostSessionEnd {
+    Ended,
+    Superseded { reason: String },
+}
 
 fn jitter(max: Duration) -> Duration {
     let nanos = std::time::SystemTime::now()
@@ -526,12 +572,80 @@ fn make_virtual_conn(
     VirtualConn { in_tx, device, grant }
 }
 
+async fn pump_host_socket<S>(
+    ws: cielon_sync::socket::Connection<S>,
+    mut out_rx: mpsc::Receiver<Vec<u8>>,
+    in_tx: mpsc::Sender<Vec<u8>>,
+    mut close_tx: Option<oneshot::Sender<(u16, String)>>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let (mut sink, mut stream) = ws.socket.split();
+    let writer = async {
+        let mut ping = cielon_sync::wake::beat_interval(PING_INTERVAL);
+        loop {
+            let frame = tokio::select! {
+                frame = out_rx.recv() => match frame {
+                    Some(bytes) => WsMessage::Binary(bytes),
+                    None => return,
+                },
+                _ = ping.tick() => WsMessage::Text("ping".into()),
+            };
+            if !matches!(
+                tokio::time::timeout(SILENCE_LEASE, sink.send(frame)).await,
+                Ok(Ok(()))
+            ) {
+                tracing::warn!("device-room: host write failed or timed out; reconnecting");
+                return;
+            }
+        }
+    };
+    let reader = async {
+        loop {
+            match tokio::time::timeout(SILENCE_LEASE, stream.next()).await {
+                Ok(Some(Ok(WsMessage::Close(frame)))) => {
+                    if let Some(tx) = close_tx.take()
+                        && let Some(cf) = frame
+                    {
+                        let _ = tx.send((cf.code.into(), cf.reason.to_string()));
+                    }
+                    return;
+                }
+                Ok(None) => return,
+                Ok(Some(Ok(WsMessage::Binary(bytes)))) => {
+                    if !matches!(
+                        tokio::time::timeout(SILENCE_LEASE, in_tx.send(bytes)).await,
+                        Ok(Ok(()))
+                    ) {
+                        tracing::warn!("device-room: host consumer closed or stalled");
+                        return;
+                    }
+                }
+                Ok(Some(Ok(_))) => {}
+                Ok(Some(Err(error))) => {
+                    tracing::warn!(%error, "device-room: host read failed; reconnecting");
+                    return;
+                }
+                Err(_) => {
+                    tracing::warn!("device-room: host socket silent past lease; reconnecting");
+                    return;
+                }
+            }
+        }
+    };
+    tokio::select! {
+        _ = writer => {},
+        _ = reader => {},
+        _ = in_tx.closed() => {},
+    }
+}
+
 async fn host_session(
     url: &str,
     service: &Arc<dyn RpcService>,
     on_nudge: &NudgeHandler,
     on_connected: Option<&Arc<dyn Fn() + Send + Sync>>,
-) -> Result<(), RpcError> {
+) -> Result<HostSessionEnd, RpcError> {
     let ws = cielon_sync::dial::connect_ws(url)
         .await
         .map_err(|e| RpcError::Transport(format!("device room unreachable: {e}")))?;
@@ -541,15 +655,8 @@ async fn host_session(
     }
     let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(256);
     let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(1);
-    let transport = cielon_sync::socket::pump_with_timing(
-        ws,
-        out_rx,
-        in_tx,
-        WsMessage::Binary,
-        binary_frame,
-        PING_INTERVAL,
-        SILENCE_LEASE,
-    );
+    let (close_tx, mut close_rx) = oneshot::channel::<(u16, String)>();
+    let transport = pump_host_socket(ws, out_rx, in_tx, Some(close_tx));
     let mut conns: HashMap<String, VirtualConn> = HashMap::new();
     let dispatch = async {
         while let Some(bytes) = in_rx.recv().await {
@@ -560,7 +667,12 @@ async fn host_session(
         _ = transport => {},
         _ = dispatch => {},
     }
-    Ok(())
+    if let Ok((code, reason)) = close_rx.try_recv()
+        && code == HOST_SUPERSEDED_CLOSE_CODE
+    {
+        return Ok(HostSessionEnd::Superseded { reason });
+    }
+    Ok(HostSessionEnd::Ended)
 }
 
 fn binary_frame(frame: WsMessage) -> Option<Vec<u8>> {
@@ -1584,6 +1696,7 @@ mod tests {
             allow_file_write: true,
             allow_terminal: false,
             owner_only_approvals: true,
+            ..Default::default()
         };
 
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1711,6 +1824,118 @@ mod tests {
             ),
             "wss://edge.example/device/dev-1/ws?role=client&connId=conn-1&token=tok&scope=org"
         );
+        // Reserved / special characters in device_id, conn_id, and token must be percent-encoded.
+        assert_eq!(
+            device_room_ws_url(
+                "https://edge.example/",
+                "dev/a?b#c",
+                "client",
+                Some("c 1&x=2"),
+                "tok+en/1=2&evil=1"
+            ),
+            "wss://edge.example/device/dev%2Fa%3Fb%23c/ws?role=client&connId=c%201%26x%3D2&token=tok%2Ben%2F1%3D2%26evil%3D1"
+        );
+    }
+
+    #[tokio::test]
+    async fn host_4409_supersede_surfaces_callback_and_applies_extended_backoff() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+        use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+        struct DummyService;
+        #[async_trait::async_trait]
+        impl RpcService for DummyService {
+            async fn handle(
+                &self,
+                _method: &str,
+                _params: serde_json::Value,
+            ) -> Result<crate::RpcReply, crate::RpcError> {
+                Ok(crate::RpcReply::Value(serde_json::json!({})))
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let srv_accepts = accepts.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                srv_accepts.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                        return;
+                    };
+                    let _ = ws
+                        .send(WsMessage::Close(Some(CloseFrame {
+                            code: CloseCode::Library(HOST_SUPERSEDED_CLOSE_CODE),
+                            reason: "superseded by new host connection".into(),
+                        })))
+                        .await;
+                });
+            }
+        });
+
+        let superseded_reasons: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let reasons_cb = superseded_reasons.clone();
+        let mut config = HostRelayConfig::new(
+            format!("http://{addr}"),
+            "dev-dup",
+            Arc::new(StaticToken("tok".into())),
+        );
+        config.retry = Duration::from_millis(50);
+        config.max_jitter = Duration::ZERO;
+        config.supersede_backoff = Duration::from_millis(600);
+        config.on_superseded = Some(Arc::new(move |reason| {
+            reasons_cb.lock().unwrap().push(reason);
+        }));
+
+        let relay = HostRelay::spawn(config, Arc::new(DummyService), Arc::new(|_| true));
+
+        // Wait for first supersede callback.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while superseded_reasons.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("on_superseded callback fired");
+
+        assert_eq!(
+            superseded_reasons.lock().unwrap().as_slice(),
+            &["superseded by new host connection".to_string()]
+        );
+
+        // Must NOT storm-reconnect at 250ms (HOST_REJOIN_MIN); after 350ms still only 1 accept.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            1,
+            "superseded host must honor extended backoff instead of immediate ping-pong reconnect"
+        );
+
+        // After the 600ms supersede_backoff elapses, it reconnects once (and hits 2nd supersede).
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while accepts.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("host eventually retries after supersede_backoff");
+
+        // Second supersede doubles backoff to 1200ms; after 450ms it must still be at 2 accepts.
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            2,
+            "consecutive 4409 supersedes must exponentially back off"
+        );
+
+        drop(relay);
+        server.abort();
     }
 
     #[tokio::test]

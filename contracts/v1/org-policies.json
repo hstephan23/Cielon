@@ -1,0 +1,218 @@
+{
+  "version": 1,
+  "defaultOrgPolicies": {
+    "allowWholeOrgShare": true,
+    "allowLocalHostDrivers": true,
+    "allowLocalVaultLeases": false,
+    "defaultLocalApprovalOwnerOnly": true,
+    "orgCloudEnabled": false,
+    "orgCloudMemberMonthlyCreditCap": null
+  },
+  "validPolicies": [
+    {
+      "name": "defaults_explicit",
+      "value": {
+        "allowWholeOrgShare": true,
+        "allowLocalHostDrivers": true,
+        "allowLocalVaultLeases": false,
+        "defaultLocalApprovalOwnerOnly": true,
+        "orgCloudEnabled": false,
+        "orgCloudMemberMonthlyCreditCap": null
+      }
+    },
+    {
+      "name": "org_cloud_zero_cap",
+      "value": {
+        "allowWholeOrgShare": false,
+        "allowLocalHostDrivers": false,
+        "allowLocalVaultLeases": true,
+        "defaultLocalApprovalOwnerOnly": true,
+        "orgCloudEnabled": true,
+        "orgCloudMemberMonthlyCreditCap": 0
+      }
+    },
+    {
+      "name": "org_cloud_integer_cap_5000",
+      "value": {
+        "allowWholeOrgShare": true,
+        "allowLocalHostDrivers": true,
+        "allowLocalVaultLeases": false,
+        "defaultLocalApprovalOwnerOnly": false,
+        "orgCloudEnabled": true,
+        "orgCloudMemberMonthlyCreditCap": 5000
+      }
+    },
+    {
+      "name": "org_cloud_max_cap",
+      "value": {
+        "allowWholeOrgShare": true,
+        "allowLocalHostDrivers": true,
+        "allowLocalVaultLeases": false,
+        "defaultLocalApprovalOwnerOnly": true,
+        "orgCloudEnabled": true,
+        "orgCloudMemberMonthlyCreditCap": 1000000000
+      }
+    }
+  ],
+  "validPolicyPatches": [
+    {
+      "orgCloudEnabled": true,
+      "orgCloudMemberMonthlyCreditCap": 25000
+    },
+    {
+      "orgCloudMemberMonthlyCreditCap": null
+    },
+    {
+      "allowWholeOrgShare": false,
+      "allowLocalVaultLeases": true
+    }
+  ],
+  "invalidPolicyPatches": [
+    {
+      "name": "empty_object",
+      "patch": {}
+    },
+    {
+      "name": "unknown_key",
+      "patch": {
+        "allowMagic": true
+      }
+    },
+    {
+      "name": "negative_credit_cap",
+      "patch": {
+        "orgCloudMemberMonthlyCreditCap": -1
+      }
+    },
+    {
+      "name": "exceeds_max_credit_cap",
+      "patch": {
+        "orgCloudMemberMonthlyCreditCap": 1000000001
+      }
+    },
+    {
+      "name": "string_credit_cap",
+      "patch": {
+        "orgCloudMemberMonthlyCreditCap": "5000"
+      }
+    },
+    {
+      "name": "non_boolean_flag",
+      "patch": {
+        "orgCloudEnabled": "true"
+      }
+    }
+  ],
+  "orgFeatures": {
+    "wireContractNote": "Edge always transmits all 4 explicit booleans and defaults unset env vars fail-closed (false) outside AUTH_MODE=dev. Rust OrgFeatures::default() intentionally stays all-true for legacy Edge responses that omit the features object; OrgFeatures::all_disabled() provides fail-closed all-false.",
+    "explicitFixtures": [
+      {
+        "name": "all_disabled_edge_prod_unset_default",
+        "env": {
+          "AUTH_MODE": "workos"
+        },
+        "target": {
+          "userId": "user_1",
+          "orgId": "org_1"
+        },
+        "features": {
+          "multiplayer": false,
+          "driving": false,
+          "orgCloud": false,
+          "orgCatalog": false
+        }
+      },
+      {
+        "name": "all_enabled_edge_dev_default",
+        "env": {
+          "AUTH_MODE": "dev"
+        },
+        "target": {
+          "userId": "user_1",
+          "orgId": "org_1"
+        },
+        "features": {
+          "multiplayer": true,
+          "driving": true,
+          "orgCloud": true,
+          "orgCatalog": true
+        }
+      },
+      {
+        "name": "selective_org_allowlist",
+        "env": {
+          "AUTH_MODE": "workos",
+          "ORG_MULTIPLAYER_ACCESS": "everyone",
+          "ORG_DRIVING_ACCESS": "org_1",
+          "ORG_CLOUD_ACCESS": "off",
+          "ORG_CATALOG_ACCESS": "user_1"
+        },
+        "target": {
+          "userId": "user_1",
+          "orgId": "org_1"
+        },
+        "features": {
+          "multiplayer": true,
+          "driving": true,
+          "orgCloud": false,
+          "orgCatalog": true
+        }
+      },
+      {
+        "name": "driving_forced_off_without_multiplayer",
+        "env": {
+          "AUTH_MODE": "workos",
+          "ORG_MULTIPLAYER_ACCESS": "none",
+          "ORG_DRIVING_ACCESS": "everyone",
+          "ORG_CLOUD_ACCESS": "everyone",
+          "ORG_CATALOG_ACCESS": "none"
+        },
+        "target": {
+          "userId": "user_1",
+          "orgId": "org_1"
+        },
+        "features": {
+          "multiplayer": false,
+          "driving": false,
+          "orgCloud": true,
+          "orgCatalog": false
+        }
+      }
+    ],
+    "normalizationVector": {
+      "input": {
+        "multiplayer": false,
+        "driving": true,
+        "orgCloud": true,
+        "orgCatalog": true
+      },
+      "expectedNormalized": {
+        "multiplayer": false,
+        "driving": false,
+        "orgCloud": true,
+        "orgCatalog": true
+      }
+    }
+  },
+  "forwardCompatUnknownFields": {
+    "orgPoliciesWithUnknown": {
+      "allowWholeOrgShare": false,
+      "allowLocalHostDrivers": true,
+      "allowLocalVaultLeases": true,
+      "defaultLocalApprovalOwnerOnly": true,
+      "orgCloudEnabled": true,
+      "orgCloudMemberMonthlyCreditCap": 12000,
+      "futurePolicyFlag": true,
+      "futureNestedConfig": {
+        "tier": "enterprise"
+      }
+    },
+    "orgFeaturesWithUnknown": {
+      "multiplayer": true,
+      "driving": false,
+      "orgCloud": true,
+      "orgCatalog": false,
+      "futureFeatureFlag": true
+    }
+  }
+}

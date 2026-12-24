@@ -1,0 +1,218 @@
+{
+  "version": 1,
+  "testKeys": {
+    "root": {
+      "publicKey": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+      "derivedUserId": "cid_crnfnti7lfdcdsbzhvo6ah6f2y"
+    },
+    "device": {
+      "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw"
+    },
+    "catalog": {
+      "publicKey": "_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU",
+      "fingerprint": "dac0 73e0 123b dea5 9dd9 b3bd a9cf 6037"
+    }
+  },
+  "nativeAuth": {
+    "deriveUserId": [
+      {
+        "name": "zero_32_bytes",
+        "rootPubKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "expectedUserId": "cid_32dvoh23rilst7nprzxy47rxiy"
+      },
+      {
+        "name": "sequential_0_to_31",
+        "rootPubKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+        "expectedUserId": "cid_emqecnouceu3lnxvolikkmvf2e"
+      },
+      {
+        "name": "rfc8032_vec1_root",
+        "rootPubKey": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+        "expectedUserId": "cid_crnfnti7lfdcdsbzhvo6ah6f2y"
+      }
+    ],
+    "deviceDelegationCert": {
+      "cert": {
+        "v": 1,
+        "userId": "cid_crnfnti7lfdcdsbzhvo6ah6f2y",
+        "rootPubKey": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+        "deviceId": "dev_contract_1",
+        "devicePubKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+        "issuedAt": 1700000000000,
+        "tier": "full",
+        "deviceName": "Alice Mac",
+        "platform": "macos"
+      },
+      "canonicalMessage": "cielon-device-cert:v1\ncid_crnfnti7lfdcdsbzhvo6ah6f2y\n11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\ndev_contract_1\nPUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\n1700000000000\nfull",
+      "canonicalHex": "6369656c6f6e2d6465766963652d636572743a76310a6369645f63726e666e7469376c6664636473627a68766f366168366632790a3131715941594b7843726656535f3754795751484f6737686376506170694d6c727749616150634855526f0a6465765f636f6e74726163745f310a50554158772d6844695671537477716e5452742d764a79594c4d3875784a614d774d3156385372305a67770a313730303030303030303030300a66756c6c",
+      "signature": "dzBYEZ8K7iVgPSst5kbyVsvF5GwOgO_LByHru67Nrzzi6N_yR99tCpQIkc1Rj8a3xJq4vvMimY-Gm6x-VTr2BA",
+      "verifyAtMs": 1700000001000
+    },
+    "tokenProof": {
+      "userId": "cid_crnfnti7lfdcdsbzhvo6ah6f2y",
+      "deviceId": "dev_contract_1",
+      "orgId": "org_contract_1",
+      "nonce": "nonce_abc_123",
+      "canonicalMessage": "cielon-auth-token:v1\ncid_crnfnti7lfdcdsbzhvo6ah6f2y\ndev_contract_1\norg_contract_1\nnonce_abc_123",
+      "canonicalHex": "6369656c6f6e2d617574682d746f6b656e3a76310a6369645f63726e666e7469376c6664636473627a68766f366168366632790a6465765f636f6e74726163745f310a6f72675f636f6e74726163745f310a6e6f6e63655f6162635f313233",
+      "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "signature": "HeGgoef5Dl1k7A-z3LHLnEGp9zyvL--S_zQgNXi-QGwr6LsT8-Rc-aZyw8zJLcJcjl3tQcHxGYiecXIz3g3GCg"
+    },
+    "stepUpProof": {
+      "userId": "cid_crnfnti7lfdcdsbzhvo6ah6f2y",
+      "deviceId": "dev_contract_1",
+      "nonce": "nonce_stepup_456",
+      "canonicalMessage": "cielon-step-up:v1\ncid_crnfnti7lfdcdsbzhvo6ah6f2y\ndev_contract_1\nnonce_stepup_456",
+      "canonicalHex": "6369656c6f6e2d737465702d75703a76310a6369645f63726e666e7469376c6664636473627a68766f366168366632790a6465765f636f6e74726163745f310a6e6f6e63655f7374657075705f343536",
+      "publicKey": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+      "signature": "nOxrc1HlJwvfRQ-hLU2XLZ9xhHv2MBfU_im9ZQIqo1cmlZEPSwmL4fjkBC5Lt7_YGHms2MDvUBuciQ2gUfpJBw"
+    },
+    "deviceRevokeProof": {
+      "userId": "cid_crnfnti7lfdcdsbzhvo6ah6f2y",
+      "targetDeviceId": "dev_old_2",
+      "nonce": "nonce_revoke_789",
+      "canonicalMessage": "cielon-device-revoke:v1\ncid_crnfnti7lfdcdsbzhvo6ah6f2y\ndev_old_2\nnonce_revoke_789",
+      "canonicalHex": "6369656c6f6e2d6465766963652d7265766f6b653a76310a6369645f63726e666e7469376c6664636473627a68766f366168366632790a6465765f6f6c645f320a6e6f6e63655f7265766f6b655f373839",
+      "publicKey": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+      "signature": "uTuMFTRS3elYTuZbnddDUSm9znprzibnhNL7XCB1GJoRXDI1O0UrHqkwB7kfqkqQoLimQUxvhOXLs2Fzeb2WDA"
+    }
+  },
+  "vaultGrants": [
+    {
+      "name": "single_provider",
+      "userId": "user_123",
+      "deviceId": "cloud-dev-1",
+      "subject": "codex",
+      "ts": 1700000000123,
+      "canonicalMessage": "zeron-vault-grant\nuser_123\ncloud-dev-1\ncodex\n1700000000123",
+      "canonicalHex": "7a65726f6e2d7661756c742d6772616e740a757365725f3132330a636c6f75642d6465762d310a636f6465780a31373030303030303030313233",
+      "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "signature": "gRRoNldjCHEub1YuC9oQe6uDaWr9x2w1YczLsZA0qOk5bmtjarPfilVgF3wZ8E1KNNNgz72qjHK787WmkNSaAw"
+    },
+    {
+      "name": "multi_provider",
+      "userId": "org_1",
+      "deviceId": "org-cloud-1",
+      "subject": "claude,codex",
+      "ts": 1700000000200,
+      "canonicalMessage": "zeron-vault-grant\norg_1\norg-cloud-1\nclaude,codex\n1700000000200",
+      "canonicalHex": "7a65726f6e2d7661756c742d6772616e740a6f72675f310a6f72672d636c6f75642d310a636c617564652c636f6465780a31373030303030303030323030",
+      "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "signature": "BHm8A6wgvMMCRQwc8NDowmgYsFPgBS0QWa5tSOPRffNCGZPT9PlaebPc14LREt6Bo6W-cydvWRRDEW7Nv9oMCQ"
+    },
+    {
+      "name": "mcp_single_connection",
+      "userId": "user_123",
+      "deviceId": "dev_abc",
+      "subject": "conn:mcp:linear",
+      "ts": 1700000000300,
+      "canonicalMessage": "zeron-vault-grant\nuser_123\ndev_abc\nconn:mcp:linear\n1700000000300",
+      "canonicalHex": "7a65726f6e2d7661756c742d6772616e740a757365725f3132330a6465765f6162630a636f6e6e3a6d63703a6c696e6561720a31373030303030303030333030",
+      "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "signature": "hso6gslampstoTRGIfKewKzSNEQL9QBqoWMukki_tGy-dOvL87BrgnjvDeVIxDnDNTtzcuCRmZq8unKtyMp_Bg"
+    },
+    {
+      "name": "mcp_multi_connection",
+      "userId": "user_123",
+      "deviceId": "dev_abc",
+      "subject": "conns:mcp:github,mcp:linear,mcp:slack",
+      "ts": 1700000000456,
+      "canonicalMessage": "zeron-vault-grant\nuser_123\ndev_abc\nconns:mcp:github,mcp:linear,mcp:slack\n1700000000456",
+      "canonicalHex": "7a65726f6e2d7661756c742d6772616e740a757365725f3132330a6465765f6162630a636f6e6e733a6d63703a6769746875622c6d63703a6c696e6561722c6d63703a736c61636b0a31373030303030303030343536",
+      "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "signature": "tqJk9oPRMCuhMCeE9aSTwKaqc-5939Popfc2D-z-MibmY9_P9eYguXdTJ-8PO9KHQrlw5cCyCQu6lz1mey7qDw"
+    }
+  ],
+  "deviceLinkProof": {
+    "target": "dev-target-1",
+    "connId": "conn-uuid-1",
+    "ts": 1700000000500,
+    "canonicalMessage": "zeron-device-link:v1:dev-target-1:conn-uuid-1:1700000000500",
+    "canonicalHex": "7a65726f6e2d6465766963652d6c696e6b3a76313a6465762d7461726765742d313a636f6e6e2d757569642d313a31373030303030303030353030",
+    "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+    "signature": "YlJucBQOhHrItyUJOq4gUx_RTi6poH-iihZ0wAHMZvhV33rArp0M1Wuro3sVR6sxTecumFRjxFHZXoRemtzPDw"
+  },
+  "runnerTokenProof": {
+    "orgId": "org_1",
+    "userId": "user_1",
+    "deviceId": "cloud-dev-1",
+    "ts": 1700000000600,
+    "canonicalMessage": "zeron-runner-token\norg_1\nuser_1\ncloud-dev-1\n1700000000600",
+    "canonicalHex": "7a65726f6e2d72756e6e65722d746f6b656e0a6f72675f310a757365725f310a636c6f75642d6465762d310a31373030303030303030363030",
+    "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+    "signature": "rHPtt4aER8rL0yrfJ2JtvMDa3qSS4nl9MDwH2kjpBo9T4-3UVPKBjoUdHoyDXl9TtUJq5mgOTnsKa-XuWPSmBA"
+  },
+  "orgCatalog": {
+    "canonicalJsonVectors": [
+      {
+        "input": {
+          "b": [
+            2,
+            {
+              "z": 1,
+              "a": "x y"
+            }
+          ],
+          "B": true,
+          "a": null
+        },
+        "expected": "{\"B\":true,\"a\":null,\"b\":[2,{\"a\":\"x y\",\"z\":1}]}"
+      }
+    ],
+    "keyFingerprint": {
+      "publicKey": "_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU",
+      "expectedFingerprint": "dac0 73e0 123b dea5 9dd9 b3bd a9cf 6037"
+    },
+    "orgKeyProof": {
+      "orgId": "org_contract_1",
+      "publicKey": "_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU",
+      "canonicalMessage": "zeron-org-key:v1:org_contract_1:_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU",
+      "canonicalHex": "7a65726f6e2d6f72672d6b65793a76313a6f72675f636f6e74726163745f313a5f46484e6a6d49596f614f4e70483751416a44775741675737524f364d774f735865755246556951674355",
+      "signature": "73QHKur9oEnArAKVONQ3iGhoiLauU35IQjm-MHWQYAryUoWQGaDyfMeuKJrwMHbWFKjUcQiWyEGBE1kfJl5yCw"
+    },
+    "pluginKeyProof": {
+      "publicKey": "_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU",
+      "canonicalMessage": "zeron-plugin-key:v1:_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU",
+      "canonicalHex": "7a65726f6e2d706c7567696e2d6b65793a76313a5f46484e6a6d49596f614f4e70483751416a44775741675737524f364d774f735865755246556951674355",
+      "signature": "2ohOc1DrNxu7cFyk7eXOx1LvZ6OP6QRQiOH_8LjdcvhzKH-mQFo2hg7cO0CbYdsIw2QbtUNNjCN7b87F2OsGCQ"
+    },
+    "signedPluginPackage": {
+      "kind": "plugin",
+      "id": "hello-plugin",
+      "version": "1.0.0",
+      "payloadPrefix": "zeron-plugin:v1\n",
+      "canonicalPayload": "zeron-plugin:v1\n{\"description\":\"Contract test plugin\",\"entry\":\"init.luau\",\"id\":\"hello-plugin\",\"name\":\"Hello Plugin\",\"permissions\":[],\"signature\":{\"files\":{\"init.luau\":\"cc42155088fca5730758db72b2a5bca33112a941dfaa2d43098ec422ce4ea213\"},\"key\":\"_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU\"},\"version\":\"1.0.0\"}",
+      "canonicalPayloadHex": "7a65726f6e2d706c7567696e3a76310a7b226465736372697074696f6e223a22436f6e7472616374207465737420706c7567696e222c22656e747279223a22696e69742e6c756175222c226964223a2268656c6c6f2d706c7567696e222c226e616d65223a2248656c6c6f20506c7567696e222c227065726d697373696f6e73223a5b5d2c227369676e6174757265223a7b2266696c6573223a7b22696e69742e6c756175223a2263633432313535303838666361353733303735386462373262326135626361333331313261393431646661613264343330393865633432326365346561323133227d2c226b6579223a225f46484e6a6d49596f614f4e70483751416a44775741675737524f364d774f735865755246556951674355227d2c2276657273696f6e223a22312e302e30227d",
+      "packageJson": "{\"format\":\"zeron-plugin:v1\",\"manifest\":{\"id\":\"hello-plugin\",\"name\":\"Hello Plugin\",\"version\":\"1.0.0\",\"description\":\"Contract test plugin\",\"entry\":\"init.luau\",\"permissions\":[],\"signature\":{\"key\":\"_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU\",\"files\":{\"init.luau\":\"cc42155088fca5730758db72b2a5bca33112a941dfaa2d43098ec422ce4ea213\"},\"sig\":\"X_H48U8Ga3YlbkltCP6uhTZTiBhzm0XbYq7mgMamDIAAhcPopWsH3VJ-r_tox8K0ykNJHOyYqjZz6slSgbjxAQ\"}},\"files\":{\"init.luau\":\"cHJpbnQoMSkK\"}}",
+      "expectedSha256": "0b343028e5d86a26bdb7caafbe1693fa477834729b0b4caafdb084b496922a19",
+      "publicKey": "_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU",
+      "signature": "X_H48U8Ga3YlbkltCP6uhTZTiBhzm0XbYq7mgMamDIAAhcPopWsH3VJ-r_tox8K0ykNJHOyYqjZz6slSgbjxAQ"
+    }
+  },
+  "microvmHmac": [
+    {
+      "name": "post_create_sandbox_known_vector",
+      "secret": "super-secret-microvm-key",
+      "tsMs": 1700000000000,
+      "method": "POST",
+      "pathAndQuery": "/v1/sandboxes",
+      "body": "{\"machine\":\"default\"}",
+      "bodySha256Hex": "4f97e56288bf402704e42fd4626492d9a6a2ed49c4e7ed60abad01afde41cc44",
+      "canonicalMessage": "1700000000000\nPOST\n/v1/sandboxes\n4f97e56288bf402704e42fd4626492d9a6a2ed49c4e7ed60abad01afde41cc44",
+      "canonicalHex": "313730303030303030303030300a504f53540a2f76312f73616e64626f7865730a34663937653536323838626634303237303465343266643436323634393264396136613265643439633465376564363061626164303161666465343163633434",
+      "signatureHex": "b8d6c200d32c7b5e349b1a15eebb93c80f84dcd37987e797bbf5e986553bf370"
+    },
+    {
+      "name": "get_usage_empty_body_trimmed_secret_lowercase_method",
+      "secret": "  padded-secret-key  ",
+      "tsMs": 1700000005000,
+      "method": "get",
+      "pathAndQuery": "/v1/sandboxes/sb-1/usage?since=1700000000000&until=1700000005000",
+      "body": "",
+      "bodySha256Hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonicalMessage": "1700000005000\nGET\n/v1/sandboxes/sb-1/usage?since=1700000000000&until=1700000005000\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonicalHex": "313730303030303030353030300a4745540a2f76312f73616e64626f7865732f73622d312f75736167653f73696e63653d3137303030303030303030303026756e74696c3d313730303030303030353030300a65336230633434323938666331633134396166626634633839393666623932343237616534316534363439623933346361343935393931623738353262383535",
+      "signatureHex": "3c6c363c4a8f0d491f7a3d67f4a14d4014db2e2b844c2e6564f24421c0eb2610"
+    }
+  ]
+}

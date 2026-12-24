@@ -42,7 +42,11 @@ pub fn is_relay_frame(kind: u8) -> bool {
             | frame_type::ANNOUNCE
             | frame_type::SYNC_REQ
             | frame_type::SYNC_DATA
+            | frame_type::ENQUEUE
+            | frame_type::QUEUED
+            | frame_type::QUEUE_REQ
             | frame_type::QUEUE_DONE
+            | frame_type::DELIVERED
             | frame_type::LEGACY_PEER
     )
 }
@@ -572,21 +576,27 @@ pub struct ControlGrantsSyncReqHeader {
     pub after_seq: u64,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ControlGrantsSyncHeader {
     pub head_seq: u64,
     pub after_seq: u64,
     pub count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_control_grants: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_driven_reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ControlGrantsSyncPayload {
     pub grants: Vec<cielon_proto::ControlGrant>,
     pub head_seq: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_control_grants: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_driven_reason: Option<String>,
 }
 
 pub fn parse_control_grant_event(frame: &WireFrame) -> Option<cielon_proto::ControlGrant> {
@@ -609,6 +619,9 @@ pub fn parse_control_grants_sync(frame: &WireFrame) -> Option<ControlGrantsSyncP
     let header = serde_json::from_value::<ControlGrantsSyncHeader>(frame.header.clone()).ok();
     let header_head_seq = header.as_ref().map(|h| h.head_seq).unwrap_or(0);
     let header_supports = header.as_ref().and_then(|h| h.supports_control_grants);
+    let header_owner_driven_reason = header
+        .as_ref()
+        .and_then(|h| h.owner_driven_reason.clone());
     if !frame.payload.is_empty() {
         if let Ok(mut parsed) = serde_json::from_slice::<ControlGrantsSyncPayload>(&frame.payload) {
             if parsed.head_seq == 0 {
@@ -616,6 +629,9 @@ pub fn parse_control_grants_sync(frame: &WireFrame) -> Option<ControlGrantsSyncP
             }
             if parsed.supports_control_grants.is_none() {
                 parsed.supports_control_grants = header_supports;
+            }
+            if parsed.owner_driven_reason.is_none() {
+                parsed.owner_driven_reason = header_owner_driven_reason;
             }
             return Some(parsed);
         }
@@ -625,6 +641,7 @@ pub fn parse_control_grants_sync(frame: &WireFrame) -> Option<ControlGrantsSyncP
                 grants,
                 head_seq: header_head_seq,
                 supports_control_grants: header_supports,
+                owner_driven_reason: header_owner_driven_reason,
             });
         }
     }
@@ -638,6 +655,9 @@ pub fn parse_control_grants_sync(frame: &WireFrame) -> Option<ControlGrantsSyncP
         if parsed.supports_control_grants.is_none() {
             parsed.supports_control_grants = header_supports;
         }
+        if parsed.owner_driven_reason.is_none() {
+            parsed.owner_driven_reason = header_owner_driven_reason;
+        }
         return Some(parsed);
     }
     if header.is_some() {
@@ -645,6 +665,7 @@ pub fn parse_control_grants_sync(frame: &WireFrame) -> Option<ControlGrantsSyncP
             grants: Vec::new(),
             head_seq: header_head_seq,
             supports_control_grants: header_supports,
+            owner_driven_reason: header_owner_driven_reason,
         });
     }
     None
@@ -701,11 +722,114 @@ pub struct ProbeOkHeader {
     pub head_seq: u64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+pub mod error_code {
+    pub const FEATURE_DISABLED: &str = "feature_disabled";
+    pub const PROVIDER_TOS_OWNER_ONLY: &str = "provider_tos_owner_only";
+    pub const FORBIDDEN: &str = "forbidden";
+    pub const INVALID: &str = "invalid";
+    pub const BAD_FRAME: &str = "bad_frame";
+    pub const HELLO_FIRST: &str = "hello_first";
+    pub const BAD_PUSH: &str = "bad_push";
+    pub const QUOTA: &str = "quota";
+    pub const TOO_LARGE: &str = "too_large";
+    pub const EMPTY: &str = "empty";
+    pub const READ_ONLY: &str = "read_only";
+    pub const SESSION_FROZEN: &str = "session_frozen";
+    pub const FROZEN: &str = "frozen";
+    pub const BAD_COMMENT: &str = "bad_comment";
+    pub const BAD_COMMAND: &str = "bad_command";
+    pub const COMMAND_KIND_CONFLICT: &str = "command_kind_conflict";
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    FeatureDisabled,
+    ProviderTosOwnerOnly,
+    Forbidden,
+    Invalid,
+    BadFrame,
+    HelloFirst,
+    BadPush,
+    Quota,
+    TooLarge,
+    Empty,
+    ReadOnly,
+    SessionFrozen,
+    Frozen,
+    BadComment,
+    BadCommand,
+    CommandKindConflict,
+    #[serde(other)]
+    Unknown,
+}
+
+impl ErrorCode {
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            error_code::FEATURE_DISABLED => Self::FeatureDisabled,
+            error_code::PROVIDER_TOS_OWNER_ONLY => Self::ProviderTosOwnerOnly,
+            error_code::FORBIDDEN => Self::Forbidden,
+            error_code::INVALID => Self::Invalid,
+            error_code::BAD_FRAME => Self::BadFrame,
+            error_code::HELLO_FIRST => Self::HelloFirst,
+            error_code::BAD_PUSH => Self::BadPush,
+            error_code::QUOTA => Self::Quota,
+            error_code::TOO_LARGE => Self::TooLarge,
+            error_code::EMPTY => Self::Empty,
+            error_code::READ_ONLY => Self::ReadOnly,
+            error_code::SESSION_FROZEN => Self::SessionFrozen,
+            error_code::FROZEN => Self::Frozen,
+            error_code::BAD_COMMENT => Self::BadComment,
+            error_code::BAD_COMMAND => Self::BadCommand,
+            error_code::COMMAND_KIND_CONFLICT => Self::CommandKindConflict,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub const fn as_str(self) -> Option<&'static str> {
+        match self {
+            Self::FeatureDisabled => Some(error_code::FEATURE_DISABLED),
+            Self::ProviderTosOwnerOnly => Some(error_code::PROVIDER_TOS_OWNER_ONLY),
+            Self::Forbidden => Some(error_code::FORBIDDEN),
+            Self::Invalid => Some(error_code::INVALID),
+            Self::BadFrame => Some(error_code::BAD_FRAME),
+            Self::HelloFirst => Some(error_code::HELLO_FIRST),
+            Self::BadPush => Some(error_code::BAD_PUSH),
+            Self::Quota => Some(error_code::QUOTA),
+            Self::TooLarge => Some(error_code::TOO_LARGE),
+            Self::Empty => Some(error_code::EMPTY),
+            Self::ReadOnly => Some(error_code::READ_ONLY),
+            Self::SessionFrozen => Some(error_code::SESSION_FROZEN),
+            Self::Frozen => Some(error_code::FROZEN),
+            Self::BadComment => Some(error_code::BAD_COMMENT),
+            Self::BadCommand => Some(error_code::BAD_COMMAND),
+            Self::CommandKindConflict => Some(error_code::COMMAND_KIND_CONFLICT),
+            Self::Unknown => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ErrorHeader {
     pub code: String,
     #[serde(default)]
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feature: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_id: Option<String>,
+}
+
+impl ErrorHeader {
+    pub fn parsed_code(&self) -> ErrorCode {
+        ErrorCode::parse(&self.code)
+    }
 }
 
 #[cfg(test)]
@@ -1072,7 +1196,8 @@ mod tests {
                 "headSeq": 4,
                 "afterSeq": 0,
                 "count": 1,
-                "supportsControlGrants": true
+                "supportsControlGrants": true,
+                "ownerDrivenReason": "antigravity_consumer_oauth"
             }),
             &sync_payload,
         ))
@@ -1081,6 +1206,59 @@ mod tests {
         let parsed_sync = parse_control_grants_sync(&decoded_sync).unwrap();
         assert_eq!(parsed_sync.head_seq, 4);
         assert_eq!(parsed_sync.supports_control_grants, Some(true));
+        assert_eq!(
+            parsed_sync.owner_driven_reason.as_deref(),
+            Some("antigravity_consumer_oauth")
+        );
         assert_eq!(parsed_sync.grants, vec![grant]);
+    }
+
+    #[test]
+    fn relay_frame_classification_matches_edge_relay_frame_types() {
+        for kind in 0x01u8..=0x20u8 {
+            let expected = matches!(
+                kind,
+                frame_type::RELAY
+                    | frame_type::ANNOUNCE
+                    | frame_type::SYNC_REQ
+                    | frame_type::SYNC_DATA
+                    | frame_type::ENQUEUE
+                    | frame_type::QUEUED
+                    | frame_type::QUEUE_REQ
+                    | frame_type::QUEUE_DONE
+                    | frame_type::DELIVERED
+                    | frame_type::LEGACY_PEER
+            );
+            assert_eq!(is_relay_frame(kind), expected, "opcode 0x{kind:02x}");
+        }
+    }
+
+    #[test]
+    fn error_header_recognizes_typed_codes_and_metadata() {
+        let feat: ErrorHeader = serde_json::from_value(serde_json::json!({
+            "code": "feature_disabled",
+            "feature": "driving",
+            "message": "Driving is disabled by feature flag.",
+            "batchId": "b-1"
+        }))
+        .unwrap();
+        assert_eq!(feat.parsed_code(), ErrorCode::FeatureDisabled);
+        assert_eq!(feat.feature.as_deref(), Some("driving"));
+        assert_eq!(feat.batch_id.as_deref(), Some("b-1"));
+
+        let tos: ErrorHeader = serde_json::from_value(serde_json::json!({
+            "code": "provider_tos_owner_only",
+            "reason": "antigravity_consumer_oauth",
+            "message": "Owner only.",
+            "commandId": "cmd-9"
+        }))
+        .unwrap();
+        assert_eq!(tos.parsed_code(), ErrorCode::ProviderTosOwnerOnly);
+        assert_eq!(tos.reason.as_deref(), Some("antigravity_consumer_oauth"));
+        assert_eq!(tos.command_id.as_deref(), Some("cmd-9"));
+
+        assert_eq!(ErrorCode::parse("forbidden"), ErrorCode::Forbidden);
+        assert_eq!(ErrorCode::parse("invalid"), ErrorCode::Invalid);
+        assert_eq!(ErrorCode::parse("future_unknown_code"), ErrorCode::Unknown);
     }
 }

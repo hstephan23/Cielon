@@ -1,0 +1,409 @@
+{
+  "version": 1,
+  "constraints": {
+    "idRegex": "^[A-Za-z0-9_-]{1,128}$",
+    "hostRegex": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.localhost$",
+    "maxServices": 256,
+    "maxSdpBytes": 65536,
+    "deviceLimit": 16,
+    "signInDeviceLimit": 64
+  },
+  "admitsVectors": [
+    {
+      "connected": 15,
+      "reconnecting": false,
+      "signIn": false,
+      "expected": true
+    },
+    {
+      "connected": 16,
+      "reconnecting": false,
+      "signIn": false,
+      "expected": false
+    },
+    {
+      "connected": 16,
+      "reconnecting": true,
+      "signIn": false,
+      "expected": true
+    },
+    {
+      "connected": 63,
+      "reconnecting": false,
+      "signIn": true,
+      "expected": true
+    },
+    {
+      "connected": 64,
+      "reconnecting": false,
+      "signIn": true,
+      "expected": false
+    }
+  ],
+  "validServices": [
+    {
+      "name": "basic_owned_service",
+      "device": "dev-host-1",
+      "service": {
+        "id": "svc-web-1",
+        "projectId": "proj-1",
+        "projectName": "cielon",
+        "projectCwd": "/workspace/cielon",
+        "deviceId": "dev-host-1",
+        "deviceName": "MacBook Pro",
+        "hostname": "web.cielon.localhost",
+        "name": "web",
+        "port": 3000,
+        "pid": 4242,
+        "cwd": "/workspace/cielon/web",
+        "startedAt": 1700000000000,
+        "zeronOwned": true
+      }
+    },
+    {
+      "name": "chat_scoped_service",
+      "device": "dev-host-1",
+      "service": {
+        "id": "svc-chat-2",
+        "projectId": "proj-1",
+        "projectName": "cielon",
+        "projectCwd": "/workspace/cielon",
+        "deviceId": "dev-host-1",
+        "deviceName": "MacBook Pro",
+        "hostname": "app-1.demo-2.localhost",
+        "name": "web",
+        "port": 8080,
+        "pid": 9001,
+        "cwd": "/workspace/cielon/web",
+        "startedAt": 1700000000000,
+        "zeronOwned": false,
+        "chatId": "chat-shared-1"
+      }
+    },
+    {
+      "name": "forward_compat_extra_fields",
+      "device": "dev-host-1",
+      "service": {
+        "id": "svc-chat-2",
+        "projectId": "proj-1",
+        "projectName": "cielon",
+        "projectCwd": "/workspace/cielon",
+        "deviceId": "dev-host-1",
+        "deviceName": "MacBook Pro",
+        "hostname": "app-1.demo-2.localhost",
+        "name": "web",
+        "port": 8080,
+        "pid": 9001,
+        "cwd": "/workspace/cielon/web",
+        "startedAt": 1700000000000,
+        "zeronOwned": false,
+        "chatId": "chat-shared-1",
+        "process": "vite",
+        "futurePreviewMeta": {
+          "tls": false
+        }
+      }
+    }
+  ],
+  "invalidServices": [
+    {
+      "name": "mismatched_device_id",
+      "device": "dev-other",
+      "service": {
+        "id": "svc-web-1",
+        "projectId": "proj-1",
+        "projectName": "cielon",
+        "projectCwd": "/workspace/cielon",
+        "deviceId": "dev-host-1",
+        "deviceName": "MacBook Pro",
+        "hostname": "web.cielon.localhost",
+        "name": "web",
+        "port": 3000,
+        "pid": 4242,
+        "cwd": "/workspace/cielon/web",
+        "startedAt": 1700000000000,
+        "zeronOwned": true
+      }
+    },
+    {
+      "name": "invalid_hostname_not_two_label_localhost",
+      "device": "dev-host-1",
+      "service": {
+        "id": "svc-web-1",
+        "projectId": "proj-1",
+        "projectName": "cielon",
+        "projectCwd": "/workspace/cielon",
+        "deviceId": "dev-host-1",
+        "deviceName": "MacBook Pro",
+        "hostname": "evil.example.com",
+        "name": "web",
+        "port": 3000,
+        "pid": 4242,
+        "cwd": "/workspace/cielon/web",
+        "startedAt": 1700000000000,
+        "zeronOwned": true
+      }
+    },
+    {
+      "name": "single_label_localhost_rejected",
+      "device": "dev-host-1",
+      "service": {
+        "id": "svc-web-1",
+        "projectId": "proj-1",
+        "projectName": "cielon",
+        "projectCwd": "/workspace/cielon",
+        "deviceId": "dev-host-1",
+        "deviceName": "MacBook Pro",
+        "hostname": "web.localhost",
+        "name": "web",
+        "port": 3000,
+        "pid": 4242,
+        "cwd": "/workspace/cielon/web",
+        "startedAt": 1700000000000,
+        "zeronOwned": true
+      }
+    },
+    {
+      "name": "port_zero",
+      "device": "dev-host-1",
+      "service": {
+        "id": "svc-web-1",
+        "projectId": "proj-1",
+        "projectName": "cielon",
+        "projectCwd": "/workspace/cielon",
+        "deviceId": "dev-host-1",
+        "deviceName": "MacBook Pro",
+        "hostname": "web.cielon.localhost",
+        "name": "web",
+        "port": 0,
+        "pid": 4242,
+        "cwd": "/workspace/cielon/web",
+        "startedAt": 1700000000000,
+        "zeronOwned": true
+      }
+    },
+    {
+      "name": "port_out_of_range",
+      "device": "dev-host-1",
+      "service": {
+        "id": "svc-web-1",
+        "projectId": "proj-1",
+        "projectName": "cielon",
+        "projectCwd": "/workspace/cielon",
+        "deviceId": "dev-host-1",
+        "deviceName": "MacBook Pro",
+        "hostname": "web.cielon.localhost",
+        "name": "web",
+        "port": 65536,
+        "pid": 4242,
+        "cwd": "/workspace/cielon/web",
+        "startedAt": 1700000000000,
+        "zeronOwned": true
+      }
+    },
+    {
+      "name": "pid_zero",
+      "device": "dev-host-1",
+      "service": {
+        "id": "svc-web-1",
+        "projectId": "proj-1",
+        "projectName": "cielon",
+        "projectCwd": "/workspace/cielon",
+        "deviceId": "dev-host-1",
+        "deviceName": "MacBook Pro",
+        "hostname": "web.cielon.localhost",
+        "name": "web",
+        "port": 3000,
+        "pid": 0,
+        "cwd": "/workspace/cielon/web",
+        "startedAt": 1700000000000,
+        "zeronOwned": true
+      }
+    },
+    {
+      "name": "negative_started_at",
+      "device": "dev-host-1",
+      "service": {
+        "id": "svc-web-1",
+        "projectId": "proj-1",
+        "projectName": "cielon",
+        "projectCwd": "/workspace/cielon",
+        "deviceId": "dev-host-1",
+        "deviceName": "MacBook Pro",
+        "hostname": "web.cielon.localhost",
+        "name": "web",
+        "port": 3000,
+        "pid": 4242,
+        "cwd": "/workspace/cielon/web",
+        "startedAt": -1,
+        "zeronOwned": true
+      }
+    },
+    {
+      "name": "invalid_service_id",
+      "device": "dev-host-1",
+      "service": {
+        "id": "bad/id",
+        "projectId": "proj-1",
+        "projectName": "cielon",
+        "projectCwd": "/workspace/cielon",
+        "deviceId": "dev-host-1",
+        "deviceName": "MacBook Pro",
+        "hostname": "web.cielon.localhost",
+        "name": "web",
+        "port": 3000,
+        "pid": 4242,
+        "cwd": "/workspace/cielon/web",
+        "startedAt": 1700000000000,
+        "zeronOwned": true
+      }
+    }
+  ],
+  "validSignals": [
+    {
+      "name": "connect",
+      "signal": {
+        "kind": "connect",
+        "session": "sess_01"
+      }
+    },
+    {
+      "name": "offer",
+      "signal": {
+        "kind": "offer",
+        "session": "sess_01",
+        "sdp": {
+          "type": "offer",
+          "sdp": "v=0\r\no=- 12345 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF\r\n"
+        }
+      }
+    },
+    {
+      "name": "answer",
+      "signal": {
+        "kind": "answer",
+        "session": "sess_01",
+        "sdp": {
+          "type": "answer",
+          "sdp": "v=0\r\no=- 67890 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=fingerprint:sha-256 FF:EE:DD:CC:BB:AA:99:88:77:66:55:44:33:22:11:00:FF:EE:DD:CC:BB:AA:99:88:77:66:55:44:33:22:11:00\r\n"
+        }
+      }
+    }
+  ],
+  "invalidSignals": [
+    {
+      "name": "connect_with_sdp",
+      "signal": {
+        "kind": "connect",
+        "session": "sess_01",
+        "sdp": {
+          "type": "offer",
+          "sdp": "v=0\r\no=- 12345 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF\r\n"
+        }
+      }
+    },
+    {
+      "name": "offer_with_mismatched_sdp_type",
+      "signal": {
+        "kind": "offer",
+        "session": "sess_01",
+        "sdp": {
+          "type": "answer",
+          "sdp": "v=0\r\no=- 12345 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF\r\n"
+        }
+      }
+    },
+    {
+      "name": "offer_missing_v0_crlf",
+      "signal": {
+        "kind": "offer",
+        "session": "sess_01",
+        "sdp": {
+          "type": "offer",
+          "sdp": "a=fingerprint:sha-256 AA\r\n"
+        }
+      }
+    },
+    {
+      "name": "offer_missing_dtls_fingerprint",
+      "signal": {
+        "kind": "offer",
+        "session": "sess_01",
+        "sdp": {
+          "type": "offer",
+          "sdp": "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n"
+        }
+      }
+    },
+    {
+      "name": "invalid_session_id",
+      "signal": {
+        "kind": "connect",
+        "session": "bad session!"
+      }
+    }
+  ],
+  "wireMessages": {
+    "catalog": {
+      "type": "catalog",
+      "device": "dev-host-1",
+      "services": [
+        {
+          "id": "svc-web-1",
+          "projectId": "proj-1",
+          "projectName": "cielon",
+          "projectCwd": "/workspace/cielon",
+          "deviceId": "dev-host-1",
+          "deviceName": "MacBook Pro",
+          "hostname": "web.cielon.localhost",
+          "name": "web",
+          "port": 3000,
+          "pid": 4242,
+          "cwd": "/workspace/cielon/web",
+          "startedAt": 1700000000000,
+          "zeronOwned": true
+        },
+        {
+          "id": "svc-chat-2",
+          "projectId": "proj-1",
+          "projectName": "cielon",
+          "projectCwd": "/workspace/cielon",
+          "deviceId": "dev-host-1",
+          "deviceName": "MacBook Pro",
+          "hostname": "app-1.demo-2.localhost",
+          "name": "web",
+          "port": 8080,
+          "pid": 9001,
+          "cwd": "/workspace/cielon/web",
+          "startedAt": 1700000000000,
+          "zeronOwned": false,
+          "chatId": "chat-shared-1"
+        }
+      ]
+    },
+    "signalTo": {
+      "type": "signal",
+      "to": "dev-host-1",
+      "signal": {
+        "kind": "connect",
+        "session": "sess_01"
+      }
+    },
+    "signalFrom": {
+      "type": "signal",
+      "from": "viewer_abc",
+      "signal": {
+        "kind": "offer",
+        "session": "sess_01",
+        "sdp": {
+          "type": "offer",
+          "sdp": "v=0\r\no=- 12345 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF\r\n"
+        }
+      }
+    },
+    "gone": {
+      "type": "gone",
+      "device": "dev-host-1"
+    }
+  }
+}

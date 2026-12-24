@@ -1,0 +1,308 @@
+{
+  "version": 1,
+  "hlcVectors": [
+    {
+      "ms": 0,
+      "counter": 0,
+      "device": "seed",
+      "encoded": "0000000000000-000000-seed"
+    },
+    {
+      "ms": 1700000000123,
+      "counter": 42,
+      "device": "dev-mac-1",
+      "encoded": "1700000000123-000042-dev-mac-1"
+    }
+  ],
+  "clientFrames": {
+    "helloInitial": {
+      "t": "hello",
+      "cursor": null,
+      "device": "dev-mac-1"
+    },
+    "helloResume": {
+      "t": "hello",
+      "cursor": 42,
+      "device": "dev-mac-1"
+    },
+    "push": {
+      "t": "push",
+      "batch": "batch-1",
+      "ops": [
+        {
+          "kind": "devices",
+          "id": "dev-mac-1",
+          "op": "upsert",
+          "set": {
+            "name": "MacBook Pro",
+            "platform": "macos"
+          },
+          "hlc": "1700000000123-000000-dev-mac-1",
+          "clocks": {
+            "name": "1700000000123-000000-dev-mac-1",
+            "platform": "1700000000123-000000-dev-mac-1"
+          }
+        },
+        {
+          "kind": "chats",
+          "id": "chat-1",
+          "op": "update",
+          "set": {
+            "title": "Contract Hardening",
+            "archived": false
+          },
+          "hlc": "1700000000124-000001-dev-mac-1"
+        },
+        {
+          "kind": "spaces",
+          "id": "space-old",
+          "op": "delete",
+          "hlc": "1700000000125-000000-dev-mac-1"
+        }
+      ]
+    },
+    "presence": {
+      "t": "presence",
+      "at": 1700000000500
+    },
+    "probe": {
+      "t": "probe"
+    }
+  },
+  "serverFrames": {
+    "state": {
+      "t": "state",
+      "seq": 10,
+      "full": true,
+      "gcFloor": 2,
+      "rows": [
+        {
+          "kind": "devices",
+          "id": "dev-mac-1",
+          "seq": 10,
+          "deleted": false,
+          "fields": {
+            "name": "MacBook Pro",
+            "platform": "macos"
+          },
+          "clocks": {
+            "name": "1700000000123-000000-dev-mac-1",
+            "platform": "1700000000123-000000-dev-mac-1"
+          }
+        },
+        {
+          "kind": "spaces",
+          "id": "space-old",
+          "seq": 9,
+          "deleted": true,
+          "delHlc": "1700000000125-000000-dev-mac-1",
+          "fields": {},
+          "clocks": {}
+        }
+      ],
+      "presence": {
+        "dev-mac-1": 1700000000500
+      }
+    },
+    "rows": {
+      "t": "rows",
+      "seq": 11,
+      "rows": [
+        {
+          "kind": "chats",
+          "id": "chat-1",
+          "seq": 11,
+          "deleted": false,
+          "fields": {
+            "title": "Contract Hardening",
+            "archived": false
+          },
+          "clocks": {
+            "title": "1700000000124-000001-dev-mac-1",
+            "archived": "1700000000124-000001-dev-mac-1"
+          }
+        }
+      ]
+    },
+    "ack": {
+      "t": "ack",
+      "batch": "batch-1",
+      "seq": 11,
+      "applied": 3
+    },
+    "ackWithRejected": {
+      "t": "ack",
+      "batch": "batch-runner-1",
+      "seq": 12,
+      "applied": 1,
+      "rejected": [
+        {
+          "kind": "chats",
+          "id": "chat-other",
+          "error": "runner may only write its own rows"
+        }
+      ]
+    },
+    "errorTransient": {
+      "t": "error",
+      "code": "bad_push",
+      "message": "hello first / malformed push"
+    },
+    "errorPermanent": {
+      "t": "error",
+      "code": "invalid_op",
+      "message": "chats/chat-1: bad hlc",
+      "batch": "batch-bad-1",
+      "permanent": true
+    },
+    "errorNotOwner": {
+      "t": "error",
+      "code": "not_owner",
+      "message": "chats/chat-other: runner may only write its own rows"
+    },
+    "presence": {
+      "t": "presence",
+      "device": "dev-mac-1",
+      "at": 1700000000500
+    },
+    "probeOk": {
+      "t": "probe-ok",
+      "seq": 12
+    }
+  },
+  "opValidationVectors": {
+    "valid": [
+      {
+        "kind": "sidebarPins",
+        "id": "chat-1",
+        "op": "upsert",
+        "set": {
+          "pinned": true,
+          "orderKey": "0001a"
+        },
+        "hlc": "1700000000123-000000-dev-a"
+      },
+      {
+        "kind": "cloudAgents",
+        "id": "claude",
+        "op": "upsert",
+        "set": {
+          "nativeSubagents": true,
+          "codeMode": false,
+          "zeronMcpOnly": null
+        },
+        "hlc": "1700000000123-000001-dev-a"
+      }
+    ],
+    "invalid": [
+      {
+        "name": "delete_with_set",
+        "op": {
+          "kind": "chats",
+          "id": "c1",
+          "op": "delete",
+          "set": {
+            "title": "nope"
+          },
+          "hlc": "1700000000123-000000-dev-a"
+        },
+        "expectedErrorContains": "delete carries set"
+      },
+      {
+        "name": "bad_hlc",
+        "op": {
+          "kind": "chats",
+          "id": "c1",
+          "op": "upsert",
+          "set": {
+            "title": "bad"
+          },
+          "hlc": "not-an-hlc"
+        },
+        "expectedErrorContains": "bad hlc"
+      },
+      {
+        "name": "sidebar_pins_delete_forbidden",
+        "op": {
+          "kind": "sidebarPins",
+          "id": "chat-1",
+          "op": "delete",
+          "hlc": "1700000000123-000000-dev-a"
+        },
+        "expectedErrorContains": "explicit membership"
+      },
+      {
+        "name": "cloud_agent_unknown_field",
+        "op": {
+          "kind": "cloudAgents",
+          "id": "claude",
+          "op": "upsert",
+          "set": {
+            "unknownToggle": true
+          },
+          "hlc": "1700000000123-000000-dev-a"
+        },
+        "expectedErrorContains": "invalid cloud agent field"
+      }
+    ]
+  },
+  "applyOpVectors": [
+    {
+      "name": "lww_field_merge_and_null_delete",
+      "initial": {
+        "kind": "chats",
+        "id": "chat-1",
+        "seq": 1,
+        "deleted": false,
+        "fields": {
+          "title": "Old",
+          "branch": "main"
+        },
+        "clocks": {
+          "title": "1700000000100-000000-dev-a",
+          "branch": "1700000000200-000000-dev-b"
+        }
+      },
+      "op": {
+        "kind": "chats",
+        "id": "chat-1",
+        "op": "update",
+        "set": {
+          "title": "New",
+          "branch": null
+        },
+        "hlc": "1700000000150-000000-dev-a"
+      },
+      "expectedChanged": true,
+      "expectedDeleted": false,
+      "expectedFields": {
+        "title": "New",
+        "branch": "main"
+      }
+    },
+    {
+      "name": "tombstone_wins_when_newer",
+      "initial": {
+        "kind": "chats",
+        "id": "chat-1",
+        "seq": 1,
+        "deleted": false,
+        "fields": {
+          "title": "Alive"
+        },
+        "clocks": {
+          "title": "1700000000100-000000-dev-a"
+        }
+      },
+      "op": {
+        "kind": "chats",
+        "id": "chat-1",
+        "op": "delete",
+        "hlc": "1700000000200-000000-dev-a"
+      },
+      "expectedChanged": true,
+      "expectedDeleted": true,
+      "expectedFields": {}
+    }
+  ]
+}
