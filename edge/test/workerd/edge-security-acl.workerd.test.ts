@@ -1,4 +1,4 @@
-import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { env, introspectWorkflow, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
   SHA256_HEADER,
@@ -1776,5 +1776,442 @@ describe("5. DeviceRoom, OrgRoom, PreviewRoom, native-auth challenges, and /card
     const adminRes = await worker.fetch(new Request("https://admin.cielon.dev/card/card-page.js"), customEnv, ctx);
     expect(adminRes.status).toBe(404);
     await adminRes.body?.cancel();
+  });
+});
+
+describe("6. Wave 2 ACL, subagent sync, and org-purge regressions (#21, #22, #34)", () => {
+  const dialDeviceWs = async (path: string, token: string) => {
+    const res = await SELF.fetch(`https://edge.test${path}`, {
+      headers: {
+        authorization: token.startsWith("Bearer ") ? token : `Bearer ${token}`,
+        upgrade: "websocket"
+      }
+    });
+    if (res.status !== 101) {
+      await res.body?.cancel();
+      return { status: res.status };
+    }
+    const ws = res.webSocket!;
+    ws.accept();
+    let closed: { code: number; reason: string } | undefined;
+    ws.addEventListener("close", (event) => {
+      closed = { code: event.code, reason: event.reason };
+    });
+    return {
+      status: 101 as const,
+      ws,
+      getClosed: () => closed,
+      close: () => {
+        try {
+          ws.close();
+        } catch {
+        }
+      }
+    };
+  };
+
+  it("disconnects already-connected permanent drivers on DeviceRoom when ownerDrivenReason is set while keeping temporary-only revocations intact (#21)", async () => {
+    const orgId = newId("org_odr21");
+    const ownerId = newUserId("owner");
+    const permDriverId = newUserId("driver");
+    const viewerId = newUserId("viewer");
+    const chatId = newId("chat_odr21");
+    const device = `cloud-${newId("dev")}`;
+
+    await seedOrg(orgId, [
+      { userId: ownerId, role: "admin" },
+      { userId: permDriverId, role: "member" },
+      { userId: viewerId, role: "member" }
+    ]);
+    const ownerTok = bearerOf(ownerId, orgId);
+    const driverTok = bearerOf(permDriverId, orgId);
+    const viewerTok = bearerOf(viewerId, orgId);
+
+    await seedDriverHost(orgId, ownerId, chatId, device);
+    expect(
+      (
+        await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+          hostKind: "personal_cloud",
+          hostDeviceId: device,
+          spaceId: "sp1",
+          title: "Owner-driven permanent driver drop",
+          supportsControlGrants: true,
+          members: [
+            { userId: permDriverId, role: "viewer" },
+            { userId: viewerId, role: "viewer" }
+          ]
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await api("POST", `/org/${orgId}/shares/${chatId}/members`, ownerTok, {
+          userId: permDriverId,
+          role: "driver"
+        })
+      ).status
+    ).toBe(200);
+
+    const grantReq = await api("POST", `/chat2/${chatId}/control-grants`, viewerTok, {
+      scope: "fifteen_minutes"
+    });
+    expect(grantReq.status).toBe(201);
+    const { grant } = await grantReq.json<{ grant: { id: string } }>();
+    expect(
+      (
+        await api("PATCH", `/chat2/${chatId}/control-grants/${grant.id}`, ownerTok, {
+          action: "approve"
+        })
+      ).status
+    ).toBe(200);
+
+    const wsBase = `/org/${orgId}/device/${device}/ws?role=`;
+    const host = await dialDeviceWs(`${wsBase}host`, ownerTok);
+    const permPeer = await dialDeviceWs(`${wsBase}client&chatId=${chatId}`, driverTok);
+    const tempPeer = await dialDeviceWs(`${wsBase}client&chatId=${chatId}`, viewerTok);
+    expect(host.status).toBe(101);
+    expect(permPeer.status).toBe(101);
+    expect(tempPeer.status).toBe(101);
+
+    try {
+      // 1. Disabling supportsControlGrants (without ownerDrivenReason) drops ONLY temporary peers.
+      expect(
+        (
+          await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+            supportsControlGrants: false
+          })
+        ).status
+      ).toBe(200);
+      await expect.poll(() => tempPeer.getClosed!(), { timeout: 2000 }).toEqual({
+        code: 4403,
+        reason: "incompatible_host"
+      });
+      expect(permPeer.getClosed!()).toBeUndefined();
+      expect(host.getClosed!()).toBeUndefined();
+
+      // Re-enable control grants and reconnect a fresh temporary peer.
+      expect(
+        (
+          await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+            supportsControlGrants: true
+          })
+        ).status
+      ).toBe(200);
+      const grantReq2 = await api("POST", `/chat2/${chatId}/control-grants`, viewerTok, {
+        scope: "fifteen_minutes"
+      });
+      expect(grantReq2.status).toBe(201);
+      const { grant: grant2 } = await grantReq2.json<{ grant: { id: string } }>();
+      expect(
+        (
+          await api("PATCH", `/chat2/${chatId}/control-grants/${grant2.id}`, ownerTok, {
+            action: "approve"
+          })
+        ).status
+      ).toBe(200);
+      const tempPeer2 = await dialDeviceWs(`${wsBase}client&chatId=${chatId}`, viewerTok);
+      expect(tempPeer2.status).toBe(101);
+
+      try {
+        // 2. Setting ownerDrivenReason disconnects BOTH permanent drivers AND temporary peers immediately!
+        expect(
+          (
+            await api("PUT", `/org/${orgId}/shares/${chatId}`, ownerTok, {
+              ownerDrivenReason: "claude_consumer_oauth"
+            })
+          ).status
+        ).toBe(200);
+
+        await expect.poll(() => permPeer.getClosed!(), { timeout: 2000 }).toEqual({
+          code: 4403,
+          reason: "policy_denied"
+        });
+        await expect.poll(() => tempPeer2.getClosed!(), { timeout: 2000 }).toEqual({
+          code: 4403,
+          reason: "policy_denied"
+        });
+        expect(host.getClosed!()).toBeUndefined();
+      } finally {
+        tempPeer2.close?.();
+      }
+    } finally {
+      permPeer.close?.();
+      tempPeer.close?.();
+      host.close?.();
+    }
+  });
+
+  it("records --sub-- subagent rooms and fans out ACL sync, revocations, member removal, and purges without leaking into share_children (#22)", async () => {
+    const orgId = newId("org_sub22");
+    const ownerId = newUserId("owner");
+    const viewerId = newUserId("viewer");
+    const driverId = newUserId("driver");
+    const rootChat = newId("chat_sub_root");
+    const childChat = newId("chat_sub_child");
+    const rootSub = `${rootChat}--sub--agent1`;
+    const childSub = `${childChat}--sub--agent2`;
+    const device = `cloud-${newId("dev")}`;
+
+    await seedOrg(orgId, [
+      { userId: ownerId, role: "admin" },
+      { userId: viewerId, role: "member" },
+      { userId: driverId, role: "member" }
+    ]);
+    const ownerTok = bearerOf(ownerId, orgId);
+    const viewerTok = bearerOf(viewerId, orgId);
+    const driverTok = bearerOf(driverId, orgId);
+
+    await seedDriverHost(orgId, ownerId, rootChat, device);
+    // Owner initializes rooms first.
+    for (const cid of [rootChat, childChat, rootSub, childSub]) {
+      const r = await SELF.fetch(`https://edge.test/chat2/${cid}/rows?device=${device}&batchId=init`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerTok}` },
+        body: new Uint8Array([1])
+      });
+      expect(r.status).toBe(200);
+      await r.body?.cancel();
+    }
+
+    expect(
+      (
+        await api("PUT", `/org/${orgId}/shares/${rootChat}`, ownerTok, {
+          hostKind: "personal_cloud",
+          hostDeviceId: device,
+          spaceId: "sp1",
+          title: "Subagent ACL fan-out",
+          members: [
+            { userId: viewerId, role: "viewer" },
+            { userId: driverId, role: "viewer" }
+          ]
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await api("POST", `/org/${orgId}/shares/${rootChat}/members`, ownerTok, {
+          userId: driverId,
+          role: "driver"
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await api("POST", `/org/${orgId}/shares/children`, ownerTok, {
+          childChatId: childChat,
+          parentChatId: rootChat,
+          rootChatId: rootChat
+        })
+      ).status
+    ).toBe(200);
+
+    // Peers connect live WebSockets to both root's subagent room and child's subagent room.
+    const viewerRootSubWs = await connectChatWs(rootSub, viewerTok, "viewer-mac");
+    const viewerChildSubWs = await connectChatWs(childSub, viewerTok, "viewer-mac");
+    const driverRootSubWs = await connectChatWs(rootSub, driverTok, "driver-mac");
+    const driverChildSubWs = await connectChatWs(childSub, driverTok, "driver-mac");
+    expect(viewerRootSubWs.status).toBe(101);
+    expect(viewerChildSubWs.status).toBe(101);
+    expect(driverRootSubWs.status).toBe(101);
+    expect(driverChildSubWs.status).toBe(101);
+
+    const orgStub = env.ORG_ROOMS.get(env.ORG_ROOMS.idFromName(orgRoomName(orgId)));
+    try {
+      // Subagent rooms are tracked in share_subagents and NOT leaked into share_children.
+      const dbState = await runInDurableObject(orgStub, (_inst, state) => ({
+        children: state.storage.sql
+          .exec<{ child_chat_id: string }>("SELECT child_chat_id FROM share_children WHERE root_chat_id = ?", rootChat)
+          .toArray()
+          .map((r) => r.child_chat_id),
+        subagents: state.storage.sql
+          .exec<{ child_chat_id: string }>(
+            "SELECT child_chat_id FROM share_subagents WHERE root_chat_id = ? ORDER BY child_chat_id",
+            rootChat
+          )
+          .toArray()
+          .map((r) => r.child_chat_id)
+      }));
+      expect(dbState.children).toEqual([childChat]);
+      expect(dbState.subagents).toEqual([childSub, rootSub].sort());
+
+      // 1. Removing viewer from the share immediately disconnects viewer on BOTH --sub-- rooms!
+      expect(
+        (await api("DELETE", `/org/${orgId}/shares/${rootChat}/members/${viewerId}`, ownerTok)).status
+      ).toBe(200);
+      await expect.poll(() => viewerRootSubWs.getClosed!(), { timeout: 2000 }).toEqual({
+        code: 4403,
+        reason: "access_revoked"
+      });
+      await expect.poll(() => viewerChildSubWs.getClosed!(), { timeout: 2000 }).toEqual({
+        code: 4403,
+        reason: "access_revoked"
+      });
+      expect(driverRootSubWs.getClosed!()).toBeUndefined();
+      expect(driverChildSubWs.getClosed!()).toBeUndefined();
+
+      // 2. PUT share update (ownerDrivenReason) fans out /acl-sync to --sub-- ChatRoom's cached ACL!
+      expect(
+        (
+          await api("PUT", `/org/${orgId}/shares/${rootChat}`, ownerTok, {
+            ownerDrivenReason: "antigravity_consumer_oauth"
+          })
+        ).status
+      ).toBe(200);
+      const cachedSubAcl = await runInDurableObject(
+        env.CHAT_ROOMS.get(env.CHAT_ROOMS.idFromName(`chat2/${rootSub}`)),
+        (_inst, state) => {
+          const raw = getMeta(state.storage.sql, "aclState");
+          return raw ? (JSON.parse(raw) as { ownerDrivenReason?: string | null }) : null;
+        }
+      );
+      expect(cachedSubAcl?.ownerDrivenReason).toBe("antigravity_consumer_oauth");
+
+      // 3. Deleting the child chat deletes & purges childSub too, without leaking childSub into removedChatIds!
+      const delChildRes = await api(
+        "DELETE",
+        `/org/${orgId}/shares/children/${childChat}?reason=chat_deleted&purgeRoom=1`,
+        ownerTok
+      );
+      expect(delChildRes.status).toBe(200);
+      const delChildBody = (await delChildRes.json()) as { removedChatIds: string[] };
+      expect(delChildBody.removedChatIds).toEqual([childChat]);
+      await expect.poll(() => driverChildSubWs.getClosed!(), { timeout: 2000 }).toMatchObject({
+        code: 4403
+      });
+      const childSubAfterPurge = await api("GET", `/chat2/${childSub}/stats`, ownerTok);
+      expect(childSubAfterPurge.status).toBe(410);
+      await childSubAfterPurge.body?.cancel();
+
+      // 4. Org membership revocation closes driver's live WebSocket on rootSub!
+      await webhook("organization_membership.deleted", {
+        object: "organization_membership",
+        id: `om_${driverId}_${orgId}`,
+        user_id: driverId,
+        organization_id: orgId,
+        status: "inactive",
+        role: { slug: "member" },
+        created_at: "2026-10-01T10:00:00.000Z",
+        updated_at: "2026-10-02T10:00:00.000Z"
+      });
+      await expect.poll(() => driverRootSubWs.getClosed!(), { timeout: 2000 }).toEqual({
+        code: 4403,
+        reason: "membership_revoked"
+      });
+
+      // 5. Deleting the root share with chat_deleted cleans up share_subagents and purges rootSub!
+      expect(
+        (await api("DELETE", `/org/${orgId}/shares/${rootChat}?reason=chat_deleted&purgeRoom=1`, ownerTok)).status
+      ).toBe(200);
+      const remainingSubs = await runInDurableObject(orgStub, (_inst, state) =>
+        state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM share_subagents").one().n
+      );
+      expect(remainingSubs).toBe(0);
+      const rootSubAfterPurge = await api("GET", `/chat2/${rootSub}/stats`, ownerTok);
+      expect(rootSubAfterPurge.status).toBe(410);
+      await rootSubAfterPurge.body?.cancel();
+    } finally {
+      viewerRootSubWs.close?.();
+      viewerChildSubWs.close?.();
+      driverRootSubWs.close?.();
+      driverChildSubWs.close?.();
+    }
+  });
+
+  it("enqueues ORG_PURGE idempotently on WorkOS organization.deleted webhook and fails closed in isDeviceBlockedForUser (#34)", async () => {
+    const orgId = newId("org_whpurge34");
+    const adminId = newUserId("admin");
+    const memberId = newUserId("member");
+    const memberChatId = newId("chat_whpurge");
+    const memberDeviceId = newId("mac_whpurge");
+
+    await seedOrg(orgId, [
+      { userId: adminId, role: "admin" },
+      { userId: memberId, role: "member" }
+    ]);
+    const memberTok = bearerOf(memberId, orgId);
+
+    // Seed member's org-scoped registry, chat, device, and an org catalog blob.
+    const regRoom = env.REGISTRY_ROOMS.get(env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${memberId}`));
+    await runInDurableObject(regRoom, (_i, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO rows (kind, id, seq, deleted, del_hlc, fields, clocks) VALUES ('chats', ?, 1, 0, NULL, '{}', '{}')",
+        memberChatId
+      );
+      state.storage.sql.exec(
+        "INSERT INTO rows (kind, id, seq, deleted, del_hlc, fields, clocks) VALUES ('devices', ?, 2, 0, NULL, '{}', '{}')",
+        memberDeviceId
+      );
+    });
+
+    const chatInit = await SELF.fetch(`https://edge.test/chat2/${memberChatId}/rows?device=${memberDeviceId}&batchId=b1`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${memberTok}` },
+      body: new Uint8Array([1, 2])
+    });
+    expect(chatInit.status).toBe(200);
+    await chatInit.body?.cancel();
+
+    const devHost = await dialDeviceWs(`/org/${orgId}/device/${memberDeviceId}/ws?role=host`, memberTok);
+    expect(devHost.status).toBe(101);
+    devHost.close?.();
+
+    await env.BLOBS.put(`org-catalog/${orgId}/theme/t1/1.0.0.bin`, "catalog-blob");
+
+    // Verify OrgRoom is alive and device is NOT blocked before deletion.
+    const orgStub = env.ORG_ROOMS.get(env.ORG_ROOMS.idFromName(orgRoomName(orgId)));
+    expect(await orgStub.isDeviceBlockedForUser(memberDeviceId, memberId)).toBe(false);
+
+    // Deliver WorkOS organization.deleted webhook and observe ORG_PURGE workflow!
+    await using orgPurges = await introspectWorkflow(env.ORG_PURGE);
+    await webhook("organization.deleted", {
+      object: "organization",
+      id: orgId,
+      name: `Org ${orgId}`,
+      external_id: null,
+      domains: [],
+      created_at: "2026-10-01T10:00:00.000Z",
+      updated_at: "2026-10-04T10:00:00.000Z"
+    });
+
+    const instances = await orgPurges.get();
+    expect(instances).toHaveLength(1);
+    await instances[0]!.waitForStatus("complete");
+    const whInstanceStatus = await (await env.ORG_PURGE.get(`orgdel_wh_${orgId}`)).status();
+    expect(whInstanceStatus.status).toBe("complete");
+
+    // Duplicate WorkOS webhook retry MUST succeed idempotently (HTTP 200) without failing on duplicate workflow id!
+    await webhook("organization.deleted", {
+      object: "organization",
+      id: orgId,
+      name: `Org ${orgId}`,
+      external_id: null,
+      domains: [],
+      created_at: "2026-10-01T10:00:00.000Z",
+      updated_at: "2026-10-04T10:00:00.000Z"
+    });
+
+    // Org Vault purgeOrg was invoked, catalog blob deleted, member's org chat & registry purged!
+    const vaultCalls = await env.VAULT.calls();
+    expect(vaultCalls.some((c) => c.method === "purgeOrg" && c.args[0] === orgId)).toBe(true);
+    expect((await env.BLOBS.list({ prefix: `org-catalog/${orgId}/` })).objects).toHaveLength(0);
+    const chatAfter = await api("GET", `/chat2/${memberChatId}/stats`, memberTok);
+    expect(chatAfter.status).toBe(410);
+    await chatAfter.body?.cancel();
+
+    // OrgRoom.isDeviceBlockedForUser MUST fail closed (return true) once purged!
+    expect(await orgStub.isDeviceBlockedForUser(memberDeviceId, memberId)).toBe(true);
+    expect(await orgStub.isDeviceBlockedForUser("brand-new-device", adminId)).toBe(true);
+
+    // DeviceRoom routes under the purged org MUST fail closed with 403!
+    const hostRetry = await dialDeviceWs(`/org/${orgId}/device/brand-new-device/ws?role=host`, memberTok);
+    expect(hostRetry.status).toBe(403);
+    const statusRetry = await api("GET", `/org/${orgId}/device/brand-new-device/status`, memberTok);
+    expect(statusRetry.status).toBe(403);
+    await statusRetry.body?.cancel();
+    const nudgeRetry = await api("POST", `/org/${orgId}/device/brand-new-device/nudge`, memberTok, {
+      chatId: "any-chat"
+    });
+    expect(nudgeRetry.status).toBe(403);
+    await nudgeRetry.body?.cancel();
   });
 });

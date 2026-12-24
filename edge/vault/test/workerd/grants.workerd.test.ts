@@ -1,5 +1,8 @@
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { fromBase64Url } from "../../src/encoding";
+import { devicesStub } from "../../src/names";
 import { makeDevice } from "../support";
 import { enroll, nextTs, runnerCaller, setup, signedGrant, value, vault } from "./helpers";
 
@@ -143,6 +146,80 @@ describe("grants", () => {
     expect(
       await vault().putCredential(caller, "codex", { material: { key: "sk-not-codex" }, authorizedDevices: [] })
     ).toMatchObject({ ok: false, error: "bad_request" });
+  });
+
+  it("rejects non-canonical base64url trailing-bit encodings so revoked keys stay revoked and replay fence cannot reset", async () => {
+    const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const nonCanonicalVariants = (canonicalKey: string): string[] => {
+      expect(canonicalKey).toHaveLength(43);
+      const prefix = canonicalKey.slice(0, 42);
+      const lastIdx = BASE64URL.indexOf(canonicalKey[42]!);
+      expect(lastIdx & 0x03).toBe(0);
+      const raw = fromBase64Url(canonicalKey);
+      expect(raw).toHaveLength(32);
+      const variants = [1, 2, 3].map((bits) => `${prefix}${BASE64URL[lastIdx | bits]!}`);
+      for (const variant of variants) {
+        expect(variant).not.toBe(canonicalKey);
+        expect(fromBase64Url(variant)).toEqual(raw);
+      }
+      return variants;
+    };
+
+    const { userId, caller, device } = await withKey();
+
+    // 1. All 3 trailing-bit variants + padded base64url are rejected on fresh enrollment.
+    const fresh = await makeDevice("fresh-noncanon");
+    const freshVariants = nonCanonicalVariants(fresh.publicKey);
+    for (const badKey of [...freshVariants, `${fresh.publicKey}=`]) {
+      expect(
+        await vault().enrollDevice(caller, { deviceId: fresh.deviceId, kind: "laptop", publicKey: badKey })
+      ).toMatchObject({ ok: false, error: "bad_request", status: 400 });
+    }
+
+    // 2. Active device with an advanced replay fence: re-enrolling with non-canonical encodings
+    //    is rejected and cannot reset last_grant_ts to 0.
+    const ts1 = nextTs();
+    const firstGrantReq = await signedGrant(device, userId, "anthropic-key", ts1);
+    value(await vault().grant(caller, firstGrantReq));
+
+    const deviceVariants = nonCanonicalVariants(device.publicKey);
+    for (const badKey of [...deviceVariants, `${device.publicKey}=`]) {
+      expect(
+        await vault().enrollDevice(caller, { deviceId: device.deviceId, kind: "laptop", publicKey: badKey })
+      ).toMatchObject({ ok: false, error: "bad_request", status: 400 });
+    }
+
+    const fenceAfterBadReenroll = await runInDurableObject(devicesStub(env, userId), (_inst, state) =>
+      state.storage.sql
+        .exec<{ last_grant_ts: number }>("SELECT last_grant_ts FROM devices WHERE device_id = ?", device.deviceId)
+        .toArray()[0]!.last_grant_ts
+    );
+    expect(fenceAfterBadReenroll).toBe(ts1);
+    expect(await vault().grant(caller, firstGrantReq)).toMatchObject({ ok: false, error: "stale" });
+    expect(
+      await vault().grant(caller, await signedGrant(device, userId, "anthropic-key", ts1 - 1))
+    ).toMatchObject({ ok: false, error: "stale" });
+
+    // Canonical re-enrollment still succeeds and preserves last_grant_ts.
+    value(await vault().enrollDevice(caller, { deviceId: device.deviceId, kind: "laptop", publicKey: device.publicKey }));
+    expect(await vault().grant(caller, firstGrantReq)).toMatchObject({ ok: false, error: "stale" });
+
+    // 3. Revoked device key cannot be re-enrolled under non-canonical encoding (same or new deviceId).
+    value(await vault().revokeDevice(caller, device.deviceId));
+    for (const badKey of [...deviceVariants, `${device.publicKey}=`]) {
+      expect(
+        await vault().enrollDevice(caller, { deviceId: device.deviceId, kind: "laptop", publicKey: badKey })
+      ).toMatchObject({ ok: false, error: "bad_request", status: 400 });
+      expect(
+        await vault().enrollDevice(caller, { deviceId: "bypass-new-device", kind: "laptop", publicKey: badKey })
+      ).toMatchObject({ ok: false, error: "bad_request", status: 400 });
+    }
+    expect(
+      await vault().enrollDevice(caller, { deviceId: "bypass-new-device", kind: "laptop", publicKey: device.publicKey })
+    ).toMatchObject({ ok: false, error: "device_revoked", status: 403 });
+    expect(
+      await vault().grant(caller, await signedGrant(device, userId, "anthropic-key"))
+    ).toMatchObject({ ok: false, error: "device_revoked", status: 403 });
   });
 });
 
