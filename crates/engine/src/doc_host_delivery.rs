@@ -1,5 +1,85 @@
 use super::*;
 
+const INITIAL_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(500);
+const MAX_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_secs(16);
+const AWAITING_CREDITS_BACKOFF: std::time::Duration = std::time::Duration::from_secs(60);
+const DELIVERY_ATTEMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeliverOutcome {
+    Delivered,
+    AwaitingCredits,
+    Retryable,
+    Fatal,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RetryState {
+    next_attempt_at: tokio::time::Instant,
+    backoff: std::time::Duration,
+    awaiting_credits: bool,
+}
+
+fn record_outcome(
+    retry: &mut HashMap<String, RetryState>,
+    chat: String,
+    outcome: DeliverOutcome,
+    now: tokio::time::Instant,
+) {
+    match outcome {
+        DeliverOutcome::Delivered | DeliverOutcome::Fatal => {
+            retry.remove(&chat);
+        }
+        DeliverOutcome::AwaitingCredits => {
+            retry.insert(
+                chat,
+                RetryState {
+                    next_attempt_at: now + AWAITING_CREDITS_BACKOFF,
+                    backoff: AWAITING_CREDITS_BACKOFF,
+                    awaiting_credits: true,
+                },
+            );
+        }
+        DeliverOutcome::Retryable => {
+            let delay = match retry.get(&chat) {
+                Some(prev) if !prev.awaiting_credits => {
+                    (prev.backoff * 2).min(MAX_RETRY_BACKOFF)
+                }
+                _ => INITIAL_RETRY_BACKOFF,
+            };
+            retry.insert(
+                chat,
+                RetryState {
+                    next_attempt_at: now + delay,
+                    backoff: delay,
+                    awaiting_credits: false,
+                },
+            );
+        }
+    }
+}
+
+async fn recv_optional(rx: &mut Option<tokio::sync::broadcast::Receiver<()>>) {
+    let Some(rx) = rx.as_mut() else {
+        return std::future::pending().await;
+    };
+    loop {
+        match rx.recv().await {
+            Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => return,
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                return std::future::pending().await;
+            }
+        }
+    }
+}
+
+async fn sleep_until_opt(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(instant) => tokio::time::sleep_until(instant).await,
+        None => std::future::pending().await,
+    }
+}
+
 impl DocHost {
     pub(super) fn spawn_remote_wake_delivery(&self) {
         if self.inner.config.edge.is_none() {
@@ -11,33 +91,86 @@ impl DocHost {
         self.spawn_worker(async move {
             let mut tasks = tokio::task::JoinSet::new();
             let mut active = HashSet::new();
+            let mut retry: HashMap<String, RetryState> = HashMap::new();
             let mut after = String::new();
             let mut last_pass: Option<tokio::time::Instant> = None;
+            let mut paused = false;
+            let mut wake = None;
+            let mut online = None;
             loop {
                 if let Some(last) = last_pass {
+                    if !retry.is_empty() && wake.is_none() {
+                        wake = Some(cielon_sync::wake::subscribe());
+                        online = Some(cielon_sync::wake::subscribe_online());
+                    }
+                    let next_retry = if !paused && active.len() < 8 {
+                        retry
+                            .iter()
+                            .filter(|(chat, _)| !active.contains(*chat))
+                            .map(|(_, state)| state.next_attempt_at)
+                            .min()
+                    } else {
+                        None
+                    };
                     tokio::select! {
                         _ = kick.notified() => {}
                         Ok(()) = jobs.changed() => {}
-                        Some(result) = tasks.join_next(), if !tasks.is_empty() => {
-                            if let Ok(chat) = result {
-                                active.remove(&chat);
+                        _ = recv_optional(&mut wake), if !retry.is_empty() => {
+                            let now = tokio::time::Instant::now();
+                            for state in retry.values_mut() {
+                                state.next_attempt_at = now;
+                                if !state.awaiting_credits {
+                                    state.backoff = INITIAL_RETRY_BACKOFF;
+                                }
                             }
                         }
+                        _ = recv_optional(&mut online), if !retry.is_empty() => {
+                            let now = tokio::time::Instant::now();
+                            for state in retry.values_mut() {
+                                state.next_attempt_at = now;
+                                if !state.awaiting_credits {
+                                    state.backoff = INITIAL_RETRY_BACKOFF;
+                                }
+                            }
+                        }
+                        Some(result) = tasks.join_next(), if !tasks.is_empty() => {
+                            if let Ok((chat, outcome)) = result {
+                                active.remove(&chat);
+                                record_outcome(
+                                    &mut retry,
+                                    chat,
+                                    outcome,
+                                    tokio::time::Instant::now(),
+                                );
+                            }
+                        }
+                        _ = sleep_until_opt(next_retry), if next_retry.is_some() => {}
                     }
                     tokio::time::sleep_until(last + SYNC_PASS_SPACING).await;
                 }
                 last_pass = Some(tokio::time::Instant::now());
                 jobs.borrow_and_update();
                 while let Some(result) = tasks.try_join_next() {
-                    if let Ok(chat) = result {
+                    if let Ok((chat, outcome)) = result {
                         active.remove(&chat);
+                        record_outcome(
+                            &mut retry,
+                            chat,
+                            outcome,
+                            tokio::time::Instant::now(),
+                        );
                     }
                 }
                 let Some(inner) = weak.upgrade() else { return };
                 let host = DocHost { inner };
-                let mut wrapped = after.is_empty();
-                while host.workspace().is_some()
+                let can_deliver = host.workspace().is_some()
                     && host.inner.config.edge.is_some()
+                    && !host.inner.edge_disconnected.load(Ordering::Acquire);
+                paused = !can_deliver;
+                let mut wrapped = after.is_empty();
+                let mut full_scan_seen: Option<HashSet<String>> =
+                    after.is_empty().then(HashSet::new);
+                while can_deliver
                     && !host.inner.edge_disconnected.load(Ordering::Acquire)
                     && active.len() < 8
                 {
@@ -51,23 +184,41 @@ impl DocHost {
                         Ok(page) => {
                             let full = page.len() == 32;
                             let mut capped = false;
+                            let now = tokio::time::Instant::now();
                             for chat in page {
+                                if let Some(seen) = full_scan_seen.as_mut() {
+                                    seen.insert(chat.clone());
+                                }
                                 if active.len() >= 8 {
+                                    full_scan_seen = None;
                                     capped = true;
                                     break;
                                 }
                                 after = chat.clone();
+                                if retry
+                                    .get(&chat)
+                                    .is_some_and(|state| state.next_attempt_at > now)
+                                {
+                                    continue;
+                                }
                                 if !active.insert(chat.clone()) {
                                     continue;
                                 }
+                                let was_awaiting_credits = retry
+                                    .get(&chat)
+                                    .is_some_and(|state| state.awaiting_credits);
                                 let weak = weak.clone();
                                 tasks.spawn(async move {
-                                    let _ = tokio::time::timeout(
-                                        std::time::Duration::from_secs(12),
-                                        deliver(weak, &chat),
+                                    let outcome = match tokio::time::timeout(
+                                        DELIVERY_ATTEMPT_TIMEOUT,
+                                        deliver_once(weak, &chat, was_awaiting_credits),
                                     )
-                                    .await;
-                                    chat
+                                    .await
+                                    {
+                                        Ok(outcome) => outcome,
+                                        Err(_) => DeliverOutcome::Retryable,
+                                    };
+                                    (chat, outcome)
                                 });
                             }
                             if capped {
@@ -76,9 +227,15 @@ impl DocHost {
                             if !full {
                                 after.clear();
                                 if wrapped {
+                                    if let Some(seen) = full_scan_seen.take() {
+                                        retry.retain(|chat, _| {
+                                            active.contains(chat) || seen.contains(chat)
+                                        });
+                                    }
                                     break;
                                 }
                                 wrapped = true;
+                                full_scan_seen = Some(HashSet::new());
                             }
                         }
                         Err(err) => {
@@ -95,124 +252,106 @@ impl DocHost {
     }
 }
 
-async fn deliver(weak: std::sync::Weak<DocHostInner>, chat: &str) {
-    const AWAITING_CREDITS: std::time::Duration = std::time::Duration::from_secs(60);
-    let mut backoff = std::time::Duration::from_millis(500);
-    let mut awaiting_credits = false;
-    loop {
-        let Some(inner) = weak.upgrade() else { return };
-        let host = DocHost { inner };
-        let Ok(Some(version)) = host.inner.store.sync_job_version(chat, "remote-wake") else {
-            return;
-        };
-        let Some(edge) = host.inner.config.edge.clone() else {
-            return;
-        };
-        if host.inner.edge_disconnected.load(Ordering::Acquire) {
-            return;
-        }
-        let Some(target) = host.remote_host_for(chat) else {
-            if host
-                .workspace()
-                .is_some_and(|w| w.sync_status().is_some_and(|s| s.synced))
-            {
-                let _ = host
-                    .inner
-                    .store
-                    .complete_sync_job(chat, "remote-wake", version);
-                return;
-            }
-            drop(host);
-            tokio::time::sleep(backoff).await;
-            continue;
-        };
-        if host.is_non_owner_local_share(chat) {
-            // Edge refuses direct /device/{target}/nudge from non-owners on
-            // local shared hosts; chat-room wakes the host server-side when
-            // synced rows land.
+async fn deliver_once(
+    weak: std::sync::Weak<DocHostInner>,
+    chat: &str,
+    was_awaiting_credits: bool,
+) -> DeliverOutcome {
+    let Some(inner) = weak.upgrade() else {
+        return DeliverOutcome::Fatal;
+    };
+    let host = DocHost { inner };
+    let Ok(Some(version)) = host.inner.store.sync_job_version(chat, "remote-wake") else {
+        return DeliverOutcome::Delivered;
+    };
+    let Some(edge) = host.inner.config.edge.clone() else {
+        return DeliverOutcome::Fatal;
+    };
+    if host.inner.edge_disconnected.load(Ordering::Acquire) {
+        return DeliverOutcome::Fatal;
+    }
+    let Some(target) = host.remote_host_for(chat) else {
+        if host
+            .workspace()
+            .is_some_and(|w| w.sync_status().is_some_and(|s| s.synced))
+        {
             let _ = host
                 .inner
                 .store
                 .complete_sync_job(chat, "remote-wake", version);
-            return;
+            return DeliverOutcome::Delivered;
         }
-        let rows_flushed = host.inner.store.has_pending_chat_updates(chat).ok() == Some(false);
-        let sent = async {
-            let bearer = edge.bearer().await?;
-            let url = format!("{}/device/{target}/nudge", edge.url.trim_end_matches('/'));
-            let mut req = host
-                .inner
-                .http
-                .post(url)
-                .bearer_auth(bearer)
-                .json(&serde_json::json!({ "chatId": chat }))
-                .timeout(std::time::Duration::from_secs(10));
-            if edge.org_id.as_deref().is_some_and(|o| !o.is_empty()) {
-                req = req.header("x-zeron-device-v3", "1");
-            }
-            req.send()
-                .await
-                .map_err(|err| EngineError::Other(describe_http_error(err)))
-        }
-        .await;
-        let accepted = match sent {
-            Ok(response) if response.status().is_success() => {
-                awaiting_credits = false;
-                true
-            }
-            Ok(response) if matches!(response.status().as_u16(), 400 | 403) => {
-                tracing::warn!(%chat, device = %target, status = response.status().as_u16(), "remote host wake refused; not retrying");
-                true
-            }
-            Ok(response) if response.status().as_u16() == 402 => {
-                if !awaiting_credits {
-                    tracing::warn!(%chat, device = %target, "Cloud wake refused: out of credits; retrying once credits are added");
-                }
-                awaiting_credits = true;
-                false
-            }
-            Ok(response) => {
-                tracing::debug!(%chat, device = %target, status = response.status().as_u16(), "remote host wake retrying");
-                false
-            }
-            Err(err) => {
-                tracing::debug!(%chat, device = %target, %err, "remote host wake retrying");
-                false
-            }
-        };
-        if rows_flushed
-            && accepted
-            && host.inner.store.has_pending_chat_updates(chat).ok() == Some(false)
-        {
-            match host
-                .inner
-                .store
-                .complete_sync_job(chat, "remote-wake", version)
-            {
-                Ok(())
-                    if host.inner.store.sync_job_version(chat, "remote-wake").ok()
-                        == Some(None) =>
-                {
-                    return;
-                }
-                Ok(()) => {}
-                Err(err) => tracing::warn!(%err, %chat, "remote wake completion failed"),
-            }
-        }
-        drop(host);
-        let mut wake = cielon_sync::wake::subscribe();
-        let mut online = cielon_sync::wake::subscribe_online();
-        tokio::select! {
-            _ = tokio::time::sleep(backoff) => {},
-            _ = wake.recv() => {},
-            _ = online.recv() => {},
-        }
-        backoff = if awaiting_credits {
-            AWAITING_CREDITS
-        } else {
-            (backoff * 2).min(std::time::Duration::from_secs(16))
-        };
+        return DeliverOutcome::Retryable;
+    };
+    if host.is_non_owner_local_share(chat) {
+        // Edge refuses direct /device/{target}/nudge from non-owners on
+        // local shared hosts; chat-room wakes the host server-side when
+        // synced rows land.
+        let _ = host
+            .inner
+            .store
+            .complete_sync_job(chat, "remote-wake", version);
+        return DeliverOutcome::Delivered;
     }
+    let rows_flushed = host.inner.store.has_pending_chat_updates(chat).ok() == Some(false);
+    let sent = async {
+        let bearer = edge.bearer().await?;
+        let url = format!("{}/device/{target}/nudge", edge.url.trim_end_matches('/'));
+        let mut req = host
+            .inner
+            .http
+            .post(url)
+            .bearer_auth(bearer)
+            .json(&serde_json::json!({ "chatId": chat }))
+            .timeout(std::time::Duration::from_secs(10));
+        if edge.org_id.as_deref().is_some_and(|o| !o.is_empty()) {
+            req = req.header("x-zeron-device-v3", "1");
+        }
+        req.send()
+            .await
+            .map_err(|err| EngineError::Other(describe_http_error(err)))
+    }
+    .await;
+    let completion_outcome = match sent {
+        Ok(response) if response.status().is_success() => Some(DeliverOutcome::Delivered),
+        Ok(response) if matches!(response.status().as_u16(), 400 | 403) => {
+            tracing::warn!(%chat, device = %target, status = response.status().as_u16(), "remote host wake refused; not retrying");
+            Some(DeliverOutcome::Fatal)
+        }
+        Ok(response) if response.status().as_u16() == 402 => {
+            if !was_awaiting_credits {
+                tracing::warn!(%chat, device = %target, "Cloud wake refused: out of credits; retrying once credits are added");
+            }
+            return DeliverOutcome::AwaitingCredits;
+        }
+        Ok(response) => {
+            tracing::debug!(%chat, device = %target, status = response.status().as_u16(), "remote host wake retrying");
+            return DeliverOutcome::Retryable;
+        }
+        Err(err) => {
+            tracing::debug!(%chat, device = %target, %err, "remote host wake retrying");
+            return DeliverOutcome::Retryable;
+        }
+    };
+    if let Some(done_outcome) = completion_outcome
+        && rows_flushed
+        && host.inner.store.has_pending_chat_updates(chat).ok() == Some(false)
+    {
+        match host
+            .inner
+            .store
+            .complete_sync_job(chat, "remote-wake", version)
+        {
+            Ok(())
+                if host.inner.store.sync_job_version(chat, "remote-wake").ok() == Some(None) =>
+            {
+                return done_outcome;
+            }
+            Ok(()) => {}
+            Err(err) => tracing::warn!(%err, %chat, "remote wake completion failed"),
+        }
+    }
+    DeliverOutcome::Retryable
 }
 
 #[cfg(test)]
@@ -621,6 +760,128 @@ mod tests {
                 .is_none()
         );
         assert_eq!(nudges.load(Ordering::SeqCst), 0);
+
+        host.shutdown_workers().await;
+        server.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn http_402_backs_off_to_60s_and_does_not_refire_every_12s() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let edge = format!("http://{}", listener.local_addr().unwrap());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let status = Arc::new(AtomicUsize::new(402));
+        let count = attempts.clone();
+        let code = status.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let count = count.clone();
+                let code = code.clone();
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buf = [0; 4096];
+                    loop {
+                        let n = stream.read(&mut buf).await.unwrap();
+                        if n == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&buf[..n]);
+                        if request.windows(4).any(|s| s == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let response = format!(
+                        "HTTP/1.1 {} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        code.load(Ordering::SeqCst)
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let workspace = WorkspaceHost::open(
+            store.clone(),
+            crate::workspace_host::WorkspaceHostConfig {
+                device_id: "sender".into(),
+                device_name: "Sender".into(),
+                platform: "linux".into(),
+                org_id: "org".into(),
+                user_id: "user".into(),
+                edge: None,
+                local_only: false,
+            },
+        )
+        .unwrap();
+        workspace
+            .create_chat("billing", None, Some("remote"), None, None)
+            .unwrap();
+        let host = DocHost::new(
+            store.clone(),
+            DocHostConfig {
+                device_id: "sender".into(),
+                default_harness: HarnessId::Mock,
+                edge: Some(EdgeConfig::with_static_token(&edge, "test")),
+            },
+        );
+        host.set_workspace(workspace);
+        host.nudge_remote_host("billing");
+
+        // Wait for the initial attempt that receives HTTP 402.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while attempts.load(Ordering::SeqCst) < 1 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("initial wake attempt should fire");
+
+        // Advance across multiple 12s windows (up to 55s); must NOT re-fire before 60s.
+        for _ in 0..55 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            1,
+            "HTTP 402 must hold 60s backoff and must not re-fire every 12s"
+        );
+
+        // Passing the 60s mark triggers the second attempt (which also receives 402).
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while attempts.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("second wake attempt should fire after 60s backoff");
+
+        // Second 402 must ALSO hold 60s backoff (not reset to 500ms or 12s).
+        for _ in 0..50 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            2,
+            "consecutive HTTP 402 must keep 60s backoff"
+        );
+
+        // Once credits are restored (HTTP 200), the next 60s retry completes the sync job.
+        status.store(200, Ordering::SeqCst);
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while store
+                .sync_job_version("billing", "remote-wake")
+                .unwrap()
+                .is_some()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("wake should complete once edge returns 200");
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
 
         host.shutdown_workers().await;
         server.abort();

@@ -997,6 +997,27 @@ impl Drop for DispatchGuard {
     }
 }
 
+struct ExecutingGuard<'a> {
+    executing: &'a Mutex<HashSet<String>>,
+    id: String,
+}
+
+impl<'a> ExecutingGuard<'a> {
+    fn acquire(executing: &'a Mutex<HashSet<String>>, id: String) -> Option<Self> {
+        if lock(executing).insert(id.clone()) {
+            Some(Self { executing, id })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for ExecutingGuard<'_> {
+    fn drop(&mut self) {
+        lock(self.executing).remove(&self.id);
+    }
+}
+
 pub struct DocWriter {
     doc: Arc<SessionDoc>,
     writers: Arc<AtomicUsize>,
@@ -7922,7 +7943,13 @@ impl DocHost {
         chat_id: &str,
         mut entry: SessionCommandEntry,
     ) -> Result<&'static str, EngineError> {
+        let Some(_dispatch) = self.dispatch_guard() else {
+            return Err(EngineError::Other("engine work held".into()));
+        };
         self.ensure_writable(chat_id)?;
+        if !self.is_host(chat_id) {
+            return Err(EngineError::Other("not chat host".into()));
+        }
         if let Some((device, grant)) = self.queue_peer() {
             // Keep the verified issuer through any deferred delivery. The
             // relay still requires a matching Edge author for the command.
@@ -7978,11 +8005,12 @@ impl DocHost {
         if matches!(disposition, CommandDisposition::Skip) {
             return Ok("duplicate");
         }
-        if !lock(&self.inner.executing).insert(entry.id.clone()) {
+        let Some(_executing) = ExecutingGuard::acquire(&self.inner.executing, entry.id.clone())
+        else {
             return Ok("duplicate");
-        }
+        };
         let marked = self.inner.store.mark_processed(&entry.id);
-        let result = match marked {
+        match marked {
             Err(err) => Err(err.into()),
             Ok(false) => Ok("duplicate"),
             Ok(true) => match disposition {
@@ -8032,9 +8060,7 @@ impl DocHost {
                     }
                 },
             },
-        };
-        lock(&self.inner.executing).remove(&entry.id);
-        result
+        }
     }
 
     async fn push_attachments(
@@ -8694,21 +8720,21 @@ impl DocHost {
                         self.arm_attachment_wait(handle);
                         return;
                     }
-                    if !lock(&self.inner.executing).insert(entry.id.clone()) {
+                    let Some(_executing) =
+                        ExecutingGuard::acquire(&self.inner.executing, entry.id.clone())
+                    else {
                         skipped.insert(entry.id.clone());
                         continue;
-                    }
+                    };
                     match self.inner.store.mark_processed(&entry.id) {
                         Ok(true) => {}
                         Ok(false) => {
-                            lock(&self.inner.executing).remove(&entry.id);
                             skipped.insert(entry.id.clone());
                             continue;
                         }
                         Err(err) => {
                             tracing::error!(chat = %handle.chat_id, error = %err,
                                 "processed-ledger write failed; halting drain");
-                            lock(&self.inner.executing).remove(&entry.id);
                             return;
                         }
                     }
@@ -8721,24 +8747,23 @@ impl DocHost {
                         SessionCommandStatus::Rejected,
                         Some("attachments never arrived"),
                     );
-                    lock(&self.inner.executing).remove(&entry.id);
                     continue;
                 }
             }
-            if !lock(&self.inner.executing).insert(entry.id.clone()) {
+            let Some(_executing) =
+                ExecutingGuard::acquire(&self.inner.executing, entry.id.clone())
+            else {
                 skipped.insert(entry.id.clone());
                 continue;
-            }
+            };
             match self.inner.store.mark_processed(&entry.id) {
                 Ok(true) => {}
                 Ok(false) => {
-                    lock(&self.inner.executing).remove(&entry.id);
                     skipped.insert(entry.id.clone());
                     continue;
                 }
                 Err(err) => {
                     tracing::error!(chat = %handle.chat_id, error = %err, "processed-ledger write failed; halting drain");
-                    lock(&self.inner.executing).remove(&entry.id);
                     return;
                 }
             }
@@ -8768,7 +8793,6 @@ impl DocHost {
                     self.resolve_command(handle, &entry.id, status, resolution.as_deref());
                 }
             }
-            lock(&self.inner.executing).remove(&entry.id);
         }
     }
 
@@ -20173,6 +20197,195 @@ mod m3_co_driving_tests {
             "expected shared access has ended, got {err_q_unshared:?}"
         );
         assert!(prompts.lock().unwrap().is_empty());
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn ingest_relayed_command_and_drain_clean_up_executing_on_cancellation() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().to_string_lossy().into_owned();
+        let registry = Arc::new(HarnessRegistry::new());
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Mock,
+            None,
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+        let chat_id = "c-relay-cancel";
+        core.workspace
+            .create_chat(chat_id, None, Some(&core.device_id), None, Some(cwd.clone()))
+            .unwrap();
+        let handle = core.doc_host.open(chat_id).unwrap();
+
+        // Hold drain_lock so Interrupt commands suspend inside interrupt_and_pause_queue
+        // right after ExecutingGuard has inserted entry.id into self.inner.executing.
+        let _drain_lock = handle.drain_lock.lock().await;
+
+        let relay_entry = SessionCommandEntry {
+            id: "relay-cancel-1".into(),
+            payload: SessionCommandPayload::Interrupt {},
+            issued_by: core.device_id.clone(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: Some(now_ms() + 60_000),
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        let host = core.doc_host.clone();
+        let relay_task = tokio::spawn(async move {
+            host.ingest_relayed_command(chat_id, relay_entry).await
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !lock(&core.doc_host.inner.executing).contains("relay-cancel-1") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("ingest_relayed_command should enter executing state");
+        relay_task.abort();
+        let _ = relay_task.await;
+        assert!(
+            !lock(&core.doc_host.inner.executing).contains("relay-cancel-1"),
+            "cancelling ingest_relayed_command mid-await must remove entry.id from executing"
+        );
+
+        // Verify the same cancel-safety for drain_commands using a Run command
+        // suspended in await_earlier_controls behind an in-flight control command.
+        // Hold work while seeding Loro so the doc watcher (controls_only) cannot race.
+        drop(_drain_lock);
+        core.doc_host.hold_work();
+        let ctrl_blocker = SessionCommandEntry {
+            id: "ctrl-blocker-1".into(),
+            payload: SessionCommandPayload::Interrupt {},
+            issued_by: core.device_id.clone(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: Some(now_ms() + 60_000),
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        core.doc_host
+            .inner
+            .store
+            .mark_processed(&ctrl_blocker.id)
+            .unwrap();
+        lock(&core.doc_host.inner.executing).insert(ctrl_blocker.id.clone());
+        handle.doc().queue_command(&ctrl_blocker).unwrap();
+
+        let drain_entry = SessionCommandEntry {
+            id: "drain-cancel-1".into(),
+            payload: SessionCommandPayload::Run {
+                request: dummy_run_req(&cwd, "cancel mid-drain"),
+                message_id: "msg-drain-cancel-1".into(),
+            },
+            issued_by: core.device_id.clone(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: Some(now_ms() + 60_000),
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+        handle.doc().queue_command(&drain_entry).unwrap();
+        tokio::task::yield_now().await;
+        assert!(!lock(&core.doc_host.inner.executing).contains("drain-cancel-1"));
+        core.doc_host.inner.quiesced.store(false, Ordering::SeqCst);
+
+        let host = core.doc_host.clone();
+        let handle_for_drain = handle.clone();
+        let drain_task = tokio::spawn(async move {
+            host.drain_commands(&handle_for_drain).await;
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !lock(&core.doc_host.inner.executing).contains("drain-cancel-1") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("drain_commands should enter executing state");
+        drain_task.abort();
+        let _ = drain_task.await;
+        assert!(
+            !lock(&core.doc_host.inner.executing).contains("drain-cancel-1"),
+            "cancelling drain_commands mid-await must remove entry.id from executing"
+        );
+        lock(&core.doc_host.inner.executing).remove(&ctrl_blocker.id);
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn ingest_relayed_command_refuses_when_work_held_or_not_host() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().to_string_lossy().into_owned();
+        let registry = Arc::new(HarnessRegistry::new());
+        let core = crate::EngineCore::assemble_with_identity(
+            root.path(),
+            registry,
+            HarnessId::Mock,
+            None,
+            "org-1",
+            "u-owner",
+        )
+        .unwrap();
+        let local_chat = "c-relay-local";
+        let remote_chat = "c-relay-remote";
+        core.workspace
+            .create_chat(local_chat, None, Some(&core.device_id), None, Some(cwd.clone()))
+            .unwrap();
+        core.workspace
+            .create_chat(remote_chat, None, Some("other-host-device"), None, Some(cwd))
+            .unwrap();
+
+        let make_entry = |id: &str| SessionCommandEntry {
+            id: id.into(),
+            payload: SessionCommandPayload::Interrupt {},
+            issued_by: core.device_id.clone(),
+            issued_at: now_ms(),
+            based_on: None,
+            expires_at: Some(now_ms() + 60_000),
+            status: SessionCommandStatus::Pending,
+            resolution: None,
+            author_user_id: None,
+            verified_by_edge: None,
+        };
+
+        // 1. Work held via hold_work() must refuse before executing or marking processed.
+        core.doc_host.hold_work();
+        let held_err = core
+            .doc_host
+            .ingest_relayed_command(local_chat, make_entry("relay-while-held"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&held_err, EngineError::Other(msg) if msg.contains("engine work held")),
+            "expected engine work held error, got {held_err:?}"
+        );
+        assert!(!core.doc_host.inner.store.is_processed("relay-while-held").unwrap());
+        assert!(!lock(&core.doc_host.inner.executing).contains("relay-while-held"));
+
+        // 2. After lifting quiesce, a non-host device must still refuse relayed commands.
+        core.doc_host.lift_quiesce();
+        let non_host_err = core
+            .doc_host
+            .ingest_relayed_command(remote_chat, make_entry("relay-non-host"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&non_host_err, EngineError::Other(msg) if msg.contains("not chat host")),
+            "expected not chat host error, got {non_host_err:?}"
+        );
+        assert!(!core.doc_host.inner.store.is_processed("relay-non-host").unwrap());
+        assert!(!lock(&core.doc_host.inner.executing).contains("relay-non-host"));
 
         core.shutdown().await;
     }
