@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
     net::IpAddr,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -37,6 +37,7 @@ pub struct OutgoingSignal {
 }
 struct Peer {
     session: String,
+    initiator: bool,
     pc: Arc<dyn PeerConnection>,
     ready: watch::Receiver<Option<Mux>>,
     gathered: watch::Receiver<bool>,
@@ -46,10 +47,43 @@ impl Peer {
     fn is_open(&self) -> bool {
         !self.stop.is_cancelled() && self.ready.borrow().as_ref().is_some_and(|mux| !mux.is_closed())
     }
+    fn is_dead(&self) -> bool {
+        self.stop.is_cancelled() || self.ready.borrow().as_ref().is_some_and(Mux::is_closed)
+    }
     async fn close(&self) {
         self.stop.cancel();
         let _ = self.pc.close().await;
     }
+}
+
+fn prune_dead(peers: &mut HashMap<String, Arc<Peer>>) -> Vec<Arc<Peer>> {
+    let dead_keys: Vec<String> = peers
+        .iter()
+        .filter(|(_, peer)| peer.is_dead())
+        .map(|(k, _)| k.clone())
+        .collect();
+    dead_keys
+        .into_iter()
+        .filter_map(|k| peers.remove(&k))
+        .collect()
+}
+
+/// Edge rewrites non-publisher shared-chat viewer device IDs to `viewer_<16-hex-user-hash>_<suffix>`
+/// without sending the assigned ID back to the viewer. Because publishers never initiate signaling
+/// in shared-chat rooms, accept the viewer's chosen WebRTC role for rewritten viewer IDs while
+/// preserving strict lexicographic tiebreak for symmetric org peers.
+fn is_rewritten_shared_chat_viewer(device: &str) -> bool {
+    let Some(rest) = device.strip_prefix("viewer_") else {
+        return false;
+    };
+    let Some((hash, suffix)) = rest.split_once('_') else {
+        return false;
+    };
+    hash.len() == 16
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        && !suffix.is_empty()
 }
 struct Inner {
     device: String,
@@ -132,6 +166,9 @@ impl Peers {
             initiator,
             stop: stop.clone(),
             changed: self.0.changed.clone(),
+            inner: Arc::downgrade(&self.0),
+            device: device.to_owned(),
+            session: session.clone(),
         });
         let pc: Arc<dyn PeerConnection> = Arc::new(
             PeerConnectionBuilder::new()
@@ -156,6 +193,7 @@ impl Peers {
         tracing::debug!(initiator, "created preview peer");
         Ok(Arc::new(Peer {
             session,
+            initiator,
             pc,
             ready: receiver,
             gathered: gathering,
@@ -192,22 +230,77 @@ impl Peers {
         );
         Ok(description)
     }
-    async fn offer(&self, device: &str, session: String, requested: bool) -> anyhow::Result<()> {
-        let mut peers = self.0.peers.lock().await;
-        if let Some(existing) = peers.get(device) {
-            if !existing.stop.is_cancelled() && (!requested || existing.session == session) {
-                return Ok(());
+    async fn remove_exact(&self, device: &str, peer: &Arc<Peer>) {
+        let removed = {
+            let mut peers = self.0.peers.lock().await;
+            if peers.get(device).is_some_and(|p| Arc::ptr_eq(p, peer)) {
+                peers.remove(device)
+            } else {
+                None
             }
+        };
+        if let Some(removed) = removed {
+            removed.close().await;
+        } else {
+            peer.close().await;
         }
-        anyhow::ensure!(
-            peers.len() < 16 || peers.contains_key(device),
-            "too many preview peers"
-        );
-        let peer = self.create(device, session, true).await?;
-        if let Some(old) = peers.insert(device.into(), peer.clone()) {
+    }
+    async fn offer(&self, device: &str, session: String, requested: bool) -> anyhow::Result<()> {
+        let dead = {
+            let mut peers = self.0.peers.lock().await;
+            let dead = prune_dead(&mut peers);
+            if let Some(existing) = peers.get(device) {
+                if !existing.is_dead() && (!requested || existing.session == session) {
+                    drop(peers);
+                    for p in dead {
+                        p.close().await;
+                    }
+                    return Ok(());
+                }
+            }
+            if peers.len() >= 16 && !peers.contains_key(device) {
+                drop(peers);
+                for p in dead {
+                    p.close().await;
+                }
+                anyhow::bail!("too many preview peers");
+            }
+            dead
+        };
+        for p in dead {
+            p.close().await;
+        }
+        let peer = self.create(device, session.clone(), true).await?;
+        let (old, dead_after, keep_existing, too_many) = {
+            let mut peers = self.0.peers.lock().await;
+            let dead_after = prune_dead(&mut peers);
+            if self.0.stop.is_cancelled() {
+                (None, dead_after, true, false)
+            } else if let Some(existing) = peers.get(device)
+                && !existing.is_dead()
+                && (!requested || existing.session == session)
+            {
+                (None, dead_after, true, false)
+            } else if peers.len() >= 16 && !peers.contains_key(device) {
+                (None, dead_after, false, true)
+            } else {
+                (peers.insert(device.into(), peer.clone()), dead_after, false, false)
+            }
+        };
+        for p in dead_after {
+            p.close().await;
+        }
+        if keep_existing {
+            peer.close().await;
+            return Ok(());
+        }
+        if too_many {
+            peer.close().await;
+            anyhow::bail!("too many preview peers");
+        }
+        if let Some(old) = old {
             old.close().await;
         }
-        drop(peers);
         let result = async {
             let sdp = self.description(&peer, true).await?;
             self.send(
@@ -222,7 +315,7 @@ impl Peers {
         }
         .await;
         if result.is_err() {
-            peer.close().await;
+            self.remove_exact(device, &peer).await;
         }
         result
     }
@@ -231,29 +324,66 @@ impl Peers {
             device != self.0.device && !signal.session.is_empty() && signal.session.len() <= 128,
             "invalid preview pairing"
         );
+        let rewritten_viewer = is_rewritten_shared_chat_viewer(device);
         match signal.kind.as_str() {
             "connect" => {
                 anyhow::ensure!(
-                    self.0.device.as_str() < device && signal.sdp.is_none(),
+                    (self.0.device.as_str() < device || rewritten_viewer) && signal.sdp.is_none(),
                     "invalid preview initiator"
                 );
                 self.offer(device, signal.session, true).await?;
             }
             "offer" => {
                 anyhow::ensure!(
-                    device < self.0.device.as_str(),
+                    device < self.0.device.as_str() || rewritten_viewer,
                     "invalid preview offer sender"
                 );
-                let mut peers = self.0.peers.lock().await;
-                anyhow::ensure!(
-                    peers.len() < 16 || peers.contains_key(device),
-                    "too many preview peers"
-                );
+                let dead = {
+                    let mut peers = self.0.peers.lock().await;
+                    let dead = prune_dead(&mut peers);
+                    if peers.len() >= 16 && !peers.contains_key(device) {
+                        drop(peers);
+                        for p in dead {
+                            p.close().await;
+                        }
+                        anyhow::bail!("too many preview peers");
+                    }
+                    dead
+                };
+                for p in dead {
+                    p.close().await;
+                }
                 let peer = self.create(device, signal.session, false).await?;
-                if let Some(old) = peers.insert(device.into(), peer.clone()) {
+                let (old, dead_after, stopped, too_many) = {
+                    let mut peers = self.0.peers.lock().await;
+                    let dead_after = prune_dead(&mut peers);
+                    if self.0.stop.is_cancelled() {
+                        (None, dead_after, true, false)
+                    } else if peers.len() >= 16 && !peers.contains_key(device) {
+                        (None, dead_after, false, true)
+                    } else {
+                        (
+                            peers.insert(device.into(), peer.clone()),
+                            dead_after,
+                            false,
+                            false,
+                        )
+                    }
+                };
+                for p in dead_after {
+                    p.close().await;
+                }
+                if stopped {
+                    peer.close().await;
+                    anyhow::bail!("preview networking stopped");
+                }
+                if too_many {
+                    peer.close().await;
+                    anyhow::bail!("too many preview peers");
+                }
+                if let Some(old) = old {
                     old.close().await;
                 }
-                drop(peers);
                 let result = async {
                     let offer = signal.sdp.context("missing offer")?;
                     let their_public = public_addresses(&offer.sdp);
@@ -289,15 +419,11 @@ impl Peers {
                 }
                 .await;
                 if result.is_err() {
-                    peer.close().await;
+                    self.remove_exact(device, &peer).await;
                 }
                 result?;
             }
             "answer" => {
-                anyhow::ensure!(
-                    self.0.device.as_str() < device,
-                    "invalid preview answer sender"
-                );
                 let peer = self
                     .0
                     .peers
@@ -306,6 +432,10 @@ impl Peers {
                     .get(device)
                     .cloned()
                     .context("unexpected preview answer")?;
+                anyhow::ensure!(
+                    (self.0.device.as_str() < device || rewritten_viewer) && peer.initiator,
+                    "invalid preview answer sender"
+                );
                 anyhow::ensure!(peer.session == signal.session, "stale preview answer");
                 let mut answer = signal.sdp.context("missing answer")?;
                 let ours = peer.pc.local_description().await.map(|sdp| sdp.sdp);
@@ -331,23 +461,56 @@ impl Peers {
         self.connect(device).await?.open(service, websocket).await
     }
     pub async fn connect(&self, device: &str) -> anyhow::Result<Mux> {
+        self.connect_with_timeout(device, Duration::from_secs(30))
+            .await
+    }
+    async fn connect_with_timeout(&self, device: &str, budget: Duration) -> anyhow::Result<Mux> {
         let device = device.to_owned();
-        let result = tokio::time::timeout(Duration::from_secs(30), async {
-            let stale = self.0.peers.lock().await.get(&device).cloned().filter(|p| {
-                p.stop.is_cancelled() || p.ready.borrow().as_ref().is_some_and(Mux::is_closed)
-            });
-            if let Some(peer) = stale { peer.close().await; }
+        let result = tokio::time::timeout(budget, async {
+            let stale = {
+                let mut peers = self.0.peers.lock().await;
+                if peers.get(&device).is_some_and(|p| p.is_dead()) {
+                    peers.remove(&device)
+                } else {
+                    None
+                }
+            };
+            if let Some(peer) = stale {
+                peer.close().await;
+            }
             loop {
                 let changed = self.0.changed.notified();
-                if let Some(mux) = self.ready(&device).await { return Ok(mux); }
+                if let Some(mux) = self.ready(&device).await {
+                    return Ok(mux);
+                }
                 self.pair(&device).await?;
-                tokio::select! { _ = self.0.stop.cancelled() => anyhow::bail!("preview networking stopped"), _ = changed => {}, _ = tokio::time::sleep(Duration::from_millis(100)) => {} }
+                tokio::select! {
+                    _ = self.0.stop.cancelled() => anyhow::bail!("preview networking stopped"),
+                    _ = changed => {},
+                    _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                }
             }
-        }).await;
+        })
+        .await;
         if result.is_err() {
-            self.remove(&device).await;
+            // Never evict a concurrently established healthy peer if timeout raced with open.
+            self.remove_if_unopened(&device).await;
         }
         result.context("Could not connect directly to this device. Check that both devices are online and their networks allow WebRTC.")?
+    }
+    async fn remove_if_unopened(&self, device: &str) {
+        let unopened = {
+            let mut peers = self.0.peers.lock().await;
+            if peers.get(device).is_some_and(|peer| peer.is_open()) {
+                return;
+            }
+            peers.remove(device)
+        };
+        self.0.requested.lock().await.remove(device);
+        if let Some(peer) = unopened {
+            peer.close().await;
+        }
+        self.0.changed.notify_waiters();
     }
     pub async fn ready(&self, device: &str) -> Option<Mux> {
         let mux = self
@@ -388,7 +551,8 @@ impl Peers {
     }
     pub async fn remove(&self, device: &str) {
         self.0.requested.lock().await.remove(device);
-        if let Some(peer) = self.0.peers.lock().await.remove(device) {
+        let peer = self.0.peers.lock().await.remove(device);
+        if let Some(peer) = peer {
             peer.close().await;
         }
         self.0.changed.notify_waiters();
@@ -483,8 +647,35 @@ struct Handler {
     initiator: bool,
     stop: CancellationToken,
     changed: Arc<Notify>,
+    inner: Weak<Inner>,
+    device: String,
+    session: String,
 }
 impl Handler {
+    fn evict(&self) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        let device = self.device.clone();
+        let session = self.session.clone();
+        tokio::spawn(async move {
+            let evicted = {
+                let mut peers = inner.peers.lock().await;
+                if peers
+                    .get(&device)
+                    .is_some_and(|p| p.session == session || p.is_dead())
+                {
+                    peers.remove(&device)
+                } else {
+                    None
+                }
+            };
+            if let Some(peer) = evicted {
+                peer.close().await;
+            }
+            inner.changed.notify_waiters();
+        });
+    }
     fn attach(&self, channel: Arc<dyn DataChannel>) {
         if self.channel_claimed.swap(true, Ordering::SeqCst) {
             tokio::spawn(async move {
@@ -497,6 +688,9 @@ impl Handler {
         let stop = self.stop.clone();
         let initiator = self.initiator;
         let changed = self.changed.clone();
+        let inner = self.inner.clone();
+        let device = self.device.clone();
+        let session = self.session.clone();
         tokio::spawn(async move {
             let valid = channel.label().await.is_ok_and(|s| s == "zeron-preview-v1")
                 && channel.ordered().await.unwrap_or(false)
@@ -523,8 +717,31 @@ impl Handler {
                             initiator,
                             stop.child_token(),
                         );
+                        let closed_mux = mux.clone();
                         ready.send_replace(Some(mux));
                         changed.notify_waiters();
+                        tokio::spawn(async move {
+                            closed_mux.closed().await;
+                            stop.cancel();
+                            ready.send_replace(None);
+                            if let Some(inner) = inner.upgrade() {
+                                let evicted = {
+                                    let mut peers = inner.peers.lock().await;
+                                    if peers
+                                        .get(&device)
+                                        .is_some_and(|p| p.session == session || p.is_dead())
+                                    {
+                                        peers.remove(&device)
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some(peer) = evicted {
+                                    peer.close().await;
+                                }
+                                inner.changed.notify_waiters();
+                            }
+                        });
                         return;
                     }
                     None | Some(DataChannelEvent::OnClose) => return,
@@ -556,6 +773,7 @@ impl PeerConnectionEventHandler for Handler {
             self.stop.cancel();
             self.ready.send_replace(None);
             self.changed.notify_waiters();
+            self.evict();
         }
     }
     async fn on_data_channel(&self, channel: Arc<dyn DataChannel>) {
@@ -970,5 +1188,188 @@ mod tests {
             );
         }
         stop.cancel();
+    }
+
+    #[test]
+    fn rewritten_shared_chat_viewer_id_pattern_matches_edge_format_strictly() {
+        assert!(is_rewritten_shared_chat_viewer(
+            "viewer_0123456789abcdef_laptop"
+        ));
+        assert!(is_rewritten_shared_chat_viewer(
+            "viewer_deadbeefcafe0001_a_b_c"
+        ));
+        assert!(!is_rewritten_shared_chat_viewer("viewer_short_laptop"));
+        assert!(!is_rewritten_shared_chat_viewer(
+            "viewer_0123456789ABCDEF_laptop"
+        ));
+        assert!(!is_rewritten_shared_chat_viewer(
+            "viewer_0123456789abcdef_"
+        ));
+        assert!(!is_rewritten_shared_chat_viewer("host-a"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shared_chat_rewritten_viewer_id_pairs_in_both_offer_and_connect_directions() {
+        // Case 1: viewer local ID ("a-viewer") < host ("b-host"), so viewer sends "offer",
+        // but Edge rewrites viewer -> "viewer_0123456789abcdef_a-viewer" which is > "b-host"!
+        // Case 2: viewer local ID ("z-viewer") > host ("w-host"), so viewer sends "connect",
+        // but Edge rewrites viewer -> "viewer_0123456789abcdef_z-viewer" which is < "w-host"!
+        for (viewer_local, host_id, viewer_wire) in [
+            ("a-viewer", "b-host", "viewer_0123456789abcdef_a-viewer"),
+            ("z-viewer", "w-host", "viewer_0123456789abcdef_z-viewer"),
+        ] {
+            let stop = CancellationToken::new();
+            let (mut host, mut host_out) =
+                Peers::new(host_id.into(), Arc::new(Echo), stop.clone());
+            let (mut viewer, mut viewer_out) =
+                Peers::new(viewer_local.into(), Arc::new(Echo), stop.clone());
+            host.set_udp_addrs(vec!["127.0.0.1:0".into()]).unwrap();
+            viewer.set_udp_addrs(vec!["127.0.0.1:0".into()]).unwrap();
+            host.set_ice_servers(Vec::new()).unwrap();
+            viewer.set_ice_servers(Vec::new()).unwrap();
+
+            let host_for_v = host.clone();
+            let wire = viewer_wire.to_owned();
+            let fwd_v = tokio::spawn(async move {
+                while let Some(msg) = viewer_out.recv().await {
+                    host_for_v.signal(&wire, msg.signal).await.unwrap();
+                }
+            });
+            let viewer_for_h = viewer.clone();
+            let h_id = host_id.to_owned();
+            let fwd_h = tokio::spawn(async move {
+                while let Some(msg) = host_out.recv().await {
+                    viewer_for_h.signal(&h_id, msg.signal).await.unwrap();
+                }
+            });
+
+            tokio::time::timeout(Duration::from_secs(15), echo_round(&viewer, host_id))
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("shared-chat pairing stalled for {viewer_local} -> {host_id}")
+                });
+
+            stop.cancel();
+            host.clear().await;
+            viewer.clear().await;
+            fwd_v.abort();
+            fwd_h.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn org_peers_still_enforce_strict_lexicographic_tiebreak() {
+        let stop = CancellationToken::new();
+        let (a, _a_out) = Peers::new("a-org".into(), Arc::new(Echo), stop.clone());
+        let (b, _b_out) = Peers::new("b-org".into(), Arc::new(Echo), stop.clone());
+
+        // "a-org" < "b-org", so "a-org" is initiator; "b-org" cannot send "offer" to "a-org".
+        assert!(
+            a.signal(
+                "b-org",
+                Signal {
+                    kind: "offer".into(),
+                    session: "s1".into(),
+                    sdp: None,
+                },
+            )
+            .await
+            .is_err()
+        );
+        // "a-org" cannot send "connect" to "b-org" because "b-org" > "a-org".
+        assert!(
+            b.signal(
+                "a-org",
+                Signal {
+                    kind: "connect".into(),
+                    session: "s1".into(),
+                    sdp: None,
+                },
+            )
+            .await
+            .is_err()
+        );
+        stop.cancel();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dead_peers_are_evicted_and_do_not_exhaust_16_slots() {
+        let stop = CancellationToken::new();
+        let (mut a, mut a_out) = Peers::new("a".into(), Arc::new(Echo), stop.clone());
+        let (mut b, mut b_out) = Peers::new("b".into(), Arc::new(Echo), stop.clone());
+        a.set_udp_addrs(vec!["127.0.0.1:0".into()]).unwrap();
+        b.set_udp_addrs(vec!["127.0.0.1:0".into()]).unwrap();
+        a.set_ice_servers(Vec::new()).unwrap();
+        b.set_ice_servers(Vec::new()).unwrap();
+
+        // Create 16 peers on `a`, then cancel their tokens to simulate failed/closed/disconnected peers.
+        for i in 0..16 {
+            let dev = format!("peer-{i:02}");
+            a.offer(&dev, format!("sess-{i}"), false).await.unwrap();
+            let _ = a_out.try_recv();
+        }
+        assert_eq!(a.0.peers.lock().await.len(), 16);
+        {
+            let peers = a.0.peers.lock().await;
+            for peer in peers.values() {
+                peer.stop.cancel();
+            }
+        }
+
+        // Now pair with a 17th device `"b"` — dead peers must be pruned so pairing succeeds!
+        let peer_b = b.clone();
+        let f1 = tokio::spawn(async move {
+            while let Some(msg) = a_out.recv().await {
+                if msg.to == "b" {
+                    let _ = peer_b.signal("a", msg.signal).await;
+                }
+            }
+        });
+        let peer_a = a.clone();
+        let f2 = tokio::spawn(async move {
+            while let Some(msg) = b_out.recv().await {
+                let _ = peer_a.signal("b", msg.signal).await;
+            }
+        });
+
+        tokio::time::timeout(Duration::from_secs(15), echo_round(&b, "a"))
+            .await
+            .expect("17th peer must connect after dead peers are evicted");
+        assert_eq!(a.0.peers.lock().await.len(), 1);
+
+        stop.cancel();
+        a.clear().await;
+        b.clear().await;
+        f1.abort();
+        f2.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn connect_timeout_does_not_evict_concurrently_established_healthy_peer() {
+        let stop = CancellationToken::new();
+        let (a, b, forwards) = loopback_pair(&stop);
+        tokio::time::timeout(Duration::from_secs(15), echo_round(&b, "a"))
+            .await
+            .unwrap();
+        let live_mux = b.ready("a").await.expect("peer is healthy and open");
+
+        // Even if a concurrent connect() hits timeout and runs cleanup, healthy open peer survives!
+        b.remove_if_unopened("a").await;
+        assert!(
+            !live_mux.is_closed(),
+            "healthy open peer must not be closed by connect timeout cleanup"
+        );
+        assert!(b.ready("a").await.is_some());
+
+        // Zero-duration timeout on an already-open peer also never evicts it!
+        let _ = b.connect_with_timeout("a", Duration::ZERO).await;
+        assert!(!live_mux.is_closed());
+        assert!(b.ready("a").await.is_some());
+        echo_round(&b, "a").await;
+
+        stop.cancel();
+        a.clear().await;
+        b.clear().await;
+        forwards.iter().for_each(|h| h.abort());
     }
 }

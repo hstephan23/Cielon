@@ -310,8 +310,9 @@ impl Emulator {
     }
 
     pub fn grid_point(&self, viewport_row: usize, col: usize) -> Point {
+        let row = viewport_row.min(self.rows().saturating_sub(1));
         Point::new(
-            Line(viewport_row as i32 - self.display_offset() as i32),
+            Line(row as i32 - self.display_offset() as i32),
             Column(col.min(self.cols().saturating_sub(1))),
         )
     }
@@ -346,6 +347,9 @@ impl Emulator {
     }
 
     pub fn line(&self, viewport_row: usize) -> Vec<CellSnapshot> {
+        if viewport_row >= self.rows() {
+            return Vec::new();
+        }
         self.line_inner(viewport_row as i32, self.selection_range())
     }
 
@@ -359,9 +363,15 @@ impl Emulator {
         viewport_row: i32,
         selection: Option<SelectionRange>,
     ) -> Vec<CellSnapshot> {
-        let offset = self.display_offset() as i32;
-        let line = Line(viewport_row - offset);
         let grid = self.term.grid();
+        let offset = self.display_offset() as i64;
+        let line_idx = viewport_row as i64 - offset;
+        let min_line = -(grid.history_size() as i64);
+        let max_line = grid.screen_lines() as i64;
+        if line_idx < min_line || line_idx >= max_line {
+            return Vec::new();
+        }
+        let line = Line(line_idx as i32);
         let row = &grid[line];
         (0..self.cols())
             .map(|col| {
@@ -413,13 +423,34 @@ impl Emulator {
 
     pub fn selection_bounds(&self) -> Option<((usize, usize), (usize, usize))> {
         let range = self.selection_range()?;
-        let offset = self.display_offset() as i32;
-        let last = self.rows() as i32 - 1;
-        let row = |line: Line| (line.0 + offset).clamp(0, last) as usize;
-        Some((
-            (row(range.start.line), range.start.column.0),
-            (row(range.end.line), range.end.column.0),
-        ))
+        let offset = self.display_offset() as i64;
+        let last = self.rows() as i64 - 1;
+        if last < 0 {
+            return None;
+        }
+        let start_row = range.start.line.0 as i64 + offset;
+        let end_row = range.end.line.0 as i64 + offset;
+        if end_row < 0 || start_row > last {
+            return None;
+        }
+        let (sr, sc) = if start_row < 0 {
+            (0usize, if range.is_block { range.start.column.0 } else { 0 })
+        } else {
+            (start_row as usize, range.start.column.0)
+        };
+        let (er, ec) = if end_row > last {
+            (
+                last as usize,
+                if range.is_block {
+                    range.end.column.0
+                } else {
+                    self.cols().saturating_sub(1)
+                },
+            )
+        } else {
+            (end_row as usize, range.end.column.0)
+        };
+        Some(((sr, sc), (er, ec)))
     }
 
     pub fn text(&self, all: bool) -> String {
@@ -826,5 +857,167 @@ mod tests {
         e.feed(&bytes[..1]);
         e.feed(&bytes[1..]);
         assert_eq!(e.row_text(0), "é");
+    }
+
+    #[test]
+    fn line_and_line_inner_out_of_bounds_never_panic() {
+        let mut e = emu(10, 3);
+        e.feed(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
+        assert!(e.line(3).is_empty());
+        assert!(e.line(100).is_empty());
+        assert!(e.line(usize::MAX).is_empty());
+        assert_eq!(e.row_text(3), "");
+        assert_eq!(e.row_text(usize::MAX), "");
+        assert!(e.line_inner(-1000, None).is_empty());
+        assert!(e.line_inner(i32::MIN, None).is_empty());
+        assert!(e.line_inner(i32::MAX, None).is_empty());
+        assert!(e.line_inner(3, None).is_empty());
+
+        e.scroll(2);
+        assert!(e.line(3).is_empty());
+        assert!(e.line_inner(-10, None).is_empty());
+        assert!(e.line_inner(10, None).is_empty());
+
+        e.resize(4, 1);
+        assert!(e.line(1).is_empty());
+        assert_eq!(e.line(0).len(), 4);
+        assert_eq!(e.grid_point(99, 99).column, Column(3));
+    }
+
+    #[test]
+    fn selection_bounds_returns_none_when_offscreen_above_or_below() {
+        let mut e = emu(12, 3);
+        for i in 1..=10 {
+            e.feed(format!("line{i}\r\n").as_bytes());
+        }
+        // Select on currently visible top row ("line9"), then push it far into scrollback.
+        e.start_selection(SelectionType::Simple, e.grid_point(0, 0), Side::Left);
+        e.update_selection(e.grid_point(0, 4), Side::Right);
+        assert_eq!(e.selection_bounds(), Some(((0, 0), (0, 4))));
+
+        for i in 11..=20 {
+            e.feed(format!("line{i}\r\n").as_bytes());
+        }
+        assert!(e.has_selection());
+        assert_eq!(
+            e.selection_bounds(),
+            None,
+            "selection scrolled entirely above viewport must return None"
+        );
+
+        // Select on the live screen, then scroll up into history so selection is below viewport.
+        e.clear_selection();
+        e.start_selection(SelectionType::Simple, e.grid_point(1, 0), Side::Left);
+        e.update_selection(e.grid_point(1, 4), Side::Right);
+        assert!(e.selection_bounds().is_some());
+        e.scroll(10);
+        assert_eq!(
+            e.selection_bounds(),
+            None,
+            "selection scrolled entirely below viewport must return None"
+        );
+    }
+
+    #[test]
+    fn selection_bounds_clips_partially_visible_selections_cleanly() {
+        let mut e = emu(10, 3);
+        for i in 1..=8 {
+            e.feed(format!("row{i:02}xxxx\r\n").as_bytes());
+        }
+        // Select across rows 0..=2 while scrolled at offset 2 (lines -2..=0).
+        e.scroll(2);
+        e.start_selection(SelectionType::Simple, e.grid_point(0, 3), Side::Left);
+        e.update_selection(e.grid_point(2, 4), Side::Right);
+        assert_eq!(e.selection_bounds(), Some(((0, 3), (2, 4))));
+
+        // Scroll down by 1 -> top of selection is now above viewport; visible range starts at (0, 0).
+        e.scroll(-1);
+        assert_eq!(e.selection_bounds(), Some(((0, 0), (1, 4))));
+
+        // Scroll up by 3 (offset 4) -> bottom of selection is now below viewport; visible range ends at (2, 9).
+        e.scroll(3);
+        assert_eq!(e.selection_bounds(), Some(((2, 3), (2, 9))));
+    }
+
+    #[test]
+    fn seeded_randomized_emulator_sequences_preserve_bounds_and_invariants() {
+        let mut rng: u64 = 0x5EED_E110_CAFE_BABE;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        let snippets: &[&[u8]] = &[
+            b"hello world\r\n",
+            b"\x1b[31mred\x1b[0m\r\n",
+            b"\x1b[2J\x1b[H",
+            b"\x1b[?1049hALT\r\n",
+            b"\x1b[?1049l",
+            b"\x1b[1;1Htop",
+            b"\x1b[K",
+            "宽字符測試\r\n".as_bytes(),
+            b"\x1b]0;title\x07",
+            b"\x1b[?25l",
+            b"\x1b[?25h",
+            b"\r\n\r\n\r\n",
+        ];
+
+        for _seed in 0..40 {
+            let cols = (next() % 40 + 2) as u16;
+            let rows = (next() % 12 + 1) as u16;
+            let mut e = emu(cols, rows);
+            for _step in 0..120 {
+                match next() % 10 {
+                    0..=3 => {
+                        let chunk = snippets[(next() as usize) % snippets.len()];
+                        let _ = e.feed(chunk);
+                    }
+                    4 => {
+                        let nc = (next() % 50 + 1) as u16;
+                        let nr = (next() % 16 + 1) as u16;
+                        e.resize(nc, nr);
+                        assert!(e.cols() >= 2 && e.rows() >= 1);
+                    }
+                    5 => {
+                        let delta = ((next() % 21) as i32) - 10;
+                        e.scroll(delta);
+                        assert!(e.display_offset() <= e.history_lines());
+                    }
+                    6 => {
+                        let r = (next() as usize) % (e.rows() + 3);
+                        let c = (next() as usize) % (e.cols() + 5);
+                        let pt = e.grid_point(r, c);
+                        e.start_selection(SelectionType::Simple, pt, Side::Left);
+                    }
+                    7 => {
+                        let r = (next() as usize) % (e.rows() + 3);
+                        let c = (next() as usize) % (e.cols() + 5);
+                        let pt = e.grid_point(r, c);
+                        e.update_selection(pt, Side::Right);
+                    }
+                    8 => e.clear_selection(),
+                    _ => e.scroll_to_bottom(),
+                }
+
+                // Invariant checks on every step:
+                assert_eq!(e.lines().len(), e.rows());
+                assert!(e.line(e.rows()).is_empty());
+                assert!(e.line(usize::MAX).is_empty());
+                if let Some(above) = e.line_above() {
+                    assert_eq!(above.len(), e.cols());
+                }
+                if let Some(cur) = e.cursor() {
+                    assert!(cur.row < e.rows());
+                    assert!(cur.col < e.cols());
+                }
+                if let Some(((sr, sc), (er, ec))) = e.selection_bounds() {
+                    assert!(sr < e.rows() && er < e.rows());
+                    assert!(sc < e.cols() && ec < e.cols());
+                    assert!((sr, sc) <= (er, ec) || sr <= er);
+                }
+            }
+        }
     }
 }

@@ -54,16 +54,36 @@ impl Router {
         );
         let permit = tunnel_slot()?;
         let lifecycle = self.local.clone();
-        let mut socket =
-            tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+        let router = self.clone();
         let upgrade = hyper::upgrade::on(&mut request);
         tokio::spawn(async move {
             let _permit = permit;
-            tokio::select! { _ = lifecycle.closed() => {}, _ = async {
-                if let Ok(browser) = upgrade.await {
-                    let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(browser), &mut socket).await;
-                }
-            } => {} }
+            tokio::select! {
+                _ = lifecycle.closed() => {},
+                _ = async {
+                    if let Ok(browser) = upgrade.await {
+                        let service = hyper::service::service_fn(move |request| {
+                            let router = router.clone();
+                            async move {
+                                Ok::<_, Infallible>(
+                                    router
+                                        .handle_tunneled(request)
+                                        .await
+                                        .unwrap_or_else(|e| error(e.to_string())),
+                                )
+                            }
+                        });
+                        let mut builder = hyper::server::conn::http1::Builder::new();
+                        builder
+                            .timer(hyper_util::rt::TokioTimer::new())
+                            .header_read_timeout(std::time::Duration::from_secs(15));
+                        let _ = builder
+                            .serve_connection(browser, service)
+                            .with_upgrades()
+                            .await;
+                    }
+                } => {}
+            }
         });
         Ok(Response::new(
             Full::new(Bytes::new())
@@ -71,10 +91,20 @@ impl Router {
                 .boxed_unsync(),
         ))
     }
-    async fn request(&self, mut request: Request<Incoming>) -> anyhow::Result<Response<Body>> {
+    async fn request(&self, request: Request<Incoming>) -> anyhow::Result<Response<Body>> {
         if request.method() == hyper::Method::CONNECT {
             return self.connect_loopback(request).await;
         }
+        self.handle_http(request).await
+    }
+    async fn handle_tunneled(&self, request: Request<Incoming>) -> anyhow::Result<Response<Body>> {
+        anyhow::ensure!(
+            request.method() != hyper::Method::CONNECT,
+            "nested preview CONNECT is not allowed"
+        );
+        self.handle_http(request).await
+    }
+    async fn handle_http(&self, mut request: Request<Incoming>) -> anyhow::Result<Response<Body>> {
         anyhow::ensure!(
             request.uri().scheme().is_none(),
             "only origin-form HTTP requests are supported"
@@ -446,6 +476,134 @@ mod tests {
             !dialed.load(Ordering::SeqCst),
             "rejected userinfo Host must never dial upstream"
         );
+        stop.cancel();
+    }
+
+    #[tokio::test]
+    async fn nested_connect_self_tunneling_is_blocked_without_exhausting_tunnels() {
+        struct OkConnector;
+        #[async_trait::async_trait]
+        impl Connector for OkConnector {
+            async fn connect(&self, _service: &str) -> anyhow::Result<BoxIo> {
+                let (client, mut server) = tokio::io::duplex(4096);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = server.read(&mut buf).await;
+                    let _ = server
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                        .await;
+                    let _ = server.shutdown().await;
+                });
+                Ok(Box::new(client))
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(
+            temp.path().join("names.json"),
+            "local".into(),
+            "Laptop".into(),
+        )
+        .unwrap();
+        catalog
+            .replace_local(vec![(
+                "/work/foo".into(),
+                Listener {
+                    pid: 1,
+                    parent: 1,
+                    cwd: "/work/foo".into(),
+                    args: vec!["node".into(), "vite".into()],
+                    started_at: 1,
+                    address: ([127, 0, 0, 1], 4000).into(),
+                    zeron_owned: true,
+                    origin: Some("chat:chat".into()),
+                    chat_id: Some("chat".into()),
+                    signing_in: false,
+                    test_run: false,
+                },
+            )])
+            .unwrap();
+        let hostname = catalog.snapshot().services[0].hostname.clone();
+        let connector: Arc<dyn Connector> = Arc::new(OkConnector);
+        let stop = CancellationToken::new();
+        let local = mux::local(connector.clone(), stop.clone()).unwrap();
+        let (peers, _) = Peers::new("local".into(), connector, stop.clone());
+        let (port, _listeners) = serve(
+            Router {
+                catalog: catalog.clone(),
+                local,
+                peers,
+            },
+            0,
+            stop.clone(),
+        )
+        .await
+        .unwrap();
+        catalog.set_proxy_status(port, None);
+
+        // Open outer CONNECT tunnel, then attempt a nested recursive CONNECT inside it.
+        let mut tunnel = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        tunnel
+            .write_all(
+                format!("CONNECT {hostname}:{port} HTTP/1.1\r\nHost: {hostname}:{port}\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut hdr = Vec::new();
+        while !hdr.ends_with(b"\r\n\r\n") {
+            hdr.push(tunnel.read_u8().await.unwrap());
+        }
+        assert!(hdr.starts_with(b"HTTP/1.1 200"));
+
+        // Nested CONNECT MUST be rejected with 502 (blocking recursive self-tunneling loop).
+        tunnel
+            .write_all(
+                format!(
+                    "CONNECT {hostname}:{port} HTTP/1.1\r\nHost: {hostname}:{port}\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut nested_reply = String::new();
+        tunnel.read_to_string(&mut nested_reply).await.unwrap();
+        assert!(
+            nested_reply.starts_with("HTTP/1.1 502"),
+            "nested CONNECT must be rejected with 502, got: {nested_reply:?}"
+        );
+        assert!(
+            nested_reply.contains("nested preview CONNECT is not allowed"),
+            "{nested_reply:?}"
+        );
+        drop(tunnel);
+
+        // A legitimate CONNECT + HTTP GET still works normally.
+        let mut good = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        good.write_all(
+            format!("CONNECT {hostname}:{port} HTTP/1.1\r\nHost: {hostname}:{port}\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut good_hdr = Vec::new();
+        while !good_hdr.ends_with(b"\r\n\r\n") {
+            good_hdr.push(good.read_u8().await.unwrap());
+        }
+        assert!(good_hdr.starts_with(b"HTTP/1.1 200"));
+        good.write_all(
+            format!("GET / HTTP/1.1\r\nHost: {hostname}:{port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut body = String::new();
+        good.read_to_string(&mut body).await.unwrap();
+        assert!(body.starts_with("HTTP/1.1 200") && body.ends_with("ok"), "{body:?}");
         stop.cancel();
     }
 }

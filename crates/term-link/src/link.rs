@@ -12,6 +12,15 @@ pub trait HostTerminals: Clone + Send + Sync + 'static {
         terminal_id: &str,
         after_seq: u64,
     ) -> Result<mpsc::UnboundedReceiver<TerminalEvent>, String>;
+    fn subscribe_with_host_replies(
+        &self,
+        terminal_id: &str,
+        after_seq: u64,
+        host_replies: bool,
+    ) -> Result<mpsc::UnboundedReceiver<TerminalEvent>, String> {
+        let _ = host_replies;
+        self.subscribe(terminal_id, after_seq)
+    }
     fn write_sequenced(
         &self,
         terminal_id: &str,
@@ -34,14 +43,52 @@ const ERROR: u8 = 18;
 const PONG: u8 = 19;
 const ACK: u8 = 20;
 
+const ATTACH_FLAG_HOST_REPLIES: u8 = 1 << 0;
+
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 const PING_INTERVAL: Duration = Duration::from_secs(1);
 const SILENCE_LIMIT: Duration = Duration::from_millis(3500);
 const HOST_SILENCE_LIMIT: Duration = Duration::from_secs(8);
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(10);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub fn service_id(terminal_id: &str) -> String {
     format!("{SERVICE_PREFIX}{terminal_id}")
+}
+
+fn encode_attach(after_seq: u64, client: &str, host_replies: bool) -> Vec<u8> {
+    let clean_client = client.split('\0').next().unwrap_or("");
+    let mut payload = after_seq.to_be_bytes().to_vec();
+    payload.extend_from_slice(clean_client.as_bytes());
+    // Backward-compatible optional NUL-delimited flags trailer:
+    // omitted for the default `host_replies == true` so older servers see the exact legacy
+    // `[after_seq][client]` payload; emitted when `host_replies == false` so newer servers
+    // preserve `host_replies = false` while older servers still accept the non-empty payload.
+    if !host_replies {
+        payload.push(0);
+        payload.push(0);
+    }
+    payload
+}
+
+fn decode_attach(payload: &[u8]) -> Option<(u64, String, bool)> {
+    let after_seq = u64_at(payload, 0)?;
+    let rest = payload.get(8..)?;
+    let (client_bytes, host_replies) = match rest.iter().position(|&b| b == 0) {
+        Some(nul) => {
+            let flags = rest
+                .get(nul + 1)
+                .copied()
+                .unwrap_or(ATTACH_FLAG_HOST_REPLIES);
+            (&rest[..nul], (flags & ATTACH_FLAG_HOST_REPLIES) != 0)
+        }
+        None => (rest, true),
+    };
+    let client = String::from_utf8_lossy(client_bytes).into_owned();
+    if client.is_empty() {
+        return None;
+    }
+    Some((after_seq, client, host_replies))
 }
 
 async fn write_frame<W: AsyncWrite + Unpin>(
@@ -53,7 +100,8 @@ async fn write_frame<W: AsyncWrite + Unpin>(
     frame.push(kind);
     frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     frame.extend_from_slice(payload);
-    writer.write_all(&frame).await
+    writer.write_all(&frame).await?;
+    writer.flush().await
 }
 
 async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<(u8, Vec<u8>)> {
@@ -121,11 +169,37 @@ fn decode_event(kind: u8, payload: &[u8]) -> Option<TerminalEvent> {
     }
 }
 
-async fn send_bounded<W: AsyncWrite + Unpin>(writer: &mut W, kind: u8, payload: &[u8]) -> bool {
+async fn send_bounded_with<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    kind: u8,
+    payload: &[u8],
+    limit: Duration,
+) -> bool {
     matches!(
-        tokio::time::timeout(HOST_SILENCE_LIMIT, write_frame(writer, kind, payload)).await,
+        tokio::time::timeout(limit, write_frame(writer, kind, payload)).await,
         Ok(Ok(()))
     )
+}
+
+async fn send_bounded<W: AsyncWrite + Unpin>(writer: &mut W, kind: u8, payload: &[u8]) -> bool {
+    send_bounded_with(writer, kind, payload, HOST_SILENCE_LIMIT).await
+}
+
+async fn send_viewer_bounded<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    kind: u8,
+    payload: &[u8],
+    limit: Duration,
+    to_viewer: &mpsc::UnboundedSender<TerminalEvent>,
+) -> bool {
+    tokio::select! {
+        _ = to_viewer.closed() => false,
+        ok = send_bounded_with(writer, kind, payload, limit) => ok,
+    }
+}
+
+async fn shutdown_bounded<W: AsyncWrite + Unpin>(writer: &mut W) {
+    let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, writer.shutdown()).await;
 }
 
 pub async fn serve<T, S>(terminals: T, terminal_id: String, io: S)
@@ -135,22 +209,20 @@ where
 {
     let (mut reader, mut writer) = tokio::io::split(io);
     let attach = match tokio::time::timeout(ATTACH_TIMEOUT, read_frame(&mut reader)).await {
-        Ok(Ok((ATTACH, payload))) => u64_at(&payload, 0).map(|after| {
-            (
-                after,
-                String::from_utf8_lossy(payload.get(8..).unwrap_or_default()).into_owned(),
-            )
-        }),
+        Ok(Ok((ATTACH, payload))) => decode_attach(&payload),
         _ => None,
     };
-    let Some((after_seq, client)) = attach.filter(|(_, client)| !client.is_empty()) else {
-        let _ = write_frame(&mut writer, ERROR, b"expected attach").await;
+    let Some((after_seq, client, host_replies)) = attach else {
+        let _ = send_bounded(&mut writer, ERROR, b"expected attach").await;
+        shutdown_bounded(&mut writer).await;
         return;
     };
-    let mut events = match terminals.subscribe(&terminal_id, after_seq) {
+    let mut events = match terminals.subscribe_with_host_replies(&terminal_id, after_seq, host_replies)
+    {
         Ok(events) => events,
         Err(err) => {
-            let _ = write_frame(&mut writer, ERROR, err.as_bytes()).await;
+            let _ = send_bounded(&mut writer, ERROR, err.as_bytes()).await;
+            shutdown_bounded(&mut writer).await;
             return;
         }
     };
@@ -174,13 +246,15 @@ where
                 match kind {
                     INPUT if payload.len() >= 8 => {
                         let seq = u64_at(&payload, 0).unwrap_or(0);
-                        if let Err(err) =
-                            terminals.write_sequenced(&terminal_id, &client, seq, &payload[8..])
-                        {
-                            tracing::debug!(error = %err, "terminal link input failed");
-                        }
-                        if !send_bounded(&mut writer, ACK, &seq.to_be_bytes()).await {
-                            break;
+                        match terminals.write_sequenced(&terminal_id, &client, seq, &payload[8..]) {
+                            Ok(_) => {
+                                if !send_bounded(&mut writer, ACK, &seq.to_be_bytes()).await {
+                                    break;
+                                }
+                            }
+                            Err(err) => {
+                                tracing::debug!(error = %err, "terminal link input failed");
+                            }
                         }
                     }
                     RESIZE if payload.len() == 4 => {
@@ -209,7 +283,7 @@ where
         }
     }
     reader_task.abort();
-    let _ = writer.shutdown().await;
+    shutdown_bounded(&mut writer).await;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,22 +308,40 @@ pub async fn attach<S>(io: S, after_seq: u64, client: &str) -> anyhow::Result<Li
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
+    attach_with_host_replies(io, after_seq, client, true).await
+}
+
+pub async fn attach_with_host_replies<S>(
+    io: S,
+    after_seq: u64,
+    client: &str,
+    host_replies: bool,
+) -> anyhow::Result<Link>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
     let (mut reader, mut writer) = tokio::io::split(io);
-    let mut attach = after_seq.to_be_bytes().to_vec();
-    attach.extend_from_slice(client.as_bytes());
-    write_frame(&mut writer, ATTACH, &attach).await?;
-    write_frame(&mut writer, PING, &0u64.to_be_bytes()).await?;
-    let first = tokio::time::timeout(ATTACH_TIMEOUT, read_frame(&mut reader))
-        .await
-        .map_err(|_| anyhow::anyhow!("terminal link timed out"))??;
-    if first.0 == ERROR {
-        anyhow::bail!("{}", String::from_utf8_lossy(&first.1));
-    }
+    let attach = encode_attach(after_seq, client, host_replies);
+    let first = tokio::time::timeout(ATTACH_TIMEOUT, async {
+        write_frame(&mut writer, ATTACH, &attach).await?;
+        write_frame(&mut writer, PING, &0u64.to_be_bytes()).await?;
+        read_frame(&mut reader).await
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("terminal link timed out"))??;
+    let first_event = match first.0 {
+        ERROR => anyhow::bail!("{}", String::from_utf8_lossy(&first.1)),
+        PONG => None,
+        DATA | EXIT => Some(
+            decode_event(first.0, &first.1)
+                .ok_or_else(|| anyhow::anyhow!("malformed terminal frame"))?,
+        ),
+        _ => anyhow::bail!("unexpected terminal handshake frame"),
+    };
 
     let (outgoing, mut to_host) = mpsc::unbounded_channel::<Outgoing>();
     let (to_viewer, events) = mpsc::unbounded_channel();
     let (ack_tx, acks) = mpsc::unbounded_channel();
-    let first_event = decode_event(first.0, &first.1);
     let (mut frames, reader_task) = spawn_reader(reader);
     tokio::spawn(async move {
         let mut ping = tokio::time::interval(PING_INTERVAL);
@@ -288,31 +380,43 @@ where
                         }
                     }
                     out = to_host.recv() => {
+                        let limit = SILENCE_LIMIT
+                            .saturating_sub(heard.elapsed())
+                            .max(Duration::from_millis(250));
                         let sent = match out {
                             Some(Outgoing::Input { seq, bytes }) => {
                                 let mut payload = Vec::with_capacity(8 + bytes.len());
                                 payload.extend_from_slice(&seq.to_be_bytes());
                                 payload.extend_from_slice(&bytes);
-                                write_frame(&mut writer, INPUT, &payload).await
+                                send_viewer_bounded(&mut writer, INPUT, &payload, limit, &to_viewer).await
                             }
                             Some(Outgoing::Resize { cols, rows }) => {
                                 let mut payload = cols.to_be_bytes().to_vec();
                                 payload.extend_from_slice(&rows.to_be_bytes());
-                                write_frame(&mut writer, RESIZE, &payload).await
+                                send_viewer_bounded(&mut writer, RESIZE, &payload, limit, &to_viewer).await
                             }
                             None => break,
                         };
-                        if sent.is_err() {
+                        if !sent {
                             break;
                         }
                     }
                     _ = ping.tick() => {
-                        if heard.elapsed() > SILENCE_LIMIT {
+                        if heard.elapsed() >= SILENCE_LIMIT {
                             tracing::debug!("terminal link went silent");
                             break;
                         }
                         nonce += 1;
-                        if write_frame(&mut writer, PING, &nonce.to_be_bytes()).await.is_err() {
+                        let limit = SILENCE_LIMIT.saturating_sub(heard.elapsed());
+                        if !send_viewer_bounded(
+                            &mut writer,
+                            PING,
+                            &nonce.to_be_bytes(),
+                            limit,
+                            &to_viewer,
+                        )
+                        .await
+                        {
                             break;
                         }
                     }
@@ -321,7 +425,7 @@ where
             }
         }
         reader_task.abort();
-        let _ = writer.shutdown().await;
+        shutdown_bounded(&mut writer).await;
     });
     Ok(Link {
         outgoing,

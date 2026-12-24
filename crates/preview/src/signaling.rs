@@ -65,7 +65,11 @@ pub(crate) enum SightingAction {
 pub(crate) trait RoomPeers: Send + Sync {
     fn on_catalog(&self, device: &str, room: &RoomTarget) -> SightingAction;
     fn on_signal(&self, device: &str, room: &RoomTarget) -> SightingAction;
-    fn promote_org(&self, device: &str);
+    fn promote_org(&self, device: &str) -> bool;
+    fn allows_signal(&self, device: &str, room: &RoomTarget) -> bool {
+        let _ = (device, room);
+        true
+    }
     fn on_gone(&self, device: &str, room: &RoomTarget) -> bool;
     fn on_room_closed(&self, room: &RoomTarget) -> Vec<String>;
 }
@@ -289,7 +293,7 @@ async fn run_room_unless_resting(
                 &wake,
                 signing_in(),
                 peer_sighting.as_ref(),
-                room_peers.as_deref(),
+                room_peers.as_ref(),
                 &mut seen_in_room,
             );
             let mut rest = resting.clone();
@@ -445,7 +449,7 @@ async fn connect(
     wake: &Notify,
     signing_in: bool,
     peer_sighting: Option<&PeerSighting>,
-    room_peers: Option<&dyn RoomPeers>,
+    room_peers: Option<&Arc<dyn RoomPeers>>,
     seen_in_room: &mut std::collections::HashSet<String>,
 ) -> anyhow::Result<()> {
     let token = config.tokens.token().await?;
@@ -518,7 +522,9 @@ async fn connect(
                                         SightingAction::Allow => {}
                                         SightingAction::ResetThenAllow => {
                                             peers.remove(&device).await;
-                                            tracker.promote_org(&device);
+                                            if !tracker.promote_org(&device) {
+                                                continue;
+                                            }
                                         }
                                         SightingAction::Reject => continue,
                                     }
@@ -561,7 +567,9 @@ async fn connect(
                                         SightingAction::Allow => {}
                                         SightingAction::ResetThenAllow => {
                                             peers.remove(&from).await;
-                                            tracker.promote_org(&from);
+                                            if !tracker.promote_org(&from) {
+                                                continue;
+                                            }
                                         }
                                         SightingAction::Reject => {
                                             tracing::debug!(
@@ -576,7 +584,18 @@ async fn connect(
                                 seen_in_room.insert(from.clone());
                                 anyhow::ensure!(negotiations.len() < 16, "too many concurrent preview negotiations");
                                 let peers = peers.clone();
-                                negotiations.spawn(async move { if let Err(error) = peers.signal(&from, signal).await { tracing::debug!(%error, "preview negotiation failed"); } });
+                                let tracker = room_peers.cloned();
+                                let room_for_task = room.clone();
+                                negotiations.spawn(async move {
+                                    if let Some(tracker) = tracker.as_deref()
+                                        && !tracker.allows_signal(&from, &room_for_task)
+                                    {
+                                        return;
+                                    }
+                                    if let Err(error) = peers.signal(&from, signal).await {
+                                        tracing::debug!(%error, "preview negotiation failed");
+                                    }
+                                });
                             }
                         }
                     }

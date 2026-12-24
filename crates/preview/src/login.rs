@@ -3,9 +3,13 @@ use futures::future::BoxFuture;
 use std::{
     collections::HashMap,
     net::{Ipv4Addr, Ipv6Addr},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 use tokio::{net::TcpListener, sync::Notify};
 use tokio_util::sync::CancellationToken;
 
@@ -37,32 +41,37 @@ impl CallbackRoutes {
     }
 
     pub fn register(&self, login_id: &str, port: u16, peer: &str, ttl: Duration) {
-        self.routes.lock().unwrap().insert(
+        let now = Instant::now();
+        let mut routes = lock(&self.routes);
+        routes.retain(|_, route| route.expires > now);
+        routes.insert(
             login_id.to_owned(),
             Route {
                 port,
                 peer: peer.to_owned(),
-                expires: Instant::now() + ttl,
+                expires: now + ttl,
             },
         );
+        drop(routes);
         self.registered.notify_one();
     }
 
     pub fn remove(&self, login_id: &str) {
-        self.routes.lock().unwrap().remove(login_id);
+        lock(&self.routes).remove(login_id);
     }
 
     pub fn is_registered(&self, login_id: &str) -> bool {
-        self.routes.lock().unwrap().contains_key(login_id)
+        let now = Instant::now();
+        let mut routes = lock(&self.routes);
+        routes.retain(|_, route| route.expires > now);
+        routes.contains_key(login_id)
     }
 
     pub(crate) fn any_live(&self) -> bool {
         let now = Instant::now();
-        self.routes
-            .lock()
-            .unwrap()
-            .values()
-            .any(|route| route.expires > now)
+        let mut routes = lock(&self.routes);
+        routes.retain(|_, route| route.expires > now);
+        !routes.is_empty()
     }
 
     pub fn port_for(&self, login_id: &str, peer: &str) -> anyhow::Result<u16> {
@@ -74,7 +83,7 @@ impl CallbackRoutes {
 
     pub(crate) fn target(&self, peer: Option<&str>, service: &str) -> Option<anyhow::Result<u16>> {
         let login_id = service.strip_prefix(SERVICE_PREFIX)?;
-        let mut routes = self.routes.lock().unwrap();
+        let mut routes = lock(&self.routes);
         let now = Instant::now();
         routes.retain(|_, route| route.expires > now);
         Some(match (routes.get(login_id), peer) {
@@ -185,27 +194,32 @@ impl CallbackForwarder {
 pub struct CallbackTunnels(Arc<Mutex<HashMap<String, CallbackForwarder>>>);
 
 impl CallbackTunnels {
+    fn prune(map: &mut HashMap<String, CallbackForwarder>) {
+        map.retain(|_, forwarder| !forwarder.stop.is_cancelled());
+    }
+
     pub fn contains(&self, login_id: &str) -> bool {
-        self.0.lock().unwrap().contains_key(login_id)
+        let mut map = lock(&self.0);
+        Self::prune(&mut map);
+        map.contains_key(login_id)
     }
 
     pub fn insert(&self, login_id: &str, forwarder: CallbackForwarder) {
-        self.0
-            .lock()
-            .unwrap()
-            .insert(login_id.to_owned(), forwarder);
+        let mut map = lock(&self.0);
+        Self::prune(&mut map);
+        map.insert(login_id.to_owned(), forwarder);
     }
 
     pub fn close(&self, login_id: &str) {
-        self.0.lock().unwrap().remove(login_id);
+        let mut map = lock(&self.0);
+        map.remove(login_id);
+        Self::prune(&mut map);
     }
 
     pub(crate) fn any_live(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap()
-            .values()
-            .any(|forwarder| !forwarder.stop.is_cancelled())
+        let mut map = lock(&self.0);
+        Self::prune(&mut map);
+        !map.is_empty()
     }
 }
 
@@ -433,5 +447,45 @@ mod tests {
                 .is_err(),
             "port {port} outlived the login"
         );
+    }
+
+    #[tokio::test]
+    async fn expired_callback_tunnels_and_routes_are_pruned_cleanly() {
+        let tunnels = CallbackTunnels::default();
+        let open: Opener = Arc::new(|| Box::pin(async { anyhow::bail!("never dialed") }));
+        for i in 0..5 {
+            let fwd = CallbackForwarder::bind(0, Duration::from_millis(40), open.clone())
+                .await
+                .unwrap();
+            tunnels.insert(&format!("expired-{i}"), fwd);
+        }
+        assert!(tunnels.contains("expired-0"));
+        assert!(tunnels.any_live());
+
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(
+            !tunnels.contains("expired-0"),
+            "expired tunnel must be pruned and not reported as contained"
+        );
+        assert_eq!(
+            lock(&tunnels.0).len(),
+            0,
+            "all expired CallbackTunnels entries must be evicted from map"
+        );
+        assert!(!tunnels.any_live());
+
+        // Re-inserting the same login_id after expiration works cleanly.
+        let fresh = CallbackForwarder::bind(0, Duration::from_secs(30), open)
+            .await
+            .unwrap();
+        tunnels.insert("expired-0", fresh);
+        assert!(tunnels.contains("expired-0"));
+        assert_eq!(lock(&tunnels.0).len(), 1);
+
+        // CallbackRoutes also prunes expired entries on is_registered / register / any_live.
+        let routes = CallbackRoutes::default();
+        routes.register("r1", 9001, "dev-a", Duration::ZERO);
+        assert!(!routes.is_registered("r1"));
+        assert_eq!(lock(&routes.routes).len(), 0);
     }
 }

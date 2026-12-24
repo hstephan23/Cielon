@@ -841,8 +841,9 @@ pub fn same_process(pid: u32, started_at: u64) -> bool {
     linux_started_at(&fields, boot, ticks) == started_at
 }
 
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn current_process_started_at() -> u64 {
+#[doc(hidden)]
+#[cfg(target_os = "linux")]
+pub fn current_process_started_at() -> u64 {
     let pid = std::process::id();
     let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
         return 0;
@@ -1061,8 +1062,9 @@ pub fn same_process(pid: u32, started_at: u64) -> bool {
     libproc::started_at(pid).is_some_and(|at| at == started_at)
 }
 
-#[cfg(all(test, target_os = "macos"))]
-pub(crate) fn current_process_started_at() -> u64 {
+#[doc(hidden)]
+#[cfg(target_os = "macos")]
+pub fn current_process_started_at() -> u64 {
     libproc::started_at(std::process::id()).unwrap_or(0)
 }
 
@@ -2199,7 +2201,7 @@ mod windows {
         process_started_at(handle.as_raw()) == Some(started_at)
     }
 
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn current_process_started_at() -> u64 {
         process_started_at(unsafe { GetCurrentProcess() }).unwrap_or(0)
     }
@@ -2340,8 +2342,9 @@ mod windows {
 
 #[cfg(windows)]
 pub use windows::{listeners, owned, owned_listeners, same_process};
-#[cfg(all(test, windows))]
-pub(crate) use windows::current_process_started_at;
+#[doc(hidden)]
+#[cfg(windows)]
+pub use windows::current_process_started_at;
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn listeners(_origins: &mut Origins) -> Option<Vec<Listener>> {
@@ -2359,8 +2362,9 @@ pub fn owned_listeners(_origins: &mut Origins, _owned: &Owned) -> Option<Vec<Lis
 pub fn same_process(_pid: u32, _started_at: u64) -> bool {
     false
 }
-#[cfg(all(test, not(any(target_os = "macos", target_os = "linux", windows))))]
-pub(crate) fn current_process_started_at() -> u64 {
+#[doc(hidden)]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+pub fn current_process_started_at() -> u64 {
     0
 }
 

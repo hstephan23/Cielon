@@ -11,9 +11,13 @@ use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
@@ -142,6 +146,9 @@ struct TaskRegistry {
 struct PeerRooms {
     /// Authenticated in the Org signaling room (owner's own device or org cloud device).
     org: bool,
+    /// Set while the Org room is tearing down a prior non-org peer before promoting to Org.
+    /// Rejects interleaving SharedChat sightings so no SharedChat peer can be promoted to `org=true`.
+    promoting_org: bool,
     /// Shared chats in which this peer is currently present (used for outgoing signal routing).
     shared_chats: HashSet<String>,
     /// Shared chats we are actively publishing to this peer (used for inbound route authorization).
@@ -152,7 +159,10 @@ struct PeerRooms {
 
 impl PeerRooms {
     fn is_empty(&self) -> bool {
-        !self.org && self.shared_chats.is_empty() && self.published_chats.is_empty()
+        !self.org
+            && !self.promoting_org
+            && self.shared_chats.is_empty()
+            && self.published_chats.is_empty()
     }
 }
 
@@ -184,14 +194,18 @@ impl SignalingRouter {
             signaling::RoomTarget::Org => {
                 let entry = self.peers.entry(device.to_owned()).or_default();
                 if !entry.org
-                    && (!entry.shared_chats.is_empty() || !entry.published_chats.is_empty())
+                    && (entry.promoting_org
+                        || !entry.shared_chats.is_empty()
+                        || !entry.published_chats.is_empty())
                 {
                     entry.shared_chats.clear();
                     entry.published_chats.clear();
                     entry.last_room = None;
+                    entry.promoting_org = true;
                     signaling::SightingAction::ResetThenAllow
                 } else {
                     entry.org = true;
+                    entry.promoting_org = false;
                     entry.last_room = Some(None);
                     signaling::SightingAction::Allow
                 }
@@ -201,6 +215,9 @@ impl SignalingRouter {
                     return signaling::SightingAction::Reject;
                 }
                 let entry = self.peers.entry(device.to_owned()).or_default();
+                if entry.promoting_org {
+                    return signaling::SightingAction::Reject;
+                }
                 if entry.org && is_signal {
                     return signaling::SightingAction::Reject;
                 }
@@ -216,10 +233,36 @@ impl SignalingRouter {
         }
     }
 
-    fn promote_org(&mut self, device: &str) {
-        let entry = self.peers.entry(device.to_owned()).or_default();
+    fn promote_org(&mut self, device: &str) -> bool {
+        let Some(entry) = self.peers.get_mut(device) else {
+            return false;
+        };
+        if !entry.promoting_org {
+            return false;
+        }
+        entry.promoting_org = false;
         entry.org = true;
+        entry.shared_chats.clear();
+        entry.published_chats.clear();
         entry.last_room = Some(None);
+        true
+    }
+
+    fn allows_signal(&self, device: &str, room: &signaling::RoomTarget) -> bool {
+        let Some(entry) = self.peers.get(device) else {
+            return false;
+        };
+        if entry.promoting_org {
+            return false;
+        }
+        match room {
+            signaling::RoomTarget::Org => entry.org,
+            signaling::RoomTarget::SharedChat { chat_id, .. } => {
+                !entry.org
+                    && self.chat_outs.contains_key(chat_id)
+                    && entry.shared_chats.contains(chat_id)
+            }
+        }
     }
 
     fn remove_peer_from_room(&mut self, device: &str, room: &signaling::RoomTarget) -> bool {
@@ -250,15 +293,16 @@ impl SignalingRouter {
         match room {
             signaling::RoomTarget::Org => {
                 self.peers.retain(|device, entry| {
-                    if entry.org {
+                    if entry.org || entry.promoting_org {
                         entry.org = false;
+                        entry.promoting_org = false;
+                        // Always tear down active connections on org revocation — even for
+                        // dual-room peers — so active org-privileged streams close immediately.
+                        revoked.push(device.clone());
                         if matches!(entry.last_room, Some(None)) {
                             entry.last_room = entry.shared_chats.iter().next().cloned().map(Some);
                         }
-                        if entry.is_empty() {
-                            revoked.push(device.clone());
-                            return false;
-                        }
+                        return !entry.is_empty();
                     }
                     true
                 });
@@ -294,6 +338,9 @@ impl SignalingRouter {
         to: &str,
     ) -> Option<tokio::sync::mpsc::Sender<crate::peer::OutgoingSignal>> {
         if let Some(peer) = self.peers.get(to) {
+            if peer.promoting_org {
+                return None;
+            }
             if peer.org {
                 if let Some(tx) = &self.org_out {
                     return Some(tx.clone());
@@ -327,38 +374,42 @@ impl signaling::RoomPeers for RoomTracker {
         if self.stop.is_cancelled() {
             return signaling::SightingAction::Reject;
         }
-        self.router.lock().unwrap().sight_peer(device, room, false)
+        lock(&self.router).sight_peer(device, room, false)
     }
 
     fn on_signal(&self, device: &str, room: &signaling::RoomTarget) -> signaling::SightingAction {
         if self.stop.is_cancelled() {
             return signaling::SightingAction::Reject;
         }
-        self.router.lock().unwrap().sight_peer(device, room, true)
+        lock(&self.router).sight_peer(device, room, true)
     }
 
-    fn promote_org(&self, device: &str) {
+    fn promote_org(&self, device: &str) -> bool {
         if self.stop.is_cancelled() {
-            return;
+            return false;
         }
-        self.router.lock().unwrap().promote_org(device);
+        lock(&self.router).promote_org(device)
+    }
+
+    fn allows_signal(&self, device: &str, room: &signaling::RoomTarget) -> bool {
+        if self.stop.is_cancelled() {
+            return false;
+        }
+        lock(&self.router).allows_signal(device, room)
     }
 
     fn on_gone(&self, device: &str, room: &signaling::RoomTarget) -> bool {
         if self.stop.is_cancelled() {
             return false;
         }
-        self.router
-            .lock()
-            .unwrap()
-            .remove_peer_from_room(device, room)
+        lock(&self.router).remove_peer_from_room(device, room)
     }
 
     fn on_room_closed(&self, room: &signaling::RoomTarget) -> Vec<String> {
         if self.stop.is_cancelled() {
             return Vec::new();
         }
-        self.router.lock().unwrap().revoke_room(room)
+        lock(&self.router).revoke_room(room)
     }
 }
 
@@ -521,12 +572,14 @@ impl PreviewService {
     }
     pub fn sync_shared_chats(&self, chats: Vec<(String, bool)>) {
         let desired: HashMap<String, bool> = chats.into_iter().collect();
-        let config = self.0.signaling_config.lock().unwrap().clone();
+        let config = lock(&self.0.signaling_config).clone();
         let peers = self.0.peers.get().cloned();
-        let started = {
-            let tasks = self.0.tasks.lock().unwrap();
-            tasks.started && !tasks.closed && !self.0.stop.is_cancelled()
+        let (started, closed) = {
+            let tasks = lock(&self.0.tasks);
+            let closed = tasks.closed || self.0.stop.is_cancelled();
+            (tasks.started && !closed, closed)
         };
+        let desired = if closed { HashMap::new() } else { desired };
 
         let mut removed_handles = Vec::new();
         let mut revoked_peers = Vec::new();
@@ -704,12 +757,18 @@ impl PreviewService {
             scan_wake: self.0.scan_wake.clone(),
             router: self.0.router.clone(),
         });
-        let mut tasks = self.0.tasks.lock().unwrap();
+        let mut tasks = lock(&self.0.tasks);
         if tasks.started || tasks.closed || self.0.stop.is_cancelled() {
             return Ok(());
         }
         let local = match mux::local(connector.clone(), self.0.stop.child_token()) {
-            Ok(local) => local,
+            Ok(local) => {
+                if tasks.closed || self.0.stop.is_cancelled() {
+                    local.close();
+                    return Ok(());
+                }
+                local
+            }
             Err(error) => {
                 if tasks.closed || self.0.stop.is_cancelled() {
                     return Ok(());
@@ -863,9 +922,19 @@ impl PreviewService {
                             None => break,
                         },
                     };
-                    let target_tx = router.lock().unwrap().route_outgoing(&msg.to);
+                    let target_tx = lock(&router).route_outgoing(&msg.to);
                     if let Some(tx) = target_tx {
-                        let _ = tx.send(msg).await;
+                        match tx.try_send(msg) {
+                            Ok(()) => {}
+                            Err(tokio::sync::mpsc::error::TrySendError::Full(dropped)) => {
+                                tracing::debug!(
+                                    to = %dropped.to,
+                                    kind = %dropped.signal.kind,
+                                    "dropping outgoing preview signal for stalled room channel"
+                                );
+                            }
+                            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {}
+                        }
                     }
                 }
             }));
@@ -915,7 +984,13 @@ impl PreviewService {
     }
     pub fn stop(&self) {
         self.0.stop.cancel();
-        self.0.router.lock().unwrap().peers.clear();
+        lock(&self.0.tasks).closed = true;
+        {
+            let mut router = lock(&self.0.router);
+            router.org_out = None;
+            router.chat_outs.clear();
+            router.peers.clear();
+        }
         self.0.catalog.clear_remote();
     }
     pub async fn shutdown(&self) {
@@ -2158,5 +2233,140 @@ mod tests {
         host.shutdown().await;
         backend_task.abort();
         server.abort();
+    }
+
+    #[test]
+    fn reset_then_allow_blocks_interleaving_shared_chat_and_revocation_cancels_promotion() {
+        let mut router = SignalingRouter::default();
+        let (org_tx, _org_rx) = tokio::sync::mpsc::channel(4);
+        let (chat_tx, _chat_rx) = tokio::sync::mpsc::channel(4);
+        router.org_out = Some(org_tx);
+        router.chat_outs.insert("chat-1".into(), chat_tx);
+        let shared = signaling::RoomTarget::SharedChat {
+            chat_id: "chat-1".into(),
+            publisher: true,
+        };
+
+        // 1. Device starts in SharedChat.
+        assert_eq!(
+            router.sight_peer("dev", &shared, true),
+            signaling::SightingAction::Allow
+        );
+        assert!(router.allows_signal("dev", &shared));
+
+        // 2. Org sightings require tearing down the prior SharedChat peer first.
+        assert_eq!(
+            router.sight_peer("dev", &signaling::RoomTarget::Org, true),
+            signaling::SightingAction::ResetThenAllow
+        );
+        assert!(!router.is_org_peer("dev"));
+        assert!(!router.allows_signal("dev", &shared));
+        assert!(!router.allows_signal("dev", &signaling::RoomTarget::Org));
+        assert!(router.route_outgoing("dev").is_none());
+
+        // 3. Interleaving SharedChat signal/catalog MUST be rejected while promoting_org is active!
+        assert_eq!(
+            router.sight_peer("dev", &shared, true),
+            signaling::SightingAction::Reject
+        );
+        assert_eq!(
+            router.sight_peer("dev", &shared, false),
+            signaling::SightingAction::Reject
+        );
+        assert!(!router.can_access_shared_chat("dev", "chat-1"));
+
+        // 4. A second Org sighting before promote_org completes also returns ResetThenAllow
+        //    rather than prematurely flipping org=true.
+        assert_eq!(
+            router.sight_peer("dev", &signaling::RoomTarget::Org, true),
+            signaling::SightingAction::ResetThenAllow
+        );
+        assert!(!router.is_org_peer("dev"));
+
+        // 5. Completing promotion atomically grants org=true with zero shared chats.
+        assert!(router.promote_org("dev"));
+        assert!(router.is_org_peer("dev"));
+        assert!(router.allows_signal("dev", &signaling::RoomTarget::Org));
+        assert!(!router.allows_signal("dev", &shared));
+
+        // 6. If Org room is revoked DURING promotion, stale promote_org must return false!
+        assert_eq!(
+            router.revoke_room(&signaling::RoomTarget::Org),
+            vec!["dev".to_owned()]
+        );
+        assert_eq!(
+            router.sight_peer("dev", &shared, true),
+            signaling::SightingAction::Allow
+        );
+        assert_eq!(
+            router.sight_peer("dev", &signaling::RoomTarget::Org, true),
+            signaling::SightingAction::ResetThenAllow
+        );
+        assert_eq!(
+            router.revoke_room(&signaling::RoomTarget::Org),
+            vec!["dev".to_owned()]
+        );
+        assert!(
+            !router.promote_org("dev"),
+            "revoked Org room must prevent stale promote_org from setting org=true"
+        );
+        assert!(!router.is_org_peer("dev"));
+    }
+
+    #[test]
+    fn org_revocation_closes_dual_room_peer_while_retaining_shared_chat_scope() {
+        let mut router = SignalingRouter::default();
+        let (org_tx, _org_rx) = tokio::sync::mpsc::channel(4);
+        let (chat_tx, _chat_rx) = tokio::sync::mpsc::channel(4);
+        router.org_out = Some(org_tx);
+        router.chat_outs.insert("chat-1".into(), chat_tx);
+        let shared = signaling::RoomTarget::SharedChat {
+            chat_id: "chat-1".into(),
+            publisher: true,
+        };
+
+        // Dual-room peer: Org + SharedChat catalog sighting.
+        assert_eq!(
+            router.sight_peer("dual", &signaling::RoomTarget::Org, true),
+            signaling::SightingAction::Allow
+        );
+        assert_eq!(
+            router.sight_peer("dual", &shared, false),
+            signaling::SightingAction::Allow
+        );
+        assert!(router.is_org_peer("dual"));
+        assert!(router.can_access_shared_chat("dual", "chat-1"));
+
+        // Revoking Org MUST return "dual" so its active org-privileged peer is closed immediately,
+        // while keeping its shared-chat membership for fresh shared-chat re-pairing.
+        assert_eq!(
+            router.revoke_room(&signaling::RoomTarget::Org),
+            vec!["dual".to_owned()]
+        );
+        assert!(!router.is_org_peer("dual"));
+        assert!(router.can_access_shared_chat("dual", "chat-1"));
+        assert!(router.route_outgoing("dual").is_some());
+    }
+
+    #[tokio::test]
+    async fn stop_before_start_and_sync_shared_chats_after_stop_spawn_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = PreviewService::new(
+            dir.path().join("names.json"),
+            "dev".into(),
+            "Dev".into(),
+        )
+        .unwrap();
+        service.sync_shared_chats(vec![("chat-before".into(), true)]);
+        service.stop();
+        service.start(Arc::new(Scope::default), None).await.unwrap();
+        service.sync_shared_chats(vec![("chat-after".into(), true)]);
+
+        let tasks = lock(&service.0.tasks);
+        assert!(tasks.closed);
+        assert!(!tasks.started);
+        assert!(tasks.handles.is_empty());
+        assert!(service.0.peers.get().is_none());
+        assert!(lock(&service.0.shared_chats).is_empty());
     }
 }

@@ -5,6 +5,8 @@ use crate::emulator::{CursorSnapshot, Emulator};
 const SHOW_ABOVE: Duration = Duration::from_millis(30);
 const HIDE_BELOW: Duration = Duration::from_millis(15);
 const ECHO_SLACK: Duration = Duration::from_millis(150);
+const MAX_RTT_SAMPLE: Duration = Duration::from_secs(2);
+const MAX_ECHO_DEADLINE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Prediction {
@@ -64,13 +66,14 @@ impl Predictor {
     }
 
     pub fn interrupt(&mut self) {
+        self.pending.clear();
+        self.awaiting_since = None;
         self.run += 1;
         self.trusted = false;
         self.awaiting_redraw = true;
     }
 
     pub fn reset(&mut self) {
-        self.pending.clear();
         self.interrupt();
     }
 
@@ -81,55 +84,58 @@ impl Predictor {
     pub fn output(&mut self, emulator: &Emulator, now: Instant) {
         if let Some(sent) = self.awaiting_since.take() {
             let sample = now.saturating_duration_since(sent);
-            let srtt = match self.srtt {
-                Some(srtt) => (srtt * 7 + sample) / 8,
-                None => sample,
-            };
-            self.srtt = Some(srtt);
-            if srtt > SHOW_ABOVE {
-                self.showing = true;
-            } else if srtt < HIDE_BELOW {
-                self.showing = false;
+            if sample <= MAX_RTT_SAMPLE {
+                let srtt = match self.srtt {
+                    Some(srtt) => (srtt * 7 + sample) / 8,
+                    None => sample,
+                };
+                self.srtt = Some(srtt);
+                if srtt > SHOW_ABOVE {
+                    self.showing = true;
+                } else if srtt < HIDE_BELOW {
+                    self.showing = false;
+                }
             }
         }
-        self.awaiting_redraw = false;
         let deadline = self.echo_deadline();
         let cursor = emulator.live_cursor();
         let run = self.run;
         let had_current = self.pending.iter().any(|p| p.run == run);
+        let mut reset_needed = false;
         if self
             .pending
             .iter()
             .find(|p| p.run == run)
             .is_some_and(|first| cursor.row != first.row)
         {
-            self.reset();
-            return;
-        }
-        let mut wrong = false;
-        let mut confirmed_current = false;
-        let mut trusted = self.trusted;
-        self.pending.retain(|p| {
-            let echoed = emulator.live_char(p.row, p.col) == Some(p.ch)
-                && (cursor.row > p.row || (cursor.row == p.row && cursor.col > p.col));
-            if echoed {
-                if p.run == run {
+            reset_needed = true;
+        } else {
+            let mut confirmed_current = false;
+            let mut trusted = self.trusted;
+            self.pending.retain(|p| {
+                if p.run != run {
+                    return false;
+                }
+                let echoed = emulator.live_char(p.row, p.col) == Some(p.ch)
+                    && (cursor.row > p.row || (cursor.row == p.row && cursor.col > p.col));
+                if echoed {
                     confirmed_current = true;
                     if p.ch != ' ' {
                         trusted = true;
                     }
+                    return false;
                 }
-                return false;
-            }
-            if now.saturating_duration_since(p.at) > deadline {
-                wrong = true;
-            }
-            true
-        });
-        self.trusted = trusted && (confirmed_current || !had_current);
-        if wrong {
+                if now.saturating_duration_since(p.at) > deadline {
+                    reset_needed = true;
+                }
+                true
+            });
+            self.trusted = trusted && (confirmed_current || !had_current);
+        }
+        if reset_needed {
             self.reset();
         }
+        self.awaiting_redraw = false;
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
@@ -151,7 +157,7 @@ impl Predictor {
     }
 
     fn echo_deadline(&self) -> Duration {
-        self.srtt.unwrap_or(SHOW_ABOVE) * 2 + ECHO_SLACK
+        (self.srtt.unwrap_or(SHOW_ABOVE) * 2 + ECHO_SLACK).min(MAX_ECHO_DEADLINE)
     }
 
     pub fn overlay(&self) -> (Vec<(usize, usize, char)>, Option<CursorSnapshot>) {
@@ -339,5 +345,189 @@ mod tests {
         r.host_writes(b"a");
         r.type_text(&"x".repeat(40));
         assert_eq!(r.shown().len(), 20 - 3 - 1, "no guesses about wrapping");
+    }
+
+    #[test]
+    fn interrupt_purges_prior_run_pending_entries() {
+        let mut r = Remote::new();
+        r.type_text("a");
+        r.host_writes(b"a");
+        // Type 'b' and 'c' without host echo, then interrupt (e.g. Enter / Ctrl+C).
+        r.type_text("bc");
+        assert_eq!(r.shown(), "bc");
+        assert!(r.predictor.next_deadline().is_some());
+
+        r.predictor.interrupt();
+        assert_eq!(r.predictor.next_deadline(), None, "prior-run entries purged");
+        assert!(r.predictor.pending.is_empty());
+
+        // Redraw on next line, then type and confirm new run; old 'b'/'c' must NEVER expire new run!
+        r.host_writes(b"\r\n$ ");
+        r.now += Duration::from_secs(1);
+        r.type_text("x");
+        r.host_writes(b"x");
+        r.type_text("y");
+        assert_eq!(r.shown(), "y", "new run must not be reset by stale prior-run entries");
+    }
+
+    #[test]
+    fn output_clears_awaiting_redraw_even_after_internal_reset() {
+        // Case 1: wrong echo triggers internal reset() during output().
+        let mut r = Remote::new();
+        r.type_text("a");
+        r.host_writes(b"a");
+        r.type_text("bc");
+        r.now += Duration::from_secs(1);
+        r.host_writes(b"Z");
+        assert_eq!(r.shown(), "");
+        // Because host JUST redrew with 'Z', the very next keystroke 'd' must be queued
+        // (awaiting_redraw == false), so once 'd' echoes, trust is re-earned immediately!
+        r.type_text("d");
+        assert!(
+            r.predictor.next_deadline().is_some(),
+            "first key after output-induced reset must not be dropped by stale awaiting_redraw"
+        );
+        r.host_writes(b"d");
+        r.type_text("e");
+        assert_eq!(r.shown(), "e", "trust re-earned on the first echoed character");
+
+        // Case 2: cursor row jump triggers internal reset() during output().
+        let mut r2 = Remote::new();
+        r2.type_text("a");
+        r2.host_writes(b"a");
+        r2.type_text("b");
+        r2.host_writes(b"\r\n$ ");
+        r2.type_text("k");
+        assert!(r2.predictor.next_deadline().is_some());
+        r2.host_writes(b"k");
+        r2.type_text("m");
+        assert_eq!(r2.shown(), "m");
+    }
+
+    #[test]
+    fn long_command_pause_does_not_pin_srtt_or_echo_deadline_to_60s() {
+        let mut r = Remote::new();
+        r.type_text("a");
+        r.host_writes(b"a");
+        let baseline_srtt = r.predictor.srtt().unwrap();
+        assert_eq!(baseline_srtt, RTT);
+
+        // User runs a 60-second command (`sleep 60`).
+        r.type_text("\r");
+        r.now += Duration::from_secs(60);
+        r.host_writes(b"\r\n$ ");
+        assert_eq!(
+            r.predictor.srtt(),
+            Some(baseline_srtt),
+            "60s command pause must not pollute SRTT"
+        );
+        assert!(
+            r.predictor.echo_deadline() <= MAX_ECHO_DEADLINE,
+            "echo_deadline must remain bounded"
+        );
+
+        // Even when SRTT starts as None, a 60s pause must not seed SRTT to 60s!
+        let mut cold = Remote::new();
+        cold.type_text("x");
+        cold.now += Duration::from_secs(60);
+        cold.host_writes(b"Y");
+        assert_eq!(cold.predictor.srtt(), None);
+        assert!(cold.predictor.echo_deadline() <= MAX_ECHO_DEADLINE);
+        assert!(cold.predictor.pending.is_empty(), "wrong prediction after 60s expired cleanly");
+    }
+
+    #[test]
+    fn seeded_randomized_predictor_sequences_preserve_invariants() {
+        let mut rng: u64 = 0xDEAD_BEEF_1234_5678;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        for _seed in 0..40 {
+            let mut cols = (next() % 30 + 6) as u16;
+            let mut rows = (next() % 8 + 2) as u16;
+            let mut emu = Emulator::new(cols, rows);
+            emu.feed(b"$ ");
+            let mut pred = Predictor::default();
+            let mut now = Instant::now();
+
+            for _step in 0..150 {
+                match next() % 11 {
+                    0..=3 => {
+                        let ch = (b'a' + (next() % 26) as u8) as char;
+                        let s = ch.to_string();
+                        let cursor = emu.live_cursor();
+                        pred.typed(&s, cursor, emu.cols(), now);
+                        pred.sent(now);
+                        if next() % 3 != 0 {
+                            let rtt = Duration::from_millis(5 + (next() % 150));
+                            now += rtt;
+                            emu.feed(s.as_bytes());
+                            pred.output(&emu, now);
+                            assert!(!pred.awaiting_redraw);
+                        }
+                    }
+                    4 => {
+                        pred.backspace();
+                    }
+                    5 => {
+                        pred.interrupt();
+                        assert!(pred.pending.is_empty());
+                        assert_eq!(pred.next_deadline(), None);
+                        pred.sent(now);
+                    }
+                    6 => {
+                        // Long command pause / latency spike (up to 90s)
+                        now += Duration::from_secs(1 + (next() % 90));
+                        emu.feed(b"\r\n$ ");
+                        pred.output(&emu, now);
+                        assert!(!pred.awaiting_redraw);
+                    }
+                    7 => {
+                        // Unsolicited host output
+                        now += Duration::from_millis(10 + (next() % 200));
+                        emu.feed(b"\r\x1b[Knotice: hi");
+                        pred.output(&emu, now);
+                        assert!(!pred.awaiting_redraw);
+                    }
+                    8 => {
+                        // Resize + reset
+                        cols = (next() % 35 + 4) as u16;
+                        rows = (next() % 10 + 1) as u16;
+                        emu.resize(cols, rows);
+                        pred.reset();
+                        assert!(pred.pending.is_empty());
+                    }
+                    9 => {
+                        // Scrollback churn
+                        emu.feed(b"scroll-line\r\n");
+                        let delta = ((next() % 5) as i32) - 2;
+                        emu.scroll(delta);
+                        pred.output(&emu, now);
+                    }
+                    _ => {
+                        now += Duration::from_millis(50 + (next() % 500));
+                        let _ = pred.expire(now);
+                    }
+                }
+
+                // Global invariants:
+                assert!(pred.echo_deadline() <= MAX_ECHO_DEADLINE);
+                if let Some(srtt) = pred.srtt() {
+                    assert!(srtt <= MAX_RTT_SAMPLE);
+                }
+                let (cells, cursor) = pred.overlay();
+                for &(row, col, _) in &cells {
+                    assert!(col + 1 < emu.cols(), "predicted col {col} out of bounds for cols={}", emu.cols());
+                    assert!(row < emu.rows().max(100));
+                }
+                if let Some(c) = cursor {
+                    assert!(c.col < emu.cols());
+                }
+            }
+        }
     }
 }

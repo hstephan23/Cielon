@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -86,39 +86,156 @@ pub enum Write {
 
 const MAX_UNACKED_BYTES: usize = 256 * 1024;
 
+#[derive(Debug, Clone)]
+enum PendingKind {
+    Input { seq: u64, bytes: Vec<u8> },
+    Resize { id: u64, after_seq: u64, cols: u16, rows: u16 },
+}
+
+#[derive(Debug, Clone)]
+struct PendingWrite {
+    kind: PendingKind,
+    in_relay: bool,
+}
+
+#[derive(Debug, Clone)]
+enum RelayItem {
+    Input { seq: u64, bytes: Vec<u8> },
+    Resize { id: u64, cols: u16, rows: u16 },
+}
+
+impl PendingKind {
+    fn to_outgoing(&self) -> Outgoing {
+        match self {
+            Self::Input { seq, bytes } => Outgoing::Input {
+                seq: *seq,
+                bytes: bytes.clone(),
+            },
+            Self::Resize { cols, rows, .. } => Outgoing::Resize {
+                cols: *cols,
+                rows: *rows,
+            },
+        }
+    }
+
+    fn to_relay_item(&self) -> RelayItem {
+        match self {
+            Self::Input { seq, bytes } => RelayItem::Input {
+                seq: *seq,
+                bytes: bytes.clone(),
+            },
+            Self::Resize { id, cols, rows, .. } => RelayItem::Resize {
+                id: *id,
+                cols: *cols,
+                rows: *rows,
+            },
+        }
+    }
+}
+
 #[derive(Default)]
 struct Entry {
     direct: Vec<(u64, mpsc::UnboundedSender<Outgoing>)>,
-    relay: Option<mpsc::UnboundedSender<Outgoing>>,
-    relay_pending: Arc<AtomicUsize>,
+    relay: Option<mpsc::UnboundedSender<RelayItem>>,
+    relay_pending: usize,
     next_input: u64,
-    unacked: std::collections::VecDeque<(u64, Vec<u8>)>,
+    next_resize: u64,
+    unacked: std::collections::VecDeque<PendingWrite>,
     unacked_bytes: usize,
 }
 
 impl Entry {
-    fn live_direct(&mut self) -> Option<&mpsc::UnboundedSender<Outgoing>> {
+    fn live_direct(&mut self) -> Option<mpsc::UnboundedSender<Outgoing>> {
         self.direct.retain(|(_, tx)| !tx.is_closed());
-        self.direct.first().map(|(_, tx)| tx)
+        self.direct.first().map(|(_, tx)| tx.clone())
     }
 
-    fn ack(&mut self, seq: u64) {
-        while self.unacked.front().is_some_and(|(s, _)| *s <= seq) {
-            if let Some((_, bytes)) = self.unacked.pop_front() {
+    fn unacked_input_count(&self) -> usize {
+        self.unacked
+            .iter()
+            .filter(|w| matches!(w.kind, PendingKind::Input { .. }))
+            .count()
+    }
+
+    fn ack_input(&mut self, seq: u64) {
+        while let Some(front) = self.unacked.front() {
+            let confirmed = match &front.kind {
+                PendingKind::Input { seq: s, .. } => *s <= seq,
+                // An ordered stream that ACKed a strictly later input has already processed
+                // every earlier resize.
+                PendingKind::Resize { after_seq, .. } => *after_seq < seq,
+            };
+            if !confirmed {
+                break;
+            }
+            if let Some(PendingWrite {
+                kind: PendingKind::Input { bytes, .. },
+                ..
+            }) = self.unacked.pop_front()
+            {
                 self.unacked_bytes -= bytes.len();
             }
         }
     }
 
-    fn replay(&self) -> Vec<Outgoing> {
-        self.unacked
-            .iter()
-            .map(|(seq, bytes)| Outgoing::Input {
-                seq: *seq,
-                bytes: bytes.clone(),
-            })
-            .collect()
+    fn ack_resize(&mut self, resize_id: u64) {
+        self.unacked.retain(|w| {
+            !matches!(
+                w.kind,
+                PendingKind::Resize { id, .. } if id <= resize_id
+            )
+        });
     }
+
+    fn retire_refused(&mut self, item: &RelayItem) {
+        let pos = self.unacked.iter().position(|w| match (&w.kind, item) {
+            (PendingKind::Input { seq: a, .. }, RelayItem::Input { seq: b, .. }) => a == b,
+            (PendingKind::Resize { id: a, .. }, RelayItem::Resize { id: b, .. }) => a == b,
+            _ => false,
+        });
+        if let Some(pos) = pos
+            && let Some(PendingWrite {
+                kind: PendingKind::Input { bytes, .. },
+                ..
+            }) = self.unacked.remove(pos)
+        {
+            self.unacked_bytes -= bytes.len();
+        }
+    }
+
+    fn mark_relay_failed(&mut self, item: &RelayItem) {
+        for w in &mut self.unacked {
+            let matched = match (&w.kind, item) {
+                (PendingKind::Input { seq: a, .. }, RelayItem::Input { seq: b, .. }) => a == b,
+                (PendingKind::Resize { id: a, .. }, RelayItem::Resize { id: b, .. }) => a == b,
+                _ => false,
+            };
+            if matched {
+                w.in_relay = false;
+                break;
+            }
+        }
+    }
+
+    fn replay_direct(&self) -> Vec<Outgoing> {
+        self.unacked.iter().map(|w| w.kind.to_outgoing()).collect()
+    }
+
+    fn send_batch_to_direct(&mut self, outs: &[Outgoing]) -> bool {
+        while let Some(direct) = self.live_direct() {
+            if outs.iter().all(|out| direct.send(out.clone()).is_ok()) {
+                return true;
+            }
+            self.direct.remove(0);
+        }
+        false
+    }
+}
+
+#[derive(Default)]
+struct HubState {
+    entries: HashMap<Key, Entry>,
+    ended: std::collections::VecDeque<Key>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -128,17 +245,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Clone)]
 pub struct RemoteTerminals {
     client: Arc<str>,
-    entries: Arc<Mutex<HashMap<Key, Entry>>>,
-    ended: Arc<Mutex<std::collections::VecDeque<Key>>>,
-    pumps: Arc<std::sync::atomic::AtomicU64>,
+    state: Arc<Mutex<HubState>>,
+    pumps: Arc<AtomicU64>,
 }
 
 impl Default for RemoteTerminals {
     fn default() -> Self {
         Self {
             client: uuid::Uuid::new_v4().to_string().into(),
-            entries: Default::default(),
-            ended: Default::default(),
+            state: Default::default(),
             pumps: Default::default(),
         }
     }
@@ -153,91 +268,139 @@ impl RemoteTerminals {
         write: Write,
     ) -> Result<(), RpcError> {
         let key = (target.to_owned(), terminal_id.to_owned());
-        if lock(&self.ended).contains(&key) {
+        let mut state = lock(&self.state);
+        if state.ended.contains(&key) {
             return Err(RpcError::Failed("Terminal has exited".into()));
         }
-        let mut entries = lock(&self.entries);
-        let entry = entries.entry(key.clone()).or_default();
+        let entry = state.entries.entry(key.clone()).or_default();
+        let had_prior_unacked = !entry.unacked.is_empty();
         let out = match write {
             Write::Input(bytes) => {
                 entry.next_input += 1;
                 let seq = entry.next_input;
                 entry.unacked_bytes += bytes.len();
-                entry.unacked.push_back((seq, bytes.clone()));
-                while entry.unacked_bytes > MAX_UNACKED_BYTES && entry.unacked.len() > 1 {
-                    if let Some((_, dropped)) = entry.unacked.pop_front() {
-                        entry.unacked_bytes -= dropped.len();
+                entry.unacked.push_back(PendingWrite {
+                    kind: PendingKind::Input {
+                        seq,
+                        bytes: bytes.clone(),
+                    },
+                    in_relay: false,
+                });
+                while entry.unacked_bytes > MAX_UNACKED_BYTES && entry.unacked_input_count() > 1 {
+                    if let Some(pos) = entry
+                        .unacked
+                        .iter()
+                        .position(|w| matches!(w.kind, PendingKind::Input { .. }))
+                    {
+                        if let Some(PendingWrite {
+                            kind: PendingKind::Input { bytes, .. },
+                            ..
+                        }) = entry.unacked.remove(pos)
+                        {
+                            entry.unacked_bytes -= bytes.len();
+                        }
+                    } else {
+                        break;
                     }
                 }
                 Outgoing::Input { seq, bytes }
             }
-            Write::Resize { cols, rows } => Outgoing::Resize { cols, rows },
+            Write::Resize { cols, rows } => {
+                entry.next_resize += 1;
+                let id = entry.next_resize;
+                // Coalesce consecutive trailing resizes (with no intervening input).
+                while entry
+                    .unacked
+                    .back()
+                    .is_some_and(|w| matches!(w.kind, PendingKind::Resize { .. }))
+                {
+                    entry.unacked.pop_back();
+                }
+                entry.unacked.push_back(PendingWrite {
+                    kind: PendingKind::Resize {
+                        id,
+                        after_seq: entry.next_input,
+                        cols,
+                        rows,
+                    },
+                    in_relay: false,
+                });
+                Outgoing::Resize { cols, rows }
+            }
         };
-        self.route(entry, relay, &key, vec![out]);
+        if entry.relay_pending == 0 {
+            if let Some(direct) = entry.live_direct() {
+                if direct.send(out).is_ok() {
+                    return Ok(());
+                }
+                // Primary direct sender just closed: try a backup direct sender with full replay
+                // before falling back to relay so no prior unacked input/resize is skipped.
+                entry.direct.remove(0);
+                let replay = entry.replay_direct();
+                if entry.send_batch_to_direct(&replay) {
+                    return Ok(());
+                }
+            }
+        }
+        let _ = had_prior_unacked;
+        self.enqueue_unacked_to_relay(entry, relay, &key);
         Ok(())
     }
 
-    fn route(&self, entry: &mut Entry, relay: &Arc<dyn Relay>, key: &Key, outs: Vec<Outgoing>) {
-        if entry.relay_pending.load(Ordering::Acquire) == 0
-            && let Some(direct) = entry.live_direct()
-            && outs.iter().all(|out| direct.send(out.clone()).is_ok())
-        {
-            return;
-        }
-        let pending = entry.relay_pending.clone();
-        let queue = entry.relay.get_or_insert_with(|| {
+    fn enqueue_unacked_to_relay(&self, entry: &mut Entry, relay: &Arc<dyn Relay>, key: &Key) {
+        let needs_spawn = entry.relay.as_ref().is_none_or(|tx| tx.is_closed());
+        if needs_spawn {
             let (tx, rx) = mpsc::unbounded_channel();
-            tokio::spawn(relay_writer(
-                self.clone(),
-                key.clone(),
-                relay.clone(),
-                pending.clone(),
-                rx,
-            ));
-            tx
-        });
-        for out in outs {
-            pending.fetch_add(1, Ordering::AcqRel);
-            if queue.send(out).is_err() {
-                pending.fetch_sub(1, Ordering::AcqRel);
+            entry.relay = Some(tx);
+            tokio::spawn(relay_writer(self.clone(), key.clone(), relay.clone(), rx));
+        }
+        let Some(queue) = entry.relay.as_ref() else {
+            return;
+        };
+        for pending in &mut entry.unacked {
+            if pending.in_relay {
+                continue;
+            }
+            if queue.send(pending.kind.to_relay_item()).is_ok() {
+                pending.in_relay = true;
+                entry.relay_pending += 1;
             }
         }
     }
 
     fn ack(&self, key: &Key, seq: u64) {
-        if let Some(entry) = lock(&self.entries).get_mut(key) {
-            entry.ack(seq);
+        if let Some(entry) = lock(&self.state).entries.get_mut(key) {
+            entry.ack_input(seq);
         }
     }
 
     fn replay(&self, key: &Key, relay: &Arc<dyn Relay>) {
-        let mut entries = lock(&self.entries);
-        if let Some(entry) = entries.get_mut(key) {
-            let outs = entry.replay();
-            if !outs.is_empty() {
-                self.route(entry, relay, key, outs);
-            }
+        let mut state = lock(&self.state);
+        if let Some(entry) = state.entries.get_mut(key)
+            && entry.live_direct().is_none()
+        {
+            self.enqueue_unacked_to_relay(entry, relay, key);
         }
     }
 
     pub fn ended(&self, target: &str, terminal_id: &str) {
         let key = (target.to_owned(), terminal_id.to_owned());
-        lock(&self.entries).remove(&key);
-        let mut ended = lock(&self.ended);
-        if !ended.contains(&key) {
-            if ended.len() == ENDED_MEMORY {
-                ended.pop_front();
+        let mut state = lock(&self.state);
+        state.entries.remove(&key);
+        if !state.ended.contains(&key) {
+            if state.ended.len() == ENDED_MEMORY {
+                state.ended.pop_front();
             }
-            ended.push_back(key);
+            state.ended.push_back(key);
         }
     }
 
     fn attach_writer(&self, key: &Key, pump: u64, writer: mpsc::UnboundedSender<Outgoing>) {
-        let mut entries = lock(&self.entries);
-        if lock(&self.ended).contains(key) {
+        let mut state = lock(&self.state);
+        if state.ended.contains(key) {
             return;
         }
-        let entry = entries.entry(key.clone()).or_default();
+        let entry = state.entries.entry(key.clone()).or_default();
         if entry
             .direct
             .iter()
@@ -245,21 +408,36 @@ impl RemoteTerminals {
         {
             return;
         }
-        for out in entry.replay() {
-            let _ = writer.send(out);
-        }
+        let was_empty = entry.live_direct().is_none();
         entry.direct.push((pump, writer));
+        // Only replay onto direct when no relay writes are in-flight; otherwise let relay_writer
+        // drain in exact FIFO order and hand off cleanly when relay_pending reaches 0.
+        if was_empty && entry.relay_pending == 0 {
+            let replay = entry.replay_direct();
+            if !replay.is_empty() {
+                let _ = entry.send_batch_to_direct(&replay);
+            }
+        }
     }
 
     fn detach_writer(&self, key: &Key, pump: u64) {
-        if let Some(entry) = lock(&self.entries).get_mut(key) {
+        let mut state = lock(&self.state);
+        if let Some(entry) = state.entries.get_mut(key) {
+            let was_primary = entry.direct.first().is_some_and(|(owner, _)| *owner == pump);
             entry.direct.retain(|(owner, _)| *owner != pump);
+            if was_primary && entry.relay_pending == 0 {
+                let replay = entry.replay_direct();
+                if !replay.is_empty() {
+                    let _ = entry.send_batch_to_direct(&replay);
+                }
+            }
         }
     }
 
     #[doc(hidden)]
     pub fn direct_attached(&self, target: &str, terminal_id: &str) -> bool {
-        lock(&self.entries)
+        lock(&self.state)
+            .entries
             .get_mut(&(target.to_owned(), terminal_id.to_owned()))
             .is_some_and(|entry| entry.live_direct().is_some())
     }
@@ -306,6 +484,7 @@ impl RemoteTerminals {
                     terminal_id,
                     after_seq,
                     &self.client,
+                    host_replies,
                 ),
             )
             .await
@@ -339,7 +518,7 @@ impl RemoteTerminals {
                 relay,
                 direct,
                 out,
-                last_seq: after_seq,
+                last_seq: Arc::new(AtomicU64::new(after_seq)),
                 host_replies,
                 path,
             }
@@ -359,9 +538,10 @@ async fn attach_direct(
     terminal_id: &str,
     after_seq: u64,
     client: &str,
+    host_replies: bool,
 ) -> anyhow::Result<Link> {
     let io = direct.open(target, &link::service_id(terminal_id)).await?;
-    link::attach(io, after_seq, client).await
+    link::attach_with_host_replies(io, after_seq, client, host_replies).await
 }
 
 async fn relay_subscribe(
@@ -385,56 +565,95 @@ async fn relay_subscribe(
         .await
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForwardOutcome {
+    Acked,
+    Refused,
+    Failed,
+}
+
 async fn relay_writer(
     hub: RemoteTerminals,
     key: Key,
     relay: Arc<dyn Relay>,
-    pending: Arc<AtomicUsize>,
-    mut rx: mpsc::UnboundedReceiver<Outgoing>,
+    mut rx: mpsc::UnboundedReceiver<RelayItem>,
 ) {
     loop {
-        let out = match tokio::time::timeout(RELAY_QUEUE_IDLE, rx.recv()).await {
-            Ok(Some(out)) => out,
+        let item = match tokio::time::timeout(RELAY_QUEUE_IDLE, rx.recv()).await {
+            Ok(Some(item)) => item,
             Ok(None) => return,
             Err(_) => {
-                let mut entries = lock(&hub.entries);
-                if let Ok(out) = rx.try_recv() {
-                    drop(entries);
-                    forward_one(&hub, &key, relay.as_ref(), out).await;
-                    pending.fetch_sub(1, Ordering::AcqRel);
+                let mut state = lock(&hub.state);
+                if let Ok(item) = rx.try_recv() {
+                    drop(state);
+                    finish_relay_item(&hub, &key, relay.as_ref(), item).await;
                     continue;
                 }
-                if let Some(entry) = entries.get_mut(&key) {
+                if let Some(entry) = state.entries.get_mut(&key)
+                    && entry.relay_pending == 0
+                {
                     entry.relay = None;
                 }
                 return;
             }
         };
-        forward_one(&hub, &key, relay.as_ref(), out).await;
-        pending.fetch_sub(1, Ordering::AcqRel);
+        finish_relay_item(&hub, &key, relay.as_ref(), item).await;
     }
 }
 
-async fn forward_one(hub: &RemoteTerminals, key: &Key, relay: &dyn Relay, out: Outgoing) {
+async fn finish_relay_item(hub: &RemoteTerminals, key: &Key, relay: &dyn Relay, item: RelayItem) {
+    let outcome = forward_one(hub, key, relay, &item).await;
+    let mut state = lock(&hub.state);
+    let Some(entry) = state.entries.get_mut(key) else {
+        return;
+    };
+    match outcome {
+        ForwardOutcome::Acked => match &item {
+            RelayItem::Input { seq, .. } => entry.ack_input(*seq),
+            RelayItem::Resize { id, .. } => entry.ack_resize(*id),
+        },
+        ForwardOutcome::Refused => entry.retire_refused(&item),
+        ForwardOutcome::Failed => entry.mark_relay_failed(&item),
+    }
+    entry.relay_pending = entry.relay_pending.saturating_sub(1);
+    if entry.relay_pending == 0 && !entry.unacked.is_empty() {
+        let replay = entry.replay_direct();
+        let _ = entry.send_batch_to_direct(&replay);
+    }
+}
+
+async fn forward_one(
+    hub: &RemoteTerminals,
+    key: &Key,
+    relay: &dyn Relay,
+    item: &RelayItem,
+) -> ForwardOutcome {
     let mut delay = Duration::from_millis(200);
     for attempt in 1..=RELAY_WRITE_ATTEMPTS {
-        if forward_once(hub, key, relay, out.clone()).await {
-            return;
+        let outcome = forward_once(hub, key, relay, item).await;
+        if outcome != ForwardOutcome::Failed {
+            return outcome;
         }
-        let live = lock(&hub.entries).contains_key(key);
+        let live = lock(&hub.state).entries.contains_key(key);
         if !live || attempt == RELAY_WRITE_ATTEMPTS {
-            return;
+            return ForwardOutcome::Failed;
         }
         tokio::time::sleep(delay).await;
         delay = (delay * 2).min(Duration::from_secs(2));
     }
+    ForwardOutcome::Failed
 }
 
-async fn forward_once(hub: &RemoteTerminals, key: &Key, relay: &dyn Relay, out: Outgoing) -> bool {
+async fn forward_once(
+    hub: &RemoteTerminals,
+    key: &Key,
+    relay: &dyn Relay,
+    item: &RelayItem,
+) -> ForwardOutcome {
     use base64::Engine as _;
     let (target, terminal_id) = key;
-    let (method, params, seq) = match out {
-        Outgoing::Input { seq, bytes } => (
+    let (method, params) = match item {
+        RelayItem::Input { seq, bytes } => (
             methods::WRITE_TERMINAL,
             serde_json::json!({
                 "terminalId": terminal_id,
@@ -443,9 +662,8 @@ async fn forward_once(hub: &RemoteTerminals, key: &Key, relay: &dyn Relay, out: 
                 "clientId": &*hub.client,
                 "inputSeq": seq,
             }),
-            Some(seq),
         ),
-        Outgoing::Resize { cols, rows } => (
+        RelayItem::Resize { cols, rows, .. } => (
             methods::RESIZE_TERMINAL,
             serde_json::json!({
                 "terminalId": terminal_id,
@@ -453,23 +671,17 @@ async fn forward_once(hub: &RemoteTerminals, key: &Key, relay: &dyn Relay, out: 
                 "rows": rows,
                 "targetDeviceId": target,
             }),
-            None,
         ),
     };
     match relay.call(target, method, params).await {
-        Ok(_) => {
-            if let Some(seq) = seq {
-                hub.ack(key, seq);
-            }
-            true
-        }
+        Ok(_) => ForwardOutcome::Acked,
         Err(RpcError::Failed(error) | RpcError::BadParams(error)) => {
             tracing::debug!(%error, method, "relayed terminal write refused");
-            true
+            ForwardOutcome::Refused
         }
         Err(error) => {
             tracing::debug!(%error, method, "relayed terminal write failed");
-            false
+            ForwardOutcome::Failed
         }
     }
 }
@@ -492,7 +704,7 @@ struct Pump {
     relay: Arc<dyn Relay>,
     direct: Option<Arc<dyn Direct>>,
     out: mpsc::UnboundedSender<serde_json::Value>,
-    last_seq: u64,
+    last_seq: Arc<AtomicU64>,
     host_replies: bool,
     path: watch::Sender<TerminalPath>,
 }
@@ -512,11 +724,12 @@ impl Pump {
                 Ended::Upgrade(link) => Source::Direct(link),
                 Ended::Lost => {
                     let (target, terminal_id) = &self.key;
+                    let after_seq = self.last_seq.load(Ordering::Acquire);
                     match relay_subscribe(
                         self.relay.as_ref(),
                         target,
                         terminal_id,
-                        self.last_seq,
+                        after_seq,
                         self.host_replies,
                     )
                     .await
@@ -541,10 +754,10 @@ impl Pump {
             TerminalEvent::Data { seq, .. } => (*seq, false),
             TerminalEvent::Exit { seq, .. } => (*seq, true),
         };
-        if seq <= self.last_seq {
+        if seq <= self.last_seq.load(Ordering::Acquire) {
             return true;
         }
-        self.last_seq = seq;
+        self.last_seq.store(seq, Ordering::Release);
         if exit {
             self.hub.ended(&self.key.0, &self.key.1);
         }
@@ -579,21 +792,40 @@ impl Pump {
     async fn pump_relay(&mut self, mut stream: BoxStream<'static, serde_json::Value>) -> Ended {
         let (target, terminal_id) = (self.key.0.clone(), self.key.1.clone());
         let direct = self.direct.clone();
-        let mut upgrade: futures::future::BoxFuture<'static, BoxIo> = Box::pin(async move {
+        let last_seq = self.last_seq.clone();
+        let client = self.hub.client.clone();
+        let host_replies = self.host_replies;
+        let mut upgrade: futures::future::BoxFuture<'static, Link> = Box::pin(async move {
             let Some(direct) = direct else {
-                return futures::future::pending::<BoxIo>().await;
+                return futures::future::pending::<Link>().await;
             };
             let mut retry = UPGRADE_RETRY_MIN;
             loop {
-                match direct.open(&target, &link::service_id(&terminal_id)).await {
-                    Ok(io) => return io,
-                    Err(error) => {
-                        tracing::debug!(%error, "direct terminal link unavailable; staying on the relay")
+                let mut changed = std::pin::pin!(direct.changed());
+                let attempt = async {
+                    let io = direct.open(&target, &link::service_id(&terminal_id)).await?;
+                    let after_seq = last_seq.load(Ordering::Acquire);
+                    link::attach_with_host_replies(io, after_seq, &client, host_replies).await
+                };
+                let restarted = tokio::select! {
+                    result = attempt => match result {
+                        Ok(link) => return link,
+                        Err(error) => {
+                            tracing::debug!(%error, "direct terminal upgrade failed; staying on the relay");
+                            false
+                        }
+                    },
+                    _ = &mut changed => {
+                        retry = UPGRADE_RETRY_MIN;
+                        true
                     }
+                };
+                if restarted {
+                    continue;
                 }
                 tokio::select! {
                     _ = tokio::time::sleep(retry) => retry = (retry * 2).min(UPGRADE_RETRY_MAX),
-                    _ = direct.changed() => retry = UPGRADE_RETRY_MIN,
+                    _ = &mut changed => retry = UPGRADE_RETRY_MIN,
                 }
             }
         });
@@ -608,15 +840,7 @@ impl Pump {
                         return Ended::Done;
                     }
                 }
-                io = &mut upgrade => {
-                    match link::attach(io, self.last_seq, &self.hub.client).await {
-                        Ok(link) => return Ended::Upgrade(link),
-                        Err(error) => {
-                            tracing::debug!(%error, "direct terminal attach failed; staying on the relay");
-                            upgrade = Box::pin(futures::future::pending());
-                        }
-                    }
-                }
+                link = &mut upgrade => return Ended::Upgrade(link),
                 _ = self.out.closed() => return Ended::Done,
             }
         }
