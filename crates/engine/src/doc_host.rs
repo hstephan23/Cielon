@@ -2880,7 +2880,11 @@ impl DocHost {
                                 }
                             }
                         }
-                        if let Some(relay_state) = lock(&handle.relay).clone() {
+                        // Bind outside `if let` so the `handle.relay` guard drops before
+                        // `refresh_relay_mode`, which locks `handle.chat2` and can re-lock
+                        // `handle.relay` via `spawn_chat2_checkpoint`.
+                        let relay_state = lock(&handle.relay).clone();
+                        if let Some(relay_state) = relay_state {
                             host.refresh_relay_mode(&handle, &relay_state);
                         }
                     }
@@ -2991,13 +2995,15 @@ impl DocHost {
     }
 
     pub fn merge_comment_if_open(&self, chat_id: &str, comment: cielon_proto::SessionComment) {
-        if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
+        let handle = lock(&self.inner.handles).get(chat_id).cloned();
+        if let Some(handle) = handle {
             handle.chat2_merge_comments(comment.watermark(), vec![comment]);
         }
     }
 
     pub fn merge_reaction_if_open(&self, chat_id: &str, reaction: cielon_proto::MessageReaction) {
-        if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
+        let handle = lock(&self.inner.handles).get(chat_id).cloned();
+        if let Some(handle) = handle {
             handle.chat2_merge_reactions(reaction.watermark(), vec![reaction]);
         }
     }
@@ -3008,7 +3014,8 @@ impl DocHost {
         proposal: cielon_proto::SessionProposal,
         current_room_head_seq: u64,
     ) {
-        if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
+        let handle = lock(&self.inner.handles).get(chat_id).cloned();
+        if let Some(handle) = handle {
             handle.chat2_merge_proposals(
                 proposal.watermark(),
                 current_room_head_seq,
@@ -3021,7 +3028,8 @@ impl DocHost {
         if let Some(org) = self.org_sync() {
             org.record_control_grant_update(chat_id, grant.clone());
         }
-        if let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() {
+        let handle = lock(&self.inner.handles).get(chat_id).cloned();
+        if let Some(handle) = handle {
             handle.chat2_merge_control_grants(grant.watermark(), None, vec![grant]);
             let writable = self.has_active_control_grant(chat_id);
             handle.set_control_grant_writable(writable);
@@ -4314,7 +4322,8 @@ impl DocHost {
                             let mut client_slot = lock(&handle.chat2);
                             if host.inner.edge_disconnected.load(Ordering::Acquire) || cancel.is_cancelled() { return; }
                             client.set_control_grant_writable(host.has_active_control_grant(&chat));
-                            if let Some((desired_state, desired_vp, desired_door)) = lock(&handle.desired_presence).clone() {
+                            let desired = lock(&handle.desired_presence).clone();
+                            if let Some((desired_state, desired_vp, desired_door)) = desired {
                                 let announce_state = if desired_state == cielon_proto::PresenceState::Typing {
                                     cielon_proto::PresenceState::Viewing
                                 } else {
@@ -4985,7 +4994,8 @@ impl DocHost {
         let Some(edge) = self.inner.config.edge.clone() else {
             return;
         };
-        if let Some(state) = lock(&handle.relay).clone() {
+        let relay_state = lock(&handle.relay).clone();
+        if let Some(state) = relay_state {
             state.publish_oversized_local(&[]);
         }
         let after = lock(&handle.chat2)

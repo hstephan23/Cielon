@@ -411,10 +411,12 @@ fn sweep_orphans(inner: &Arc<SpacesSyncInner>) {
         if let Err(err) = inner.workspace.delete_chat(&chat.id) {
             tracing::warn!(chat = %chat.id, error = %err, "spaces: orphan delete failed");
         } else {
-            if let Some(org_sync) = lock(&inner.org_sync).clone() {
+            let org_sync = lock(&inner.org_sync).clone();
+            if let Some(org_sync) = org_sync {
                 org_sync.delete_share_on_chat_delete(&chat.id, &[]);
             }
-            if let Some(doc_host) = lock(&inner.doc_host).clone() {
+            let doc_host = lock(&inner.doc_host).clone();
+            if let Some(doc_host) = doc_host {
                 let chat_id = chat.id.clone();
                 tokio::spawn(async move {
                     doc_host.purge_chat_async(&chat_id).await;

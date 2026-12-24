@@ -2855,7 +2855,8 @@ impl Plugins {
             snap.revision += 1;
             self.publish_list_locked(&snap);
         }
-        if let Some(notify) = lock(&self.inner.notifier).clone() {
+        let notify = lock(&self.inner.notifier).clone();
+        if let Some(notify) = notify {
             notify("zeron", title, words, None);
         }
     }

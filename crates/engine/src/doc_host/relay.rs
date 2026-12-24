@@ -2539,4 +2539,96 @@ mod tests {
 
         host.shutdown_workers().await;
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn org_sync_share_update_does_not_deadlock_when_relay_heal_checkpoint_is_owed() {
+        let (url, posts) = edge_counting_checkpoints().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (host, store) = host_on(&url, dir.path());
+        let workspace = crate::workspace_host::WorkspaceHost::open(
+            store,
+            crate::workspace_host::WorkspaceHostConfig {
+                device_id: "host".into(),
+                device_name: "Host Mac".into(),
+                platform: "macos".into(),
+                org_id: "org-1".into(),
+                user_id: "u-host".into(),
+                edge: None,
+                local_only: false,
+            },
+        )
+        .unwrap();
+        workspace
+            .create_chat("chat", None, Some("host"), None, None)
+            .unwrap();
+        workspace.set_chat_room_gen("chat", RELAY_ROOM_GEN).unwrap();
+        host.set_workspace(workspace);
+
+        let handle = host.open_local("chat").unwrap();
+        let relay_state = state();
+        relay_state.caught_up.store(true, Ordering::Release);
+        relay_state.relayed_here.store(true, Ordering::Release);
+        relay_state.room_offered.store(false, Ordering::Release);
+        relay_state.heal_claims.store(false, Ordering::Release);
+        *lock(&handle.relay) = Some(relay_state.clone());
+
+        let org_sync = crate::org_sync::OrgSync::new(
+            cielon_proto::WorkspaceScope::Synced,
+            None,
+            "host".into(),
+        );
+        host.set_org_sync(org_sync.clone());
+
+        // Trigger the `set_org_sync` share-watch task while `handle` owes a relay-heal
+        // checkpoint. Holding `handle.relay` across `refresh_relay_mode` self-deadlocks
+        // inside `spawn_chat2_checkpoint`.
+        org_sync.seed_shares_for_test(vec![cielon_proto::ShareSummary {
+            chat_id: "other-chat".into(),
+            root_chat_id: "other-chat".into(),
+            org_id: "org-1".into(),
+            owner_user_id: "u-host".into(),
+            host_device_id: "host".into(),
+            host_kind: cielon_proto::SessionHostKind::Local,
+            space_id: None,
+            repo_id: None,
+            github_repo: None,
+            branch: None,
+            title: "Other".into(),
+            org_role: cielon_proto::OrgShareRole::None,
+            local_terminal_opt_in: false,
+            local_write_opt_in: false,
+            owner_only_approvals: true,
+            frozen: false,
+            archived: false,
+            acl_version: 1,
+            updated_at: 100,
+            role: cielon_proto::ShareRole::Owner,
+            members: Vec::new(),
+            supports_control_grants: true,
+            owner_driven_reason: None,
+        }]);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while posts.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            posts.load(Ordering::SeqCst),
+            1,
+            "org_sync share update must post the owed relay-heal checkpoint without deadlocking"
+        );
+        assert!(
+            relay_state.healed.load(Ordering::Acquire)
+                && !relay_state.heal_owed.load(Ordering::Acquire),
+            "relay-heal checkpoint must clear heal_owed"
+        );
+        assert!(
+            lock(&handle.relay).is_some(),
+            "handle.relay must remain unlocked after refresh_relay_mode"
+        );
+
+        tokio::time::timeout(Duration::from_secs(5), host.shutdown_workers())
+            .await
+            .expect("DocHost workers must shut down without deadlocking");
+    }
 }
