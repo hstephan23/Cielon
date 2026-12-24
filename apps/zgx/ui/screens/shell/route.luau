@@ -8,7 +8,7 @@ local streamer = require("@app/screens/shell/streamer")
 
 local M = {}
 
-export type Current = { name: string, project: string?, session: string?, page: string?, plugin: string? }
+export type Current = { name: string, project: string?, session: string?, page: string?, plugin: string?, orbit: boolean? }
 export type Project = { id: string, device: string?, path: string?, name: string? }
 export type Session = { id: string, device: string?, cwd: string?, title: string?, project: string? }
 export type Choice = { value: string, label: string, hue: string?, src: string?, emoji: string?, project: string? }
@@ -16,6 +16,7 @@ export type Choice = { value: string, label: string, hue: string?, src: string?,
 local ROUTES = {
 	home = "/",
 	session = "/session/:id",
+	orbit = "/orbit/:id",
 	settings = "/settings/:page",
 	plugin = "/plugin/:plugin/:page",
 }
@@ -27,6 +28,10 @@ local function parse(path: string): Route
 	local id = string.match(path, "^/session/([^/]+)$")
 	if id then
 		return { name = "session", params = { id = id }, path = path }
+	end
+	local orbit_id = string.match(path, "^/orbit/([^/]+)$")
+	if orbit_id then
+		return { name = "orbit", params = { id = orbit_id }, path = path }
 	end
 	local page = string.match(path, "^/settings/([^/]+)$")
 	if page then
@@ -59,22 +64,55 @@ end
 type History = { entries: { string }, at: number }
 local history = ui.state("shell_route_history", { entries = { kept:peek() }, at = 1 } :: History)
 local HISTORY_MAX = 100
-local replacing = false
 local replaying = false
+local last_from_history = false
+
+local function build_path(name: string, params: { [string]: string }?): string
+	local path = (ROUTES :: any)[name] :: string
+	for k, v in params or {} do
+		path = string.gsub(path, `:{k}`, v)
+	end
+	return path
+end
+
+local function record_history(path: string, replace: boolean?)
+	local h = history:peek()
+	local entries, idx = table.clone(h.entries), h.at
+	if replace then
+		if #entries == 0 then
+			entries, idx = { path }, 1
+		else
+			entries[idx] = path
+		end
+	else
+		for i = #entries, idx + 1, -1 do
+			table.remove(entries, i)
+		end
+		table.insert(entries, path)
+		idx = #entries
+		while #entries > HISTORY_MAX do
+			table.remove(entries, 1)
+			idx -= 1
+		end
+	end
+	history:set({ entries = entries, at = idx })
+end
+
+function M.from_history(): boolean
+	return last_from_history
+end
 
 local function go(name: string, params: { [string]: string }?, replace: boolean?)
+	local path = build_path(name, params)
+	last_from_history = false
 	if router then
+		record_history(path, replace)
 		if replace then
-			replacing = true
 			router.replace(name, params)
 		else
 			router.navigate(name, params)
 		end
 		return
-	end
-	local path = (ROUTES :: any)[name] :: string
-	for k, v in params or {} do
-		path = string.gsub(path, `:{k}`, v)
 	end
 	kept:set(path)
 end
@@ -102,6 +140,7 @@ function M.make()
 		end
 	end)
 	replaying = false
+	last_from_history = false
 	made:set(made:peek() + 1)
 end
 ui.effect(function()
@@ -110,29 +149,37 @@ ui.effect(function()
 		return
 	end
 	local h = history:peek()
-	local entries, at = table.clone(h.entries), h.at
-	if entries[at] == path then
+	local entries, idx = table.clone(h.entries), h.at
+	if entries[idx] == path then
 		return
 	end
-	if replacing then
-		replacing = false
-		entries[at] = path
-	elseif at > 1 and entries[at - 1] == path and router.can_forward:peek() then
-		at -= 1
-	elseif at < #entries and entries[at + 1] == path then
-		at += 1
+	local can_step_back = idx > 1 and entries[idx - 1] == path and router.can_forward:peek()
+	local can_step_forward = idx < #entries
+		and entries[idx + 1] == path
+		and router.can_back:peek()
+		and (idx + 1 == #entries or router.can_forward:peek())
+	if can_step_back and (not can_step_forward or not router.can_back:peek()) then
+		idx -= 1
+		last_from_history = true
+	elseif can_step_forward then
+		idx += 1
+		last_from_history = true
+	elseif can_step_back then
+		idx -= 1
+		last_from_history = true
 	else
-		for i = #entries, at + 1, -1 do
+		last_from_history = router.can_forward:peek()
+		for i = #entries, idx + 1, -1 do
 			table.remove(entries, i)
 		end
 		table.insert(entries, path)
-		at = #entries
+		idx = #entries
 		while #entries > HISTORY_MAX do
 			table.remove(entries, 1)
-			at -= 1
+			idx -= 1
 		end
 	end
-	history:set({ entries = entries, at = at })
+	history:set({ entries = entries, at = idx })
 end)
 ui.effect(function()
 	local path = here().path
@@ -245,9 +292,9 @@ end
 
 local where = steady(function(): Current
 	local r = here()
-	if r.name == "session" then
+	if r.name == "session" or r.name == "orbit" then
 		local c = chat_of(r.params.id)
-		return { name = "session", session = r.params.id, project = if c then c.project else nil }
+		return { name = "session", session = r.params.id, project = if c then c.project else nil, orbit = r.name == "orbit" }
 	elseif r.name == "settings" then
 		return { name = "settings", page = r.params.page }
 	elseif r.name == "plugin" then
@@ -346,6 +393,25 @@ end)
 
 M.opening = nil :: ((id: string) -> ())?
 
+function M.open_orbit(id: string, replace: boolean?)
+	if streamer.active:peek() and not streamer.chat_visible_peek(id) then
+		return
+	end
+	local r = at()
+	if r.name == "orbit" and r.params.id == id then
+		return
+	end
+	local opening = M.opening
+	if not opening then
+		go("orbit", { id = id }, replace)
+		return
+	end
+	ui.batch(function()
+		opening(id)
+		go("orbit", { id = id }, replace)
+	end)
+end
+
 function M.open_session(id: string)
 	if streamer.active:peek() and not streamer.chat_visible_peek(id) then
 		return
@@ -362,6 +428,29 @@ function M.open_session(id: string)
 	ui.batch(function()
 		opening(id)
 		go("session", { id = id })
+	end)
+end
+
+function M.open_session_after_orbit(orbit_id: string, session_id: string)
+	if streamer.active:peek() and not streamer.chat_visible_peek(session_id) then
+		return
+	end
+	local r = at()
+	if r.name == "session" and r.params.id == session_id then
+		return
+	end
+	local seed_orbit = orbit_id ~= ""
+		and not (r.name == "orbit" and r.params.id == orbit_id)
+		and (not streamer.active:peek() or streamer.chat_visible_peek(orbit_id))
+	local opening = M.opening
+	ui.batch(function()
+		if seed_orbit then
+			go("orbit", { id = orbit_id })
+		end
+		if opening then
+			opening(session_id)
+		end
+		go("session", { id = session_id })
 	end)
 end
 
@@ -391,11 +480,12 @@ ui.effect(function()
 		return
 	end
 	local r = parse(from)
-	if from ~= "" and r.name ~= "session" then
+	local is_chat_route = r.name == "session" or r.name == "orbit"
+	if from ~= "" and not is_chat_route then
 		M.launched:set(true)
 		return
 	end
-	if r.name == "session" then
+	if is_chat_route then
 		local id = r.params.id
 		if streamer.active:peek() and not streamer.chat_visible_peek(id) then
 			M.launched:set(true)
@@ -437,7 +527,7 @@ ui.effect(function()
 	end
 	if latest then
 		go("session", { id = latest.id }, true)
-	elseif r.name == "session" then
+	elseif is_chat_route then
 		go("home", nil, true)
 	end
 end)
@@ -722,9 +812,13 @@ function M.forget_chat(id: string)
 	if not id or id == "" then
 		return
 	end
-	local target_path = `/session/{id}`
+	local session_path = `/session/{id}`
+	local orbit_path = `/orbit/{id}`
+	local function is_target_path(p: string?): boolean
+		return p == session_path or p == orbit_path
+	end
 	local cur = at()
-	local cur_is_target = cur.name == "session" and cur.params.id == id
+	local cur_is_target = (cur.name == "session" or cur.name == "orbit") and cur.params.id == id
 	local held_now = held:peek()
 	local held_is_target = held_now.name == "session" and held_now.session == id
 	local h = history:peek()
@@ -732,7 +826,7 @@ function M.forget_chat(id: string)
 	local new_at = 0
 	local had_target = false
 	for i, entry in h.entries do
-		if entry == target_path then
+		if is_target_path(entry) then
 			had_target = true
 		else
 			if new_entries[#new_entries] ~= entry then
@@ -758,7 +852,7 @@ function M.forget_chat(id: string)
 		new_at = 1
 	end
 	ui.batch(function()
-		if last:peek() == target_path then
+		if is_target_path(last:peek()) then
 			last:set("/")
 		end
 		if last_chat:peek() == id then
@@ -792,7 +886,7 @@ function M.leave_settings()
 	end
 	local c = M.chat:peek()
 	if c.name == "session" and c.session then
-		go("session", { id = c.session })
+		go(if c.orbit then "orbit" else "session", { id = c.session })
 	else
 		go("home")
 	end
@@ -815,10 +909,12 @@ function M.back()
 		end
 	end
 	if steps then
+		last_from_history = true
 		ui.batch(function()
 			for _ = 1, steps :: number do
 				router.back()
 			end
+			history:set({ entries = h.entries, at = h.at - (steps :: number) })
 		end)
 	end
 end
@@ -840,10 +936,12 @@ function M.forward()
 		end
 	end
 	if steps then
+		last_from_history = true
 		ui.batch(function()
 			for _ = 1, steps :: number do
 				router.forward()
 			end
+			history:set({ entries = h.entries, at = h.at + (steps :: number) })
 		end)
 	end
 end

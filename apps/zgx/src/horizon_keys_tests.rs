@@ -135,6 +135,13 @@ impl HorizonWindow {
             .find(|c| c.id == id)
             .and_then(|c| c.key.clone())
     }
+
+    fn right_click(&mut self, selector: &str) {
+        let id = self.app.target(selector).unwrap_or_else(|e| panic!("right_click target {selector}: {e}"));
+        let b = self.app.ui.scene.borrow().hit_bounds(id);
+        let point = (b.x + b.width * 0.5, b.y + b.height * 0.5);
+        zgx_script::driver::right_click_at(&mut self.app.ui, point);
+    }
 }
 
 #[test]
@@ -379,7 +386,7 @@ fn horizon_deck_shortcut_uses_the_latest_fleet_from_home_mission_control_and_reg
             assert_eq!(w.route(), "/session/a2");
         }
         assert_eq!(w.press("cmd+shift+d").as_deref(), Some("horizon.toggle_deck"));
-        assert_eq!(w.route(), "/session/nav1");
+        assert_eq!(w.route(), "/orbit/nav1");
         assert!(w.app.shown("#horizon-observatory"));
         assert_eq!(w.press("cmd+shift+d").as_deref(), Some("horizon.toggle_deck"));
         assert!(!w.app.shown("#horizon-observatory"));
@@ -494,5 +501,341 @@ fn horizon_settings_shortcuts_shows_section_rebinds_unbinds_and_resets() {
         Some("cmd+shift+h"),
         "Reset restores default Horizon shortcut"
     );
+    assert_eq!(w.app.error(), None);
+}
+
+fn nav_back_forward_keys() -> (&'static str, &'static str) {
+    if cfg!(target_os = "macos") {
+        ("cmd+[", "cmd+]")
+    } else {
+        ("alt+arrowleft", "alt+arrowright")
+    }
+}
+
+fn history_entries(w: &HorizonWindow) -> Vec<String> {
+    let json: serde_json::Value = serde_json::from_str(&w.state("shell_route_history").to_json()).unwrap();
+    json["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn seed_two_navigators_with_worker(w: &mut HorizonWindow) {
+    let avatar = "navigator_agent_01_glacier_blue";
+    let now = serde_json::json!({
+        "state": "ready",
+        "projects": [{ "id": "p", "name": "Cielon", "device": "mac", "path": "/tmp/cielon", "created": 1 }],
+        "chats": [
+            { "id": "nav1", "kind": "navigator", "title": "Refactor auth", "project": "p", "updated": 30,
+              "status": "working", "navigator": { "avatar": avatar, "name": "Nova" } },
+            { "id": "nav2", "kind": "navigator", "title": "Migrate API", "project": "p", "updated": 20,
+              "status": "approval", "navigator": { "avatar": avatar, "name": "Sage" } },
+            { "id": "a1", "title": "Regular chat", "project": "p", "updated": 10, "status": "done" }
+        ],
+        "children": {
+            "nav2": [
+                { "id": "worker2", "parent": "nav2", "title": "Check endpoints", "status": "blocked", "harness": "codex", "updated": 25 }
+            ]
+        },
+        "devices": [], "archived": [], "places": { "pinned": [], "sections": [] }
+    });
+    w.app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    w.app.frames(25);
+}
+
+#[test]
+fn horizon_back_from_navigator_chat_returns_to_same_navigator_observatory() {
+    let mut w = HorizonWindow::mount();
+    seed_two_navigators_with_worker(&mut w);
+    let (back, forward) = nav_back_forward_keys();
+
+    // Open Constellation Rail so we can switch directly between Navigator A and Navigator B.
+    assert_eq!(w.press("cmd+alt+b").as_deref(), Some("horizon.cycle_sidebar"));
+    assert_eq!(w.state("horizon_sidebar_mode"), Value::from("rail"));
+
+    w.app.click("#constellation-nav-nav1");
+    w.app.frames(30);
+    assert_eq!(w.route(), "/orbit/nav1");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    w.app.click("#constellation-nav-nav2");
+    w.app.frames(30);
+    assert_eq!(w.route(), "/orbit/nav2");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    // Double-click Navigator B's center hub to open its chat.
+    w.app.double_click("#horizon-obs-captain");
+    w.app.frames(30);
+    assert_eq!(w.route(), "/session/nav2");
+    assert!(!w.app.shown("#horizon-observatory"));
+    assert_eq!(w.state("horizon_observatory_open"), Value::Bool(false));
+
+    // Back must return to Navigator B's Observatory (/orbit/nav2), NOT Navigator A!
+    assert_eq!(w.press(back).as_deref(), Some("router.back"));
+    assert_eq!(w.route(), "/orbit/nav2");
+    assert!(w.app.shown("#horizon-observatory"));
+    assert_eq!(w.state("horizon_observatory_open"), Value::Bool(true));
+
+    // Forward returns to Navigator B's chat (/session/nav2).
+    assert_eq!(w.press(forward).as_deref(), Some("router.forward"));
+    assert_eq!(w.route(), "/session/nav2");
+    assert!(!w.app.shown("#horizon-observatory"));
+    assert_eq!(w.state("horizon_observatory_open"), Value::Bool(false));
+
+    // Pressing Back twice goes /orbit/nav2 then /orbit/nav1.
+    assert_eq!(w.press(back).as_deref(), Some("router.back"));
+    assert_eq!(w.route(), "/orbit/nav2");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    assert_eq!(w.press(back).as_deref(), Some("router.back"));
+    assert_eq!(w.route(), "/orbit/nav1");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    // TitleBar Back / Forward buttons also step cleanly between chat and Observatory.
+    assert_eq!(w.press(forward).as_deref(), Some("router.forward"));
+    assert_eq!(w.route(), "/orbit/nav2");
+    assert_eq!(w.press(forward).as_deref(), Some("router.forward"));
+    assert_eq!(w.route(), "/session/nav2");
+    assert!(!w.app.shown("#horizon-observatory"));
+
+    w.app.click("#titlebar >> role:button \"Back\"");
+    w.app.frames(25);
+    assert_eq!(w.route(), "/orbit/nav2");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    w.app.click("#titlebar >> role:button \"Forward\"");
+    w.app.frames(25);
+    assert_eq!(w.route(), "/session/nav2");
+    assert!(!w.app.shown("#horizon-observatory"));
+
+    assert_eq!(w.app.error(), None);
+}
+
+#[test]
+fn horizon_back_from_worker_chat_and_split_returns_to_navigator_observatory() {
+    let mut w = HorizonWindow::mount();
+    seed_two_navigators_with_worker(&mut w);
+    let (back, forward) = nav_back_forward_keys();
+
+    assert_eq!(w.press("cmd+shift+h").as_deref(), Some("horizon.mission_control"));
+    w.app.click("#mission-card-nav2");
+    w.app.frames(35);
+    assert_eq!(w.route(), "/orbit/nav2");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    // Open orbiting worker chat from Navigator B's Observatory.
+    let worker = "#horizon-station-child-worker2";
+    w.app.double_click(worker);
+    w.app.frames(30);
+    assert_eq!(w.route(), "/session/worker2");
+    assert!(!w.app.shown("#horizon-observatory"));
+
+    // Back returns to Navigator B's Observatory (NOT stuck in chat mode!).
+    assert_eq!(w.press(back).as_deref(), Some("router.back"));
+    assert_eq!(w.route(), "/orbit/nav2");
+    assert!(w.app.shown("#horizon-observatory"));
+    assert_eq!(w.state("horizon_observatory_open"), Value::Bool(true));
+
+    // Forward returns to the worker chat.
+    assert_eq!(w.press(forward).as_deref(), Some("router.forward"));
+    assert_eq!(w.route(), "/session/worker2");
+    assert!(!w.app.shown("#horizon-observatory"));
+
+    // Split beside Navigator from worker chat -> Back returns to /orbit/nav2 and collapses splits.
+    w.app.click("#horizon-split-captain");
+    w.app.frames(35);
+    assert!(w.app.shown("#horizon-solo-captain"));
+    assert_eq!(w.press(back).as_deref(), Some("router.back"));
+    assert_eq!(w.route(), "/orbit/nav2");
+    assert!(w.app.shown("#horizon-observatory"));
+    assert!(!w.app.shown("#horizon-solo-captain"));
+    assert_eq!(w.state("split.grouped").to_json(), "[]");
+
+    // Enter split directly from Observatory context menu -> single Back returns to /orbit/nav2 and collapses splits.
+    w.right_click(worker);
+    w.app.frames(20);
+    w.app.click("role:menuitem \"Split beside Navigator\"");
+    w.app.frames(35);
+    assert_eq!(w.route(), "/session/worker2");
+    assert!(!w.app.shown("#horizon-observatory"));
+    assert!(w.app.shown("#horizon-solo-captain"));
+
+    assert_eq!(w.press(back).as_deref(), Some("router.back"));
+    assert_eq!(w.route(), "/orbit/nav2");
+    assert!(w.app.shown("#horizon-observatory"));
+    assert!(!w.app.shown("#horizon-solo-captain"));
+    assert_eq!(w.state("split.grouped").to_json(), "[]");
+
+    assert_eq!(w.app.error(), None);
+}
+
+#[test]
+fn horizon_back_from_direct_cross_fleet_notification_returns_to_target_navigator_observatory() {
+    let mut w = HorizonWindow::mount();
+    seed_two_navigators_with_worker(&mut w);
+    let (back, _) = nav_back_forward_keys();
+
+    assert_eq!(w.press("cmd+shift+h").as_deref(), Some("horizon.mission_control"));
+    w.app.click("#mission-card-nav1");
+    w.app.frames(35);
+    assert_eq!(w.route(), "/orbit/nav1");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    // Jump straight from Navigator A's Observatory to Navigator B's worker via Notifications.
+    w.app.click("#horizon-notifications");
+    w.app.frames(20);
+    w.app.click("#horizon-notification-worker2");
+    w.app.frames(30);
+    assert_eq!(w.route(), "/session/worker2");
+    assert!(!w.app.shown("#horizon-observatory"));
+
+    // First Back returns to Navigator B's Observatory (/orbit/nav2), NOT Navigator A!
+    assert_eq!(w.press(back).as_deref(), Some("router.back"));
+    assert_eq!(w.route(), "/orbit/nav2");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    // Second Back returns to Navigator A's Observatory (/orbit/nav1).
+    assert_eq!(w.press(back).as_deref(), Some("router.back"));
+    assert_eq!(w.route(), "/orbit/nav1");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    // Jump straight from Navigator A's Observatory to Navigator B's own chat via Notifications.
+    w.app.click("#horizon-notifications");
+    w.app.frames(20);
+    w.app.click("#horizon-notification-nav2");
+    w.app.frames(30);
+    assert_eq!(w.route(), "/session/nav2");
+    assert!(!w.app.shown("#horizon-observatory"));
+
+    // First Back returns to Navigator B's Observatory (/orbit/nav2), second Back to /orbit/nav1.
+    assert_eq!(w.press(back).as_deref(), Some("router.back"));
+    assert_eq!(w.route(), "/orbit/nav2");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    assert_eq!(w.press(back).as_deref(), Some("router.back"));
+    assert_eq!(w.route(), "/orbit/nav1");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    assert_eq!(w.app.error(), None);
+}
+
+#[test]
+fn horizon_settings_round_trip_and_sidebar_click_preserve_chat_vs_orbit_mode() {
+    let mut w = HorizonWindow::mount();
+    seed_two_navigators_with_worker(&mut w);
+    let (back, _) = nav_back_forward_keys();
+
+    assert_eq!(w.press("cmd+shift+h").as_deref(), Some("horizon.mission_control"));
+    w.app.click("#mission-card-nav2");
+    w.app.frames(35);
+    assert_eq!(w.route(), "/orbit/nav2");
+
+    // Enter Navigator B's chat.
+    w.app.double_click("#horizon-obs-captain");
+    w.app.frames(30);
+    assert_eq!(w.route(), "/session/nav2");
+    assert!(!w.app.shown("#horizon-observatory"));
+
+    // Settings round-trip from Navigator B's chat returns to chat (not hijacked to Orbit).
+    assert_eq!(w.press("cmd+,").as_deref(), Some("shell.settings"));
+    assert_eq!(w.route(), "/settings/general");
+    assert_eq!(w.press(back).as_deref(), Some("router.back"));
+    assert_eq!(w.route(), "/session/nav2");
+    assert!(!w.app.shown("#horizon-observatory"));
+
+    // Leaving Navigator B's chat for Mission Control (/) and stepping Back stays in chat mode.
+    assert_eq!(w.press("cmd+shift+h").as_deref(), Some("horizon.mission_control"));
+    assert_eq!(w.route(), "/");
+    assert_eq!(w.press(back).as_deref(), Some("router.back"));
+    assert_eq!(w.route(), "/session/nav2");
+    assert!(!w.app.shown("#horizon-observatory"));
+
+    // Step Back once more to Navigator B's Observatory, then Settings round-trip returns to Observatory.
+    assert_eq!(w.press(back).as_deref(), Some("router.back"));
+    assert_eq!(w.route(), "/orbit/nav2");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    assert_eq!(w.press("cmd+,").as_deref(), Some("shell.settings"));
+    assert_eq!(w.route(), "/settings/general");
+    assert_eq!(w.press(back).as_deref(), Some("router.back"));
+    assert_eq!(w.route(), "/orbit/nav2");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    // Clicking a Navigator in the standard sidebar upgrades cleanly in-place to /orbit/:id (no duplicate history).
+    assert_eq!(w.press("cmd+b").as_deref(), Some("shell.toggle_sidebar"));
+    w.app.frames(25);
+    w.app.click("#shell-sidebar >> role:button \"Refactor auth\"");
+    w.app.frames(35);
+    assert_eq!(w.route(), "/orbit/nav1");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    assert_eq!(w.press(back).as_deref(), Some("router.back"));
+    assert_eq!(w.route(), "/orbit/nav2");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    assert_eq!(w.app.error(), None);
+}
+
+#[test]
+fn horizon_forget_chat_and_streamer_mode_handle_orbit_routes() {
+    let mut w = HorizonWindow::mount();
+    seed_two_navigators_with_worker(&mut w);
+
+    assert_eq!(w.press("cmd+alt+b").as_deref(), Some("horizon.cycle_sidebar"));
+    w.app.click("#constellation-nav-nav1");
+    w.app.frames(30);
+    assert_eq!(w.route(), "/orbit/nav1");
+
+    w.app.click("#constellation-nav-nav2");
+    w.app.frames(30);
+    assert_eq!(w.route(), "/orbit/nav2");
+
+    w.app.double_click("#horizon-obs-captain");
+    w.app.frames(30);
+    assert_eq!(w.route(), "/session/nav2");
+
+    // Streamer Mode: allowing only nav1 hides /orbit/nav2 when clicking TitleBar Back.
+    let allowed = Value::from_json(r#"{"nav1":true}"#).unwrap();
+    w.app.host.set_state("screens/shell/streamer.luau::streamer_mode_allowed_chats", allowed).unwrap();
+    w.app.host.set_state("screens/shell/streamer.luau::streamer_mode_active", Value::Bool(true)).unwrap();
+    w.app.frames(20);
+    w.app.click("#titlebar >> role:button \"Back\"");
+    w.app.frames(30);
+    assert_eq!(w.route(), "/orbit/nav1", "Streamer Mode skips hidden /orbit/nav2 on Back");
+    assert!(w.app.shown("#horizon-observatory"));
+
+    w.app.host.set_state("screens/shell/streamer.luau::streamer_mode_active", Value::Bool(false)).unwrap();
+    w.app.frames(20);
+
+    // Return to /orbit/nav2 and verify both /orbit/nav2 and /session/nav2 exist in history before deletion.
+    w.app.click("#constellation-nav-nav2");
+    w.app.frames(30);
+    assert_eq!(w.route(), "/orbit/nav2");
+    w.app.double_click("#horizon-obs-captain");
+    w.app.frames(30);
+    w.app.click("#horizon-back-observatory");
+    w.app.frames(30);
+    assert_eq!(w.route(), "/orbit/nav2");
+    let before = history_entries(&w);
+    assert!(before.iter().any(|p| p == "/orbit/nav2"), "expected /orbit/nav2 in {before:?}");
+    assert!(before.iter().any(|p| p == "/session/nav2"), "expected /session/nav2 in {before:?}");
+
+    // Delete nav2 from the sidebar drawer -> forget_chat scrubs both /orbit/nav2 and /session/nav2.
+    assert_eq!(w.press("cmd+b").as_deref(), Some("shell.toggle_sidebar"));
+    w.app.frames(25);
+    w.right_click("#shell-sidebar >> role:button \"Migrate API\"");
+    w.app.frames(20);
+    w.app.click("role:menuitem \"Delete…\"");
+    w.app.frames(25);
+    w.app.click("role:dialog \"Delete session?\" >> role:button \"Delete\"");
+    w.app.frames(35);
+
+    assert_ne!(w.route(), "/orbit/nav2");
+    assert_ne!(w.route(), "/session/nav2");
+    let after = history_entries(&w);
+    assert!(!after.iter().any(|p| p == "/orbit/nav2"), "forget_chat must scrub /orbit/nav2 from {after:?}");
+    assert!(!after.iter().any(|p| p == "/session/nav2"), "forget_chat must scrub /session/nav2 from {after:?}");
     assert_eq!(w.app.error(), None);
 }

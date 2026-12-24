@@ -463,12 +463,12 @@ function M.toggle()
 	end
 end
 
--- Check whether a route path (e.g. "/session/abc" or "/settings/profile") is safe to visit in Streamer Mode.
+-- Check whether a route path (e.g. "/session/abc", "/orbit/abc", or "/settings/profile") is safe to visit in Streamer Mode.
 function M.route_path_allowed(path: string): boolean
 	if not M.active:peek() then
 		return true
 	end
-	local sid = string.match(path, "^/session/([^/]+)$")
+	local sid = string.match(path, "^/session/([^/]+)$") or string.match(path, "^/orbit/([^/]+)$")
 	if sid then
 		return M.chat_visible_peek(sid)
 	end
