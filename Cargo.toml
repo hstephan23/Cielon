@@ -15,6 +15,7 @@ members = [
     "crates/preview-label",
     "crates/doc",
     "crates/sync",
+    "crates/sim",
     "crates/harness",
     "crates/engine",
     "crates/rpc",

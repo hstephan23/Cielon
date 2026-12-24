@@ -807,7 +807,9 @@ impl DeviceLink {
         Ok((Self::from_socket(ws), stamped))
     }
 
-    fn from_socket<S>(ws: cielon_sync::socket::Connection<S>) -> Self
+    /// Construct a link over an already connected socket (including duplex simulations).
+    #[doc(hidden)]
+    pub fn from_socket<S>(ws: cielon_sync::socket::Connection<S>) -> Self
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
@@ -816,7 +818,8 @@ impl DeviceLink {
         let (out_tx, mut out_rx) = mpsc::channel::<String>(256);
         let (in_tx, in_rx) = mpsc::channel::<String>(256);
         let (closed_tx, closed_rx) = watch::channel::<Option<String>>(None);
-        let last_used = Arc::new(Mutex::new(tokio::time::Instant::now()));
+        let connected_at = tokio::time::Instant::now();
+        let last_used = Arc::new(Mutex::new(connected_at));
         let used = last_used.clone();
 
         let pump = tokio::spawn(async move {
@@ -831,8 +834,9 @@ impl DeviceLink {
             );
             let protocol = async {
                 let mut ping = cielon_sync::wake::beat_interval(client_ping_interval());
-                let mut last_echo = tokio::time::Instant::now();
-                let mut echo_seen = false;
+                // A relay can keep answering pings even if the host was
+                // already unreachable at dial time. Start the lease at dial.
+                let mut last_echo = connected_at;
                 let mut reassembling: Vec<u8> = Vec::new();
                 let echo_frame =
                     encode_device_frame(&DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND), &[])
@@ -894,7 +898,6 @@ impl DeviceLink {
                                     }
                                     Ok((header, _)) if header.k == ECHO_KIND => {
                                         last_echo = tokio::time::Instant::now();
-                                        echo_seen = true;
                                     }
                                     Ok(_) => {}
                                     Err(err) => {
@@ -913,7 +916,7 @@ impl DeviceLink {
                                 break "connection lost".to_string();
                             }
                         }
-                        _ = tokio::time::sleep_until(last_echo + client_echo_deadline()), if echo_seen => {
+                        _ = tokio::time::sleep_until(last_echo + client_echo_deadline()) => {
                             tracing::warn!("device-room: host echo silent past deadline; link suspect");
                             break "host echo silent".to_string();
                         }
@@ -1492,6 +1495,43 @@ mod tests {
             seen.iter().all(|(_, caller)| matches!(caller, crate::Caller::Peer { .. })),
             "served as a peer: {seen:?}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn initial_zombie_host_trips_echo_deadline_without_prior_echo() {
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+        let (client, peer) = tokio::io::duplex(4096);
+        let (client, progress) = cielon_sync::socket::ProgressIo::new(client);
+        let socket = cielon_sync::socket::Connection {
+            socket: WebSocketStream::from_raw_socket(client, Role::Client, None).await,
+            progress,
+        };
+        let mut relay = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+        let link = DeviceLink::from_socket(socket);
+        let mut closed = link.closed();
+        let mut pong = false;
+        let mut echo = false;
+        let observe = async {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = closed.changed() => break,
+                    Some(Ok(frame)) = relay.next() => match frame {
+                        WsMessage::Text(t) if t == "ping" => {
+                            relay.send(WsMessage::Text("pong".into())).await.unwrap();
+                            pong = true;
+                        }
+                        WsMessage::Binary(b) => echo |= decode_device_frame(&b).unwrap().0.k == ECHO_KIND,
+                        _ => {}
+                    }
+                }
+            }
+        };
+        tokio::time::timeout(ECHO_DEADLINE + Duration::from_millis(1), observe)
+            .await
+            .expect("relay pongs masked a dead host");
+        assert!(pong && echo);
+        assert_eq!(closed.borrow().as_deref(), Some("host echo silent"));
     }
 
     #[tokio::test(start_paused = true)]
