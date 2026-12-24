@@ -24,6 +24,7 @@ jobs:
       desktop: ${{ steps.paths.outputs.desktop }}
       native: ${{ steps.paths.outputs.native }}
       edge: ${{ steps.paths.outputs.edge }}
+      cielon-install: ${{ steps.paths.outputs.cielon-install }}
       installer: ${{ steps.paths.outputs.installer }}
       windows-package: ${{ steps.paths.outputs.windows-package }}
       ios: ${{ steps.paths.outputs.ios }}
@@ -54,14 +55,15 @@ jobs:
           rust_paths=("${toolchain_paths[@]}" crates apps/cielon)
           desktop_crates=(crates ':!crates/mobile' ':!crates/mobile-bindgen')
           scope ci-scripts scripts/ci scripts/tests .github/workflows
-          scope engine "${rust_paths[@]}" scripts/ci/apt-install.sh scripts/ci/test-core.sh scripts/ci/nextest.toml scripts/ci/install-nextest.sh .github/actions/linux-ci .github/actions/setup-sccache
+          scope engine "${rust_paths[@]}" contracts scripts/ci/apt-install.sh scripts/ci/test-core.sh scripts/ci/nextest.toml scripts/ci/install-nextest.sh .github/actions/linux-ci .github/actions/setup-sccache
           scope desktop "${toolchain_paths[@]}" "${desktop_crates[@]}" assets apps/zgx scripts/ci/apt-install.sh scripts/ci/fetch-zgx-cli.sh .github/actions/setup-sccache
           windows_package_paths=(dist/windows scripts/package-windows.ps1 scripts/test-windows-installer.ps1)
           scope native "${toolchain_paths[@]}" "${desktop_crates[@]}" assets apps/cielon \
             apps/zgx/src apps/zgx/native apps/zgx/pixels apps/zgx/assets apps/zgx/.cargo \
             apps/zgx/build.rs apps/zgx/Cargo.toml apps/zgx/Cargo.lock \
             dist/macos scripts/package-zgx-macos.sh scripts/ci/ghostty-cache.sh .github/actions/setup-sccache "${windows_package_paths[@]}"
-          scope edge edge apps/card-web
+          scope edge edge apps/card-web apps/admin-web contracts
+          scope cielon-install edge/cielon-install
           scope installer edge/src/install.sh scripts/package-linux.sh scripts/test-linux-desktop-entry.sh dist/cielon.desktop dist/cielon.png scripts/ci/apt-install.sh
           scope windows-package "${windows_package_paths[@]}"
           mobile_paths=("${toolchain_paths[@]}" crates/mobile crates/mobile-bindgen crates/client assets/fonts .github/actions/setup-sccache)
@@ -74,7 +76,7 @@ jobs:
   engine:
     name: Engine, CLI and services
     needs: scope
-    if: needs.scope.outputs.engine == 'true' || needs.scope.outputs.edge == 'true' || needs.scope.outputs.installer == 'true'
+    if: needs.scope.outputs.engine == 'true' || needs.scope.outputs.edge == 'true' || needs.scope.outputs.cielon-install == 'true' || needs.scope.outputs.installer == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     env:
@@ -104,13 +106,20 @@ jobs:
         if: always() && needs.scope.outputs.engine == 'true'
         run: sccache --show-stats || true
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        if: needs.scope.outputs.edge == 'true'
+        if: needs.scope.outputs.edge == 'true' || needs.scope.outputs.cielon-install == 'true'
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: |
+            apps/admin-web/package-lock.json
             edge/package-lock.json
             edge/vault/package-lock.json
+      - name: Typecheck the admin web app
+        if: needs.scope.outputs.edge == 'true'
+        working-directory: apps/admin-web
+        run: |
+          npm ci
+          npm run typecheck
       - name: Exercise the coordinator and card pages
         if: needs.scope.outputs.edge == 'true'
         working-directory: edge
@@ -125,7 +134,11 @@ jobs:
         run: |
           npm ci
           npm run typecheck
+          npm run build
           npm test
+      - name: Exercise the Cielon installer worker
+        if: needs.scope.outputs.cielon-install == 'true'
+        run: node --test edge/cielon-install/*.test.mjs
       - name: Exercise the Linux installers
         if: needs.scope.outputs.installer == 'true'
         run: |
@@ -307,7 +320,7 @@ jobs:
         env:
           SCOPE: ${{ needs.scope.result }}
           ENGINE: ${{ needs.engine.result }}
-          ENGINE_NEEDED: ${{ needs.scope.outputs.engine == 'true' || needs.scope.outputs.edge == 'true' || needs.scope.outputs.installer == 'true' }}
+          ENGINE_NEEDED: ${{ needs.scope.outputs.engine == 'true' || needs.scope.outputs.edge == 'true' || needs.scope.outputs.cielon-install == 'true' || needs.scope.outputs.installer == 'true' }}
           LIQUID: ${{ needs.liquid.result }}
           DESKTOP: ${{ needs.desktop.result }}
           DESKTOP_NEEDED: ${{ needs.scope.outputs.desktop }}

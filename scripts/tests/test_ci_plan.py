@@ -1,5 +1,6 @@
 import json
 import pathlib
+import re
 import sys
 import unittest
 
@@ -101,11 +102,37 @@ class PlanTests(unittest.TestCase):
         self.assertIn("zgx", selected(plan.plan(files("crates/engine/src/plugins/mod.rs"), "fast", zgx=zgx)))
         self.assertNotIn("zgx", selected(plan.plan(files("crates/mobile/src/lib.rs"), "fast", zgx=zgx)))
         self.assertIn("zgx", selected(plan.plan(files("crates/visual/src/lib.rs"), "fast")))
+        self.assertIn(("zgx-windows", "windows"), plan.SUITE_JOBS["zgx"])
+        zgx_counts = plan.reservation(
+            plan.jobs_to_run(plan.plan(files("apps/zgx/ui/app.luau"), "fast", zgx=zgx)),
+            "pull_request",
+            "refs/pull/1/merge",
+        )
+        self.assertEqual(zgx_counts, {"linux": 2, "windows": 1, "macos": 1})
 
     def test_edge_and_installer(self):
         self.assertEqual(selected(plan.plan(files("edge/src/coordinator.ts"), "fast")), {"edge"})
         self.assertEqual(selected(plan.plan(files("edge/src/install.sh"), "fast")), {"edge", "installer"})
+        self.assertEqual(selected(plan.plan(files("apps/admin-web/src/App.tsx"), "fast")), {"edge"})
+        self.assertEqual(selected(plan.plan(files("apps/card-web/site/index.html"), "fast")), {"edge"})
         self.assertFalse(plan.plan(files("edge/package-lock.json"), "full")["macos"])
+
+    def test_contracts_trigger_core_and_edge(self):
+        self.assertEqual(selected(plan.plan(files("contracts/protocol.json"), "fast")), {"core", "edge"})
+        self.assertEqual(selected(plan.plan(files("contracts/protocol.json"), "full")), {"core", "edge"})
+
+    def test_voice_and_microvm_host_trigger_core(self):
+        self.assertEqual(selected(plan.plan(files("crates/voice/src/lib.rs", patch="+let x = 1;"), "fast")), {"core"})
+        self.assertEqual(
+            selected(plan.plan(files("crates/microvm-host/src/lib.rs", patch="+let x = 1;"), "fast")),
+            {"core"},
+        )
+        self.assertIn("core", selected(plan.plan(files("crates/plugin-guard/src/lib.rs", patch="+let x = 1;"), "fast")))
+        self.assertIn("core", selected(plan.plan(files("crates/preview-label/src/lib.rs", patch="+let x = 1;"), "fast")))
+        self.assertEqual(
+            selected(plan.plan(files("crates/term-link/src/lib.rs", patch="+let x = 1;"), "fast")),
+            {"core", "ios"},
+        )
 
     def test_version_bumps_select_nothing(self):
         bump = [{"filename": "Cargo.toml", "patch": '@@ -37 +37 @@\n-version = "0.2.126"\n+version = "0.2.127"'},
@@ -148,16 +175,80 @@ class PlanTests(unittest.TestCase):
     def test_reservation(self):
         suites = plan.plan(files("Cargo.lock"), "full", nightly=True)
         counts = plan.reservation(plan.jobs_to_run(suites), "pull_request", "refs/pull/1/merge")
-        self.assertEqual(counts, {"linux": 7, "windows": 3, "macos": 3})
+        self.assertEqual(counts, {"linux": 7, "windows": 4, "macos": 3})
         main = plan.reservation(plan.jobs_to_run(suites), "push", "refs/heads/main")
         self.assertEqual(main["linux"], 8)
-        self.assertEqual(plan.format_reservation(counts), "linux=7 windows=3 macos=3")
+        self.assertEqual(plan.format_reservation(counts), "linux=7 windows=4 macos=3")
         daytime = plan.reservation(plan.jobs_to_run(plan.plan(files("Cargo.lock"), "full")), "push",
                                    "refs/heads/main")
-        self.assertEqual(daytime, {"linux": 7, "windows": 2, "macos": 3})
+        self.assertEqual(daytime, {"linux": 7, "windows": 3, "macos": 3})
         self.assertEqual(plan.reservation(plan.jobs_to_run({s: False for s in plan.SUITE_JOBS}), "push",
                                           "refs/heads/main"),
                          {"linux": 1, "windows": 0, "macos": 0})
+
+
+def _strip_yaml_scalar(raw: str) -> str:
+    value = raw.strip()
+    if value and value[0] in ("'", '"'):
+        quote = value[0]
+        end = value.find(quote, 1)
+        if end != -1:
+            return value[1:end]
+    return re.sub(r"\s+#.*$", "", value).strip()
+
+
+def _parse_workflow_stdlib(text: str) -> dict:
+    section = None
+    in_workflow_call = False
+    in_inputs = False
+    current_input = None
+    current_job = None
+    jobs: dict[str, dict[str, str]] = {}
+    native_oses_default: str | None = None
+
+    for raw in text.splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        line = raw.strip()
+        if indent == 0:
+            section = line.split(":", 1)[0].strip() if ":" in line else None
+            in_workflow_call = False
+            in_inputs = False
+            current_input = None
+            current_job = None
+            continue
+        if section == "jobs":
+            if indent == 2 and ":" in line:
+                current_job = line.split(":", 1)[0].strip()
+                jobs.setdefault(current_job, {})
+            elif indent == 4 and current_job and line.startswith("runs-on:"):
+                jobs[current_job]["runs-on"] = _strip_yaml_scalar(line.split(":", 1)[1])
+        elif section == "on":
+            if indent == 2:
+                in_workflow_call = line.startswith("workflow_call:")
+                in_inputs = False
+                current_input = None
+            elif in_workflow_call and indent == 4:
+                in_inputs = line.startswith("inputs:")
+                current_input = None
+            elif in_inputs and indent == 6 and ":" in line:
+                current_input = line.split(":", 1)[0].strip()
+            elif current_input == "native-oses" and indent == 8 and line.startswith("default:"):
+                native_oses_default = _strip_yaml_scalar(line.split(":", 1)[1])
+
+    spec: dict = {"jobs": jobs}
+    if native_oses_default is not None:
+        spec["on"] = {"workflow_call": {"inputs": {"native-oses": {"default": native_oses_default}}}}
+    return spec
+
+
+def _load_workflow(text: str) -> dict:
+    try:
+        import yaml
+    except ImportError:
+        return _parse_workflow_stdlib(text)
+    return yaml.safe_load(text)
 
 
 class WorkflowConsistencyTests(unittest.TestCase):
@@ -172,21 +263,21 @@ class WorkflowConsistencyTests(unittest.TestCase):
         "macos": ("macos.yml", ["macos-native"]),
         "ios": ("macos.yml", ["ios-core", "ios-tests"]),
         "android": ("android.yml", ["apk"]),
-        "zgx": ("zgx-tests.yml", ["zgx-macos", "zgx-linux"]),
+        "zgx": ("zgx-tests.yml", ["zgx-macos", "zgx-linux", "zgx-windows"]),
     }
 
     def test_job_runners_match(self):
-        try:
-            import yaml
-        except ImportError:
-            self.skipTest("PyYAML not installed")
+        self.assertEqual(set(self.SUITES), set(plan.SUITE_JOBS))
         workflows = ROOT / ".github" / "workflows"
+        recorded_by_workflow: dict[str, set[str]] = {}
         for suite, (workflow, jobs) in self.SUITES.items():
             text = (workflows / workflow).read_text()
-            spec = yaml.safe_load(text)
+            spec = _load_workflow(text)
+            stdlib_spec = _parse_workflow_stdlib(text)
             runners = []
             for job in jobs:
                 runs_on = spec["jobs"][job]["runs-on"]
+                self.assertEqual(runs_on, stdlib_spec["jobs"][job]["runs-on"], (workflow, job))
                 if "matrix.os" in runs_on:
                     default = spec.get("on", spec.get(True))["workflow_call"]["inputs"]["native-oses"]["default"]
                     labels = [(f"{job}-{os}", os) for os in json.loads(default)]
@@ -197,13 +288,17 @@ class WorkflowConsistencyTests(unittest.TestCase):
                     runners.append((marker, runner))
                     recorded = marker if "matrix.os" not in runs_on else f"{job}-${{{{ matrix.os }}}}"
                     self.assertIn(f"key: ${{{{ inputs.pass-key }}}}-{recorded}", text, (suite, marker))
+                    recorded_by_workflow.setdefault(workflow, set()).add(recorded)
             self.assertEqual(sorted(runners), sorted(plan.SUITE_JOBS[suite]), suite)
+        for workflow, expected_markers in recorded_by_workflow.items():
+            text = (workflows / workflow).read_text()
+            actual_markers = {
+                _strip_yaml_scalar(m)
+                for m in re.findall(r"key:\s*\$\{\{\s*inputs\.pass-key\s*\}\}-(.+)", text)
+            }
+            self.assertEqual(actual_markers, expected_markers, workflow)
 
     def test_every_suite_is_called(self):
-        try:
-            import yaml
-        except ImportError:
-            self.skipTest("PyYAML not installed")
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         for suite in plan.SUITE_JOBS:
             self.assertIn(f"suites).{suite}", ci, suite)

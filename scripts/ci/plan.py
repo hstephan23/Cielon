@@ -23,7 +23,7 @@ SUITE_JOBS: dict[str, list[tuple[str, str]]] = {
     "macos": [("macos-native", "macos")],
     "ios": [("ios-core", "linux"), ("ios-tests", "macos")],
     "android": [("apk", "linux")],
-    "zgx": [("zgx-macos", "macos"), ("zgx-linux", "linux")],
+    "zgx": [("zgx-macos", "macos"), ("zgx-linux", "linux"), ("zgx-windows", "windows")],
 }
 NIGHTLY_SUITES = ("voice",)
 NIGHTLY_FLAGS: tuple[tuple[str, str], ...] = ()
@@ -56,11 +56,11 @@ ZGX_CORE = [
 ]
 
 BROAD: dict[str, list[str]] = {
-    "core": CARGO + ["crates/**", "apps/cielon/**", "scripts/ci/**", ".github/actions/linux-ci/**",
+    "core": CARGO + ["crates/**", "apps/cielon/**", "contracts/**", "scripts/ci/**", ".github/actions/linux-ci/**",
                      ".github/workflows/ui-tests.yml"],
     "cursor": CARGO + ["crates/harness/**", "crates/doc/**", "crates/engine/**",
                        "scripts/*cursor-sdk*", ".github/workflows/cursor-*.yml"],
-    "edge": ["edge/**", ".github/workflows/preview-tests.yml"],
+    "edge": ["edge/**", "apps/admin-web/**", "apps/card-web/**", "contracts/**", ".github/workflows/preview-tests.yml"],
     "installer": ["edge/src/install.sh", "scripts/package-linux.sh", "scripts/test-linux-desktop-entry.sh",
                   "scripts/ci/apt-install.sh", "dist/cielon.desktop", "dist/cielon.png",
                   ".github/workflows/linux-installer.yml"],

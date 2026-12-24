@@ -14,7 +14,7 @@ permissions:
 jobs:
   edge:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -22,13 +22,21 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: |
+            apps/admin-web/package-lock.json
             edge/package-lock.json
             edge/vault/package-lock.json
+      - name: Admin web
+        working-directory: apps/admin-web
+        run: |
+          npm ci
+          npm run typecheck
       - name: Coordinator
+        if: ${{ !cancelled() }}
         working-directory: edge
         run: |
           npm ci
           npm run typecheck
+          npm run build
           npm test
       - name: Credential vault
         if: ${{ !cancelled() }}
@@ -36,7 +44,11 @@ jobs:
         run: |
           npm ci
           npm run typecheck
+          npm run build
           npm test
+      - name: Cielon installer worker
+        if: ${{ !cancelled() }}
+        run: node --test edge/cielon-install/*.test.mjs
       - name: Record the pass (CI skips this job while its inputs stay the same)
         if: inputs.pass-key != ''
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

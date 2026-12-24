@@ -153,6 +153,26 @@ class FingerprintTests(unittest.TestCase):
     def test_unrelated_files_change_nothing(self):
         self.assertEqual(self.changed_after("docs/notes.md", "hi\n"), set())
 
+    def test_contracts_and_web_apps_bust_suite_fingerprints(self):
+        before = reuse.suite_keys(["core", "edge"], self.repo.root)[0]
+        write(self.repo.root, "apps/admin-web/src/App.tsx", "export const v = 1;\n")
+        self.repo.commit()
+        after_admin = reuse.suite_keys(["core", "edge"], self.repo.root)[0]
+        self.assertNotEqual(after_admin["edge"], before["edge"])
+        self.assertEqual(after_admin["core"], before["core"])
+
+        write(self.repo.root, "apps/card-web/site/index.html", "<h1>card</h1>\n")
+        self.repo.commit()
+        after_card = reuse.suite_keys(["core", "edge"], self.repo.root)[0]
+        self.assertNotEqual(after_card["edge"], after_admin["edge"])
+        self.assertEqual(after_card["core"], after_admin["core"])
+
+        write(self.repo.root, "contracts/protocol.json", '{"v": 1}\n')
+        self.repo.commit()
+        after_contracts = reuse.suite_keys(["core", "edge"], self.repo.root)[0]
+        self.assertNotEqual(after_contracts["edge"], after_card["edge"])
+        self.assertNotEqual(after_contracts["core"], after_card["core"])
+
     def test_concat_paths_count(self):
         write(self.repo.root, "crates/b/src/fonts.rs",
               'const F: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../c/assets/icons.json");\n')
@@ -194,6 +214,31 @@ class RealWorkspaceTests(unittest.TestCase):
             for package in packages:
                 self.assertIn(package, ws.dirs, (suite, package))
         self.assertEqual(set(reuse.SUITE_INPUTS), set(plan.SUITE_JOBS))
+
+    def test_core_covers_voice_microvm_and_shared_crates(self):
+        ws = reuse.Workspace(str(ROOT))
+        core = ws.closure(reuse.SUITE_PACKAGES["core"])
+        for pkg, path in (
+            ("cielon-voice", "crates/voice"),
+            ("cielon-microvm-host", "crates/microvm-host"),
+            ("cielon-plugin-guard", "crates/plugin-guard"),
+            ("cielon-preview-label", "crates/preview-label"),
+            ("cielon-term-link", "crates/term-link"),
+        ):
+            self.assertIn(pkg, reuse.SUITE_PACKAGES["core"])
+            self.assertIn(path, core)
+
+    def test_core_packages_match_test_core_sh(self):
+        import re
+        script = (ROOT / "scripts" / "ci" / "test-core.sh").read_text()
+        script_pkgs = set(re.findall(r"-p\s+([a-z0-9-]+)", script))
+        self.assertEqual(script_pkgs, set(reuse.SUITE_PACKAGES["core"]))
+
+    def test_edge_and_core_inputs_cover_web_apps_and_contracts(self):
+        self.assertTrue(reuse.matches("apps/admin-web/src/App.tsx", reuse.SUITE_INPUTS["edge"]))
+        self.assertTrue(reuse.matches("apps/card-web/site/index.html", reuse.SUITE_INPUTS["edge"]))
+        self.assertTrue(reuse.matches("contracts/protocol.json", reuse.SUITE_INPUTS["edge"]))
+        self.assertTrue(reuse.matches("contracts/protocol.json", reuse.SUITE_INPUTS["core"]))
 
 
 class LookupTests(unittest.TestCase):
