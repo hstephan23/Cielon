@@ -325,10 +325,36 @@ function M.theme(base: { [string]: any }?): { [string]: any }?
 			return base
 		end
 		local t = if base then table.clone(base) else {}
-		local palette = if kind == "light" then SOLID_LIGHT else SOLID_DARK
-		for k, v in palette do t[k] = v end
-		-- The title bar and margin continue the same paper as the solo chat.
-		t["zeron.window"] = palette["zeron.inset.bg"]
+		local chosen_map = colors.library():get().chosen
+		local chosen_id = if type(chosen_map) == "table" then chosen_map[kind] else nil
+		local is_default = chosen_id == nil or chosen_id == "" or chosen_id == "zeron-dark" or chosen_id == "zeron-light"
+		if is_default then
+			local palette = if kind == "light" then SOLID_LIGHT else SOLID_DARK
+			for k, v in palette do t[k] = v end
+			-- The title bar and margin continue the same paper as the solo chat.
+			t["zeron.window"] = palette["zeron.inset.bg"]
+			return t
+		end
+		-- Respect the user's chosen Cielon color theme (Nord, Catppuccin, Rose Pine, Tokyo Night, etc.)
+		-- while keeping Horizon's crisp opaque surfaces and rounded pane geometry.
+		local p = colors.find(chosen_id)
+		t["zeron.inset.radius"] = 16
+		t["zeron.inset.inner_radius"] = 15
+		t["zeron.island.blur"] = 0
+		t["zeron.menu.blur"] = 0
+		if p then
+			local sheet = p.card or p.background
+			local shell = p.shell or p.background
+			local raised = p.raised or sheet
+			t["zeron.window"] = shell
+			t["zeron.inset.bg"] = sheet
+			t["zeron.inset.active"] = sheet
+			t["zeron.inset.inactive"] = colors.mix(sheet, shell, 0.35)
+			t["zeron.sidebar.tint"] = shell
+			t["zeron.island.tint"] = raised
+			t["zeron.composer.tint"] = raised
+			t["zeron.menu.tint"] = raised
+		end
 		return t
 	end
 	local t = base or {}

@@ -2040,6 +2040,104 @@ end)
 
 M.BridgePill = ui.component(function(): Node
 	local switcher_open = ui.use_state(false)
+	local recent_pop_open = ui.use_state(false)
+
+	local function build_recent_chats_menu(): Node
+		local now = sessions.now:peek()
+		local proj_names: { [string]: string } = {}
+		for _, p in now.projects or {} do
+			if type(p) == "table" and type(p.id) == "string" then
+				proj_names[p.id] = p.name or "Project"
+			end
+		end
+		local asks = child_asks:peek() or {}
+		local items: { { id: string, title: string, sub: string, is_nav: boolean, status: string?, updated: number } } = {}
+		for _, c in now.chats or {} do
+			if type(c) ~= "table" or type(c.id) ~= "string" then
+				continue
+			end
+			local is_nav = c.kind == "navigator"
+			local st = c.status
+			if asks[c.id] == "approval" or asks[c.id] == "input" then
+				st = asks[c.id]
+			end
+			local pname = if c.project then proj_names[c.project] else nil
+			local sub = if pname and type(c.branch) == "string" and c.branch ~= ""
+				then `{pname} · {c.branch}`
+				elseif pname
+				then pname
+				elseif is_nav
+				then "Navigator"
+				else ""
+			table.insert(items, {
+				id = c.id,
+				title = if type(c.title) == "string" and c.title ~= "" then c.title else (if is_nav then "Navigator" else "Untitled chat"),
+				sub = sub,
+				is_nav = is_nav,
+				status = st,
+				updated = if type(c.updated) == "number" then c.updated else 0,
+			})
+		end
+		table.sort(items, function(a, b)
+			local function prio(x: any): number
+				if x.status == "approval" or x.status == "input" then return 1 end
+				if x.status == "working" or x.status == "connecting" or x.status == "waiting" then return 2 end
+				return 3
+			end
+			local pa, pb = prio(a), prio(b)
+			if pa ~= pb then return pa < pb end
+			return a.updated > b.updated
+		end)
+		local cur_sid = route.chat:peek().session
+		local rows: { Node } = {}
+		for i = 1, math.min(#items, 12) do
+			local it = items[i]
+			table.insert(rows, Menu.Row {
+				id = `horizon-recent-item-{it.id}`,
+				icon = if it.is_nav then "star" else "chat-round-line",
+				label = if it.sub ~= "" then `{it.title} · {it.sub}` else it.title,
+				checked = cur_sid == it.id,
+				on_click = function()
+					recent_pop_open:set(false)
+					if it.is_nav then
+						M.open_observatory(it.id, false)
+					else
+						route.open_session(it.id)
+					end
+				end,
+			})
+		end
+		if #rows > 0 then
+			table.insert(rows, Menu.Rule {})
+		end
+		table.insert(rows, Menu.Row {
+			id = "horizon-recent-open-palette",
+			icon = "search",
+			label = `Search all chats ({ui.shortcut_text("cmd+k")})`,
+			on_click = function()
+				recent_pop_open:set(false)
+				view.palette:set(true)
+			end,
+		})
+		table.insert(rows, Menu.Row {
+			id = "horizon-recent-open-sidebar",
+			icon = "list",
+			label = "Open full sidebar",
+			on_click = function()
+				recent_pop_open:set(false)
+				constellation.open_drawer()
+			end,
+		})
+		return ui.column {
+			w_full = true,
+			ui.scroll {
+				w_full = true,
+				max_h = ui.raw(340, "recent chats breadcrumb switcher height"),
+				overscroll = "contain",
+				ui.column(rows),
+			},
+		}
+	end
 
 	local regular_info = ui.computed(function(): { project: string?, title: string, branch: string? }?
 		if M.active_nav_id:get() ~= nil then
@@ -2172,7 +2270,7 @@ M.BridgePill = ui.component(function(): Node
 				return ui.div {}
 			end
 			if which == "nav_obs" then
-				return ui.button {
+				local obs_crumb = ui.button {
 					id = "horizon-breadcrumb",
 					h = ui.raw(24, "editorial observatory breadcrumb"),
 					px = "$space.2",
@@ -2182,15 +2280,17 @@ M.BridgePill = ui.component(function(): Node
 					rounded = "$radius.md",
 					cursor = "pointer",
 					pointer_events = "auto",
-					bg = "#00000000",
+					bg = function(): string
+						return if recent_pop_open:get() then "$zeron.selected.flat.bg" else "#00000000"
+					end,
 					hover = { bg = "$hover" },
 					active = { bg = "$pressed" },
 					focus = control.ring,
 					label = "Navigator Observatory breadcrumb",
-					tooltip = "Quick switch (⌘K)",
+					tooltip = "Switch chat or Navigator",
 					tooltip_placement = { side = "bottom", align = "start", offset = 6 },
 					on_click = function()
-						view.palette:set(true)
+						recent_pop_open:set(not recent_pop_open:peek())
 					end,
 					ui.show(function(): boolean
 						local st = nav_snapshot:get()
@@ -2234,7 +2334,17 @@ M.BridgePill = ui.component(function(): Node
 						text_size = "$font.size.xs",
 						color = "$text.tertiary",
 					},
+					ds.Icon { name = "alt-arrow-down", size = 10, color = "$text.tertiary" },
 				}
+				return ui.popover(Menu.panel {
+					id = "horizon-recent-chats-popover",
+					open = recent_pop_open,
+					anchor = obs_crumb,
+					placement = { side = "bottom", align = "start", offset = 6 },
+					w = ui.raw(312, "breadcrumb recent chats switcher width"),
+					p = "$space.1",
+					build = build_recent_chats_menu,
+				})
 			end
 			if which == "nav_chat" then
 				-- Two-part breadcrumb: [← Observatory · live status] / [Captain or Worker ▾]
@@ -2378,8 +2488,8 @@ M.BridgePill = ui.component(function(): Node
 					}),
 				}
 			end
-			-- Regular solo chat: matching left-aligned Editorial Breadcrumb
-			return ui.button {
+			-- Regular solo chat: matching left-aligned Editorial Breadcrumb with instant Recent Chats switcher
+			local regular_crumb = ui.button {
 				id = "horizon-regular-pill",
 				h = ui.raw(24, "quiet editorial regular-chat breadcrumb"),
 				px = "$space.2",
@@ -2389,15 +2499,17 @@ M.BridgePill = ui.component(function(): Node
 				rounded = "$radius.md",
 				cursor = "pointer",
 				pointer_events = "auto",
-				bg = "#00000000",
+				bg = function(): string
+					return if recent_pop_open:get() then "$zeron.selected.flat.bg" else "#00000000"
+				end,
 				hover = { bg = "$hover" },
 				active = { bg = "$pressed" },
 				focus = control.ring,
 				label = "Jump to chat",
-				tooltip = "Quick switch (⌘K)",
+				tooltip = "Switch chat or Navigator",
 				tooltip_placement = { side = "bottom", align = "start", offset = 6 },
 				on_click = function()
-					view.palette:set(true)
+					recent_pop_open:set(not recent_pop_open:peek())
 				end,
 				ui.show(function(): boolean
 					local info = regular_info:get()
@@ -2448,7 +2560,17 @@ M.BridgePill = ui.component(function(): Node
 					text_size = "$font.size.xs",
 					color = "$text.tertiary",
 				}),
+				ds.Icon { name = "alt-arrow-down", size = 10, color = "$text.tertiary" },
 			}
+			return ui.popover(Menu.panel {
+				id = "horizon-recent-chats-popover",
+				open = recent_pop_open,
+				anchor = regular_crumb,
+				placement = { side = "bottom", align = "start", offset = 6 },
+				w = ui.raw(312, "breadcrumb recent chats switcher width"),
+				p = "$space.1",
+				build = build_recent_chats_menu,
+			})
 		end),
 	}
 end)

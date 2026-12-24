@@ -284,9 +284,9 @@ local project_items = ui.computed(function(): { ProjEntry }
 			table.sort(e.recent_chats, function(a, b)
 				return a.updated > b.updated
 			end)
-			if #e.recent_chats > 6 then
+			if #e.recent_chats > 12 then
 				local trimmed: { ProjChatEntry } = {}
-				for i = 1, 6 do
+				for i = 1, 12 do
 					trimmed[i] = e.recent_chats[i]
 				end
 				e.recent_chats = trimmed
@@ -301,9 +301,9 @@ local project_items = ui.computed(function(): { ProjEntry }
 		table.sort(loose.recent_chats, function(a, b)
 			return a.updated > b.updated
 		end)
-		if #loose.recent_chats > 6 then
+		if #loose.recent_chats > 12 then
 			local trimmed: { ProjChatEntry } = {}
-			for i = 1, 6 do
+			for i = 1, 12 do
 				trimmed[i] = loose.recent_chats[i]
 			end
 			loose.recent_chats = trimmed
@@ -311,6 +311,100 @@ local project_items = ui.computed(function(): { ProjEntry }
 		table.insert(visible, loose)
 	end
 	return visible
+end)
+
+type RecentEntry = {
+	id: string,
+	title: string,
+	project_name: string?,
+	branch: string?,
+	status: string?,
+	is_navigator: boolean,
+	avatar_src: string?,
+	updated: number,
+}
+
+local child_asks = ui.shared("chat.asks", {} :: { [string]: string })
+
+local recent_chats_list = ui.computed(function(): { RecentEntry }
+	local now = sessions.now:get()
+	local proj_names: { [string]: string } = {}
+	for _, p in now.projects or {} do
+		if type(p) == "table" and type(p.id) == "string" then
+			proj_names[p.id] = p.name or "Project"
+		end
+	end
+	local asks = child_asks:get() or {}
+	local out: { RecentEntry } = {}
+	for _, c in now.chats or {} do
+		if type(c) ~= "table" or type(c.id) ~= "string" then
+			continue
+		end
+		local is_nav = c.kind == "navigator"
+		local st = c.status
+		if asks[c.id] == "approval" or asks[c.id] == "input" then
+			st = asks[c.id]
+		end
+		local ava: string? = nil
+		if is_nav then
+			local aid = if type(c.navigator) == "table" and type(c.navigator.avatar) == "string" and c.navigator.avatar ~= ""
+				then c.navigator.avatar
+				elseif type(c.navigator_avatar) == "string" and c.navigator_avatar ~= ""
+				then c.navigator_avatar
+				else nil
+			ava = navigator.avatar_for(aid, c.id).src
+		end
+		table.insert(out, {
+			id = c.id,
+			title = if type(c.title) == "string" and c.title ~= "" then c.title else (if is_nav then "Navigator" else "Untitled chat"),
+			project_name = if c.project then proj_names[c.project] else nil,
+			branch = if type(c.branch) == "string" and c.branch ~= "" then c.branch else nil,
+			status = st,
+			is_navigator = is_nav,
+			avatar_src = ava,
+			updated = if type(c.updated) == "number" then c.updated else 0,
+		})
+	end
+	table.sort(out, function(a, b)
+		local function prio(x: RecentEntry): number
+			if x.status == "approval" or x.status == "input" then
+				return 1
+			elseif x.status == "working" or x.status == "connecting" or x.status == "waiting" then
+				return 2
+			end
+			return 3
+		end
+		local pa, pb = prio(a), prio(b)
+		if pa ~= pb then
+			return pa < pb
+		end
+		if a.updated ~= b.updated then
+			return a.updated > b.updated
+		end
+		return a.id < b.id
+	end)
+	if #out > 14 then
+		local trimmed: { RecentEntry } = {}
+		for i = 1, 14 do
+			trimmed[i] = out[i]
+		end
+		return trimmed
+	end
+	return out
+end)
+
+local has_recent_alert = ui.computed(function(): string?
+	for _, r in recent_chats_list:get() do
+		if r.status == "approval" or r.status == "input" then
+			return "$zeron.status.approval"
+		end
+	end
+	for _, r in recent_chats_list:get() do
+		if r.status == "working" or r.status == "connecting" or r.status == "waiting" then
+			return "$zeron.status.working"
+		end
+	end
+	return nil
 end)
 
 local active_project_group = ui.computed(function(): string?
@@ -797,6 +891,178 @@ M.Rail = ui.component(function(props: { top: (() -> number)?, hidden: (() -> boo
 		return route.current:get().name == "home"
 	end)
 	local overflow_open = ui.use_state(false)
+	local recent_open = ui.use_state(false)
+	local recent_anchor = ui.button {
+		id = "constellation-recent-chats",
+		w = ui.raw(34, "constellation recent chats trigger"),
+		h = ui.raw(34, "constellation recent chats trigger"),
+		shrink = 0,
+		relative = true,
+		items = "center",
+		justify = "center",
+		rounded = "$radius.full",
+		cursor = "pointer",
+		expanded = recent_open,
+		label = "Recent chats",
+		tooltip = "Recent & active chats",
+		tooltip_placement = { side = "right", align = "center", offset = 6 },
+		bg = function(): string
+			return if recent_open:get() then "$zeron.tone.accent.wash" else "#00000000"
+		end,
+		color = function(): string
+			return if recent_open:get() then "$accent" else "$text.secondary"
+		end,
+		hover = { bg = "$hover", color = "$text.primary" },
+		active = { bg = "$pressed" },
+		focus = control.ring,
+		on_click = function()
+			recent_open:set(not recent_open:peek())
+		end,
+		ds.Icon { name = "chat-round-line", size = 16, glyph_stroke = true },
+		ui.show(function(): boolean
+			return has_recent_alert:get() ~= nil
+		end, function(): Node
+			return ui.div {
+				absolute = true,
+				right = ui.raw(4, "recent chats status dot"),
+				top = ui.raw(4, "recent chats status dot"),
+				w = ui.raw(6, "recent chats status dot size"),
+				h = ui.raw(6, "recent chats status dot size"),
+				rounded = "$radius.full",
+				bg = function(): string
+					return has_recent_alert:get() or "$accent"
+				end,
+				pointer_events = "none",
+			}
+		end),
+	}
+	local function recent_popover_body(): Node
+		return ui.column {
+			w_full = true,
+			gap = "$space.1",
+			p = "$space.1",
+			ui.text {
+				"Recent & active chats",
+				literal = true,
+				px = "$space.2",
+				pt = "$space.1",
+				text_size = ui.raw(10, "recent chats popover heading"),
+				weight = "$font.weight.semibold",
+				color = "$text.tertiary",
+			},
+			ui.scroll {
+				w_full = true,
+				max_h = ui.raw(320, "bounded recent chats list"),
+				overscroll = "contain",
+				ui.each(recent_chats_list, function(item: RecentEntry, _i: number, row: State<RecentEntry>): Node
+					local function cur(): RecentEntry
+						return row:get() or item
+					end
+					return ui.button {
+						id = `constellation-recent-{item.id}`,
+						w_full = true,
+						px = "$space.2",
+						py = "$space.1",
+						gap = "$space.2",
+						items = "center",
+						rounded = "$radius.md",
+						cursor = "pointer",
+						bg = function(): string
+							local rc = route.chat:get()
+							return if rc.name == "session" and rc.session == item.id then "$zeron.selected.flat.bg" else "#00000000"
+						end,
+						hover = { bg = "$hover" },
+						active = { bg = "$pressed" },
+						focus = control.ring,
+						on_click = function()
+							local e = row:peek() or item
+							recent_open:set(false)
+							M.close_drawer()
+							if e.is_navigator then
+								local deck: any = boundary.load("@app/screens/chat/horizon_deck")
+								if deck and deck.open_observatory then
+									deck.open_observatory(e.id, false)
+									return
+								end
+							end
+							route.open_session(e.id)
+						end,
+						ui.presence(function(): string
+							local e = cur()
+							return if e.is_navigator and e.avatar_src then e.avatar_src else ""
+						end, function(src: string): Node
+							if src ~= "" then
+								return ui.image {
+									src = src,
+									w = 18,
+									h = 18,
+									fit = "cover",
+									rounded = "$radius.full",
+									shrink = 0,
+								}
+							end
+							return ui.div {
+								w = ui.raw(6, "recent chat status dot"),
+								h = ui.raw(6, "recent chat status dot"),
+								shrink = 0,
+								rounded = "$radius.full",
+								bg = function(): string
+									return status_color(cur().status, 0) or "$border"
+								end,
+							}
+						end),
+						ui.column {
+							grow = 1,
+							min_w = 0,
+							ds.FadeText {
+								function(): string
+									return cur().title
+								end,
+								w_full = true,
+								text_size = "$font.size.xs",
+								weight = "$font.weight.medium",
+								color = "$text.primary",
+							},
+							ui.show(function(): boolean
+								local e = cur()
+								return (e.project_name ~= nil and e.project_name ~= "") or e.branch ~= nil
+							end, function(): Node
+								return ui.text {
+									function(): string
+										local e = cur()
+										if e.project_name and e.branch then
+											return `{e.project_name} · {e.branch}`
+										end
+										return e.project_name or e.branch or ""
+									end,
+									literal = true,
+									text_size = ui.raw(10, "recent chat project/branch metadata"),
+									color = "$text.tertiary",
+									truncate = true,
+								}
+							end),
+						},
+					}
+				end, {
+					key = function(item: RecentEntry): string
+						return item.id
+					end,
+					w_full = true,
+					gap = "$zeron.list.gap",
+				}),
+			},
+			Menu.Rule {},
+			Menu.Row {
+				id = "constellation-recent-sidebar",
+				icon = "list",
+				label = "Open full sidebar",
+				on_click = function()
+					recent_open:set(false)
+					M.open_drawer()
+				end,
+			},
+		}
+	end
 	local overflow_anchor = ui.button {
 		id = "constellation-nav-overflow",
 		w = ui.raw(34, "constellation navigator overflow pill"),
@@ -1010,6 +1276,15 @@ M.Rail = ui.component(function(props: { top: (() -> number)?, hidden: (() -> boo
 							route.new_chat(nil)
 						end,
 					},
+					ui.popover(Menu.panel {
+						id = "constellation-recent-popover",
+						open = recent_open,
+						anchor = recent_anchor,
+						placement = { side = "right", align = "start", offset = 8 },
+						w = ui.raw(276, "constellation recent chats popover width"),
+						p = "$space.1",
+						build = recent_popover_body,
+					}),
 					rail_button {
 						id = "constellation-search",
 						icon = "search",
