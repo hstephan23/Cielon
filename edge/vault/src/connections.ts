@@ -14,7 +14,7 @@ import {
   type VaultResult,
   type VaultScope
 } from "./api";
-import { loadKeyring, openJson, seal, sealJson, VaultUnavailable, type Keyring } from "./crypto";
+import { envelopeKid, loadKeyring, openJson, seal, sealJson, UnknownKeyError, VaultUnavailable, type Keyring } from "./crypto";
 import type { AuditEntry } from "./devices";
 import type { Env } from "./env";
 import { devicesStub } from "./names";
@@ -80,6 +80,7 @@ type ConnectionRow = {
   authorized_devices: string;
   generation: number;
   config_revision: number;
+  secret_revision: number;
   envelope: string | null;
   expires_at: number | null;
   last_refresh_at: number | null;
@@ -362,6 +363,7 @@ export class VaultConnections extends DurableObject<Env> {
         authorized_devices TEXT NOT NULL DEFAULT '["*"]',
         generation INTEGER NOT NULL DEFAULT 0,
         config_revision INTEGER NOT NULL DEFAULT 1,
+        secret_revision INTEGER NOT NULL DEFAULT 1,
         envelope TEXT,
         expires_at INTEGER,
         last_refresh_at INTEGER,
@@ -378,11 +380,19 @@ export class VaultConnections extends DurableObject<Env> {
     if (tableSql && !/\bconfig_revision\b/i.test(tableSql)) {
       this.sql.exec("ALTER TABLE connections ADD COLUMN config_revision INTEGER NOT NULL DEFAULT 1");
     }
+    if (tableSql && !/\bsecret_revision\b/i.test(tableSql)) {
+      this.sql.exec("ALTER TABLE connections ADD COLUMN secret_revision INTEGER NOT NULL DEFAULT 1");
+    }
   }
 
-  list(userId: string, filter?: ListConnectionsFilter, scope: VaultScope = "personal"): VaultResult<VaultConnectionView[]> {
+  async list(userId: string, filter?: ListConnectionsFilter, scope: VaultScope = "personal"): Promise<VaultResult<VaultConnectionView[]>> {
     const owner = this.claim(userId, scope);
     if (owner) return owner;
+    if (this.env.VAULT_KEK_PREVIOUS) {
+      await this.rewrapStaleEnvelopes().catch((error) => {
+        console.error(JSON.stringify({ event: "vault.connection.rewrap_error", message: errorMessage(error) }));
+      });
+    }
     const rows = filter?.kind
       ? this.sql
           .exec<ConnectionRow>("SELECT * FROM connections WHERE kind = ? ORDER BY updated_at DESC, id ASC", filter.kind)
@@ -398,6 +408,28 @@ export class VaultConnections extends DurableObject<Env> {
       out.push(toView(row));
     }
     return ok(out);
+  }
+
+  async rewrap(
+    userId: string,
+    scope: VaultScope = "personal"
+  ): Promise<VaultResult<{ readonly rewrapped: number; readonly skipped: number }>> {
+    const owner = this.claim(userId, scope);
+    if (owner) return owner;
+    return this.guard(async () => ok(await this.rewrapStaleEnvelopes()));
+  }
+
+  async alarm(): Promise<void> {
+    if (isPurged(this.sql)) return;
+    const owner = this.getMeta("owner");
+    if (!owner) return;
+    this.ownerId = owner;
+    this.vaultScope = this.getMeta("scope") === "org" ? "org" : "personal";
+    if (this.env.VAULT_KEK_PREVIOUS) {
+      await this.rewrapStaleEnvelopes().catch((error) => {
+        console.error(JSON.stringify({ event: "vault.connection.rewrap_error", message: errorMessage(error) }));
+      });
+    }
   }
 
   put(userId: string, id: string, request: PutConnectionRequest, scope: VaultScope = "personal"): Promise<VaultResult<VaultConnectionView>> {
@@ -486,6 +518,7 @@ export class VaultConnections extends DurableObject<Env> {
         }
         const generation = this.lastGeneration() + 1;
         const configRevision = this.allocateConfigRevision();
+        const secretRevision = this.allocateSecretRevision();
         const envelope =
           material !== null && keyring ? await sealJson(keyring, material, connectionAad(userId, id, generation)) : null;
         const now = Date.now();
@@ -493,10 +526,10 @@ export class VaultConnections extends DurableObject<Env> {
           `INSERT INTO connections (
              id, kind, name, preset, url, transport, enabled, auth_kind, status,
              header_keys, scopes, account_label, authorized_devices, generation, config_revision,
-             envelope, expires_at, last_refresh_at, last_attempt_at, last_error,
+             secret_revision, envelope, expires_at, last_refresh_at, last_attempt_at, last_error,
              failures, created_at, updated_at
            )
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0, ?, ?)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              kind = excluded.kind,
              name = excluded.name,
@@ -512,6 +545,7 @@ export class VaultConnections extends DurableObject<Env> {
              authorized_devices = excluded.authorized_devices,
              generation = excluded.generation,
              config_revision = excluded.config_revision,
+             secret_revision = excluded.secret_revision,
              envelope = excluded.envelope,
              expires_at = excluded.expires_at,
              last_refresh_at = NULL,
@@ -534,6 +568,7 @@ export class VaultConnections extends DurableObject<Env> {
           JSON.stringify(authorizedDevices),
           generation,
           configRevision,
+          secretRevision,
           envelope,
           expiresAt,
           existing?.created_at ?? now,
@@ -616,13 +651,15 @@ export class VaultConnections extends DurableObject<Env> {
       new URL(urlHref).origin !== new URL(existing.url).origin
     ) {
       const generation = this.lastGeneration() + 1;
+      const secretRevision = this.allocateSecretRevision();
       this.sql.exec(
         `UPDATE connections
-         SET generation = ?, status = 'needs_auth', envelope = NULL, header_keys = '[]',
+         SET generation = ?, secret_revision = ?, status = 'needs_auth', envelope = NULL, header_keys = '[]',
              expires_at = NULL, last_refresh_at = NULL, last_attempt_at = NULL,
              last_error = NULL, failures = 0
          WHERE id = ?`,
         generation,
+        secretRevision,
         id
       );
       this.setMeta("last_generation", String(generation));
@@ -660,6 +697,10 @@ export class VaultConnections extends DurableObject<Env> {
     if (floor > 0) {
       this.setMeta("last_config_revision", String(floor));
     }
+    const secretFloor = this.lastSecretRevision();
+    if (secretFloor > 0) {
+      this.setMeta("last_secret_revision", String(secretFloor));
+    }
     const removed = this.sql.exec("DELETE FROM connections WHERE id = ?", id).rowsWritten > 0;
     return ok({ deleted: removed });
   }
@@ -673,15 +714,17 @@ export class VaultConnections extends DurableObject<Env> {
       if (!existing) return fail("not_found", "no such connection");
       const generation = this.lastGeneration() + 1;
       const nextConfigRevision = this.allocateConfigRevision();
+      const nextSecretRevision = this.allocateSecretRevision();
       const now = Date.now();
       this.sql.exec(
         `UPDATE connections
-         SET generation = ?, config_revision = ?, status = 'needs_auth', envelope = NULL, header_keys = '[]',
+         SET generation = ?, config_revision = ?, secret_revision = ?, status = 'needs_auth', envelope = NULL, header_keys = '[]',
              expires_at = NULL, last_refresh_at = NULL, last_attempt_at = NULL,
              last_error = NULL, failures = 0, updated_at = ?
          WHERE id = ?`,
         generation,
         nextConfigRevision,
+        nextSecretRevision,
         now,
         id
       );
@@ -923,6 +966,8 @@ export class VaultConnections extends DurableObject<Env> {
       if (this.refreshing.get(row.id) === run) this.refreshing.delete(row.id);
     });
     this.refreshing.set(row.id, run);
+    // Keep single-use refresh persistence running even if the triggering RPC disconnects.
+    this.ctx.waitUntil(run.catch(() => undefined));
     return run;
   }
 
@@ -1094,31 +1139,45 @@ export class VaultConnections extends DurableObject<Env> {
     let committedGeneration = row.generation;
     const done = await this.ctx.blockConcurrencyWhile(async (): Promise<RefreshOutcome> => {
       const current = this.row(row.id);
-      if (!current || current.generation !== row.generation || current.config_revision !== row.config_revision) {
+      // Fence on secret_revision + generation (not config_revision) so concurrent
+      // metadata-only edits (enabled, authorizedDevices, accountLabel, same-origin
+      // url/transport) never discard a freshly rotated single-use OAuth refresh token.
+      // Non-secret columns are left untouched by the UPDATE below.
+      if (
+        !current ||
+        current.generation !== row.generation ||
+        current.secret_revision !== row.secret_revision ||
+        current.auth_kind !== "oauth" ||
+        current.envelope === null
+      ) {
         return { kind: "ok" };
       }
       const now = Date.now();
       switch (outcome.kind) {
         case "ok": {
           committedGeneration = this.lastGeneration() + 1;
+          const nextSecretRevision = this.allocateSecretRevision();
           const envelope = await sealJson(keyring, outcome.next, connectionAad(this.userId, row.id, committedGeneration));
           const scopes = outcome.next.scopes ?? parseStringArray(current.scopes);
-          this.sql.exec(
-            `UPDATE connections
-             SET generation = ?, envelope = ?, status = 'connected', scopes = ?,
-                 expires_at = ?, last_refresh_at = ?, last_attempt_at = ?,
-                 last_error = NULL, failures = 0, updated_at = ?
-             WHERE id = ?`,
-            committedGeneration,
-            envelope,
-            JSON.stringify(scopes),
-            outcome.next.expiresAt ?? null,
-            now,
-            now,
-            now,
-            row.id
-          );
-          this.setMeta("last_generation", String(committedGeneration));
+          this.ctx.storage.transactionSync(() => {
+            this.sql.exec(
+              `UPDATE connections
+               SET generation = ?, secret_revision = ?, envelope = ?, status = 'connected', scopes = ?,
+                   expires_at = ?, last_refresh_at = ?, last_attempt_at = ?,
+                   last_error = NULL, failures = 0, updated_at = ?
+               WHERE id = ?`,
+              committedGeneration,
+              nextSecretRevision,
+              envelope,
+              JSON.stringify(scopes),
+              outcome.next.expiresAt ?? null,
+              now,
+              now,
+              now,
+              row.id
+            );
+            this.setMeta("last_generation", String(committedGeneration));
+          });
           return { kind: "ok" };
         }
         case "reauth":
@@ -1181,8 +1240,53 @@ export class VaultConnections extends DurableObject<Env> {
           to: keyring.current.kid
         })
       );
+      await this.rewrapStaleEnvelopes().catch(() => undefined);
     }
     return opened.value;
+  }
+
+  private async rewrapStaleEnvelopes(): Promise<{ readonly rewrapped: number; readonly skipped: number }> {
+    const keyring = await this.keyring();
+    if (!keyring.previous) return { rewrapped: 0, skipped: 0 };
+    const prevKid = keyring.previous.kid;
+    const rows = this.sql
+      .exec<Pick<ConnectionRow, "id" | "generation" | "envelope">>(
+        "SELECT id, generation, envelope FROM connections WHERE envelope IS NOT NULL"
+      )
+      .toArray();
+    let rewrapped = 0;
+    let skipped = 0;
+    for (const row of rows) {
+      if (!row.envelope || envelopeKid(row.envelope) !== prevKid) continue;
+      const aad = connectionAad(this.userId, row.id, row.generation);
+      try {
+        const opened = await openJson<VaultConnectionMaterial>(keyring, row.envelope, aad);
+        if (!opened.opened.rewrap) continue;
+        const envelope = await seal(keyring, opened.opened.plaintext, aad);
+        const written = this.sql.exec(
+          "UPDATE connections SET envelope = ? WHERE id = ? AND generation = ? AND envelope = ?",
+          envelope,
+          row.id,
+          row.generation,
+          row.envelope
+        ).rowsWritten;
+        if (written > 0) {
+          rewrapped++;
+          console.log(
+            JSON.stringify({
+              event: "vault.rewrap",
+              connectionId: row.id,
+              from: opened.opened.kid,
+              to: keyring.current.kid
+            })
+          );
+        }
+      } catch (error) {
+        if (error instanceof VaultUnavailable && !(error instanceof UnknownKeyError)) throw error;
+        skipped++;
+      }
+    }
+    return { rewrapped, skipped };
   }
 
   private markReauth(id: string, generation: number, reason: string): void {
@@ -1221,10 +1325,14 @@ export class VaultConnections extends DurableObject<Env> {
     }
   }
 
-  async purge(userId: string): Promise<VaultResult<null>> {
+  async purge(userId: string, scope?: VaultScope): Promise<VaultResult<null>> {
     if (isPurged(this.sql)) return ok(null);
     const owner = this.getMeta("owner");
     if (owner !== undefined && owner !== userId) return fail("forbidden", "vault object belongs to another user");
+    const storedScope = this.getMeta("scope");
+    if (scope !== undefined && storedScope !== undefined && storedScope !== scope) {
+      return fail("forbidden", "vault object belongs to another scope");
+    }
     await wipe(this.ctx);
     this.refreshing.clear();
     this.ownerId = undefined;
@@ -1286,6 +1394,22 @@ export class VaultConnections extends DurableObject<Env> {
   private allocateConfigRevision(): number {
     const next = this.lastConfigRevision() + 1;
     this.setMeta("last_config_revision", String(next));
+    return next;
+  }
+
+  private lastSecretRevision(): number {
+    const raw = this.getMeta("last_secret_revision");
+    const parsed = raw ? Number.parseInt(raw, 10) : 0;
+    const fromMeta = Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+    const maxRow =
+      this.sql.exec<{ max_rev: number | null }>("SELECT MAX(secret_revision) AS max_rev FROM connections").toArray()[0]
+        ?.max_rev ?? 0;
+    return Math.max(fromMeta, maxRow);
+  }
+
+  private allocateSecretRevision(): number {
+    const next = this.lastSecretRevision() + 1;
+    this.setMeta("last_secret_revision", String(next));
     return next;
   }
 

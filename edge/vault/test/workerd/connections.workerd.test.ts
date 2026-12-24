@@ -1042,4 +1042,210 @@ describe("VaultConnections OAuth single-flight refresh & SSRF defense", () => {
     expect(g4.configRevision).toBe(recreated.configRevision);
     expect(g4.headers.Authorization).toBe("Bearer at-carol-1");
   });
+
+  it("preserves a newly rotated single-use refresh token across concurrent metadata-only update() edits", async () => {
+    const { userId, caller, device } = await setup();
+    const secondDevice = await enroll(caller, "cloud");
+
+    value(
+      await vault().putConnection(caller, "mcp:single-use", {
+        name: "Single Use MCP",
+        url: "https://mcp.single-use.example.com/v1",
+        authKind: "oauth",
+        accountLabel: "before@example.com",
+        authorizedDevices: [device.deviceId],
+        material: {
+          kind: "oauth",
+          accessToken: "at-1",
+          refreshToken: "rt-single-use-1",
+          expiresAt: Date.now() - 10_000,
+          tokenEndpoint: TOKEN_URL,
+          clientId: "cid-single"
+        }
+      })
+    );
+
+    let releaseFirst!: () => void;
+    let firstStarted!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    const firstInFlight = new Promise<void>((r) => {
+      firstStarted = r;
+    });
+    const seenRefreshTokens: string[] = [];
+
+    mockUpstream({
+      [TOKEN_URL]: async (call) => {
+        const params = new URLSearchParams(call.body);
+        const rt = params.get("refresh_token") ?? "";
+        seenRefreshTokens.push(rt);
+        if (rt === "rt-single-use-1") {
+          firstStarted();
+          await firstGate;
+          return json({ access_token: "at-2", refresh_token: "rt-single-use-2", expires_in: 3600 });
+        }
+        if (rt === "rt-single-use-2") {
+          return json({ access_token: "at-3", refresh_token: "rt-single-use-3", expires_in: 3600 });
+        }
+        return json({ error: "invalid_grant" }, 400);
+      }
+    });
+
+    // Trigger OAuth refresh while holding the upstream response open.
+    const grantPromise = vault().grantConnection(caller, await signedConnGrant(device, userId, "mcp:single-use"));
+    await firstInFlight;
+
+    // Concurrent metadata-only update() bumps config_revision (accountLabel + authorizedDevices + same-origin path).
+    const updated = value(
+      await vault().updateConnection(caller, "mcp:single-use", {
+        accountLabel: "after@example.com",
+        authorizedDevices: [device.deviceId, secondDevice.deviceId],
+        url: "https://mcp.single-use.example.com/v2"
+      })
+    );
+    expect(updated.configRevision).toBe(2);
+    expect(updated.accountLabel).toBe("after@example.com");
+
+    releaseFirst();
+
+    // First grant succeeds with rotated access token AND concurrent metadata edits intact!
+    const g1 = value(await grantPromise);
+    expect(g1.headers.Authorization).toBe("Bearer at-2");
+    expect(g1.url).toBe("https://mcp.single-use.example.com/v2");
+    expect(g1.configRevision).toBe(2);
+    expect(g1.generation).toBe(2);
+
+    const listed = value(await vault().listConnections(caller));
+    const view = listed.connections.find((c) => c.id === "mcp:single-use")!;
+    expect(view.accountLabel).toBe("after@example.com");
+    expect(view.authorizedDevices).toEqual([device.deviceId, secondDevice.deviceId]);
+    expect(view.configRevision).toBe(2);
+
+    // Subsequent forceRefresh MUST use the rotated single-use refresh token ("rt-single-use-2"), NOT the burned "rt-single-use-1".
+    const g2 = value(
+      await vault().grantConnection(
+        caller,
+        await signedConnGrant(secondDevice, userId, "mcp:single-use", undefined, true, g1.generation)
+      )
+    );
+    expect(g2.headers.Authorization).toBe("Bearer at-3");
+    expect(seenRefreshTokens).toEqual(["rt-single-use-1", "rt-single-use-2"]);
+  });
+
+  it("still persists rotated single-use refresh token if connection is disabled mid-refresh, while denying the disabled grant", async () => {
+    const { userId, caller, device } = await setup();
+
+    value(
+      await vault().putConnection(caller, "mcp:disable-race", {
+        name: "Disable Race",
+        url: "https://mcp.disable.example.com/v1",
+        authKind: "oauth",
+        material: {
+          kind: "oauth",
+          accessToken: "at-old",
+          refreshToken: "rt-old",
+          expiresAt: Date.now() - 10_000,
+          tokenEndpoint: TOKEN_URL,
+          clientId: "cid-disable"
+        }
+      })
+    );
+
+    let release!: () => void;
+    let started!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const inFlight = new Promise<void>((r) => {
+      started = r;
+    });
+    const seenRefreshTokens: string[] = [];
+
+    mockUpstream({
+      [TOKEN_URL]: async (call) => {
+        const rt = new URLSearchParams(call.body).get("refresh_token") ?? "";
+        seenRefreshTokens.push(rt);
+        if (rt === "rt-old") {
+          started();
+          await gate;
+          return json({ access_token: "at-rotated", refresh_token: "rt-rotated", expires_in: 3600 });
+        }
+        if (rt === "rt-rotated") {
+          return json({ access_token: "at-after-reenable", refresh_token: "rt-final", expires_in: 3600 });
+        }
+        return json({ error: "invalid_grant" }, 400);
+      }
+    });
+
+    const grantPromise = vault().grantConnection(caller, await signedConnGrant(device, userId, "mcp:disable-race"));
+    await inFlight;
+    value(await vault().updateConnection(caller, "mcp:disable-race", { enabled: false }));
+    release();
+
+    // Grant MUST be denied because the connection was disabled.
+    expect(await grantPromise).toMatchObject({ ok: false, error: "not_authorized" });
+
+    // Re-enabling MUST retain the rotated tokens ("at-rotated" / "rt-rotated") instead of burning them.
+    value(await vault().updateConnection(caller, "mcp:disable-race", { enabled: true }));
+    const reenabledGrant = value(
+      await vault().grantConnection(caller, await signedConnGrant(device, userId, "mcp:disable-race"))
+    );
+    expect(reenabledGrant.headers.Authorization).toBe("Bearer at-rotated");
+    const forced = value(
+      await vault().grantConnection(
+        caller,
+        await signedConnGrant(device, userId, "mcp:disable-race", undefined, true, reenabledGrant.generation)
+      )
+    );
+    expect(forced.headers.Authorization).toBe("Bearer at-after-reenable");
+    expect(seenRefreshTokens).toEqual(["rt-old", "rt-rotated"]);
+  });
+
+  it("fences out an in-flight refresh when update() moves the connection to a different origin", async () => {
+    const { userId, caller, device } = await setup();
+
+    value(
+      await vault().putConnection(caller, "mcp:origin-race", {
+        name: "Origin Race",
+        url: "https://a.example.com/mcp",
+        authKind: "oauth",
+        material: {
+          kind: "oauth",
+          accessToken: "at-a",
+          refreshToken: "rt-a",
+          expiresAt: Date.now() - 10_000,
+          tokenEndpoint: TOKEN_URL,
+          clientId: "cid-origin"
+        }
+      })
+    );
+
+    let release!: () => void;
+    let started!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const inFlight = new Promise<void>((r) => {
+      started = r;
+    });
+    mockUpstream({
+      [TOKEN_URL]: async () => {
+        started();
+        await gate;
+        return json({ access_token: "at-stale-for-a", refresh_token: "rt-stale-for-a", expires_in: 3600 });
+      }
+    });
+
+    const grantPromise = vault().grantConnection(caller, await signedConnGrant(device, userId, "mcp:origin-race"));
+    await inFlight;
+    const moved = value(await vault().updateConnection(caller, "mcp:origin-race", { url: "https://b.example.net/mcp" }));
+    expect(moved.status).toBe("needs_auth");
+    release();
+
+    expect(await grantPromise).toMatchObject({ ok: false, error: "needs_reconnect" });
+    const stored = await storedConnection(userId, "mcp:origin-race");
+    expect(stored?.status).toBe("needs_auth");
+    expect(stored?.envelope).toBeNull();
+  });
 });

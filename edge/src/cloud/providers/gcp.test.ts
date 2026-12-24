@@ -120,8 +120,8 @@ describe("GcpTokenProvider", () => {
 
     const [t1, t2] = await Promise.all([tokens.getAccessToken(), tokens.getAccessToken()]);
     expect(t1).toBe("tok-1");
-    expect(t2).toBe("tok-1");
-    expect(tokenRequests).toHaveLength(1);
+    expect(t2).toBe("tok-2");
+    expect(tokenRequests).toHaveLength(2);
 
     const body = new URLSearchParams(tokenRequests[0]!.init.body as string);
     expect(body.get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:jwt-bearer");
@@ -133,15 +133,15 @@ describe("GcpTokenProvider", () => {
     expect(payload.iss).toBe("cielon-edge-provisioner@cielon-test-proj.iam.gserviceaccount.com");
     expect(payload.scope).toBe("https://www.googleapis.com/auth/compute");
 
-    // Still cached after 30 minutes
+    // Still cached after 30 minutes (no new token request)
     clock += 30 * 60_000;
-    expect(await tokens.getAccessToken()).toBe("tok-1");
-    expect(tokenRequests).toHaveLength(1);
+    expect(await tokens.getAccessToken()).toBe("tok-2");
+    expect(tokenRequests).toHaveLength(2);
 
     // Refreshes within 5-minute skew window
     clock += 26 * 60_000;
-    expect(await tokens.getAccessToken()).toBe("tok-2");
-    expect(tokenRequests).toHaveLength(2);
+    expect(await tokens.getAccessToken()).toBe("tok-3");
+    expect(tokenRequests).toHaveLength(3);
   });
 });
 
@@ -630,6 +630,67 @@ describe("GcpProvider lifecycle", () => {
     await expect(gcp.claimStandby("cielon-pool-123", SAMPLE_ENV, "default")).rejects.toMatchObject({
       kind: "conflict",
       providerCode: "already_claimed"
+    });
+  });
+
+  it("waits on zone operations during claimStandby before issuing subsequent mutations and propagates 404 on usage()", async () => {
+    let labelOpDone = false;
+    let metaOpDone = false;
+    const { gcp, calls } = await fakeGcp((call) => {
+      if (call.init.method === "GET" && call.url.endsWith("/cielon-pool-opwait")) {
+        return jsonReply(200, {
+          name: "cielon-pool-opwait",
+          status: "SUSPENDED",
+          labelFingerprint: "lfp-wait",
+          labels: {
+            [GCP_MANAGED_LABEL_KEY]: GCP_POOL_LABEL_VALUE,
+            [GCP_MACHINE_LABEL_KEY]: "default",
+            [GCP_POOL_STATE_LABEL_KEY]: "standby"
+          },
+          metadata: {
+            fingerprint: "mfp-wait",
+            items: [{ key: GCP_POOL_WAIT_META_KEY, value: "1" }]
+          }
+        });
+      }
+      if (call.url.endsWith("/setLabels")) return jsonReply(200, { name: "op-labels", status: "RUNNING" });
+      if (call.url.includes("/operations/op-labels")) {
+        labelOpDone = true;
+        return jsonReply(200, { name: "op-labels", status: "DONE" });
+      }
+      if (call.url.endsWith("/setMetadata")) {
+        if (!labelOpDone) return jsonReply(409, { error: { code: 409, errors: [{ reason: "resourceInUseByAnotherOperation" }] } });
+        return jsonReply(200, { name: "op-meta", status: "RUNNING" });
+      }
+      if (call.url.includes("/operations/op-meta")) {
+        metaOpDone = true;
+        return jsonReply(200, { name: "op-meta", status: "DONE" });
+      }
+      if (call.url.endsWith("/resume")) {
+        if (!metaOpDone) return jsonReply(409, { error: { code: 409, errors: [{ reason: "resourceInUseByAnotherOperation" }] } });
+        return jsonReply(200, { name: "op-resume", status: "DONE" });
+      }
+      if (call.url.endsWith("/gone-vm")) {
+        return jsonReply(404, { error: { code: 404, errors: [{ reason: "notFound" }] } });
+      }
+      return jsonReply(200, { name: "op-ok", status: "DONE" });
+    });
+
+    await gcp.claimStandby("cielon-pool-opwait", SAMPLE_ENV, "default");
+    const paths = calls
+      .filter((c) => c.url.startsWith("https://compute.test"))
+      .map((c) => `${c.init.method} ${c.url.split("/zones/us-west1-b")[1]}`);
+    expect(paths).toEqual([
+      "GET /instances/cielon-pool-opwait",
+      "POST /instances/cielon-pool-opwait/setLabels",
+      "GET /operations/op-labels",
+      "POST /instances/cielon-pool-opwait/setMetadata",
+      "GET /operations/op-meta",
+      "POST /instances/cielon-pool-opwait/resume"
+    ]);
+
+    await expect(gcp.usage("gone-vm", { since: 1000, until: 2000 })).rejects.toMatchObject({
+      kind: "notFound"
     });
   });
 });

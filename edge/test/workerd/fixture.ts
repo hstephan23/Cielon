@@ -27,19 +27,105 @@ import { handleAdminDashboard, isAdminHost } from "../../src/admin-ui";
 import { handleAuthRoute } from "../../src/auth-routes";
 import { handleOrgRoute } from "../../src/org-route";
 import { handleErrorIngest, withEdgeFetchErrorHandling } from "../../src/errors";
+import { CloudAccount as BaseCloudAccount } from "../../src/cloud/cloud-account";
+import { OrgCloudAccount as BaseOrgCloudAccount } from "../../src/cloud/org-cloud-account";
+import { CloudPool as BaseCloudPool } from "../../src/cloud/cloud-pool";
+import {
+  DeleteWorkflow as BaseDeleteWorkflow,
+  ProvisionWorkflow as BaseProvisionWorkflow,
+  SleepWorkflow as BaseSleepWorkflow,
+  WakeWorkflow as BaseWakeWorkflow
+} from "../../src/cloud/workflows";
+import { getTestCloudEnv, hasTestCloudEnv } from "./provider-fakes";
 export { DeviceRoom } from "../../src/device-room";
 export { ChatRoom } from "../../src/chat-room";
 export { PreviewRoom } from "../../src/preview-room";
 export { RegistryRoom } from "../../src/registry-room";
 export { OrgRoom } from "../../src/org-room";
-export { CloudAccount } from "../../src/cloud/cloud-account";
-export { OrgCloudAccount } from "../../src/cloud/org-cloud-account";
 export { CloudIndex } from "../../src/cloud/cloud-index";
-export { CloudPool } from "../../src/cloud/cloud-pool";
 export { UserDirectory } from "../../src/user-directory";
 export { PrReviewer } from "../../src/pr-reviewer-do";
-export { DeleteWorkflow, ProvisionWorkflow, SleepWorkflow, WakeWorkflow } from "../../src/cloud/workflows";
 export { AccountPurgeWorkflow, OrgPurgeWorkflow } from "../../src/account-purge";
+
+const withTestEnv = (env: Env): Env =>
+  new Proxy(env, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && hasTestCloudEnv()) {
+        const overrides = getTestCloudEnv();
+        if (Object.prototype.hasOwnProperty.call(overrides, prop)) {
+          return (overrides as Record<string, unknown>)[prop];
+        }
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+    has(target, prop) {
+      if (typeof prop === "string" && hasTestCloudEnv() && Object.prototype.hasOwnProperty.call(getTestCloudEnv(), prop)) {
+        return true;
+      }
+      return Reflect.has(target, prop);
+    },
+    ownKeys(target) {
+      if (!hasTestCloudEnv()) return Reflect.ownKeys(target);
+      return [...new Set([...Reflect.ownKeys(target), ...Reflect.ownKeys(getTestCloudEnv())])];
+    },
+    getOwnPropertyDescriptor(target, prop) {
+      if (typeof prop === "string" && hasTestCloudEnv()) {
+        const overrides = getTestCloudEnv();
+        if (Object.prototype.hasOwnProperty.call(overrides, prop)) {
+          return {
+            configurable: true,
+            enumerable: true,
+            value: (overrides as Record<string, unknown>)[prop],
+            writable: true
+          };
+        }
+      }
+      return Reflect.getOwnPropertyDescriptor(target, prop);
+    }
+  });
+
+export class CloudAccount extends BaseCloudAccount {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, withTestEnv(env));
+  }
+}
+
+export class OrgCloudAccount extends BaseOrgCloudAccount {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, withTestEnv(env));
+  }
+}
+
+export class CloudPool extends BaseCloudPool {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, withTestEnv(env));
+  }
+}
+
+export class ProvisionWorkflow extends BaseProvisionWorkflow {
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, withTestEnv(env));
+  }
+}
+
+export class WakeWorkflow extends BaseWakeWorkflow {
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, withTestEnv(env));
+  }
+}
+
+export class SleepWorkflow extends BaseSleepWorkflow {
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, withTestEnv(env));
+  }
+}
+
+export class DeleteWorkflow extends BaseDeleteWorkflow {
+  constructor(ctx: ExecutionContext, env: Env) {
+    super(ctx, withTestEnv(env));
+  }
+}
 
 export class TestLogRoom extends DurableObject {}
 
@@ -449,7 +535,8 @@ const json = (value: unknown, status = 200) =>
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
-    return withEdgeFetchErrorHandling(request, env, ctx, url, () => routeFixture(request, env, ctx, url));
+    const effectiveEnv = hasTestCloudEnv() ? withTestEnv(env) : env;
+    return withEdgeFetchErrorHandling(request, effectiveEnv, ctx, url, () => routeFixture(request, effectiveEnv, ctx, url));
   }
 };
 

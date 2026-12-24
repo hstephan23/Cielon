@@ -228,13 +228,15 @@ export class ProvisionWorkflow extends WorkflowEntrypoint<Env, ProvisionParams> 
   async run(event: WorkflowEvent<ProvisionParams>, step: WorkflowStep): Promise<void> {
     const p = event.payload;
     const account = accountStub(this.env, p);
+    let sandboxId = p.sandboxId;
+    let recorded = Boolean(p.sandboxId);
     try {
       const provider = requireProvider(this.env, p.provider);
       const ttlSeconds = ttlFor(this.env, provider);
       const machine = p.machine ?? parseMachine(this.env.CLOUD_MACHINE);
       const template = parseTemplate(this.env.CLOUD_TEMPLATE);
       const env = sessionEnv(p, this.env.CLOUD_REPO_MIRROR_URL);
-      let sandboxId = p.sandboxId;
+      const claimKey = `${p.deviceId}-g${p.generation}`;
       if (!sandboxId) {
         const created = await step.do("create-sandbox", { ...PROVIDER_STEP, sensitive: "output" }, async () => {
           // Fast path: claim a pre-booted warm-standby VM from CloudPool (GCP only, opt-in via CLOUD_POOL_SIZE).
@@ -242,7 +244,7 @@ export class ProvisionWorkflow extends WorkflowEntrypoint<Env, ProvisionParams> 
             const pool = cloudPoolStub(this.env);
             if (pool) {
               try {
-                const claimed = await pool.claim(machine, { ...env });
+                const claimed = await pool.claim(machine, { ...env }, claimKey);
                 if (claimed) {
                   return { id: claimed.sandboxId, createdAt: claimed.createdAt, poolHit: true };
                 }
@@ -253,7 +255,7 @@ export class ProvisionWorkflow extends WorkflowEntrypoint<Env, ProvisionParams> 
           }
           const sandbox = await providerCall("create the Cloud sandbox", () =>
             provider.create({
-              idempotencyKey: `${p.deviceId}-g${p.generation}`,
+              idempotencyKey: claimKey,
               machine,
               ttlSeconds,
               env: { ...env },
@@ -283,6 +285,7 @@ export class ProvisionWorkflow extends WorkflowEntrypoint<Env, ProvisionParams> 
           }
           return;
         }
+        recorded = true;
       }
       const id = sandboxId;
       if (provider.capabilities.supportsExec !== false) {
@@ -318,7 +321,45 @@ export class ProvisionWorkflow extends WorkflowEntrypoint<Env, ProvisionParams> 
       }
       await step.do("mark-ready", DO_STEP, () => account.wfReady(p.chatId, p.generation));
     } catch (e) {
-      await step.do("mark-error", DO_STEP, () => account.wfFailed(p.chatId, p.generation, failureMessage(e)));
+      let discardedSandbox: { readonly provider: string; readonly sandboxId: string } | undefined;
+      if (sandboxId) {
+        const cleanupId = sandboxId;
+        const shouldCleanup = await step.do("check-provision-cleanup", DO_STEP, async () => {
+          if (!recorded) return !(await account.wfSandboxAdopted(cleanupId));
+          return account.wfProvisionCanCleanup(p.chatId, p.generation, cleanupId);
+        });
+        if (shouldCleanup) {
+          const cleanupProvider = sandboxProvider(this.env, p.provider);
+          if (cleanupProvider) {
+            await step.do("stop-failed-provision", PROVIDER_STEP, async () => {
+              try {
+                await cleanupProvider.stop(cleanupId);
+              } catch (stopErr) {
+                if (!(stopErr instanceof SandboxError && stopErr.kind === "notFound")) {
+                  console.warn("cloud provision: stopping failed sandbox failed", cleanupId, String(stopErr));
+                }
+              }
+              return true;
+            });
+            const deleted = await step.do("delete-failed-provision", PROVIDER_STEP, async () => {
+              try {
+                await cleanupProvider.delete(cleanupId);
+                return true;
+              } catch (delErr) {
+                if (delErr instanceof SandboxError && delErr.kind === "notFound") return true;
+                console.warn("cloud provision: deleting failed sandbox failed", cleanupId, String(delErr));
+                return false;
+              }
+            });
+            if (deleted) {
+              discardedSandbox = { provider: p.provider, sandboxId: cleanupId };
+            }
+          }
+        }
+      }
+      await step.do("mark-error", DO_STEP, () =>
+        account.wfFailed(p.chatId, p.generation, failureMessage(e), discardedSandbox)
+      );
     }
   }
 }
@@ -327,6 +368,7 @@ export class WakeWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
   async run(event: WorkflowEvent<LifecycleParams>, step: WorkflowStep): Promise<void> {
     const p = event.payload;
     const account = accountStub(this.env, p);
+    const isCurrent = (name: string) => step.do(name, DO_STEP, () => account.wfIsCurrent(p.chatId, p.generation));
     try {
       const provider = requireProvider(this.env, p.provider);
       const ttlSeconds = ttlFor(this.env, provider);
@@ -338,7 +380,10 @@ export class WakeWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
         throw new NonRetryableError(p.eagerError);
       }
       const machine = p.machine;
-      if (machine) await stopSandbox(step, provider, p.sandboxId, "change the machine's size");
+      if (machine) {
+        if (!(await isCurrent("fence-resize-stop"))) return;
+        await stopSandbox(step, provider, p.sandboxId, "change the machine's size");
+      }
       const slowMs = slowWakeMs(this.env.CLOUD_WAKE_SLOW_SECONDS);
       const wakeUp = (name: string, useEager: boolean) =>
         step.do(name, FAST_WAKE_STEP, () =>
@@ -353,6 +398,12 @@ export class WakeWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
           )
         );
       let wake = await wakeUp("wake-up", true);
+      // Check typed refusal BEFORE generic error state so disk_too_small / data_expired
+      // returned by resume() is never lost when the sandbox starts in error state.
+      if (wake.refused) {
+        await step.do("mark-refused", DO_STEP, () => account.wfWakeRefused(p.chatId, p.generation, wake.refused!));
+        return;
+      }
       if (wake.state === "error" || wake.state === "deleted") gone(wake.state);
       const slow: Pick<WakeStages, "slow" | "slowReason" | "kickedAt" | "kicks"> = {};
       for (let kick = 1; !wake.refused && wake.state !== "ready" && kick <= MAX_WAKE_KICKS; kick++) {
@@ -361,6 +412,7 @@ export class WakeWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
           slow.slow = await step.do("say-slow", DO_STEP, () => account.wfSlowWake(p.chatId, p.generation, reason));
           slow.slowReason = reason;
         }
+        if (!(await isCurrent(`fence-kick-stop-${kick}`))) return;
         const stopped = await step.do(`kick-stop-${kick}`, PROVIDER_STEP, async () => {
           try {
             await provider.stop(p.sandboxId);
@@ -373,9 +425,14 @@ export class WakeWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
         if (!stopped) break;
         const state = await pollSandbox(step, provider, p.sandboxId, `kick-stopped-${kick}`, (s) => s === "stopped", 30);
         if (state !== "stopped") break;
+        if (!(await isCurrent(`fence-kick-wake-${kick}`))) return;
         wake = await wakeUp(`wake-up-kick-${kick}`, false);
         slow.kickedAt = wake.stages.started;
         slow.kicks = kick;
+        if (wake.refused) {
+          await step.do("mark-refused", DO_STEP, () => account.wfWakeRefused(p.chatId, p.generation, wake.refused!));
+          return;
+        }
         if (wake.state === "error" || wake.state === "deleted") gone(wake.state);
       }
       const refused =
@@ -416,6 +473,7 @@ export class WakeWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
         up = await awaitSignal(step, "online", "-slow", online, Math.max(onlineMs - slowMs, 30_000));
       }
       if (!up) {
+        if (!(await isCurrent("fence-reset"))) return;
         if (canExec) {
           await step.do(
             "restart-engine",
@@ -441,6 +499,9 @@ export class WakeWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
       }
       await step.do("mark-ready", DO_STEP, () => account.wfReady(p.chatId, p.generation, stages));
     } catch (e) {
+      // Fence on generation before destructive recovery so a stale WakeWorkflow(gen=N)
+      // never stops a live gen=N+1 VM.
+      if (!(await isCurrent("fence-fail"))) return;
       const refused = await step.do("read-refusal", PROVIDER_STEP, async (): Promise<SandboxFailure | null> => {
         try {
           return (await requireProvider(this.env, p.provider).get(p.sandboxId)).failure ?? null;
@@ -452,6 +513,7 @@ export class WakeWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
         await step.do("mark-refused", DO_STEP, () => account.wfWakeRefused(p.chatId, p.generation, refused));
         return;
       }
+      if (!(await isCurrent("fence-stop-after-failure"))) return;
       await step.do("stop-after-failure", PROVIDER_STEP, async () => {
         try {
           await requireProvider(this.env, p.provider).stop(p.sandboxId);
@@ -469,6 +531,7 @@ export class SleepWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
   async run(event: WorkflowEvent<LifecycleParams>, step: WorkflowStep): Promise<void> {
     const p = event.payload;
     const account = accountStub(this.env, p);
+    const isCurrent = (name: string) => step.do(name, DO_STEP, () => account.wfIsCurrent(p.chatId, p.generation));
     try {
       const provider = requireProvider(this.env, p.provider);
       const before = await step.do("state-before", PROVIDER_STEP, async (): Promise<SandboxState | null> => {
@@ -479,6 +542,7 @@ export class SleepWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
         }
       });
       if (before === "stopped" || before === "stopping") {
+        if (!(await isCurrent("fence-sleep-stop"))) return;
         if ((await stopSandbox(step, provider, p.sandboxId, "put Cloud to sleep")) === "error") {
           throw new NonRetryableError("The Cloud sandbox is in an error state.");
         }
@@ -486,6 +550,7 @@ export class SleepWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
         return;
       }
       if (provider.capabilities.supportsExec !== false) {
+        if (!(await isCurrent("fence-sleep-quiesce"))) return;
         const quiesce = await step.do(
           "quiesce-engine",
           { retries: { limit: 1, delay: "5 seconds", backoff: "constant" }, timeout: "2 minutes" },
@@ -505,6 +570,7 @@ export class SleepWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
         if (quiesce.exitCode !== 0) {
           console.warn("cloud sleep: the engine didn't quiesce; stopping it anyway", quiesce.exitCode, quiesce.output);
         }
+        if (!(await isCurrent("fence-sleep-stop-engine"))) return;
         await step.do("stop-engine", { retries: { limit: 1, delay: "5 seconds", backoff: "constant" }, timeout: "2 minutes" }, async () => {
           try {
             const result = await provider.exec(p.sandboxId, { command: STOP_ENGINE_COMMAND, timeoutSeconds: 60 });
@@ -515,6 +581,7 @@ export class SleepWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
           }
         });
       }
+      if (!(await isCurrent("fence-sleep-sandbox"))) return;
       const preferSuspend = !p.force && provider.capabilities.supportsSuspend === true && typeof provider.suspend === "function";
       if ((await stopSandbox(step, provider, p.sandboxId, "put Cloud to sleep", preferSuspend)) === "error") {
         throw new NonRetryableError("The Cloud sandbox is in an error state.");
@@ -531,13 +598,15 @@ export class DeleteWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
     const p = event.payload;
     const account = accountStub(this.env, p);
     const ref = { provider: p.provider, sandboxId: p.sandboxId };
+    const isCurrent = (name: string) => step.do(name, DO_STEP, () => account.wfIsCurrent(p.chatId, p.generation));
     try {
       const provider = requireProvider(this.env, p.provider);
       if ((await readState(step, provider, p.sandboxId, "initial-state")) === "deleted") {
-        await step.do("final-usage-gone", DO_STEP, () => account.wfCaptureFinalUsage(p.chatId, p.generation, ref, true));
+        await step.do("final-usage-gone", DO_STEP, () => account.wfCaptureFinalUsage(p.chatId, p.generation, ref, true, true));
         await step.do("mark-deleted", DO_STEP, () => account.wfDeleted(p.chatId, p.generation, ref));
         return;
       }
+      if (!(await isCurrent("fence-delete-stop"))) return;
       await stopSandbox(step, provider, p.sandboxId, "stop Cloud before deleting it");
       for (let attempt = 1; attempt <= 6; attempt++) {
         const outcome = await step.do(`final-usage-${attempt}`, { ...DO_STEP, timeout: "2 minutes" }, () =>
@@ -547,6 +616,7 @@ export class DeleteWorkflow extends WorkflowEntrypoint<Env, LifecycleParams> {
         if (outcome === "final" || attempt === 6) break;
         await step.sleep(`final-usage-wait-${attempt}`, "10 seconds");
       }
+      if (!(await isCurrent("fence-delete-sandbox"))) return;
       const deleted = await step.do("delete-sandbox", PROVIDER_STEP, async () => {
         try {
           return await provider.delete(p.sandboxId);

@@ -226,4 +226,46 @@ describe("GcpMicrovmProvider", () => {
     }
     expect(seen).toEqual(["http://microvm.internal/v1/sandboxes"]);
   });
+
+  it("normalizes base-path hostUrl and signs exact full request path+query with AbortSignal.timeout", async () => {
+    const calls: Call[] = [];
+    const provider = new GcpMicrovmProvider({
+      hostUrl: "https://proxy.cielon.test/microvm-host/api///",
+      authSecret: "super-secret-microvm-key",
+      timeoutMs: 5_000,
+      now: () => 1_700_000_005_000,
+      fetch: async (url, init) => {
+        calls.push({ url, init: init ?? {} });
+        if (url.endsWith("/gone/usage?since=1000&until=2000")) {
+          return jsonReply(404, { code: "not_found", message: "missing" });
+        }
+        return jsonReply(200, { seconds: 42, dollars: 0.002, machine: "default", running: false });
+      }
+    });
+
+    await provider.usage("sb-1", { since: 1_700_000_000_000, until: 1_700_000_005_000 });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(
+      "https://proxy.cielon.test/microvm-host/api/v1/sandboxes/sb-1/usage?since=1700000000000&until=1700000005000"
+    );
+    expect(calls[0]!.init.signal).toBeInstanceOf(AbortSignal);
+    const headers = calls[0]!.init.headers as Record<string, string>;
+    const expectedSig = await signMicrovmRequest(
+      "super-secret-microvm-key",
+      1_700_000_005_000,
+      "GET",
+      "/microvm-host/api/v1/sandboxes/sb-1/usage?since=1700000000000&until=1700000005000",
+      ""
+    );
+    expect(headers[MICROVM_SIG_HEADER]).toBe(expectedSig);
+
+    // Query or hash in hostUrl is rejected.
+    expect(() => normalizeHostUrl("https://proxy.cielon.test/api?bad=1")).toThrow(SandboxError);
+    expect(() => normalizeHostUrl("https://proxy.cielon.test/api#frag")).toThrow(SandboxError);
+
+    // 404 on usage() propagates SandboxError("notFound") rather than returning zeros.
+    await expect(provider.usage("gone", { since: 1000, until: 2000 })).rejects.toMatchObject({
+      kind: "notFound"
+    });
+  });
 });

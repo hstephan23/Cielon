@@ -62,6 +62,7 @@ export interface OrgMemberCapStatus {
 }
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const TRANSFER_RETRY_DELAYS_MS = [5_000, 15_000, 60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000] as const;
 
 const round2 = (value: number): number => Math.round(value * 100) / 100;
 
@@ -664,6 +665,8 @@ export class OrgCloudAccount extends CloudAccountBase {
     if (complete) {
       s.pendingTransfer = undefined;
     } else {
+      const attempts = (t.attempts ?? 0) + 1;
+      const delay = TRANSFER_RETRY_DELAYS_MS[Math.min(attempts - 1, TRANSFER_RETRY_DELAYS_MS.length - 1)]!;
       const next: PendingSessionTransfer = {
         fromUserId: t.fromUserId,
         toUserId: t.toUserId,
@@ -672,7 +675,9 @@ export class OrgCloudAccount extends CloudAccountBase {
         d3Transferred,
         chatTransferred,
         reachPushed,
-        needsAdmin: false
+        needsAdmin: false,
+        attempts,
+        nextRetryAt: Date.now() + delay
       };
       s.pendingTransfer = next;
     }
@@ -680,30 +685,31 @@ export class OrgCloudAccount extends CloudAccountBase {
     return complete;
   }
 
-  async retryPendingTransfers(): Promise<{ readonly completed: number; readonly pending: number }> {
+  async retryPendingTransfers(now = Date.now()): Promise<{ readonly completed: number; readonly pending: number }> {
     let completed = 0;
     let pending = 0;
     for (const s of [...this.sessions.values()]) {
-      if (!s.pendingTransfer || s.pendingTransfer.needsAdmin || !s.pendingTransfer.toUserId) continue;
+      const t = s.pendingTransfer;
+      if (!t || t.needsAdmin || !t.toUserId) continue;
+      if (t.nextRetryAt !== undefined && now < t.nextRetryAt) {
+        pending += 1;
+        continue;
+      }
       if (await this.executePendingTransfer(s)) {
         completed += 1;
       } else {
         pending += 1;
       }
     }
-    if (pending > 0) {
-      this.scheduleReconcile(Date.now() + 5_000);
-      await this.saveAccount();
-    }
     return { completed, pending };
   }
 
-  protected override async onReconcile(_now: number): Promise<void> {
-    await this.retryPendingTransfers();
+  protected override async onReconcile(now: number): Promise<void> {
+    await this.retryPendingTransfers(now);
   }
 
   override async alarm(): Promise<void> {
-    await this.retryPendingTransfers();
+    await this.retryPendingTransfers(Date.now());
     await super.alarm();
   }
 
@@ -784,10 +790,6 @@ export class OrgCloudAccount extends CloudAccountBase {
       reassigned += 1;
       const done = await this.executePendingTransfer(s);
       if (!done) pendingCount += 1;
-    }
-    if (pendingCount > 0) {
-      this.scheduleReconcile(Date.now() + 5_000);
-      await this.saveAccount();
     }
     return { reassigned, frozen, pending: pendingCount, chatIds, deviceIds };
   }

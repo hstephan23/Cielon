@@ -24,7 +24,7 @@ import type {
   VaultScope,
   VaultUsageView
 } from "./api";
-import { keyId, loadKeyring, openJson, recordAad, seal, sealJson, VaultUnavailable, type Keyring } from "./crypto";
+import { envelopeKid, keyId, loadKeyring, openJson, recordAad, seal, sealJson, UnknownKeyError, VaultUnavailable, type Keyring } from "./crypto";
 import type { AuditEntry } from "./devices";
 import { randomId, utf8 } from "./encoding";
 import type { Env } from "./env";
@@ -413,9 +413,14 @@ export class VaultAccount extends DurableObject<Env> {
     this.sql.exec("DROP TABLE record");
   }
 
-  view(userId: string, provider: VaultProviderId, scope?: VaultScope): VaultResult<VaultProviderConnectionView | null> {
+  async view(userId: string, provider: VaultProviderId, scope?: VaultScope): Promise<VaultResult<VaultProviderConnectionView | null>> {
     const owner = this.claim(userId, provider, scope);
     if (owner) return owner;
+    if (this.env.VAULT_KEK_PREVIOUS) {
+      await this.rewrapStaleEnvelopes().catch((error) => {
+        console.error(JSON.stringify({ event: "vault.rewrap.error", provider: this.provider, message: errorMessage(error) }));
+      });
+    }
     const rows = this.rows();
     if (rows.length === 0) return ok(null);
     const active = this.activeRow();
@@ -431,10 +436,28 @@ export class VaultAccount extends DurableObject<Env> {
     });
   }
 
-  accounts(userId: string, provider: VaultProviderId, scope?: VaultScope): VaultResult<VaultAccountView[]> {
+  async accounts(userId: string, provider: VaultProviderId, scope?: VaultScope): Promise<VaultResult<VaultAccountView[]>> {
     const owner = this.claim(userId, provider, scope);
     if (owner) return owner;
+    if (this.env.VAULT_KEK_PREVIOUS) {
+      await this.rewrapStaleEnvelopes().catch((error) => {
+        console.error(JSON.stringify({ event: "vault.rewrap.error", provider: this.provider, message: errorMessage(error) }));
+      });
+    }
     return ok(this.accountViews());
+  }
+
+  /** Explicit KEK rotation helper: re-wraps every encrypted row (`accounts`,
+   *  `github_tokens`, `github_flows`, `github_revocations`) sealed under
+   *  `VAULT_KEK_PREVIOUS` to `VAULT_KEK`. */
+  async rewrap(
+    userId: string,
+    provider: VaultProviderId,
+    scope?: VaultScope
+  ): Promise<VaultResult<{ readonly rewrapped: number; readonly skipped: number }>> {
+    const owner = this.claim(userId, provider, scope);
+    if (owner) return owner;
+    return this.guard(async () => ok(await this.rewrapStaleEnvelopes()));
   }
 
   put(
@@ -566,6 +589,11 @@ export class VaultAccount extends DurableObject<Env> {
     this.userId = this.getMeta("owner") ?? "";
     this.provider = (this.getMeta("provider") as VaultProviderId | undefined) ?? this.provider;
     this.vaultScope = this.getMeta("scope") === "org" ? "org" : "personal";
+    if (this.userId && this.env.VAULT_KEK_PREVIOUS) {
+      await this.rewrapStaleEnvelopes().catch((error) => {
+        console.error(JSON.stringify({ event: "vault.rewrap.error", provider: this.provider, message: errorMessage(error) }));
+      });
+    }
     await this.revokeDue();
     if (this.getMeta("purging") === "1") await this.finishPurgeIfDrained();
   }
@@ -588,13 +616,25 @@ export class VaultAccount extends DurableObject<Env> {
     if (owner !== userId || (slot !== undefined && slot !== provider)) {
       return fail("forbidden", "vault object belongs to another slot");
     }
+    const storedScope = this.getMeta("scope");
+    if (scope !== undefined && storedScope !== undefined && storedScope !== scope) {
+      return fail("forbidden", "vault object belongs to another scope");
+    }
     this.userId = userId;
     this.provider = provider;
     if (scope === "org") this.setMeta("scope", "org");
     this.vaultScope = this.getMeta("scope") === "org" ? "org" : "personal";
     if (this.getMeta("purging") !== "1") {
       if (provider === "github") for (const row of this.rows()) this.queueLoginRevocations(row);
-      for (const table of ["accounts", "github_flows", "github_tokens", "github_login_installations", "github_installations", "canary"]) {
+      for (const table of [
+        "accounts",
+        "github_flows",
+        "github_tokens",
+        "github_login_installations",
+        "github_installations",
+        "github_sessions",
+        "canary"
+      ]) {
         this.sql.exec(`DELETE FROM ${table}`);
       }
       this.sql.exec("DELETE FROM meta WHERE key NOT IN ('owner', 'provider', 'scope')");
@@ -1291,10 +1331,37 @@ export class VaultAccount extends DurableObject<Env> {
   private async revokeOne(row: RevocationRow): Promise<Revocation> {
     const keyring = await this.keyring();
     if (row.kind === "installation") {
-      const token = (await openJson<string>(keyring, row.envelope, row.aad)).value;
-      return revokeInstallationToken(token, this.fetchFn);
+      const opened = await openJson<string>(keyring, row.envelope, row.aad);
+      if (opened.opened.rewrap) {
+        const envelope = await seal(keyring, opened.opened.plaintext, row.aad);
+        this.sql.exec("UPDATE github_revocations SET envelope = ? WHERE id = ? AND envelope = ?", envelope, row.id, row.envelope);
+        console.log(
+          JSON.stringify({
+            event: "vault.rewrap",
+            provider: this.provider,
+            table: "github_revocations",
+            from: opened.opened.kid,
+            to: keyring.current.kid
+          })
+        );
+      }
+      return revokeInstallationToken(opened.value, this.fetchFn);
     }
-    const secret = (await openJson<{ accessToken?: unknown }>(keyring, row.envelope, row.aad)).value;
+    const opened = await openJson<{ accessToken?: unknown }>(keyring, row.envelope, row.aad);
+    if (opened.opened.rewrap) {
+      const envelope = await seal(keyring, opened.opened.plaintext, row.aad);
+      this.sql.exec("UPDATE github_revocations SET envelope = ? WHERE id = ? AND envelope = ?", envelope, row.id, row.envelope);
+      console.log(
+        JSON.stringify({
+          event: "vault.rewrap",
+          provider: this.provider,
+          table: "github_revocations",
+          from: opened.opened.kid,
+          to: keyring.current.kid
+        })
+      );
+    }
+    const secret = opened.value;
     const clientId = this.env.GITHUB_APP_CLIENT_ID;
     const clientSecret = this.env.GITHUB_APP_CLIENT_SECRET;
     if (typeof secret?.accessToken !== "string") return "gone";
@@ -1336,7 +1403,22 @@ export class VaultAccount extends DurableObject<Env> {
       .toArray()[0];
     if (!row || row.expires_at - Date.now() <= INSTALLATION_TOKEN_REUSE_MS) return undefined;
     try {
-      const opened = await openJson<string>(await this.keyring(), row.envelope, mintedTokenAad(this.userId, row.id));
+      const keyring = await this.keyring();
+      const aad = mintedTokenAad(this.userId, row.id);
+      const opened = await openJson<string>(keyring, row.envelope, aad);
+      if (opened.opened.rewrap) {
+        const envelope = await seal(keyring, opened.opened.plaintext, aad);
+        this.sql.exec("UPDATE github_tokens SET envelope = ? WHERE id = ? AND envelope = ?", envelope, row.id, row.envelope);
+        console.log(
+          JSON.stringify({
+            event: "vault.rewrap",
+            provider: this.provider,
+            table: "github_tokens",
+            from: opened.opened.kid,
+            to: keyring.current.kid
+          })
+        );
+      }
       return { token: opened.value, expiresAt: row.expires_at };
     } catch (error) {
       if (error instanceof VaultUnavailable) throw error;
@@ -1479,20 +1561,42 @@ export class VaultAccount extends DurableObject<Env> {
       if (this.refreshing.get(row.slot) === run) this.refreshing.delete(row.slot);
     });
     this.refreshing.set(row.slot, run);
+    // Single-use refresh tokens (claude, codex) are invalidated upstream the moment
+    // adapter.refresh() succeeds. Keep persistence alive via waitUntil even if the
+    // caller's RPC disconnects before SQLite commit finishes.
+    this.ctx.waitUntil(run.catch(() => undefined));
     return run;
   }
 
+  /**
+   * Execute an upstream OAuth refresh and commit the rotated secret atomically.
+   *
+   * Single-use refresh token persistence invariants (`SINGLE_USE_REFRESH`):
+   * 1. Validate and load the KEK keyring BEFORE calling `adapter.refresh()` so a
+   *    missing/corrupt KEK fails prior to burning a single-use refresh token.
+   * 2. Deduplicate concurrent calls per slot via `this.refreshing` and pin the
+   *    work to `this.ctx.waitUntil()` so client cancellation cannot drop a
+   *    rotated token mid-write.
+   * 3. Fence writes on `row.generation` (not metadata edits like `authorize` or
+   *    `rename`) and commit the sealed envelope + `last_generation` atomically
+   *    inside `blockConcurrencyWhile` + `transactionSync`.
+   */
   private async runRefresh(row: AccountRow, secret: unknown): Promise<RefreshDone> {
     const adapter = this.adapter();
     const { userId, provider } = this;
     if (!adapter.refresh) return { kind: "transient", reason: "provider does not refresh" };
     const keyring = await this.keyring();
-    const outcome = await adapter.refresh(secret, {
-      fetch: this.fetchFn,
-      now: Date.now(),
-      githubClientId: this.env.GITHUB_APP_CLIENT_ID,
-      githubClientSecret: this.env.GITHUB_APP_CLIENT_SECRET
-    });
+    let outcome: Awaited<ReturnType<NonNullable<ProviderAdapter<unknown>["refresh"]>>>;
+    try {
+      outcome = await adapter.refresh(secret, {
+        fetch: this.fetchFn,
+        now: Date.now(),
+        githubClientId: this.env.GITHUB_APP_CLIENT_ID,
+        githubClientSecret: this.env.GITHUB_APP_CLIENT_SECRET
+      });
+    } catch (error) {
+      outcome = { kind: "transient", reason: errorMessage(error).slice(0, 200) };
+    }
     let generation = row.generation;
     const done = await this.ctx.blockConcurrencyWhile(async (): Promise<RefreshDone> => {
       const current = this.row(row.slot);
@@ -1502,18 +1606,22 @@ export class VaultAccount extends DurableObject<Env> {
         case "ok": {
           generation = this.lastGeneration() + 1;
           const envelope = await sealJson(keyring, outcome.secret, recordAad(userId, provider, generation));
-          this.sql.exec(
-            `UPDATE accounts SET generation = ?, envelope = ?, account = ?, hard_expires_at = ?,
-               last_refresh_at = ?, last_attempt_at = ?, last_error = NULL, failures = 0 WHERE slot = ?`,
-            generation,
-            envelope,
-            parseProfile(current.profile).email ?? adapter.account(outcome.secret) ?? current.account,
-            adapter.hardExpiresAt?.(outcome.secret) ?? null,
-            now,
-            now,
-            row.slot
-          );
-          this.setMeta("last_generation", String(generation));
+          const nextAccount = parseProfile(current.profile).email ?? adapter.account(outcome.secret) ?? current.account;
+          const hardExpiresAt = adapter.hardExpiresAt?.(outcome.secret) ?? null;
+          this.ctx.storage.transactionSync(() => {
+            this.sql.exec(
+              `UPDATE accounts SET generation = ?, envelope = ?, account = ?, hard_expires_at = ?,
+                 last_refresh_at = ?, last_attempt_at = ?, last_error = NULL, failures = 0 WHERE slot = ?`,
+              generation,
+              envelope,
+              nextAccount,
+              hardExpiresAt,
+              now,
+              now,
+              row.slot
+            );
+            this.setMeta("last_generation", String(generation));
+          });
           return { kind: "ok" };
         }
         case "reconnect":
@@ -1656,17 +1764,126 @@ export class VaultAccount extends DurableObject<Env> {
         row.envelope
       );
       console.log(JSON.stringify({ event: "vault.rewrap", provider: this.provider, from: opened.opened.kid, to: keyring.current.kid }));
+      await this.rewrapStaleEnvelopes().catch(() => undefined);
     }
     return opened.value;
   }
 
   private async openFlow(userId: string, flow: FlowRow): Promise<string> {
     try {
-      return (await openJson<string>(await this.keyring(), flow.envelope, flowAad(userId, flow.flow_id))).value;
+      const keyring = await this.keyring();
+      const aad = flowAad(userId, flow.flow_id);
+      const opened = await openJson<string>(keyring, flow.envelope, aad);
+      if (opened.opened.rewrap) {
+        const envelope = await seal(keyring, opened.opened.plaintext, aad);
+        this.sql.exec("UPDATE github_flows SET envelope = ? WHERE flow_id = ? AND envelope = ?", envelope, flow.flow_id, flow.envelope);
+        console.log(
+          JSON.stringify({
+            event: "vault.rewrap",
+            provider: this.provider,
+            table: "github_flows",
+            from: opened.opened.kid,
+            to: keyring.current.kid
+          })
+        );
+      }
+      return opened.value;
     } catch (error) {
       if (error instanceof VaultUnavailable) throw error;
       throw new RecordUnreadable("GitHub device flow could not be decrypted");
     }
+  }
+
+  private async rewrapStaleEnvelopes(): Promise<{ readonly rewrapped: number; readonly skipped: number }> {
+    const keyring = await this.keyring();
+    if (!keyring.previous) return { rewrapped: 0, skipped: 0 };
+    const prevKid = keyring.previous.kid;
+    let rewrapped = 0;
+    let skipped = 0;
+
+    const tryRewrap = async (
+      envelope: string,
+      aad: string,
+      commit: (nextEnvelope: string) => number,
+      table?: string
+    ): Promise<void> => {
+      if (envelopeKid(envelope) !== prevKid) return;
+      try {
+        const opened = await openJson<unknown>(keyring, envelope, aad);
+        if (!opened.opened.rewrap) return;
+        const nextEnvelope = await seal(keyring, opened.opened.plaintext, aad);
+        if (commit(nextEnvelope) > 0) {
+          rewrapped++;
+          console.log(
+            JSON.stringify({
+              event: "vault.rewrap",
+              provider: this.provider,
+              ...(table ? { table } : {}),
+              from: opened.opened.kid,
+              to: keyring.current.kid
+            })
+          );
+        }
+      } catch (error) {
+        if (error instanceof VaultUnavailable && !(error instanceof UnknownKeyError)) throw error;
+        skipped++;
+      }
+    };
+
+    for (const row of this.rows()) {
+      await tryRewrap(
+        row.envelope,
+        recordAad(this.userId, this.provider, row.generation),
+        (next) =>
+          this.sql.exec(
+            "UPDATE accounts SET envelope = ? WHERE slot = ? AND generation = ? AND envelope = ?",
+            next,
+            row.slot,
+            row.generation,
+            row.envelope
+          ).rowsWritten
+      );
+    }
+
+    const tokens = this.sql.exec<{ id: string; envelope: string }>("SELECT id, envelope FROM github_tokens").toArray();
+    for (const token of tokens) {
+      await tryRewrap(
+        token.envelope,
+        mintedTokenAad(this.userId, token.id),
+        (next) =>
+          this.sql.exec("UPDATE github_tokens SET envelope = ? WHERE id = ? AND envelope = ?", next, token.id, token.envelope)
+            .rowsWritten,
+        "github_tokens"
+      );
+    }
+
+    const flows = this.sql.exec<{ flow_id: string; envelope: string }>("SELECT flow_id, envelope FROM github_flows").toArray();
+    for (const flow of flows) {
+      await tryRewrap(
+        flow.envelope,
+        flowAad(this.userId, flow.flow_id),
+        (next) =>
+          this.sql.exec("UPDATE github_flows SET envelope = ? WHERE flow_id = ? AND envelope = ?", next, flow.flow_id, flow.envelope)
+            .rowsWritten,
+        "github_flows"
+      );
+    }
+
+    const revocations = this.sql
+      .exec<{ id: string; envelope: string; aad: string }>("SELECT id, envelope, aad FROM github_revocations")
+      .toArray();
+    for (const rev of revocations) {
+      await tryRewrap(
+        rev.envelope,
+        rev.aad,
+        (next) =>
+          this.sql.exec("UPDATE github_revocations SET envelope = ? WHERE id = ? AND envelope = ?", next, rev.id, rev.envelope)
+            .rowsWritten,
+        "github_revocations"
+      );
+    }
+
+    return { rewrapped, skipped };
   }
 
   private keyring(): Promise<Keyring> {

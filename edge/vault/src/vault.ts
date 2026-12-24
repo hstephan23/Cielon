@@ -442,11 +442,11 @@ export class Vault implements VaultRpc {
     try {
       let pendingRevocations = 0;
       for (const provider of new Set([...VAULT_PROVIDERS, ...LEGACY_VAULT_PROVIDERS])) {
-        const result = await accountStub(this.env, principalId, provider, scope).purge(principalId, provider);
+        const result = await accountStub(this.env, principalId, provider, scope).purge(principalId, provider, scope);
         if (!result.ok) return result;
         pendingRevocations += result.value.pendingRevocations;
       }
-      const connections = await connectionsStub(this.env, principalId, scope).purge(principalId);
+      const connections = await connectionsStub(this.env, principalId, scope).purge(principalId, scope);
       if (!connections.ok) return connections;
       const devices = await devicesStub(this.env, principalId, scope).purge(principalId);
       if (!devices.ok) return devices;

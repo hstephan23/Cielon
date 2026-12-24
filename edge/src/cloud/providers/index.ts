@@ -29,8 +29,6 @@ export type ProviderEnv = Pick<
 export const DEFAULT_PROVIDER = "boat";
 
 let fake: FakeProvider | undefined;
-let cachedGcp: { readonly cacheKey: string; readonly provider: GcpProvider } | undefined;
-let cachedMicrovm: { readonly cacheKey: string; readonly provider: GcpMicrovmProvider } | undefined;
 
 export const activeProviderName = (env: ProviderEnv): string => env.SANDBOX_PROVIDER?.trim() || DEFAULT_PROVIDER;
 
@@ -50,10 +48,10 @@ const gcpProvider = (env: ProviderEnv): GcpProvider | undefined => {
   const rawSleepMode = env.GCP_SLEEP_MODE?.trim().toLowerCase();
   const sleepMode: GcpSleepMode | undefined =
     rawSleepMode === "suspend" || rawSleepMode === "stop" ? rawSleepMode : undefined;
-  const cacheKey = JSON.stringify([projectId, zone, subnetwork, image, diskType, machineTypes, sleepMode, serviceAccountKey]);
-  if (cachedGcp?.cacheKey === cacheKey) return cachedGcp.provider;
   try {
-    const provider = new GcpProvider({
+    // Construct a request-scoped provider instance rather than caching a module-global
+    // provider across concurrent workerd requests (which can share I/O promises).
+    return new GcpProvider({
       projectId,
       zone,
       subnetwork,
@@ -63,8 +61,6 @@ const gcpProvider = (env: ProviderEnv): GcpProvider | undefined => {
       ...(Object.keys(machineTypes).length > 0 ? { machineTypes } : {}),
       ...(sleepMode ? { sleepMode } : {})
     });
-    cachedGcp = { cacheKey, provider };
-    return provider;
   } catch (e) {
     console.error("gcp provider misconfigured:", e instanceof Error ? e.message : String(e));
     return undefined;
@@ -88,12 +84,8 @@ const gcpMicrovmProvider = (env: ProviderEnv): GcpMicrovmProvider | undefined =>
       return undefined;
     }
   }
-  const cacheKey = JSON.stringify([hostUrl, authSecret]);
-  if (cachedMicrovm?.cacheKey === cacheKey) return cachedMicrovm.provider;
   try {
-    const provider = new GcpMicrovmProvider({ hostUrl, authSecret });
-    cachedMicrovm = { cacheKey, provider };
-    return provider;
+    return new GcpMicrovmProvider({ hostUrl, authSecret });
   } catch (e) {
     console.error("gcp-microvm provider misconfigured:", e instanceof Error ? e.message : String(e));
     return undefined;

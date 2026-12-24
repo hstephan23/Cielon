@@ -73,6 +73,16 @@ interface PoolRow {
  *  instead of waiting for a full GCE VM create + Linux boot. */
 export class CloudPool extends DurableObject<Env> {
   private schemaReady = false;
+  private gate: Promise<void> = Promise.resolve();
+
+  private withLock<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.gate.then(run, run);
+    this.gate = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
 
   private sql(): SqlStorage {
     const sql = this.ctx.storage.sql;
@@ -87,6 +97,18 @@ export class CloudPool extends DurableObject<Env> {
         );
         CREATE INDEX IF NOT EXISTS idx_pool_vms_machine_state
           ON pool_vms (machine, state, created_at);
+        CREATE TABLE IF NOT EXISTS pool_claims (
+          claim_key TEXT PRIMARY KEY,
+          sandbox_id TEXT NOT NULL,
+          status TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pool_claims_sandbox_id
+          ON pool_claims (sandbox_id);
+        CREATE TABLE IF NOT EXISTS pool_tombstones (
+          sandbox_id TEXT PRIMARY KEY,
+          created_at INTEGER NOT NULL
+        );
       `);
       this.schemaReady = true;
     }
@@ -167,24 +189,78 @@ export class CloudPool extends DurableObject<Env> {
     };
   }
 
-  async claim(machine: SandboxMachine, env: Record<string, string>): Promise<PoolClaimResult | null> {
+  claim(
+    machine: SandboxMachine,
+    env: Record<string, string>,
+    claimKey?: string
+  ): Promise<PoolClaimResult | null> {
+    return this.withLock(() => this.claimLocked(machine, env, claimKey));
+  }
+
+  private async claimLocked(
+    machine: SandboxMachine,
+    env: Record<string, string>,
+    claimKey?: string
+  ): Promise<PoolClaimResult | null> {
     const gcp = this.gcp();
     if (!gcp || this.targetSize() <= 0) return null;
+    const sql = this.sql();
+
+    if (claimKey) {
+      const existing = [
+        ...sql.exec(
+          "SELECT sandbox_id, created_at FROM pool_claims WHERE claim_key = ? AND status = 'claimed' LIMIT 1",
+          claimKey
+        )
+      ] as unknown as { sandbox_id: string; created_at: number }[];
+      if (existing[0]) {
+        return {
+          sandboxId: existing[0].sandbox_id,
+          createdAt: existing[0].created_at,
+          poolHit: true
+        };
+      }
+    }
 
     // Try up to 2 pooled VMs in case the first was deleted/preempted out-of-band.
     for (let attempt = 0; attempt < 2; attempt++) {
       const candidate = this.popClaimable(machine);
       if (!candidate) break;
+      const now = Date.now();
+      const trackingKey = claimKey ?? `anon:${candidate.sandbox_id}`;
+      // Persist an in-progress claim marker BEFORE mutating GCE so a cold
+      // reconcile after DO eviction never re-inserts this VM into pool_vms.
+      sql.exec(
+        `INSERT INTO pool_claims (claim_key, sandbox_id, status, created_at)
+         VALUES (?, ?, 'claiming', ?)
+         ON CONFLICT(claim_key) DO UPDATE SET sandbox_id = excluded.sandbox_id, status = 'claiming', created_at = excluded.created_at`,
+        trackingKey,
+        candidate.sandbox_id,
+        now
+      );
       try {
         await gcp.claimStandby(candidate.sandbox_id, env, machine);
+        const claimedAt = Date.now();
+        sql.exec(
+          "UPDATE pool_claims SET status = 'claimed', created_at = ? WHERE claim_key = ? AND sandbox_id = ?",
+          claimedAt,
+          trackingKey,
+          candidate.sandbox_id
+        );
         await this.scheduleAlarm(REFILL_ALARM_MS);
         return {
           sandboxId: candidate.sandbox_id,
-          createdAt: Date.now(),
+          createdAt: claimedAt,
           poolHit: true
         };
       } catch (e) {
         console.warn("cloud pool: claimStandby failed; discarding candidate", candidate.sandbox_id, String(e));
+        sql.exec("DELETE FROM pool_claims WHERE claim_key = ? AND sandbox_id = ?", trackingKey, candidate.sandbox_id);
+        sql.exec(
+          "INSERT OR REPLACE INTO pool_tombstones (sandbox_id, created_at) VALUES (?, ?)",
+          candidate.sandbox_id,
+          Date.now()
+        );
         this.ctx.waitUntil(gcp.delete(candidate.sandbox_id).catch(() => {}));
       }
     }
@@ -203,7 +279,11 @@ export class CloudPool extends DurableObject<Env> {
     }
   }
 
-  async reconcile(): Promise<PoolReconcileResult> {
+  reconcile(): Promise<PoolReconcileResult> {
+    return this.withLock(() => this.reconcileLocked());
+  }
+
+  private async reconcileLocked(): Promise<PoolReconcileResult> {
     const gcp = this.gcp();
     const target = this.targetSize();
     const mode = this.mode();
@@ -214,12 +294,35 @@ export class CloudPool extends DurableObject<Env> {
 
     const now = Date.now();
     const sql = this.sql();
+    const cutoff = now - MAX_STANDBY_AGE_MS;
+    sql.exec("DELETE FROM pool_claims WHERE created_at < ?", cutoff);
+    sql.exec("DELETE FROM pool_tombstones WHERE created_at < ?", cutoff);
+
+    // Since reconcileLocked holds `this.gate`, any leftover 'claiming' row is from
+    // an evicted/crashed claim and must be tombstoned rather than handed to another user.
+    const abandonedClaims = [
+      ...sql.exec("SELECT claim_key, sandbox_id FROM pool_claims WHERE status = 'claiming'")
+    ] as unknown as { claim_key: string; sandbox_id: string }[];
+    for (const row of abandonedClaims) {
+      sql.exec("DELETE FROM pool_claims WHERE claim_key = ?", row.claim_key);
+      sql.exec("INSERT OR REPLACE INTO pool_tombstones (sandbox_id, created_at) VALUES (?, ?)", row.sandbox_id, now);
+    }
+
+    const claimedIds = new Set(
+      ([...sql.exec("SELECT sandbox_id FROM pool_claims WHERE status = 'claimed'")] as unknown as { sandbox_id: string }[]).map(
+        (r) => r.sandbox_id
+      )
+    );
+    const tombstonedIds = new Set(
+      ([...sql.exec("SELECT sandbox_id FROM pool_tombstones")] as unknown as { sandbox_id: string }[]).map((r) => r.sandbox_id)
+    );
+
     const live = await gcp.listStandby();
     const liveIds = new Set(live.map((v) => v.sandboxId));
 
     // Prune DB rows whose GCE instances no longer exist or were already claimed.
     for (const row of this.allRows()) {
-      if (!liveIds.has(row.sandbox_id)) {
+      if (!liveIds.has(row.sandbox_id) || claimedIds.has(row.sandbox_id) || tombstonedIds.has(row.sandbox_id)) {
         sql.exec("DELETE FROM pool_vms WHERE sandbox_id = ?", row.sandbox_id);
       }
     }
@@ -229,13 +332,21 @@ export class CloudPool extends DurableObject<Env> {
     const preferSuspend = mode === "suspended" && gcp.capabilities.supportsSuspend === true;
 
     for (const vm of live) {
+      // Never re-insert or delete a VM already claimed by a live user session
+      // (e.g., if GCE's list filter lags slightly behind setLabels).
+      if (claimedIds.has(vm.sandboxId)) {
+        sql.exec("DELETE FROM pool_vms WHERE sandbox_id = ?", vm.sandboxId);
+        continue;
+      }
+
       const createdAt = vm.createdAt ?? now;
       const ageMs = now - createdAt;
       const wrongMachine = vm.machine !== machine;
       const expired = ageMs >= MAX_STANDBY_AGE_MS;
       const overCap = target === 0 || keptForTarget >= target;
+      const tombstoned = tombstonedIds.has(vm.sandboxId);
 
-      if (vm.state === "error" || vm.state === "deleted" || wrongMachine || expired || overCap) {
+      if (tombstoned || vm.state === "error" || vm.state === "deleted" || wrongMachine || expired || overCap) {
         sql.exec("DELETE FROM pool_vms WHERE sandbox_id = ?", vm.sandboxId);
         if (vm.state !== "deleted") {
           try {

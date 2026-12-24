@@ -14,6 +14,28 @@ const DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token";
 const COMPUTE_SCOPE = "https://www.googleapis.com/auth/compute";
 const TOKEN_TTL_SECONDS = 3600;
 const REFRESH_SKEW_MS = 5 * 60_000;
+const OAUTH_TIMEOUT_MS = 15_000;
+const MAX_CACHE_ENTRIES = 8;
+
+const derCache = new Map<string, Uint8Array<ArrayBuffer>>();
+const keyCache = new Map<string, CryptoKey>();
+const sharedTokenCache = new Map<string, { readonly accessToken: string; readonly expiresAt: number }>();
+
+export const clearGcpAuthCaches = (): void => {
+  derCache.clear();
+  keyCache.clear();
+  sharedTokenCache.clear();
+};
+
+const cachedDer = (pem: string): Uint8Array<ArrayBuffer> => {
+  let bytes = derCache.get(pem);
+  if (!bytes) {
+    bytes = pemToPkcs8Der(pem);
+    if (derCache.size >= MAX_CACHE_ENTRIES) derCache.clear();
+    derCache.set(pem, bytes);
+  }
+  return bytes;
+};
 
 const RSA_ALGORITHM_IDENTIFIER = [
   0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00
@@ -95,9 +117,8 @@ export class GcpTokenProvider {
   private readonly doFetch: GcpAuthFetch;
   private readonly now: () => number;
   private readonly tokenUri: string;
-  private signingKey?: Promise<CryptoKey>;
+  private readonly sharedCacheKey?: string;
   private cached?: { readonly accessToken: string; readonly expiresAt: number };
-  private inFlight?: Promise<string>;
 
   constructor(options: {
     readonly serviceAccountKey: string;
@@ -109,33 +130,38 @@ export class GcpTokenProvider {
     this.tokenUri = options.tokenUri ?? this.account.tokenUri;
     this.doFetch = options.fetch ?? ((input, init) => fetch(input, init));
     this.now = options.now ?? Date.now;
+    // Share plain resolved token strings across requests only when using the
+    // default runtime fetch/clock (never share in-flight Promises across requests).
+    if (!options.fetch && !options.now) {
+      this.sharedCacheKey = `${this.account.clientEmail}\0${this.tokenUri}\0${this.account.privateKeyId ?? ""}\0${this.account.privateKey.length}`;
+    }
   }
 
-  private getSigningKey(): Promise<CryptoKey> {
-    if (!this.signingKey) {
-      this.signingKey = Promise.resolve()
-        .then(() => pemToPkcs8Der(this.account.privateKey))
-        .then((derBytes) =>
-          crypto.subtle.importKey(
-            "pkcs8",
-            derBytes,
-            { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-            false,
-            ["sign"]
-          )
-        )
-        .catch((e: unknown) => {
-          this.signingKey = undefined;
-          if (e instanceof SandboxError) throw e;
-          throw new SandboxError(
-            "config",
-            `GCP service account private_key could not be imported: ${e instanceof Error ? e.message : String(e)}`,
-            "bad_service_account_key",
-            "gcp"
-          );
-        });
+  private async getSigningKey(): Promise<CryptoKey> {
+    const cached = keyCache.get(this.account.privateKey);
+    if (cached) return cached;
+    try {
+      const derBytes = cachedDer(this.account.privateKey);
+      // Import in the caller's request context; never cache an unresolved Promise<CryptoKey>.
+      const key = await crypto.subtle.importKey(
+        "pkcs8",
+        derBytes,
+        { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+        false,
+        ["sign"]
+      );
+      if (keyCache.size >= MAX_CACHE_ENTRIES) keyCache.clear();
+      keyCache.set(this.account.privateKey, key);
+      return key;
+    } catch (e: unknown) {
+      if (e instanceof SandboxError) throw e;
+      throw new SandboxError(
+        "config",
+        `GCP service account private_key could not be imported: ${e instanceof Error ? e.message : String(e)}`,
+        "bad_service_account_key",
+        "gcp"
+      );
     }
-    return this.signingKey;
   }
 
   private async signAssertion(nowMs: number): Promise<string> {
@@ -164,19 +190,19 @@ export class GcpTokenProvider {
 
   async getAccessToken(forceRefresh = false): Promise<string> {
     const nowMs = this.now();
-    if (!forceRefresh && this.cached && nowMs + REFRESH_SKEW_MS < this.cached.expiresAt) {
-      return this.cached.accessToken;
+    const entry = this.cached ?? (this.sharedCacheKey ? sharedTokenCache.get(this.sharedCacheKey) : undefined);
+    if (!forceRefresh && entry && nowMs + REFRESH_SKEW_MS < entry.expiresAt) {
+      this.cached = entry;
+      return entry.accessToken;
     }
-    if (this.inFlight) return this.inFlight;
-    const pending = this.exchangeToken(nowMs).finally(() => {
-      if (this.inFlight === pending) this.inFlight = undefined;
-    });
-    this.inFlight = pending;
-    return pending;
+    // Never share an in-flight fetch Promise across concurrent requests in workerd
+    // (doing so throws "Cannot perform I/O on behalf of a different request").
+    return this.exchangeToken(nowMs);
   }
 
   invalidate(): void {
     this.cached = undefined;
+    if (this.sharedCacheKey) sharedTokenCache.delete(this.sharedCacheKey);
   }
 
   private async exchangeToken(nowMs: number): Promise<string> {
@@ -185,6 +211,7 @@ export class GcpTokenProvider {
     try {
       response = await this.doFetch(this.tokenUri, {
         method: "POST",
+        signal: AbortSignal.timeout(OAUTH_TIMEOUT_MS),
         headers: {
           "content-type": "application/x-www-form-urlencoded",
           accept: "application/json"
@@ -221,7 +248,12 @@ export class GcpTokenProvider {
     if (!accessToken) {
       throw new SandboxError("retryable", "GCP OAuth reply had no access_token", "invalid_oauth_response", "gcp");
     }
-    this.cached = { accessToken, expiresAt: nowMs + Math.max(60, expiresIn) * 1000 };
+    const next = { accessToken, expiresAt: nowMs + Math.max(60, expiresIn) * 1000 };
+    this.cached = next;
+    if (this.sharedCacheKey) {
+      if (sharedTokenCache.size >= MAX_CACHE_ENTRIES) sharedTokenCache.clear();
+      sharedTokenCache.set(this.sharedCacheKey, next);
+    }
     return accessToken;
   }
 }

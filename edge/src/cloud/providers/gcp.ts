@@ -37,6 +37,7 @@ export interface GcpConfig {
 
 const PROVIDER = "gcp";
 const DEFAULT_BASE = "https://compute.googleapis.com/compute/v1";
+const GCP_API_TIMEOUT_MS = 30_000;
 export const DEFAULT_GCP_ZONE = "us-west1-b";
 export const DEFAULT_GCP_IMAGE = "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64";
 export const DEFAULT_GCP_DISK_TYPE = "pd-balanced";
@@ -380,6 +381,7 @@ export class GcpProvider implements SandboxProvider {
       try {
         response = await this.doFetch(`${this.base}${path}`, {
           method,
+          signal: AbortSignal.timeout(GCP_API_TIMEOUT_MS),
           headers: {
             authorization: `Bearer ${token}`,
             accept: "application/json",
@@ -433,8 +435,9 @@ export class GcpProvider implements SandboxProvider {
         }
         return;
       }
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      await new Promise((resolve) => setTimeout(resolve, i < 2 ? 200 : 1_000));
     }
+    throw new SandboxError("retryable", `GCP zone operation ${leaf} did not complete in time`, "operation_timeout", PROVIDER, action);
   }
 
   async create(request: CreateSandbox): Promise<{ readonly sandboxId: string; readonly createdAt?: number }> {
@@ -657,15 +660,7 @@ export class GcpProvider implements SandboxProvider {
   }
 
   async usage(sandboxId: string, window: { readonly since: number; readonly until: number }): Promise<SandboxUsage> {
-    let inst: GcpInstance;
-    try {
-      inst = await this.request<GcpInstance>("GET", this.instancePath(sandboxId), "usage");
-    } catch (e) {
-      if (e instanceof SandboxError && e.kind === "notFound") {
-        return { seconds: 0, dollars: 0, machine: "default", running: false };
-      }
-      throw e;
-    }
+    const inst = await this.request<GcpInstance>("GET", this.instancePath(sandboxId), "usage");
     const machine = machineFromInstance(inst, this.machineTypes);
     const running = gcpState(inst.status) === "ready";
     const startMs = parseTime(inst.lastStartTimestamp) ?? parseTime(inst.creationTimestamp);
@@ -800,10 +795,13 @@ export class GcpProvider implements SandboxProvider {
         [GCP_MACHINE_LABEL_KEY]: machine
       };
       delete nextLabels[GCP_POOL_STATE_LABEL_KEY];
-      await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/setLabels"), "update", {
+      const labelOp = await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/setLabels"), "update", {
         labelFingerprint: inst.labelFingerprint,
         labels: nextLabels
       });
+      if (labelOp.name && labelOp.status !== "DONE") {
+        await this.waitZoneOperation(labelOp.name, "update");
+      }
     }
     const fingerprint = inst.metadata?.fingerprint;
     if (!fingerprint) {
@@ -812,17 +810,26 @@ export class GcpProvider implements SandboxProvider {
     const keptMeta = (inst.metadata?.items ?? []).filter(
       (item) => item.key !== GCP_POOL_WAIT_META_KEY && item.key !== GCP_CLAIM_META_KEY && item.key !== GCP_SESSION_ENV_META_KEY
     );
-    await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/setMetadata"), "update", {
+    const metaOp = await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/setMetadata"), "update", {
       fingerprint,
       items: [
         ...(keptMeta.length > 0 ? keptMeta : [...BASE_METADATA_ITEMS]),
         { key: GCP_CLAIM_META_KEY, value: claimPayload }
       ]
     });
+    if (metaOp.name && metaOp.status !== "DONE") {
+      await this.waitZoneOperation(metaOp.name, "update");
+    }
     if (status === "SUSPENDED") {
-      await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/resume"), "resume");
+      const resumeOp = await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/resume"), "resume");
+      if (resumeOp.name && resumeOp.status !== "DONE") {
+        await this.waitZoneOperation(resumeOp.name, "resume");
+      }
     } else if (status === "TERMINATED" || status === "STOPPED") {
-      await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/start"), "resume");
+      const startOp = await this.request<GcpOperation>("POST", this.instancePath(sandboxId, "/start"), "resume");
+      if (startOp.name && startOp.status !== "DONE") {
+        await this.waitZoneOperation(startOp.name, "resume");
+      }
     }
   }
 

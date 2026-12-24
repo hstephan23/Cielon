@@ -45,18 +45,39 @@ export const pkcs8Der = (pem: string): Uint8Array<ArrayBuffer> => {
   return Uint8Array.from(info);
 };
 
-const keys = new Map<string, Promise<CryptoKey>>();
+const MAX_CACHED_KEYS = 4;
+const derCache = new Map<string, Uint8Array<ArrayBuffer>>();
+const keyCache = new Map<string, CryptoKey>();
 
-const signingKey = (pem: string): Promise<CryptoKey> => {
-  let key = keys.get(pem);
-  if (!key) {
-    key = crypto.subtle.importKey("pkcs8", pkcs8Der(pem), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, [
-      "sign"
-    ]);
-    key.catch(() => keys.delete(pem));
-    keys.clear();
-    keys.set(pem, key);
+export const clearGithubAppKeyCache = (): void => {
+  derCache.clear();
+  keyCache.clear();
+};
+
+const cachedPkcs8Der = (pem: string): Uint8Array<ArrayBuffer> => {
+  let derBytes = derCache.get(pem);
+  if (!derBytes) {
+    derBytes = pkcs8Der(pem);
+    if (derCache.size >= MAX_CACHED_KEYS) derCache.clear();
+    derCache.set(pem, derBytes);
   }
+  return derBytes;
+};
+
+const signingKey = async (pem: string): Promise<CryptoKey> => {
+  const cached = keyCache.get(pem);
+  if (cached) return cached;
+  // Import within the caller's request context; never cache an unresolved
+  // Promise<CryptoKey> across concurrent workerd requests.
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    cachedPkcs8Der(pem),
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  if (keyCache.size >= MAX_CACHED_KEYS) keyCache.clear();
+  keyCache.set(pem, key);
   return key;
 };
 

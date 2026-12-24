@@ -316,6 +316,8 @@ export interface PendingSessionTransfer {
   readonly chatTransferred: boolean;
   readonly reachPushed: boolean;
   readonly needsAdmin?: boolean;
+  readonly attempts?: number;
+  readonly nextRetryAt?: number;
 }
 
 export interface SessionRecord {
@@ -453,20 +455,40 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     return this.ctx.storage.sql;
   }
 
+  private syncOrphanSweepSchedule(): boolean {
+    if (this.sessions.size > 0) {
+      if (this.acct.nextOrphanSweepAt === undefined) {
+        this.acct.nextOrphanSweepAt = Date.now() + ORPHAN_SWEEP_MS;
+        return true;
+      }
+      return false;
+    }
+    if (this.acct.nextOrphanSweepAt !== undefined) {
+      this.acct.nextOrphanSweepAt = undefined;
+      return true;
+    }
+    return false;
+  }
+
   protected async saveAccount(): Promise<void> {
+    this.syncOrphanSweepSchedule();
     await this.ctx.storage.put(ACCOUNT_KEY, this.acct);
     await this.armAlarm();
   }
 
   protected async saveSession(s: SessionRecord): Promise<void> {
+    const accountChanged = this.syncOrphanSweepSchedule();
     await this.ctx.storage.put(`${SESSION_PREFIX}${s.chatId}`, s);
+    if (accountChanged) await this.ctx.storage.put(ACCOUNT_KEY, this.acct);
     await this.armAlarm();
   }
 
   private async dropSession(s: SessionRecord): Promise<void> {
     this.sessions.delete(s.chatId);
     this.byDevice.delete(s.deviceId);
+    const accountChanged = this.syncOrphanSweepSchedule();
     await this.ctx.storage.delete(`${SESSION_PREFIX}${s.chatId}`);
+    if (accountChanged) await this.ctx.storage.put(ACCOUNT_KEY, this.acct);
     await this.armAlarm();
   }
 
@@ -477,9 +499,11 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
       if (s.deleteRetryAt !== undefined) due.push(s.deleteRetryAt);
       if (s.state === "deleting") due.push((s.deletingSince ?? 0) + DELETE_STUCK_MS);
       if (this.awaitingExpiry(s) && s.expiryCheckAt !== undefined) due.push(s.expiryCheckAt);
+      if (s.pendingTransfer && !s.pendingTransfer.needsAdmin && s.pendingTransfer.nextRetryAt !== undefined) {
+        due.push(s.pendingTransfer.nextRetryAt);
+      }
     }
-    if (this.sessions.size > 0) {
-      this.acct.nextOrphanSweepAt ??= Date.now() + ORPHAN_SWEEP_MS;
+    if (this.sessions.size > 0 && this.acct.nextOrphanSweepAt !== undefined) {
       due.push(this.acct.nextOrphanSweepAt);
     }
     if (this.acct.nextReconcileAt !== undefined) due.push(this.acct.nextReconcileAt);
@@ -1174,12 +1198,24 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     }
   }
 
+  protected skipOrphanSweep(s: SessionRecord): boolean {
+    // Never destroy sessions that are mid-transfer, frozen awaiting admin reassignment,
+    // or already transferred from their original creator to another org owner (whose
+    // personal registry does not contain the creator's original chat row).
+    if (s.pendingTransfer !== undefined) return true;
+    if (s.ownerUserId !== undefined && s.createdByUserId !== undefined && s.ownerUserId !== s.createdByUserId) {
+      return true;
+    }
+    return false;
+  }
+
   private async sweepOrphans(now: number): Promise<void> {
     const caller = this.systemCaller();
     const { orgId } = this.acct;
     if (!caller || !orgId) return;
     for (const s of [...this.sessions.values()]) {
       if (s.state === "deleting" || s.pendingDelete || now - s.createdAt < ORPHAN_GRACE_MS) continue;
+      if (this.skipOrphanSweep(s)) continue;
       const targetUserId = this.sessionUserId(s);
       if (!targetUserId) continue;
       const room = this.env.REGISTRY_ROOMS.get(this.env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${targetUserId}`));
@@ -1388,8 +1424,25 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     s.error = undefined;
     s.lastTtlExtendAt = Date.now();
     this.register();
-    const { deviceId, sandboxId } = s;
     const provider = s.provider ?? activeProviderName(this.env);
+    const providerObj = sandboxProvider(this.env, provider);
+    // Providers with `supportsExec === false` (gcp, gcp-microvm) bake the one-time
+    // enrollCode into VM boot metadata and cannot re-inject a new code into an
+    // existing un-enrolled VM. Discard any leftover un-enrolled sandbox so retries
+    // create a fresh VM instead of wedging on an enrollHash mismatch.
+    if (s.sandboxId && !s.runnerKey && providerObj?.capabilities.supportsExec === false) {
+      const staleSandboxId = s.sandboxId;
+      markSandboxDeleted(this.sql(), { provider, sandboxId: staleSandboxId }, Date.now());
+      this.ledger("delete", s, { detail: "replacing un-enrolled sandbox before retry" });
+      this.ctx.waitUntil(
+        providerObj
+          .delete(staleSandboxId)
+          .catch((e: unknown) => console.warn("cloud: dropping un-enrolled sandbox failed", staleSandboxId, explain(e)))
+      );
+      s.sandboxId = undefined;
+      s.machine = undefined;
+    }
+    const { deviceId, sandboxId } = s;
     const machine = s.pendingMachine ?? s.machine ?? this.acct.machine;
     const scope = this.cloudScope();
     const targetUserId = this.sessionUserId(s) || caller.userId;
@@ -2511,6 +2564,15 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     return true;
   }
 
+  wfIsCurrent(chatId: string, generation: number): boolean {
+    return Boolean(this.current(chatId, generation));
+  }
+
+  wfProvisionCanCleanup(chatId: string, generation: number, sandboxId: string): boolean {
+    const s = this.current(chatId, generation);
+    return Boolean(s) && !s!.runnerKey && s!.sandboxId === sandboxId;
+  }
+
   wfEnrolled(chatId: string, generation: number): boolean {
     return Boolean(this.current(chatId, generation)?.runnerKey);
   }
@@ -2645,26 +2707,75 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     chatId: string,
     generation: number,
     ref: SandboxRef,
-    lastAttempt: boolean
+    lastAttempt: boolean,
+    alreadyGone = false
   ): Promise<"final" | "running" | "failed" | "stale"> {
     if (!this.current(chatId, generation)) return "stale";
     const sql = this.sql();
     const now = Date.now();
-    const tasks = planReconcile(listSandboxes(sql), listUsage(sql), now).filter(
+    const existingRows = listUsage(sql);
+    const existingByDay = new Map(
+      existingRows
+        .filter((row) => row.provider === ref.provider && row.sandboxId === ref.sandboxId)
+        .map((row) => [row.day, row])
+    );
+    const tasks = planReconcile(listSandboxes(sql), existingRows, now).filter(
       (task) => task.provider === ref.provider && task.sandboxId === ref.sandboxId && task.fetch
     );
     const reads: { task: ReconcileTask; usage: SandboxUsage }[] = [];
     let failed = false;
+    let sawNotFound = false;
     for (const task of tasks) {
+      const prev = existingByDay.get(task.day);
       try {
-        reads.push({ task, usage: await this.readUsage(task) });
+        const usage = await this.readUsage(task);
+        if (
+          alreadyGone &&
+          prev &&
+          (prev.seconds > 0 || prev.dollars > 0) &&
+          usage.seconds === 0 &&
+          usage.dollars === 0 &&
+          !usage.running
+        ) {
+          reads.push({
+            task,
+            usage: {
+              seconds: prev.seconds,
+              dollars: prev.dollars,
+              machine: prev.sandboxType,
+              running: false
+            }
+          });
+        } else {
+          reads.push({ task, usage });
+        }
       } catch (e) {
+        if (e instanceof SandboxError && e.kind === "notFound") {
+          sawNotFound = true;
+          if (prev && (prev.seconds > 0 || prev.dollars > 0 || prev.reconciledAt > 0)) {
+            reads.push({
+              task,
+              usage: {
+                seconds: prev.seconds,
+                dollars: prev.dollars,
+                machine: prev.sandboxType,
+                running: false
+              }
+            });
+          } else {
+            failed = true;
+            if (lastAttempt || alreadyGone) {
+              recordUsageFailure(sql, task, `final read failed: ${explain(e)}`, false);
+            }
+          }
+          continue;
+        }
         failed = true;
         if (lastAttempt) recordUsageFailure(sql, task, `final read failed: ${explain(e)}`, false);
       }
     }
     const running = reads.some((read) => read.usage.running);
-    if (!lastAttempt && (failed || running)) return failed ? "failed" : "running";
+    if (!lastAttempt && !sawNotFound && (failed || running)) return failed ? "failed" : "running";
     for (const { task, usage } of reads) {
       upsertUsage(sql, {
         day: task.day,
@@ -2705,7 +2816,7 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
     return true;
   }
 
-  async wfFailed(chatId: string, generation: number, message: string): Promise<boolean> {
+  async wfFailed(chatId: string, generation: number, message: string, discardedSandbox?: SandboxRef): Promise<boolean> {
     const s = this.current(chatId, generation);
     if (!s) return false;
     const kind = s.workflow?.kind;
@@ -2716,6 +2827,16 @@ export abstract class CloudAccountBase extends DurableObject<Env> {
       return true;
     }
     if (kind === "delete") this.noteDeleteFailure(s);
+    if (
+      discardedSandbox &&
+      !s.runnerKey &&
+      s.sandboxId === discardedSandbox.sandboxId &&
+      s.provider === discardedSandbox.provider
+    ) {
+      markSandboxDeleted(this.sql(), discardedSandbox, Date.now());
+      s.sandboxId = undefined;
+      s.machine = undefined;
+    }
     s.state = "error";
     s.error = message;
     s.failedAction = kind ? ACTION_OF[kind] : undefined;
