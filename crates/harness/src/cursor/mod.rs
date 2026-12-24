@@ -244,8 +244,25 @@ impl Harness for CursorHarness {
     fn stops_turn_in_place(&self) -> bool {
         true
     }
+    fn same_runtime(&self, live: &RunRequest, next: &RunRequest) -> bool {
+        live.model == next.model
+            && live.reasoning == next.reasoning
+            && crate::same_model_options(&live.model_options, &next.model_options)
+            && self.reconfigures_in_place(live, next)
+    }
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
         live.cwd == next.cwd
+            && live.sandbox == next.sandbox
+            && live.access == next.access
+            && live.auto_approve == next.auto_approve
+            && live.plan == next.plan
+            && live.code_mode == next.code_mode
+            && live.system_instructions == next.system_instructions
+            && live.mcp == next.mcp
+            && live.extra_mcp == next.extra_mcp
+            && live.disable_native_subagents == next.disable_native_subagents
+            && live.zeron_mcp_only == next.zeron_mcp_only
+            && live.env == next.env
     }
 
     fn model_context(&self) -> Result<Option<crate::ModelContext>, HarnessError> {
@@ -1357,5 +1374,100 @@ mod tests {
             AgentEvent::ApiUsage { usage, .. }
                 if usage.input == 120 && usage.cache_read == 80 && usage.cache_write == 0 && usage.output == 40
         )));
+    }
+
+    #[test]
+    fn reconfigures_in_place_rejects_spawn_time_policy_changes() {
+        let harness = CursorHarness::new();
+        let base = RunRequest {
+            prompt: "hi".into(),
+            harness: Some(HarnessId::Cursor),
+            model: Some("claude-sonnet-5".into()),
+            reasoning: None,
+            model_options: serde_json::Map::new(),
+            cwd: "/work".into(),
+            sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
+            auto_approve: false,
+            access: cielon_proto::AccessMode::FullAccess,
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            resume: None,
+            attachments: Vec::new(),
+            worktree: None,
+            mcp: None,
+            extra_mcp: Vec::new(),
+            env: Default::default(),
+            system_instructions: None,
+            disable_native_subagents: false,
+        };
+
+        // Cursor reconfigures model and model_options in place.
+        let mut model_switch = base.clone();
+        model_switch.model = Some("gpt-6-astra".into());
+        model_switch
+            .model_options
+            .insert("optimizeFor".into(), json!("speed"));
+        assert!(!harness.same_runtime(&base, &model_switch));
+        assert!(harness.reconfigures_in_place(&base, &model_switch));
+
+        let mcp_server = |name: &str| cielon_proto::McpServer {
+            name: name.into(),
+            command: "/opt/cielon/cielon".into(),
+            args: vec!["mcp".into()],
+            env: Default::default(),
+            http: None,
+        };
+
+        let mut cases: Vec<(&str, RunRequest)> = Vec::new();
+        let mut moved = base.clone();
+        moved.cwd = "/elsewhere".into();
+        cases.push(("cwd", moved));
+
+        let mut read_only = base.clone();
+        read_only.sandbox = cielon_proto::SandboxLevel::ReadOnly;
+        cases.push(("sandbox", read_only));
+
+        let mut supervised = base.clone();
+        supervised.access = cielon_proto::AccessMode::Supervised;
+        cases.push(("access", supervised));
+
+        let mut auto_approve = base.clone();
+        auto_approve.auto_approve = true;
+        cases.push(("auto_approve", auto_approve));
+
+        let mut plan = base.clone();
+        plan.plan = true;
+        cases.push(("plan", plan));
+
+        let mut with_instructions = base.clone();
+        with_instructions.system_instructions = Some("stay read-only".into());
+        cases.push(("system_instructions", with_instructions));
+
+        let mut with_mcp = base.clone();
+        with_mcp.mcp = Some(mcp_server("cielon"));
+        cases.push(("mcp", with_mcp));
+
+        let mut with_extra_mcp = base.clone();
+        with_extra_mcp.extra_mcp = vec![mcp_server("plugin")];
+        cases.push(("extra_mcp", with_extra_mcp));
+
+        let mut no_subagents = base.clone();
+        no_subagents.disable_native_subagents = true;
+        cases.push(("disable_native_subagents", no_subagents));
+
+        let mut zeron_only = base.clone();
+        zeron_only.zeron_mcp_only = true;
+        cases.push(("zeron_mcp_only", zeron_only));
+
+        let mut with_env = base.clone();
+        with_env.env.insert("CURSOR_API_KEY".into(), "k".into());
+        cases.push(("env", with_env));
+
+        for (label, changed) in cases {
+            assert!(!harness.same_runtime(&base, &changed), "same_runtime {label}");
+            assert!(!harness.reconfigures_in_place(&base, &changed), "reconfigures_in_place {label}");
+            assert!(!harness.reconfigures_in_place(&changed, &base), "reverse reconfigures_in_place {label}");
+        }
     }
 }

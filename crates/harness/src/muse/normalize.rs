@@ -331,6 +331,13 @@ fn arg<'a>(args: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter().find_map(|key| args[*key].as_str())
 }
 
+fn strip_builtin_mcp_prefix(name: &str) -> Option<&str> {
+    ["cielon__", "zeron__", "cielon_", "zeron_"]
+        .into_iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .filter(|tool| !tool.is_empty())
+}
+
 fn tool_call(tool: &str, args: &Value) -> ToolCall {
     let path = || {
         arg(args, &["file_path", "path", "filePath"])
@@ -381,22 +388,29 @@ fn tool_call(tool: &str, args: &Value) -> ToolCall {
                 })
                 .collect(),
         },
-        name if name.starts_with("cielon_") || name.starts_with("zeron_") => ToolCall::Mcp {
-            server: "zeron".into(),
-            tool: name[6..].into(),
-            input: Some(args.clone()),
-        },
-        name => match name.split_once("__") {
-            Some((server, tool)) if !server.is_empty() && !tool.is_empty() => ToolCall::Mcp {
-                server: server.into(),
-                tool: tool.into(),
-                input: Some(args.clone()),
-            },
-            _ => ToolCall::Unknown {
-                name: name.into(),
-                input: (!args.is_null()).then(|| args.clone()),
-            },
-        },
+        name => {
+            if let Some(tool) = strip_builtin_mcp_prefix(name) {
+                ToolCall::Mcp {
+                    server: "cielon".into(),
+                    tool: tool.into(),
+                    input: Some(args.clone()),
+                }
+            } else if let Some((server, tool)) = name
+                .split_once("__")
+                .filter(|(server, tool)| !server.is_empty() && !tool.is_empty())
+            {
+                ToolCall::Mcp {
+                    server: server.into(),
+                    tool: tool.into(),
+                    input: Some(args.clone()),
+                }
+            } else {
+                ToolCall::Unknown {
+                    name: name.into(),
+                    input: (!args.is_null()).then(|| args.clone()),
+                }
+            }
+        }
     }
 }
 
@@ -814,5 +828,44 @@ mod tests {
             ToolCall::Mcp { server, tool, .. } if server == "github" && tool == "create_pr"));
         assert!(matches!(tool_call("web_search", &json!({"query":"q"})),
             ToolCall::WebSearch { query } if query == "q"));
+    }
+
+    #[test]
+    fn builtin_and_external_mcp_tool_names_normalize_cleanly() {
+        let args = json!({"chat": "c1", "text": "hi"});
+        for (raw, expected_tool) in [
+            ("cielon_send_message", "send_message"),
+            ("cielon__create_chat", "create_chat"),
+            ("zeron_send_message", "send_message"),
+            ("zeron__create_chat", "create_chat"),
+        ] {
+            assert_eq!(
+                tool_call(raw, &args),
+                ToolCall::Mcp {
+                    server: "cielon".into(),
+                    tool: expected_tool.into(),
+                    input: Some(args.clone()),
+                },
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            tool_call("other__tool", &args),
+            ToolCall::Mcp {
+                server: "other".into(),
+                tool: "tool".into(),
+                input: Some(args.clone()),
+            }
+        );
+        for bare in ["cielon_", "cielon__", "zeron_", "zeron__"] {
+            assert_eq!(
+                tool_call(bare, &args),
+                ToolCall::Unknown {
+                    name: bare.into(),
+                    input: Some(args.clone()),
+                },
+                "{bare}"
+            );
+        }
     }
 }

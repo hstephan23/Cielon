@@ -423,11 +423,36 @@ impl Harness for OpencodeHarness {
     fn stops_turn_in_place(&self) -> bool {
         true
     }
+    fn same_runtime(&self, live: &RunRequest, next: &RunRequest) -> bool {
+        live.cwd == next.cwd
+            && live.model == next.model
+            && live.reasoning == next.reasoning
+            && crate::same_model_options(&live.model_options, &next.model_options)
+            && access(live) == access(next)
+            && live.plan == next.plan
+            && live.sandbox == next.sandbox
+            && live.system_instructions == next.system_instructions
+            && live.zeron_mcp_only == next.zeron_mcp_only
+            && live.disable_native_subagents == next.disable_native_subagents
+            && live.code_mode == next.code_mode
+            && live.mcp == next.mcp
+            && live.extra_mcp == next.extra_mcp
+            && live.env == next.env
+    }
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
         live.cwd == next.cwd
             && (next.model.is_some() || live.model.is_none())
             && (next.reasoning.is_some() || live.reasoning.is_none())
             && access(live) == access(next)
+            && chosen_agent(live) == chosen_agent(next)
+            && live.sandbox == next.sandbox
+            && live.system_instructions == next.system_instructions
+            && live.zeron_mcp_only == next.zeron_mcp_only
+            && live.disable_native_subagents == next.disable_native_subagents
+            && live.code_mode == next.code_mode
+            && live.mcp == next.mcp
+            && live.extra_mcp == next.extra_mcp
+            && live.env == next.env
     }
     fn access_modes(&self) -> &[AccessMode] {
         &AccessMode::ALL
@@ -5990,6 +6015,94 @@ if (process.argv.includes('--version')) {{
                 assert!(mcp_config(Some(invalid), &mcp, protocol).is_err());
             }
             mcp.env.insert("ZERON_CHAT_ID".into(), "first".into());
+        }
+    }
+
+    #[test]
+    fn reconfigures_in_place_rejects_spawn_time_policy_changes() {
+        let harness = OpencodeHarness::new();
+        let base = RunRequest {
+            prompt: "hi".into(),
+            harness: Some(HarnessId::Opencode),
+            model: Some("prov/model-a".into()),
+            reasoning: Some(ReasoningLevel::Low),
+            model_options: serde_json::Map::new(),
+            cwd: "/work".into(),
+            sandbox: cielon_proto::SandboxLevel::WorkspaceWrite,
+            auto_approve: false,
+            access: AccessMode::Supervised,
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            resume: None,
+            attachments: Vec::new(),
+            worktree: None,
+            mcp: None,
+            extra_mcp: Vec::new(),
+            env: Default::default(),
+            system_instructions: None,
+            disable_native_subagents: false,
+        };
+
+        // Truly in-place reconfigurations (model, reasoning, plan) still succeed.
+        let mut in_place = base.clone();
+        in_place.model = Some("prov/model-b".into());
+        in_place.reasoning = Some(ReasoningLevel::High);
+        in_place.plan = true;
+        assert!(!harness.same_runtime(&base, &in_place));
+        assert!(harness.reconfigures_in_place(&base, &in_place));
+
+        let mcp_server = |name: &str| cielon_proto::McpServer {
+            name: name.into(),
+            command: "/opt/cielon/cielon".into(),
+            args: vec!["mcp".into()],
+            env: Default::default(),
+            http: None,
+        };
+
+        let mut cases: Vec<(&str, RunRequest)> = Vec::new();
+        let mut read_only = base.clone();
+        read_only.sandbox = cielon_proto::SandboxLevel::ReadOnly;
+        cases.push(("sandbox", read_only));
+
+        let mut with_instructions = base.clone();
+        with_instructions.system_instructions = Some("stay focused".into());
+        cases.push(("system_instructions", with_instructions));
+
+        let mut zeron_only = base.clone();
+        zeron_only.zeron_mcp_only = true;
+        cases.push(("zeron_mcp_only", zeron_only));
+
+        let mut no_subagents = base.clone();
+        no_subagents.disable_native_subagents = true;
+        cases.push(("disable_native_subagents", no_subagents));
+
+        let mut with_mcp = base.clone();
+        with_mcp.mcp = Some(mcp_server("cielon"));
+        cases.push(("mcp", with_mcp));
+
+        let mut with_extra_mcp = base.clone();
+        with_extra_mcp.extra_mcp = vec![mcp_server("plugin")];
+        cases.push(("extra_mcp", with_extra_mcp));
+
+        let mut with_env = base.clone();
+        with_env.env.insert("OPENCODE_CONFIG_CONTENT".into(), "{}".into());
+        cases.push(("env", with_env));
+
+        let mut auto_approve = base.clone();
+        auto_approve.auto_approve = true;
+        cases.push(("auto_approve", auto_approve));
+
+        let mut different_agent = base.clone();
+        different_agent
+            .model_options
+            .insert("agent".into(), json!("custom"));
+        cases.push(("agent", different_agent));
+
+        for (label, changed) in cases {
+            assert!(!harness.same_runtime(&base, &changed), "same_runtime {label}");
+            assert!(!harness.reconfigures_in_place(&base, &changed), "reconfigures_in_place {label}");
+            assert!(!harness.reconfigures_in_place(&changed, &base), "reverse reconfigures_in_place {label}");
         }
     }
 }
