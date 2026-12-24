@@ -253,7 +253,7 @@ async fn run_command(shell: Arc<Mutex<Shell>>, line: String) {
             "\x1b[1;34mapps\x1b[0m     \x1b[1;34mcrates\x1b[0m   \x1b[1;34mdocs\x1b[0m     \x1b[1;34medge\x1b[0m     \x1b[1;34mscripts\x1b[0m\nCargo.lock  Cargo.toml  README.md  rust-toolchain.toml\n",
         )),
         "git" if rest.starts_with("status") => say(&lines(
-            "On branch \x1b[1mveil-fade\x1b[0m\nYour branch is ahead of 'origin/veil-fade' by 2 commits.\n\nChanges not staged for commit:\n\t\x1b[31mmodified:   apps/ios/Zeron/Transcript/Veil.swift\x1b[0m\n\t\x1b[31mmodified:   crates/ui/src/markdown/veil.rs\x1b[0m\n\nUntracked files:\n\t\x1b[31mcrates/ui/src/markdown/veil/graphemes.rs\x1b[0m\n",
+            "On branch \x1b[1mveil-fade\x1b[0m\nYour branch is ahead of 'origin/veil-fade' by 2 commits.\n\nChanges not staged for commit:\n\t\x1b[31mmodified:   apps/ios/Cielon/Transcript/Veil.swift\x1b[0m\n\t\x1b[31mmodified:   crates/ui/src/markdown/veil.rs\x1b[0m\n\nUntracked files:\n\t\x1b[31mcrates/ui/src/markdown/veil/graphemes.rs\x1b[0m\n",
         )),
         "git" if rest.starts_with("log") => say(&lines(
             "\x1b[33m4f1c9a2\x1b[0m \x1b[2m(\x1b[0m\x1b[1;36mHEAD -> \x1b[1;32mveil-fade\x1b[0m\x1b[2m)\x1b[0m Snap veil chunk splits to grapheme clusters\n\x1b[33m7d03b6e\x1b[0m Fade duration tracks the append cadence\n\x1b[33m2d6895c\x1b[0m \x1b[2m(\x1b[0m\x1b[1;31morigin/main\x1b[0m\x1b[2m)\x1b[0m Keep the session through fold and unfold\n\x1b[33ma2c68b0\x1b[0m Find cargo where the caller's PATH does\n\x1b[33m6f2721f\x1b[0m Stream pull request status on every client\n",
@@ -336,7 +336,7 @@ mod tests {
     #[test]
     fn echoes_edits_and_replays_after_a_sequence() {
         let terminals = DemoTerminals::default();
-        let id = terminals.open("/Users/dev/zeron")["id"]
+        let id = terminals.open("/Users/dev/cielon")["id"]
             .as_str()
             .unwrap()
             .to_owned();

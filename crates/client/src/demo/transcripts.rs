@@ -115,7 +115,7 @@ pub(crate) fn subagent_transcript(
                 ),
                 tool(
                     "k4",
-                    exec("cargo test -p zeron-ui veil::graphemes"),
+                    exec("cargo test -p cielon-ui veil::graphemes"),
                     false,
                     Some(
                         "running 6 tests\ntest veil::graphemes::zwj_family ... ok\ntest veil::graphemes::flags ... ok\ntest veil::graphemes::combining_acute ... ok\n\ntest result: ok. 6 passed; 0 failed",
@@ -133,7 +133,7 @@ pub(crate) fn subagent_transcript(
                 tool("k1", read("crates/mobile/src/layout/rows.rs"), false, None),
                 tool(
                     "k2",
-                    exec("cargo bench -p zeron-mobile --bench layout -- veil"),
+                    exec("cargo bench -p cielon-mobile --bench layout -- veil"),
                     false,
                     Some(
                         "veil/on   time: [212.4 µs 214.9 µs 217.6 µs]\nveil/off  time: [208.1 µs 209.7 µs 211.5 µs]\nchange: +2.48% (p = 0.00 < 0.05)",
@@ -145,14 +145,14 @@ pub(crate) fn subagent_transcript(
                 ),
                 tool(
                     "k3",
-                    read("apps/ios/Zeron/Transcript/RowView.swift"),
+                    read("apps/ios/Cielon/Transcript/RowView.swift"),
                     false,
                     None,
                 ),
                 tool(
                     "k4",
                     exec(
-                        "xcodebuild test -scheme Zeron -only-testing:ZeronUITests/ScrollPerformanceTests",
+                        "xcodebuild test -scheme Cielon -only-testing:CielonUITests/ScrollPerformanceTests",
                     ),
                     false,
                     Some(
@@ -166,7 +166,7 @@ pub(crate) fn subagent_transcript(
                 tool(
                     "k5",
                     exec(
-                        "xcrun xctrace record --template 'Time Profiler' --launch Zeron.app -- -demo -huge -stream",
+                        "xcrun xctrace record --template 'Time Profiler' --launch Cielon.app -- -demo -huge -stream",
                     ),
                     false,
                     None,
@@ -179,7 +179,7 @@ pub(crate) fn subagent_transcript(
                 tool("k1", read("crates/ui/src/markdown/veil.rs"), false, None),
                 tool(
                     "k2",
-                    exec("cargo test -p zeron-ui veil -- --list"),
+                    exec("cargo test -p cielon-ui veil -- --list"),
                     false,
                     Some(
                         "veil::alpha_bounds: test\nveil::cadence_clamp: test\nveil::lifecycle_drop: test\n…14 tests",
@@ -395,7 +395,7 @@ fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     };
     let attach = crate::attachments::with_attachments(
         &format!(
-            "Port the streaming fade-in veil from [transcript.rs](zeron-file:crates/ui/src/transcript.rs) into [Transcript](zeron-file:apps/ios/Zeron/Transcript/). It must never affect layout — opacity only, split at chunk boundaries. Here's how it looks today: [Image 1](zeron-image:1), and the fade is in [veil-recording.zip](zeron-attachment:2). Run {} when done.",
+            "Port the streaming fade-in veil from [transcript.rs](zeron-file:crates/ui/src/transcript.rs) into [Transcript](zeron-file:apps/ios/Cielon/Transcript/). It must never affect layout — opacity only, split at chunk boundaries. Here's how it looks today: [Image 1](zeron-image:1), and the fade is in [veil-recording.zip](zeron-attachment:2). Run {} when done.",
             review.link()
         ),
         &[
@@ -450,7 +450,7 @@ fn veil(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                     false,
                     Some("crates/ui/src/markdown/veil.rs:12: pub const VEIL_MIN_FADE_MS"),
                 ),
-                edit("k3", "apps/ios/Zeron/Transcript/Veil.swift", 84, 12),
+                edit("k3", "apps/ios/Cielon/Transcript/Veil.swift", 84, 12),
                 tool(
                     "k4",
                     exec(
@@ -633,14 +633,14 @@ fn tabs(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                 ),
                 tool(
                     "k2",
-                    exec("cargo test -p zeron-ui tool_group"),
+                    exec("cargo test -p cielon-ui tool_group"),
                     true,
                     Some("error[E0425]: cannot find value `danger_muted` in this scope"),
                 ),
                 edit("k3", "crates/ui/src/shell/transcript.rs", 6, 9),
                 tool(
                     "k4",
-                    exec("cargo test -p zeron-ui tool_group"),
+                    exec("cargo test -p cielon-ui tool_group"),
                     false,
                     Some("test result: ok. 9 passed"),
                 ),
@@ -750,7 +750,7 @@ override func layoutSubviews() {
                 ),
                 tool(
                     "k1",
-                    exec("xcodebuild test -only-testing:ZeronTests/TranscriptScrollMatrixTests"),
+                    exec("xcodebuild test -only-testing:CielonTests/TranscriptScrollMatrixTests"),
                     false,
                     Some("Executed 36 tests, with 0 failures"),
                 ),
@@ -892,7 +892,7 @@ fn short(host: &str, now: i64, prompt: &str, reply: &str) -> Vec<SessionMessageE
 
 fn easing(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     let send = ToolCall::Mcp {
-        server: "zeron".into(),
+        server: "cielon".into(),
         tool: "send_message".into(),
         input: Some(serde_json::json!({
             "chat": "chat-side",
@@ -937,7 +937,7 @@ fn side(host: &str, now: i64) -> Vec<SessionMessageEntry> {
 
 fn release(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     let call = ToolCall::Mcp {
-        server: "zeron".into(),
+        server: "cielon".into(),
         tool: "create_chats".into(),
         input: Some(serde_json::json!({ "requests": [
             { "title": "Audit the parser", "harness": "codex", "device": "dev-vps", "prompt": "Audit crates/parser for panics on untrusted input." },

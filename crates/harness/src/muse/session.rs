@@ -1223,7 +1223,7 @@ fn session_mcp_config(
     if !session_mcp {
         tracing::warn!(
             target: "cielon_harness::muse",
-            "this Muse Code build cannot take session MCP servers; running without Zeron's"
+            "this Muse Code build cannot take session MCP servers; running without Cielon's"
         );
         return None;
     }
@@ -1248,10 +1248,10 @@ mod session_mcp_tests {
     use super::*;
 
     #[test]
-    fn session_mcp_config_adds_plugin_servers_beside_zeron() {
-        let zeron = cielon_proto::McpServer {
-            name: "zeron".into(),
-            command: "/opt/zeron/zeron".into(),
+    fn session_mcp_config_adds_plugin_servers_beside_cielon() {
+        let cielon = cielon_proto::McpServer {
+            name: "cielon".into(),
+            command: "/opt/cielon/cielon".into(),
             args: vec!["mcp".into()],
             env: Default::default(),
             http: None,
@@ -1265,11 +1265,11 @@ mod session_mcp_tests {
         };
         assert_eq!(session_mcp_config(None, &[], true), None);
         assert_eq!(
-            session_mcp_config(Some(&zeron), std::slice::from_ref(&extra), false),
+            session_mcp_config(Some(&cielon), std::slice::from_ref(&extra), false),
             None
         );
-        let config = session_mcp_config(Some(&zeron), std::slice::from_ref(&extra), true).unwrap();
-        assert_eq!(config["mcpServers"]["zeron"]["command"], "/opt/zeron/zeron");
+        let config = session_mcp_config(Some(&cielon), std::slice::from_ref(&extra), true).unwrap();
+        assert_eq!(config["mcpServers"]["cielon"]["command"], "/opt/cielon/cielon");
         assert_eq!(
             config["mcpServers"]["plugin-focus"],
             json!({

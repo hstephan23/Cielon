@@ -840,10 +840,19 @@ fn validate_env_b64(raw: &str) -> HostResult<()> {
         .map_err(|_| HostError::bad_request("invalid_env", "envFileB64 is not valid base64"))?;
     let text = std::str::from_utf8(&decoded)
         .map_err(|_| HostError::bad_request("invalid_env", "envFileB64 must decode to UTF-8"))?;
-    if !text.contains("ZERON_RUNNER_ENROLL=") || !text.contains("CIELON_EDGE_URL=") {
+    let has_entry = |key: &str| {
+        text.lines().any(|line| {
+            let line = line.trim_start();
+            let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+            line.split_once('=').is_some_and(|(name, _)| name == key)
+        })
+    };
+    if !(has_entry("CIELON_RUNNER_ENROLL") || has_entry("ZERON_RUNNER_ENROLL"))
+        || !has_entry("CIELON_EDGE_URL")
+    {
         return Err(HostError::bad_request(
             "invalid_env",
-            "envFileB64 is missing required ZERON_RUNNER_ENROLL or CIELON_EDGE_URL entries",
+            "envFileB64 requires CIELON_RUNNER_ENROLL (or ZERON_RUNNER_ENROLL) and CIELON_EDGE_URL",
         ));
     }
     Ok(())
@@ -854,5 +863,23 @@ async fn remove_snapshot_files(snapshot_dir: &str) {
         && e.kind() != std::io::ErrorKind::NotFound
     {
         warn!(dir = snapshot_dir, error = %e, "failed cleaning snapshot directory");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_requires_current_or_legacy_enrollment_and_edge_url() {
+        let validate =
+            |text: &str| validate_env_b64(&base64::engine::general_purpose::STANDARD.encode(text));
+        let edge = "CIELON_EDGE_URL=https://example.com";
+        for key in ["CIELON_RUNNER_ENROLL", "ZERON_RUNNER_ENROLL"] {
+            assert!(validate(&format!("{key}=secret\n{edge}")).is_ok());
+            assert!(validate(&format!("{key}=secret")).is_err());
+        }
+        assert!(validate(edge).is_err());
+        assert!(validate(&format!("OTHER_CIELON_RUNNER_ENROLL=secret\n{edge}")).is_err());
     }
 }
