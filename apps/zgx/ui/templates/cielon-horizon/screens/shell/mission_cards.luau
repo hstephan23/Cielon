@@ -274,7 +274,7 @@ local function card(id: string, slot: State<Slot>, width: () -> number, x: () ->
 			items = function() return M.menu_items(open, edit) end,
 			face,
 			if edit then ui.div {
-				absolute = true, top = "$space.3", right = "$space.3",
+				absolute = true, top = 12, right = 12,
 				ui.button {
 					id = "mission-card-edit-" .. id, label = "Rename or change color", tooltip = "Rename or change color",
 					w = 28, h = 28, p = 0, items = "center", justify = "center", rounded = "$radius.full", cursor = "pointer",

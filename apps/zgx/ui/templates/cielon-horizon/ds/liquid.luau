@@ -352,7 +352,7 @@ function M.theme(base: { [string]: any }?): { [string]: any }?
 			local composer_bg = if light then sheet else colors.mix(sheet, raised, 0.18)
 			local island_bg = colors.mix(sheet, raised, if light then 0.20 else 0.24)
 			local menu_bg = colors.mix(sheet, raised, if light then 0.08 else 0.32)
-			t["zeron.window"] = shell
+			t["zeron.window"] = if chosen_id == "cielon-dark" then sheet else shell
 			t["zeron.inset.bg"] = sheet
 			t["zeron.inset.active"] = sheet
 			t["zeron.inset.inactive"] = colors.mix(sheet, shell, 0.35)
