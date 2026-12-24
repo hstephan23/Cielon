@@ -80,6 +80,8 @@ mod hit_tests;
 #[cfg(test)]
 mod shortcut_tests;
 #[cfg(test)]
+mod horizon_keys_tests;
+#[cfg(test)]
 mod menu_bar_tests;
 #[cfg(test)]
 mod window_buttons_tests;

@@ -9,7 +9,10 @@ export type Key = {
 	reserved: boolean?,
 	rule: boolean?,
 	elsewhere: boolean?,
+	fixed: boolean?,
 }
+
+local mac = if ui ~= nil then string.find(ui.shortcut_text("cmd"), "⌘", 1, true) ~= nil else true
 
 local M = {}
 
@@ -35,6 +38,8 @@ M.LIST = {
 	{ id = "panel.new_browser_tab", title = "New Browser Tab", key = "cmd+t", group = "Panels", menu = "File", elsewhere = true },
 	{ id = "panel.focus_address", title = "Open Location", key = "", group = "Panels", menu = "View", elsewhere = true },
 	{ id = "panel.reload_page", title = "Reload Page", key = "cmd+shift+r", group = "Panels", menu = "View", elsewhere = true },
+	{ id = "router.back", title = "Back", key = if mac then "cmd+[" else "alt+arrowleft", group = "Go", menu = "File", elsewhere = true, fixed = true },
+	{ id = "router.forward", title = "Forward", key = if mac then "cmd+]" else "alt+arrowright", group = "Go", menu = "File", elsewhere = true, fixed = true },
 	{ id = "shell.next_session", title = "Next session", key = "ctrl+tab", group = "Go", menu = "Go", reserved = true },
 	{ id = "shell.previous_session", title = "Previous session", key = "ctrl+shift+tab", group = "Go", menu = "Go", reserved = true },
 } :: { Key }
@@ -46,6 +51,7 @@ for _, k in
 		{ id = "shell.palette", title = "Search", key = "cmd+k", group = "App", menu = "File", reserved = true },
 		{ id = "shell.check_updates", title = "Check for Updates…", key = "", group = "App", menu = "Application", rule = true },
 		{ id = "shell.settings", title = "Settings", key = "cmd+,", group = "App", menu = "Application", reserved = true },
+		{ id = "shell.shortcuts", title = "Keyboard shortcuts", key = "cmd+shift+/", group = "App", menu = "Help" },
 		{ id = "shell.find", title = "Find", key = "cmd+f", group = "App", menu = "Edit" },
 		{ id = "shell.dictate", title = "Hold to dictate", key = "cmd+d", group = "App", menu = "Edit", elsewhere = true },
 		{ id = "shell.close", title = "Close", key = "cmd+w", group = "App", menu = "File", reserved = true },
@@ -57,10 +63,51 @@ do
 	table.insert(M.LIST, k)
 end
 
+local extras: { Key } = {}
 local by_id: { [string]: Key } = {}
 for _, k in M.LIST do
 	by_id[k.id] = k
 end
+M.version = (if ui ~= nil then ui.state("shell_keys_version", 0) else nil) :: State<number>?
+
+function M.register_extra(list: { Key })
+	local changed = false
+	for _, k in list do
+		local prev = by_id[k.id]
+		if prev then
+			for i, existing in extras do
+				if existing.id == k.id then
+					extras[i] = k
+					break
+				end
+			end
+		else
+			table.insert(extras, k)
+		end
+		if prev ~= k then
+			by_id[k.id] = k
+			changed = true
+		end
+	end
+	if changed and M.version then
+		M.version:set(M.version:peek() + 1)
+	end
+end
+
+function M.all(): { Key }
+	if M.version then
+		M.version:get()
+	end
+	if #extras == 0 then
+		return M.LIST
+	end
+	local out = table.clone(M.LIST)
+	for _, k in extras do
+		table.insert(out, k)
+	end
+	return out
+end
+
 function M.get(id: string): Key?
 	return by_id[id]
 end
@@ -68,11 +115,17 @@ end
 M.bound = (if ui ~= nil then ui.persist("shell_keymap", {} :: { [string]: string }) else nil) :: State<{ [string]: string }>
 
 function M.combo(id: string): string
+	if M.version then
+		M.version:get()
+	end
+	local k = by_id[id]
+	if k and k.fixed then
+		return k.key
+	end
 	local own = if M.bound then M.bound:get()[id] else nil
 	if own ~= nil then
 		return own
 	end
-	local k = by_id[id]
 	return if k then k.key else ""
 end
 function M.key(id: string): () -> string
@@ -81,17 +134,25 @@ function M.key(id: string): () -> string
 	end
 end
 function M.customized(id: string): boolean
+	local k = by_id[id]
+	if k and k.fixed then
+		return false
+	end
 	return M.bound:get()[id] ~= nil
 end
 function M.bind(id: string, combo: string)
-	local map = table.clone(M.bound:peek())
 	local k = by_id[id]
+	if k and k.fixed then
+		return
+	end
+	local map = table.clone(M.bound:peek())
 	map[id] = if k and k.key == combo then nil else combo
 	M.bound:set(map)
 end
 function M.reset(id: string)
 	if M.bound:peek()[id] ~= nil then
-		M.bind(id, (by_id[id] :: Key).key)
+		local k = by_id[id]
+		M.bind(id, if k then k.key else "")
 	end
 end
 function M.reset_all()
@@ -100,6 +161,9 @@ function M.reset_all()
 	end
 end
 function M.owner(combo: string, id: string?): string?
+	if combo == "" then
+		return nil
+	end
 	local owner = ui.shortcut_owner(combo)
 	return if owner ~= id then owner else nil
 end
@@ -119,6 +183,7 @@ local GROUPS: { [string]: string } = {
 	Panels = "shell.keys.group.panels",
 	Go = "shell.keys.group.go",
 	App = "shell.keys.group.app",
+	Horizon = "shell.keys.group.horizon",
 }
 function M.group_title(group: string): string
 	local key = GROUPS[group]

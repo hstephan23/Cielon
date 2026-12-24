@@ -9,10 +9,13 @@ local locale = require("@self/locale")
 export type Props = {
 	read collapsed: State<boolean>,
 	read on_toggle: (() -> ())?,
+	read toggle_tooltip: (string | Message | Node | (() -> string) | false)?,
 	read can_back: (() -> boolean)?,
 	read can_forward: (() -> boolean)?,
 	read on_back: (() -> ())?,
 	read on_forward: (() -> ())?,
+	read back_tooltip: (string | Message | Node | (() -> string) | false)?,
+	read forward_tooltip: (string | Message | Node | (() -> string) | false)?,
 	read lights: boolean?,
 	read island: (() -> boolean)?,
 	read actions: Node?,
@@ -179,13 +182,20 @@ local function bar_height(tracked: boolean?): number
 end
 
 local ARROW = 21
-local function control(label: Label, glyph: Node, enabled: (() -> boolean)?, on_click: (() -> ())?): Node
+local function control(
+	label: Label,
+	glyph: Node,
+	enabled: (() -> boolean)?,
+	on_click: (() -> ())?,
+	tooltip: (string | Message | Node | (() -> string) | false)?
+): Node
 	local function able(): boolean
 		return enabled == nil or enabled()
 	end
 	local size = island.metrics().control
 	return IconButton {
 		label = label,
+		tooltip = tooltip,
 		w = size,
 		h = size,
 		tone = "bar",
@@ -304,12 +314,13 @@ local TitleBar = ui.component(function(props: Props): Node
 					else
 						collapsed:set(not collapsed:peek())
 					end
-				end
+				end,
+				props.toggle_tooltip
 			),
 			ui.div { w = GROUP_GAP, shrink = 0 },
-			control(locale.t("common.back"), Icon { name = "arrow-left", size = ARROW, glyph_stroke = true }, props.can_back, props.on_back),
+			control(locale.t("common.back"), Icon { name = "arrow-left", size = ARROW, glyph_stroke = true }, props.can_back, props.on_back, props.back_tooltip),
 			ui.div { w = CONTROL_GAP, shrink = 0 },
-			control(locale.t("ds.title_bar.forward"), Icon { name = "arrow-right", size = ARROW, glyph_stroke = true }, props.can_forward, props.on_forward),
+			control(locale.t("ds.title_bar.forward"), Icon { name = "arrow-right", size = ARROW, glyph_stroke = true }, props.can_forward, props.on_forward, props.forward_tooltip),
 		}
 	)
 	if props.actions then

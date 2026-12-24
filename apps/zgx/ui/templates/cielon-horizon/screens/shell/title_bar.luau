@@ -12,8 +12,20 @@ local locale = require("@ds/locale")
 local shell_view = require("@app/screens/shell/view")
 local updates = require("@app/screens/shell/updates")
 local streamer = require("@app/screens/shell/streamer")
+local keys = require("@app/screens/shell/keys")
 local constellation = require("@app/screens/shell/constellation")
 local HorizonDeck = require("@app/screens/chat/horizon_deck")
+
+local function tip_with_key(label_key: string, command_id: string): () -> string
+	return function(): string
+		local label = locale.s(label_key)
+		local combo = keys.combo(command_id)
+		if combo == "" then
+			return label
+		end
+		return `{label} ({ui.shortcut_text(combo)})`
+	end
+end
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -190,12 +202,25 @@ return function(props: Props): Node
 			return route.current:get().name == "home" and route.home_view:get() == "overview"
 		end, function(): Node
 			return ui.button {
-				id = "mission-command", label = "Command palette", tooltip = "Command palette", cursor = "pointer",
+				id = "mission-command", label = "Command palette",
+				tooltip = ds.Tooltip {
+					function(): string
+						local combo = keys.combo("shell.palette")
+						return if combo == "" then "Command palette" else `Command palette ({ui.shortcut_text(combo)})`
+					end,
+				},
+				cursor = "pointer",
 				rounded = "$radius.md", gap = "$space.1", items = "center", px = "$space.2", h = size,
 				border = 1, border_color = "$border.subtle", bg = "#00000000", hover = { bg = "$hover" },
 				on_click = function() shell_view.palette:set(true) end,
 				ds.Icon { name = "search", size = 14, color = "$text.secondary" },
-				ui.text { ui.shortcut_text("cmd+k"), literal = true, text_size = "$font.size.xs", color = "$text.secondary" },
+				ui.text {
+					function(): string
+						local combo = keys.combo("shell.palette")
+						return if combo == "" then "" else ui.shortcut_text(combo)
+					end,
+					literal = true, text_size = "$font.size.xs", color = "$text.secondary",
+				},
 			}
 		end),
 		streamer.Indicator(),
@@ -312,7 +337,13 @@ return function(props: Props): Node
 			end,
 			ds.IconButton {
 				label = ui.t("shell.title_bar.panel"),
-				tooltip = locale.s("shell.title_bar.panel_tooltip", { key = ui.shortcut_text("cmd+r") }),
+				tooltip = function(): string
+					local combo = keys.combo("shell.toggle_files")
+					if combo == "" then
+						return locale.s("shell.title_bar.panel")
+					end
+					return locale.s("shell.title_bar.panel_tooltip", { key = ui.shortcut_text(combo) })
+				end,
 				tooltip_side = "bottom",
 				w = size,
 				h = size,
@@ -340,6 +371,7 @@ return function(props: Props): Node
 					constellation.toggle_drawer()
 				end
 			end,
+			toggle_tooltip = tip_with_key("ds.title_bar.toggle_sidebar", "shell.toggle_sidebar"),
 			island = function(): boolean
 				return finish ~= nil and finish.enabled()
 			end,
@@ -347,6 +379,8 @@ return function(props: Props): Node
 			can_forward = route.can_forward,
 			on_back = route.back,
 			on_forward = route.forward,
+			back_tooltip = tip_with_key("common.back", "router.back"),
+			forward_tooltip = tip_with_key("ds.title_bar.forward", "router.forward"),
 			actions = actions,
 			actions_island = function(): boolean
 				return finish ~= nil and finish.enabled()

@@ -157,8 +157,19 @@ return function(): Node
 		return find ~= nil and find.open ~= nil and (find.open :: any)() == true
 	end
 	runs["shell.new_chat"] = function()
-		route.new_chat()
 		local shared: any = boundary.load("@app/screens/chat/shared")
+		if shared and shared.has_new_draft and shared.has_new_draft() then
+			route.resume_draft()
+			if shared.focus then
+				shared.focus:add(1)
+			end
+			return
+		end
+		local nav_store: any = boundary.load("@account/navigator")
+		if nav_store and nav_store.new_kind then
+			nav_store.new_kind:set("standard")
+		end
+		route.new_chat()
 		if shared and shared.focus then
 			shared.focus:add(1)
 		end
@@ -205,6 +216,9 @@ return function(): Node
 	end
 	runs["shell.settings"] = function()
 		route.settings()
+	end
+	runs["shell.shortcuts"] = function()
+		route.settings("shortcuts")
 	end
 	runs["shell.check_updates"] = function()
 		route.settings("about")
@@ -430,11 +444,12 @@ return function(): Node
 		end
 	end
 	Control.register()
+	local mission_key = keys.get("horizon.toggle_mission")
 	ui.command {
 		id = "horizon.toggle_mission",
-		title = "Toggle Mission Board",
-		menu = "View",
-		key = "cmd+shift+m",
+		title = if mission_key then keys.title(mission_key) else "Toggle Mission Board",
+		menu = if mission_key then mission_key.menu else "View",
+		key = keys.key("horizon.toggle_mission"),
 		run = function()
 			local panel: any = boundary.load("@app/screens/panel")
 			if panel and panel.toggle_mission then
@@ -442,11 +457,12 @@ return function(): Node
 			end
 		end,
 	}
+	local deck_key = keys.get("horizon.toggle_deck")
 	ui.command {
 		id = "horizon.toggle_deck",
-		title = "Toggle Fleet Observatory",
-		menu = "View",
-		key = "cmd+shift+d",
+		title = if deck_key then keys.title(deck_key) else "Toggle Fleet Observatory",
+		menu = if deck_key then deck_key.menu else "View",
+		key = keys.key("horizon.toggle_deck"),
 		run = function()
 			local deck: any = boundary.load("@app/screens/chat/horizon_deck")
 			if deck and deck.active_nav_id and deck.active_nav_id:peek() ~= nil and deck.toggle_observatory then

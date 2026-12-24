@@ -3593,13 +3593,30 @@
         "shell_split_columns": "分屏：并排分列",
         "shell_split_lens_chat": "分屏窗格：对话",
         "shell_split_lens_files": "分屏窗格：文件",
-        "shell_split_lens_preview": "分屏窗格：预览"
+        "shell_split_lens_preview": "分屏窗格：预览",
+        "router_back": "后退",
+        "router_forward": "前进",
+        "shell_shortcuts": "快捷键",
+        "horizon_mission_control": "任务控制台",
+        "horizon_navigator": "新建导航员",
+        "horizon_toggle_deck": "切换舰队总览",
+        "horizon_toggle_mission": "切换任务面板",
+        "horizon_conversations": "最近对话",
+        "horizon_projects": "筛选项目",
+        "horizon_all_navigators": "全部导航员",
+        "horizon_active_agents": "活跃代理",
+        "horizon_design": "设计模式",
+        "horizon_toggle_dock": "切换浮动程序坞",
+        "horizon_cycle_sidebar": "切换侧边栏模式",
+        "horizon_toggle_home_mode": "切换对话 / 导航员模式",
+        "horizon_promote": "将对话升级为导航员"
       },
       "group": {
         "sessions": "会话",
         "panels": "面板",
         "go": "前往",
-        "app": "应用"
+        "app": "应用",
+        "horizon": "Horizon"
       }
     },
     "palette": {
