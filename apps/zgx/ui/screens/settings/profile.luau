@@ -805,7 +805,6 @@ function M.view(): Node
 				ui.show(function(): boolean
 					return not auth.is_native:get()
 				end, ui.column {
-					hook = false,
 					w_full = true,
 					search.anchor(
 						"sign_out",

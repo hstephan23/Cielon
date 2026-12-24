@@ -4,10 +4,6 @@ fn main() -> anyhow::Result<()> {
     // SAFETY: first operation in main, before spawning any workers.
     #[cfg(feature = "community")]
     unsafe { cielon_cli::init_community(); }
-    #[cfg(target_os = "macos")]
-    if std::env::args().nth(1).as_deref() == Some("--keychain-update-helper") {
-        std::process::exit(cielon_engine::agent_accounts::run_keychain_update_helper());
-    }
     if std::env::args().nth(1).as_deref() == Some("--builtin-plugins-digest") {
         println!("{}", cielon_engine::builtin_plugins_digest());
         return Ok(());

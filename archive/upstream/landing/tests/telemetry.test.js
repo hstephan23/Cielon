@@ -14,14 +14,14 @@ function load({ url = "https://zeron.sh/", referrer = "", navigator = {}, transp
     const href = html.match(new RegExp(`id="${id}" href="([^"]+)"`))[1];
     const listeners = {};
     return [id, {
-      href: href === "#downloads" ? "https://zeron.sh/releases/cielon-0.2.10-macos-arm64.dmg" : href,
+      href: href === "#downloads" ? "https://zeron.sh/releases/zeron-latest-windows-x86_64-setup.exe" : href,
       addEventListener: (type, listener) => { listeners[type] = listener; },
       activate(type = "click", button = 0) {
         listeners[type]?.({ button, defaultPrevented: false });
       },
     }];
   }));
-  const document = { referrer, getElementById: (id) => links[id] };
+  const document = { referrer, querySelector: () => null, getElementById: (id) => links[id] };
   const context = {
     location: new URL(url),
     navigator,
@@ -150,7 +150,7 @@ for (const referrer of ["not a URL", "about:blank", "file:///private/secret"]) {
 for (const [id, placement] of Object.entries(placements)) {
   test(`tracks ${placement} download clicks with the current release version`, () => {
     const { requests, links } = load();
-    links[id].href = "https://zeron.sh/releases/cielon-1.2.3-macos-arm64.dmg?private=secret#fragment";
+    links[id].href = "https://zeron.sh/releases/zeron-1.2.3-macos-arm64.dmg?private=secret#fragment";
     links[id].activate();
     assert.equal(requests.length, 2);
     const { payload } = requests[1];
@@ -165,11 +165,13 @@ for (const [id, placement] of Object.entries(placements)) {
   });
 }
 
-test("tracks the pinned fallback download when release lookup has not completed", () => {
+test("tracks the latest Windows installer before release lookup completes", () => {
   const { requests, links } = load();
   links["hero-download"].activate();
   assert.equal(requests.length, 2);
-  assert.match(requests[1].payload.properties.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(requests[1].payload.properties.version, "latest");
+  assert.equal(requests[1].payload.properties.platform, "windows");
+  assert.equal(requests[1].payload.properties.architecture, "x86_64");
 });
 
 test("counts middle clicks but ignores right clicks", () => {
@@ -179,7 +181,7 @@ test("counts middle clicks but ignores right clicks", () => {
   assert.equal(requests.length, 2);
 });
 
-for (const href of ["https://example.invalid/releases/cielon-1.2.3-macos-arm64.dmg", "https://zeron.sh/private", "invalid"]) {
+for (const href of ["https://example.invalid/releases/zeron-1.2.3-macos-arm64.dmg", "https://zeron.sh/private", "invalid"]) {
   test(`does not report unexpected download targets: ${href}`, () => {
     const { requests, links } = load();
     links["hero-download"].href = href;

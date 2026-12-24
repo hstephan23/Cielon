@@ -564,7 +564,6 @@ local function pages(): { shell.Page }
 			icon = "widget",
 			tile = { label = e.name, hue = words.hue(plugin), svg = icon_of(plugin) },
 			parent = "plugins",
-			private = true,
 			view = function(): Node
 				return view(plugin)
 			end,

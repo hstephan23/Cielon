@@ -135,12 +135,21 @@ pub(crate) fn configured_models() -> Vec<Model> {
 pub(crate) fn fallback_models(cli: Option<&str>) -> Vec<Model> {
     let mut models = configured_models();
     models.retain(|model| !too_old_for(&model.id, cli));
-    if !models.iter().any(|model| model.default)
-        && let Some(first_opus) = models.iter_mut().find(|model| model.id.contains("opus"))
-    {
-        first_opus.default = true;
-    }
+    keep_a_default(&mut models);
     models
+}
+
+fn keep_a_default(models: &mut [Model]) {
+    if models.iter().any(|m| m.default) {
+        return;
+    }
+    let opus = FAMILIES.iter().position(|f| *f == "opus");
+    if let Some(model) = models
+        .iter_mut()
+        .find(|m| Some(family_and_version(&m.id).0) == opus)
+    {
+        model.default = true;
+    }
 }
 
 const MIN_CLI: &[(&str, &str)] = &[
@@ -397,6 +406,7 @@ pub(super) fn with_discovered_models_for(
         }
     }
     sort_best_first(&mut models);
+    keep_a_default(&mut models);
     Ok(models)
 }
 
@@ -433,7 +443,7 @@ pub fn static_models() -> Vec<Model> {
             "Opus 5.6",
             "Best for everyday, complex tasks",
             FULL_LADDER,
-            vec![native_1m_context_window(), toggle("fastMode", "Fast Mode")],
+            vec![native_1m_context_window()],
         ),
         model(
             "claude-opus-5-5",
@@ -461,7 +471,7 @@ pub fn static_models() -> Vec<Model> {
             "Sonnet 5.6",
             "Most efficient for simpler tasks",
             XHIGH_LADDER,
-            vec![native_1m_context_window()],
+            vec![],
         ),
         model(
             "claude-sonnet-5-5",
@@ -665,6 +675,53 @@ mod tests {
 
     fn ids_of_options(model: &Model) -> Vec<&str> {
         model.options.iter().map(|o| &*o.id).collect()
+    }
+
+    fn initialize_2_1_354() -> serde_json::Value {
+        serde_json::from_str(include_str!("testdata/initialize-models-2.1.354.json")).unwrap()
+    }
+
+    #[test]
+    fn claude_code_2_1_354_lists_opus_5_6_as_its_default_with_its_version_in_the_label() {
+        let models =
+            with_discovered_models_for(static_models(), &initialize_2_1_354(), Some("2.1.354"))
+                .unwrap();
+        let defaults: Vec<_> = models
+            .iter()
+            .filter(|m| m.default)
+            .map(|m| &*m.id)
+            .collect();
+        assert_eq!(defaults, ["claude-opus-5-6"]);
+        let at = |id: &str| models.iter().find(|m| m.id == id).unwrap();
+        assert_eq!(at("claude-opus-5-6").label, "Opus 5.6");
+        assert_eq!(ids_of_options(at("claude-opus-5-6")), ["contextWindow"]);
+        assert_eq!(at("claude-sonnet-5-6").label, "Sonnet 5.6");
+        assert_eq!(
+            at("claude-opus-5-5").description.as_deref(),
+            Some("Previous generation Opus")
+        );
+        assert_eq!(models.iter().filter(|m| m.id == "claude-opus-5-6").count(), 1);
+    }
+
+    #[test]
+    fn a_cli_too_old_for_opus_5_6_keeps_opus_5_5_as_its_default() {
+        for cli in ["2.1.353", "2.1.285"] {
+            let fallback = fallback_models(Some(cli));
+            assert!(fallback.iter().all(|m| m.id != "claude-opus-5-6"), "{cli}");
+            assert!(fallback.iter().all(|m| m.id != "claude-sonnet-5-6"), "{cli}");
+            let defaults: Vec<_> = fallback
+                .iter()
+                .filter(|m| m.default)
+                .map(|m| &*m.id)
+                .collect();
+            assert_eq!(defaults, ["claude-opus-5-5"], "{cli}");
+        }
+        let defaults: Vec<_> = fallback_models(Some("2.1.354"))
+            .into_iter()
+            .filter(|m| m.default)
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(defaults, ["claude-opus-5-6"]);
     }
 
     #[test]

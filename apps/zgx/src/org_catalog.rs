@@ -755,7 +755,7 @@ mod tests {
         ]))
         .expect("valid revoke");
         assert_eq!(revoke, json!({ "orgId": "org_1", "key": "ed25519:abc" }));
-        assert_eq!(build_revoke_key_params(&Value::record::<&str>([])).unwrap_err(), "invalid");
+        assert_eq!(build_revoke_key_params(&Value::Map(zgx_script::Map::default())).unwrap_err(), "invalid");
 
         let list = build_list_params(&Value::record([
             ("orgId", Value::from("org_1")),

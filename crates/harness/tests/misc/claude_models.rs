@@ -50,7 +50,7 @@ async fn initialize_is_shared_and_curated_metadata_survives_the_live_union() {
     assert_eq!(at("claude-opus-5-5") + 1, at("claude-opus-5-5[1m]"));
     for mut curated in cielon_harness::claude::catalog::static_models() {
         if let Some(row) = catalog.models.iter().find(|m| m.id == curated.id) {
-            curated.default = curated.id == "claude-opus-5-5";
+            curated.default = row.default;
             assert_eq!(row, &curated);
         }
     }

@@ -41,7 +41,7 @@ local function before_workspace_tail(): string
 	return "archived"
 end
 
-local function add(m: Module, icon: string, group: string, private: boolean?, before: string?)
+local function add(m: Module, icon: string, group: string, before: string?)
 	settings.add {
 		id = m.ID,
 		title = m.TITLE,
@@ -49,28 +49,27 @@ local function add(m: Module, icon: string, group: string, private: boolean?, be
 		group = group,
 		view = m.view,
 		before = before,
-		private = private,
 	}
 end
 
 -- App
-add(general, "settings-minimalistic", "App", nil, before_workspace_tail())
-add(appearance, "tuning", "App", nil, before_workspace_tail())
-add(notifications, "bell", "App", nil, before_workspace_tail())
-add(shortcuts, "keyboard", "App", nil, before_workspace_tail())
+add(general, "settings-minimalistic", "App", before_workspace_tail())
+add(appearance, "tuning", "App", before_workspace_tail())
+add(notifications, "bell", "App", before_workspace_tail())
+add(shortcuts, "keyboard", "App", before_workspace_tail())
 
 -- Tools
-add(browser, "global", "Tools", nil, before_workspace_tail())
-add(voice, "microphone", "Tools", nil, before_workspace_tail())
+add(browser, "global", "Tools", before_workspace_tail())
+add(voice, "microphone", "Tools", before_workspace_tail())
 if ds.Locale.platform() ~= "windows" then
-	add(appshots, "gallery", "Tools", nil, before_workspace_tail())
+	add(appshots, "gallery", "Tools", before_workspace_tail())
 end
 
 -- Workspace (Cloud is inserted before Projects via settings.extra; Archived sits at the end)
-add(providers, "widget", "Workspace", nil, before_workspace_tail())
-add(navigator_page, "star", "Workspace", nil, before_workspace_tail())
-add(mcp_page, "remote-server", "Workspace", true, before_workspace_tail())
-add(projects_page, "folder-with-files", "Workspace", nil, before_workspace_tail())
+add(providers, "widget", "Workspace", before_workspace_tail())
+add(navigator_page, "star", "Workspace", before_workspace_tail())
+add(mcp_page, "remote-server", "Workspace", before_workspace_tail())
+add(projects_page, "folder-with-files", "Workspace", before_workspace_tail())
 
 -- Customize (Plugins, Themes, Templates register themselves in Customize right after Archived)
 
@@ -100,7 +99,6 @@ settings.extra("cloud", function(): { any }
 			group = "Workspace",
 			before = "projects",
 			view = cloud_page.view,
-			private = true,
 		},
 	}
 end)

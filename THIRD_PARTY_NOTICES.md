@@ -1,6 +1,6 @@
 # Third-party notices
 
-Cielon bundles the following syntax-highlighting components. Unless noted otherwise, their parsers and queries are consumed from the pinned Rust crates listed in `Cargo.lock`. The Kotlin highlight query is maintained as Cielon source code and is not attributed to the grammar crate.
+Zeron bundles the following syntax-highlighting components. Unless noted otherwise, their parsers and queries are consumed from the pinned Rust crates listed in `Cargo.lock`. The Kotlin highlight query is maintained as Zeron source code and is not attributed to the grammar crate.
 
 | Component | Version | License | Source |
 | --- | --- | --- | --- |
@@ -13,7 +13,7 @@ Cielon bundles the following syntax-highlighting components. Unless noted otherw
 | Tree-sitter TOML, Markdown, YAML, Swift, SQL, Lua, Nix, Make and Containerfile grammars and queries | pinned in `Cargo.lock` | MIT-compatible; see each crate | Crate repositories recorded in `Cargo.lock` |
 | Tree-sitter Kotlin grammar | 1.1.0 | MIT | https://github.com/tree-sitter-grammars/tree-sitter-kotlin |
 
-Cielon also uses the following editor foundations from the pinned `zeronsh/gpui-component` fork. The fork aligns these crates with the same GPUI revision used by Comet.
+Zeron also uses the following editor foundations from the pinned `zeronsh/gpui-component` fork. The fork aligns these crates with the same GPUI revision used by Comet.
 
 | Component | Version | License | Source |
 | --- | --- | --- | --- |
@@ -21,11 +21,11 @@ Cielon also uses the following editor foundations from the pinned `zeronsh/gpui-
 | mermaid-rs-renderer | 0.3.1 | MIT | https://github.com/1jehuang/mermaid-rs-renderer |
 | Ropey | 2.0.0-beta.1 | MIT | https://github.com/cessen/ropey |
 
-Cielon's own source code is licensed under the terms in `LICENSE`. Bundled third-party components retain their respective licenses and notices.
+Zeron's own source code is licensed under the terms in `LICENSE`. Bundled third-party components retain their respective licenses and notices.
 
 ## Symbols
 
-Cielon bundles the SVG icon set and filename/folder associations from
+Zeron bundles the SVG icon set and filename/folder associations from
 [Symbols](https://github.com/miguelsolorio/vscode-symbols/tree/296ef1b62287fb2315cb5651e552e09e8c8e1de8).
 Symbols is MIT licensed. The complete upstream license and copyright notice is
 retained at `crates/ui/assets/file-icons/LICENSE.symbols`.
@@ -48,10 +48,10 @@ or the GUST Font License (`GUST-FONT-LICENSE.txt`, LPPL 1.3c).
 
 ## Bundled theme palette adaptations
 
-Cielon includes manually curated palette adaptations derived from the projects
+Zeron includes manually curated palette adaptations derived from the projects
 below. The source repository and exact audited revision are also embedded in
 each resolved theme variant. These projects are not affiliated with or endorsed
-by Cielon. Their names identify the corresponding palette adaptations.
+by Zeron. Their names identify the corresponding palette adaptations.
 
 | Theme project | Audited revision | License and upstream notice |
 | --- | --- | --- |
@@ -70,7 +70,7 @@ by Cielon. Their names identify the corresponding palette adaptations.
 | Winter is Coming | `260547834cb6ac37dd5b8bb5842cc1c8d3164946` | [MIT](https://github.com/johnpapa/vscode-winteriscoming/blob/260547834cb6ac37dd5b8bb5842cc1c8d3164946/LICENSE.md) |
 | Palenight Theme | `6291efaace90855abe3d79025327ca41b9a3138c` | [MIT](https://github.com/whizkydee/vscode-palenight-theme/blob/6291efaace90855abe3d79025327ca41b9a3138c/license.md) |
 | SynthWave '84 | `ecfa2fe1279f7233663fa3f98a96e6756000567b` | [MIT](https://github.com/robb0wen/synthwave-vscode/blob/ecfa2fe1279f7233663fa3f98a96e6756000567b/LICENSE) |
-| Shades of Purple | `e8eb49f33e5db05ceba6677367b33ddb27ad821c` | [MIT text with an additional “With condition” section](https://github.com/ahmadawais/shades-of-purple-vscode/blob/e8eb49f33e5db05ceba6677367b33ddb27ad821c/LICENSE.md); Cielon is MIT-licensed, satisfying the stated condition |
+| Shades of Purple | `e8eb49f33e5db05ceba6677367b33ddb27ad821c` | [MIT text with an additional “With condition” section](https://github.com/ahmadawais/shades-of-purple-vscode/blob/e8eb49f33e5db05ceba6677367b33ddb27ad821c/LICENSE.md); Zeron is MIT-licensed, satisfying the stated condition |
 | Cobalt2 | `c4e9574372b85afad1682ed0fdd1ac0411c62512` | [MIT](https://github.com/wesbos/cobalt2-vscode/blob/c4e9574372b85afad1682ed0fdd1ac0411c62512/LICENSE) |
 | Andromeda | `d1abb48c69493000aa0133a32d594eb25e523d4f` | [MIT](https://github.com/EliverLara/Andromeda/blob/d1abb48c69493000aa0133a32d594eb25e523d4f/LICENSE.md) |
 
@@ -120,7 +120,7 @@ The common MIT permission notice for the adaptations above follows:
 > SOFTWARE.
 
 The pinned Shades of Purple license additionally says that anything built with
-it should also be MIT licensed. Cielon is distributed under MIT terms.
+it should also be MIT licensed. Zeron is distributed under MIT terms.
 
 ## mermaid-rs-renderer
 
@@ -148,7 +148,7 @@ SOFTWARE.
 
 ## transcribe.cpp
 
-transcribe.cpp 0.4.2, built into Cielon through `transcribe-cpp-sys` for dictation.
+transcribe.cpp 0.6.0, built into Zeron through `transcribe-cpp-sys` for dictation.
 
 MIT License
 
@@ -174,7 +174,7 @@ SOFTWARE.
 
 ## ggml
 
-ggml, vendored by transcribe.cpp 0.4.2.
+ggml, vendored by transcribe.cpp 0.6.0.
 
 MIT License
 
@@ -230,7 +230,7 @@ The macOS browser uses [Wry 0.56.0](https://github.com/tauri-apps/wry/tree/wry-v
 (MIT OR Apache-2.0) to host the system WebKit engine, with the `objc2` family
 of bindings (MIT) and `block2` (MIT). Exact versions and transitive dependencies
 are pinned in `Cargo.lock`. The browser integration is independently written
-Cielon code.
+Zeron code.
 
 The Zui native overlay renderer adapts Apache-2.0 GPUI code from
 [`egoist/zed` at `57bd4fe`](https://github.com/egoist/zed/tree/57bd4fe181639797d395978d5de17bc9e10a6219/crates/gpui_macos).
@@ -240,11 +240,11 @@ Attribution is retained in the pinned Zui dependency’s `NOTICE`.
 
 Parakeet Ultra model weights are by Moondream (post-trained from NVIDIA Parakeet TDT 0.6B v3) under CC BY 4.0. The optional download is handy-computer's Q8_0 GGUF conversion, pinned to revision `a1539be1b849ea7463b88343e5277b373d0c4ea9`, with SHA-256 verification. Original: https://huggingface.co/moondream/parakeet-ultra. Conversion: https://huggingface.co/handy-computer/parakeet-ultra-gguf. License: https://creativecommons.org/licenses/by/4.0/.
 
-Cohere Transcribe 03-2026 model weights are by Cohere under the Apache License 2.0. The optional download is handy-computer's Q5_K_M GGUF conversion, pinned to revision `7353b6040bdc1be9e5a3823d99d5fe12afe88264`, with SHA-256 verification. Original: https://huggingface.co/CohereLabs/cohere-transcribe-03-2026. Conversion: https://huggingface.co/handy-computer/cohere-transcribe-03-2026-gguf. License: https://www.apache.org/licenses/LICENSE-2.0. It comes with a language-ID model: SpeechBrain's ECAPA-TDNN on VoxLingua107 (Apache License 2.0, https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa), in handy-computer's Q8_0 GGUF conversion pinned to revision `e59f0f3847e77723b7d58447ef9456fa0c7e9436` (https://huggingface.co/handy-computer/lang-id-voxlingua107-ecapa-gguf), with SHA-256 verification.
+Cohere Transcribe 2.0 and Cohere Transcribe 2.0 Nano model weights are by Cohere under the Apache License 2.0. The optional downloads are handy-computer's Q6_K GGUF conversions, pinned to revisions `c5ee570b152bafdede71a08da15a10526d889209` and `e964315c3683c5c767418452ccce0819f455ac11`, with SHA-256 verification. Originals: https://huggingface.co/CohereLabs/cohere-transcribe-2.0 and https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano. Conversions: https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf and https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf. License: https://www.apache.org/licenses/LICENSE-2.0. They come with a language-ID model: SpeechBrain's ECAPA-TDNN on VoxLingua107 (Apache License 2.0, https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa), in handy-computer's Q8_0 GGUF conversion pinned to revision `e59f0f3847e77723b7d58447ef9456fa0c7e9436` (https://huggingface.co/handy-computer/lang-id-voxlingua107-ecapa-gguf), with SHA-256 verification.
 
 Settings → Voice names each model's makers with their marks (referential use; the marks are their owners' trademarks): NVIDIA's and Cohere's from LobeHub's icon set (`@lobehub/icons-static-svg` 1.102.0, MIT, © LobeHub, https://github.com/lobehub/lobe-icons), and Moondream's traced to vector from its official image (https://moondream.ai/images/moondream_logo_color.png). In `apps/zgx/ui/assets/icons`.
 
-Native runtime dependencies: transcribe.cpp 0.4.2 via transcribe-cpp/transcribe-cpp-sys (MIT), with the ggml, miniz and Silero VAD code it vendors (MIT), cpal 0.17.3 (Apache-2.0), and rubato 0.16.2 (MIT). See `crates/voice/NOTICE.md` for conversion provenance, changes, runtime and supported languages. Models are not included in the application bundle.
+Native runtime dependencies: transcribe.cpp 0.6.0 via transcribe-cpp/transcribe-cpp-sys (MIT), with the ggml, miniz and Silero VAD code it vendors (MIT), cpal 0.17.3 (Apache-2.0), and rubato 0.16.2 (MIT). See `crates/voice/NOTICE.md` for conversion provenance, changes, runtime and supported languages. Models are not included in the application bundle.
 
 ## Bezel thinking orbs
 
@@ -293,17 +293,17 @@ The bounded helper control protocol and native runtime environment in
 `codex-rs/realtime-webrtc/src/{protocol,client,linux_alsa}.rs`.
 Copyright 2025 OpenAI. Licensed under the Apache License, Version 2.0.
 Upstream NOTICE: "OpenAI Codex. Copyright 2025 OpenAI."
-Cielon runs the helper of the user's separately installed standalone Codex, on
-every platform; Cielon packages do not contain or redistribute Codex binaries or
+Zeron runs the helper of the user's separately installed standalone Codex, on
+every platform; Zeron packages do not contain or redistribute Codex binaries or
 its native audio runtime. This adaptation uses asynchronous bounded pipes and
-the Cielon engine's owner leases. The iOS voice endpoint
-(`apps/ios/Cielon/Voice/CodexVoicePeer.swift`) implements the transport behavior
+the Zeron engine's owner leases. The iOS voice endpoint
+(`apps/ios/Zeron/Voice/CodexVoicePeer.swift`) implements the transport behavior
 described by `codex-rs/voice-host/src/transport.rs` at
 `a956835d020762cb2b570053af06f643a11c0ecc` without copying its code.
 
 Voice sessions use OpenAI's service under the user's own ChatGPT-authenticated
 Codex account and OpenAI's terms; this license covers the adapted code only.
-OpenAI, ChatGPT and Codex are trademarks of OpenAI. Cielon is not affiliated
+OpenAI, ChatGPT and Codex are trademarks of OpenAI. Zeron is not affiliated
 with or endorsed by OpenAI. The license text follows.
 
                                  Apache License
@@ -522,9 +522,9 @@ third-party components (such as BoringSSL, libsrtp, Opus, libyuv and Abseil)
 under their respective licenses; see the WebRTC source tree's `third_party/`
 for each license.
 
-## Cielon in zgx (`apps/zgx`)
+## Zeron in zgx (`apps/zgx`)
 
-The zgx interface bundles the following. Cielon's own source code there is
+The zgx interface bundles the following. Zeron's own source code there is
 licensed under `LICENSE`, like the rest of the repository.
 
 **Fonts.** Each font's licence is retained beside it in `apps/zgx/fonts/`.
@@ -540,7 +540,7 @@ licensed under `LICENSE`, like the rest of the repository.
 480 Design, https://github.com/480-Design/Solar-Icon-Set, licensed under the
 Creative Commons Attribution 4.0 International License
 (https://creativecommons.org/licenses/by/4.0/). Some are adapted (resized,
-mirrored or recoloured), and a few are drawn by Cielon in the same style.
+mirrored or recoloured), and a few are drawn by Zeron in the same style.
 "Solar Icons by 480 Design."
 
 **File icons.** `apps/zgx/ui/assets/icons/files/` is a copy of the Symbols set
@@ -615,5 +615,5 @@ imply affiliation with or endorsement by those owners.
 
 **Original artwork.** The intro's cloud layers and plates
 (`apps/zgx/ui/assets/art/clouds-*.png`, `plate-*.jpg`) and
-`apps/zgx/ui/assets/favicons/ios.png` are original Cielon artwork, not
+`apps/zgx/ui/assets/favicons/ios.png` are original Zeron artwork, not
 third-party material.

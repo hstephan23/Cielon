@@ -246,7 +246,6 @@ local Control = ui.component(function(props: { now: State<any>, on: string? }): 
 			end,
 			size = "sm",
 			tone = "quiet",
-			hook = false,
 			on_click = function()
 				plugin_settings.open(now:peek().id)
 			end,
@@ -305,7 +304,6 @@ local Control = ui.component(function(props: { now: State<any>, on: string? }): 
 			end,
 			size = "sm",
 			tone = "quiet",
-			hook = false,
 			disabled = function(): boolean
 				return now:get().builtin == true
 			end,

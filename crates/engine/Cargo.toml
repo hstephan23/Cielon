@@ -23,7 +23,7 @@ cielon-rpc.workspace = true
 cielon-update.workspace = true
 cielon-notify.workspace = true
 cielon-visual.workspace = true
-mlua = { version = "0.12", features = ["luau"] }
+mlua = { package = "zgx-mlua", version = "0.12.11", features = ["luau"] }
 loro.workspace = true
 tokio.workspace = true
 futures.workspace = true

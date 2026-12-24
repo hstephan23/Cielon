@@ -1429,7 +1429,7 @@ impl Sessions {
             } else {
                 (&mut layout.gone, layout.gone_at[id], &mut gone)
             };
-            if !matches!((&list[pos], &value), (Value::Map(a), Value::Map(b)) if Rc::ptr_eq(a, b)) {
+            if !matches!((&list[pos], &value), (Value::Map(a), Value::Map(b)) if zgx_script::Map::ptr_eq(a, b)) {
                 list[pos] = value;
                 *changed = true;
             }
@@ -2539,7 +2539,7 @@ mod tests {
     fn a_chat_s_row_is_built_again_only_as_it_changes() {
         let s = with_children("2099-01-01T00:00:00Z");
         let same = |a: &zgx_script::Value, b: &zgx_script::Value| match (a, b) {
-            (zgx_script::Value::Map(a), zgx_script::Value::Map(b)) => std::rc::Rc::ptr_eq(a, b),
+            (zgx_script::Value::Map(a), zgx_script::Value::Map(b)) => zgx_script::Map::ptr_eq(a, b),
             _ => false,
         };
         let first = s.value();

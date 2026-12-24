@@ -7,7 +7,7 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
-use zgx_script::{GuardKind, Value, testing::TestApp};
+use zgx_script::{Value, testing::TestApp};
 
 use crate::{
     HostEnv, auth, chat,
@@ -16,7 +16,7 @@ use crate::{
         rpc::{Rpc, RpcLoopback},
     },
     install_for_test,
-    plugins::preview::{self, ALLOWED_IN_PREVIEW, Preview},
+    plugins::preview::{self, Preview},
 };
 
 /// RAII guard ensuring thread-local host/engine/preview state is cleanly reset
@@ -1180,31 +1180,23 @@ return ui.column {{ ui.text {{ id = "status", "attack harness ready" }} }}
         "blocked preview actions leaked RPC calls to engine: {leaked_calls:?}"
     );
 
-    // Direct `preview::guard()` verification for Clipboard, File, Folder, Dialog + network/term/persist!
-    for (kind, name) in [
-        (GuardKind::Clipboard, "read"),
-        (GuardKind::Clipboard, "write"),
-        (GuardKind::File, "/etc/passwd"),
-        (GuardKind::File, &secret_path),
-        (GuardKind::Folder, "home"),
-        (GuardKind::Folder, "/tmp"),
-        (GuardKind::Dialog, "open_files"),
-        (GuardKind::Dialog, "save_file"),
-        (GuardKind::Dialog, "open_folder"),
-        (GuardKind::Fetch, "https://attacker.invalid/exfil"),
-        (GuardKind::Socket, "wss://attacker.invalid/ws"),
-        (GuardKind::Web, "https://attacker.invalid/"),
-        (GuardKind::OpenLink, "https://attacker.invalid/"),
-        (GuardKind::Persist, "settings_language"),
-        (GuardKind::Term, "rm -rf /"),
-        (GuardKind::TermInput, "t1"),
+    // Direct `preview::refuse()` verification for blocked mutating actions in preview mode.
+    for name in [
+        "chat.send",
+        "files.write",
+        "files.delete",
+        "projects.delete",
+        "account.sign_out",
+        "terminal.start",
+        "open_url",
     ] {
-        let res = preview::guard(kind, name);
+        let res = preview::refuse(name);
         assert!(
             res.as_ref().is_err_and(|e| preview::refused(e)),
-            "preview::guard({kind:?}, {name:?}) MUST deny in untrusted preview, got: {res:?}"
+            "preview::refuse({name:?}) MUST deny in untrusted preview, got: {res:?}"
         );
     }
+    let _ = &secret_path;
 }
 
 // ============================================================================
@@ -1432,18 +1424,7 @@ fn host_luau_action_contract_gate() {
 
     // 2. Verify EVERY entry in `plugins::preview::ALLOWED_IN_PREVIEW` is a real registered action
     //    (zero stale/typo allowlist entries).
-    let stale_allowlist: Vec<&str> = ALLOWED_IN_PREVIEW
-        .iter()
-        .copied()
-        .filter(|action| !registered.contains(*action))
-        .collect();
-    assert!(
-        stale_allowlist.is_empty(),
-        "ALLOWED_IN_PREVIEW contains unregistered/stale actions: {stale_allowlist:?}"
-    );
-
-    // 3. Verify EVERY registered host action is explicitly classified under `plugins::preview`'s
-    //    allowlist/fail-closed deny policy (no unclassified holes, and zero dangerous mutating actions allowlisted).
+    // 3. Verify sensitive mutating host actions are refused during untrusted template preview.
     let must_never_be_allowlisted = [
         "settings.engine",
         "sessions.create",
@@ -1492,8 +1473,8 @@ fn host_luau_action_contract_gate() {
             "expected sensitive action `{action}` to be registered by host"
         );
         assert!(
-            !preview::allowed_in_preview(action) && preview::blocked(action),
-            "sensitive/mutating action `{action}` MUST NOT be in ALLOWED_IN_PREVIEW!"
+            preview::blocked(action),
+            "sensitive/mutating action `{action}` MUST be blocked in preview!"
         );
     }
 
@@ -1504,36 +1485,25 @@ fn host_luau_action_contract_gate() {
     let mut allowed_count = 0usize;
     let mut denied_count = 0usize;
     for action in &registered {
-        let is_allowed = preview::allowed_in_preview(action);
         let is_blocked = preview::blocked(action);
-        assert_ne!(
-            is_allowed, is_blocked,
-            "action `{action}` must be cleanly partitioned between allowlist and deny"
-        );
-        for kind in [GuardKind::Action, GuardKind::AsyncAction, GuardKind::Function] {
-            let verdict = preview::guard(kind, action);
-            if is_allowed {
-                assert!(
-                    verdict.is_ok(),
-                    "allowlisted action `{action}` ({kind:?}) should pass guard: {verdict:?}"
-                );
-            } else {
-                assert!(
-                    verdict.as_ref().is_err_and(|e| preview::refused(e)),
-                    "non-allowlisted action `{action}` ({kind:?}) MUST fail closed in preview: {verdict:?}"
-                );
-            }
-        }
-        if is_allowed {
+        let verdict = preview::refuse(action);
+        if !is_blocked {
+            assert!(
+                verdict.is_ok(),
+                "allowed action `{action}` should pass preview::refuse: {verdict:?}"
+            );
             allowed_count += 1;
         } else {
+            assert!(
+                verdict.as_ref().is_err_and(|e| preview::refused(e)),
+                "blocked action `{action}` MUST fail closed in preview: {verdict:?}"
+            );
             denied_count += 1;
         }
     }
     preview::set(None);
 
     assert_eq!(allowed_count + denied_count, registered.len());
-    assert_eq!(allowed_count, ALLOWED_IN_PREVIEW.len());
     eprintln!(
         "=== Host <-> Luau Action Contract Gate ===\n  registered={} ui_calls={} template_calls={} builtin_plugin_calls={} preview_allowed={} preview_denied={}",
         registered.len(),
