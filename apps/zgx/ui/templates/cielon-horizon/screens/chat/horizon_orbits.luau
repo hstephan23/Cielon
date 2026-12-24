@@ -420,6 +420,34 @@ local function bearing(i: number, count: number): number
 	return ({ -2, -1, 2, 1, 0, 3, -3, 4 })[i] * TAU / count
 end
 
+-- The preview lives in the stationary pane. Give it a rectangle entirely
+-- outside the projected station, so growing text can't cover the pointer.
+function M.preview_bounds(p: { x: number, y: number, w: number, h: number }, dx: number, dy: number, w: number, h: number)
+	local inset, gap = 10, 12
+	local x, y = p.x + dx, p.y + dy
+	local above, below = y - gap - inset, h - inset - y - p.h - gap
+	local left, right = x - gap - inset, w - inset - x - p.w - gap
+	local width = math.min(352, math.max(0, w - 2 * inset))
+	local height = math.min(224, math.max(0, h - 2 * inset))
+	local function centered(mid: number, size: number, limit: number): number
+		return math.clamp(mid - size / 2, inset, math.max(inset, limit - inset - size))
+	end
+	if math.max(above, below) < height and math.max(left, right) >= 228 then
+		width = math.min(width, math.max(left, right))
+		return {
+			x = if right >= left then x + p.w + gap else x - gap - width,
+			y = centered(y + p.h / 2, height, h),
+			w = width, h = height, align = "center",
+		}
+	end
+	height = math.min(height, math.max(0, above, below))
+	return {
+		x = centered(x + p.w / 2, width, w),
+		y = if above >= below then y - gap - height else y + p.h + gap,
+		w = width, h = height, align = if above >= below then "end" else "start",
+	}
+end
+
 type OrbitBounds = {
 	cx: number, cy: number, rx: number, ry: number,
 	w: number, h: number, diameter: number, count: number,

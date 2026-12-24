@@ -1122,7 +1122,7 @@ pub(crate) fn install_with_runtime(runtime: &zgx::reactive::Runtime, host: &Scri
             };
             match (id, args.field("frozen").is_some_and(Value::truthy)) {
                 (Some(id), true) => view.open_frozen(id, args.field("chat").map(text).filter(|s| !s.is_empty())),
-                (id, _) => view.open_chat(id),
+                (id, _) => view.open_chat_with_options(id, args.field("preview").is_some_and(Value::truthy)),
             }
         });
     }
@@ -3050,7 +3050,11 @@ impl Chats {
         }
     }
 
-    fn marks_seen(&self, id: &str) -> bool {
+    fn marks_seen(&self, id: &str, preview: bool) -> bool {
+        // A transient preview subscribes without acknowledging unread activity.
+        if preview {
+            return false;
+        }
         let chats = self.chats.borrow();
         let Some(chat) = chats.get(id) else { return true };
         let session = self.sessions.borrow().get(id).cloned().unwrap_or(Json::Null);
@@ -3600,6 +3604,10 @@ impl View {
     }
 
     fn open_chat(self: &Rc<Self>, id: Option<String>) {
+        self.open_chat_with_options(id, false);
+    }
+
+    fn open_chat_with_options(self: &Rc<Self>, id: Option<String>, preview: bool) {
         let same = self.open.borrow().as_ref().map(|o| o.id.clone()) == id;
         if same {
             if self.is_main {
@@ -3637,7 +3645,7 @@ impl View {
             }
         });
         if let Some(id) = open_id
-            .filter(|id| chats.marks_seen(id) && !crate::multiplayer::share_for(id).is_some_and(|s| s.role == "viewer" || s.frozen))
+            .filter(|id| chats.marks_seen(id, preview) && !crate::multiplayer::share_for(id).is_some_and(|s| s.role == "viewer" || s.frozen))
         {
             engine::get().spawn(async move {
                 let _ = engine::get().call("Mutate", json!({ "op": "markChatSeen", "chatId": id })).await;
@@ -9182,6 +9190,16 @@ mod tests {
         assert!(["Nov", "Dec"].contains(&month), "{at}");
         assert!(rest.ends_with(" AM") || rest.ends_with(" PM"), "{at}");
         assert_eq!(super::stamp(0), None);
+    }
+
+    #[test]
+    fn preview_lane_preserves_unread_activity_until_the_chat_is_opened() {
+        let chats = super::Chats::default();
+        let unread = serde_json::json!({ "lastSeenAt": 1_000, "lastMessageAt": 2_000 });
+        chats.chats.borrow_mut().insert("worker".into(), unread);
+        assert!(!chats.marks_seen("worker", true));
+        assert!(chats.marks_seen("worker", false));
+        assert!(!chats.marks_seen("still-loading", true));
     }
 
     #[test]
