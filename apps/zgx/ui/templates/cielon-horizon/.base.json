@@ -21,7 +21,7 @@
   "screens/chat/horizon_deck.luau": "bd60acb658c79e45",
   "screens/chat/horizon_orbits.luau": "bd60acb658c79e45",
   "screens/panel/init.luau": "f195bbb13a46a875",
-  "screens/settings/template_appearance.luau": "c70f288ebe1a0cef",
+  "screens/settings/template_appearance.luau": "71596ccd12d5b0f1",
   "screens/shell/constellation.luau": "bd60acb658c79e45",
   "screens/shell/init.luau": "e9395fe71b8af8d9",
   "screens/shell/mission_cards.luau": "bd60acb658c79e45",

@@ -9,6 +9,10 @@ local splits = require("@app/screens/shell/split")
 
 local M = {}
 
+-- Shared state survives switching templates. Start each shell with Activity
+-- available before a template applies its sidebar mode.
+ui.shared("shell.sidebar_hidden", false):set(false)
+
 M.on = ui.persist("shell_sidebar_activity", true)
 M.working_shelf = ui.persist("activity_working_shelf", true)
 M.archive_after = ui.persist("activity_archive_after", 0)

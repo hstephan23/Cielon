@@ -1463,6 +1463,59 @@
         "terms": "glass translucent opaque transparency blur vibrancy material",
         "description": "The desktop shows through the window. Off, it's solid."
       },
+      "horizon": {
+        "title": "Horizon",
+        "apply": "Apply",
+        "glow": "Ambient glow",
+        "floating_dock": "Floating dock",
+        "dock_shortcuts": "Dock shortcuts",
+        "sidebar_mode": {
+          "label": "Sidebar mode",
+          "description": "Hide the sidebar, show a narrow rail, or keep the full sidebar open.",
+          "terms": "hidden rail pinned pin drawer constellation",
+          "hidden": "Hidden",
+          "rail": "Rail",
+          "pinned": "Pinned"
+        },
+        "dock_in_chats": {
+          "label": "Show floating dock in chats",
+          "description": "Keep the dock visible in chats and Navigator workspaces.",
+          "terms": "navigator workspace show hide dock"
+        },
+        "dock_wave": {
+          "label": "Wave magnification",
+          "description": "Enlarge nearby dock icons as you move the pointer over them.",
+          "terms": "floating dock hover zoom icons animation"
+        },
+        "ambient_glow": {
+          "label": "Ambient sky glow",
+          "description": "Adjust the brightness of the sky in Mission Control.",
+          "terms": "ambient glow brightness mission control background"
+        },
+        "dock_navigators": {
+          "label": "Navigators",
+          "terms": "horizon floating dock shortcuts fleet observatory"
+        },
+        "dock_chats": {
+          "label": "Conversations",
+          "terms": "horizon floating dock shortcuts recent chats"
+        },
+        "dock_settings": {
+          "label": "Settings",
+          "terms": "horizon floating dock shortcuts preferences"
+        },
+        "motion_style": {
+          "label": "Motion style",
+          "terms": "horizon animation movement transitions minimal balanced expressive",
+          "minimal": "Minimal",
+          "balanced": "Balanced",
+          "expressive": "Expressive",
+          "minimal_description": "Keep state changes clear with minimal movement.",
+          "balanced_description": "Use brief transitions to follow navigation and task progress.",
+          "expressive_description": "Add more depth, longer transitions and livelier portraits.",
+          "reduced": "Reduce motion is on. Your choice will apply when it’s off."
+        }
+      },
       "liquid": {
         "title": "Cielon Liquid",
         "reset": "Reset to defaults",
@@ -3025,7 +3078,7 @@
     },
     "activity": {
       "title": "Activity",
-      "terms": "activity inbox sidebar working sleep asleep snooze archive auto-archive idle",
+      "terms": "activity inbox sidebar working archive auto-archive idle",
       "description": "See requests for your attention first, followed by running and recent chats. Asleep and archived chats stay at the bottom.",
       "view": {
         "label": "Activity sidebar",
@@ -3037,11 +3090,6 @@
         "label": "Group running chats",
         "description": "Show chats that are working or waiting on background tasks in Running. Turn this off to keep them in Recent.",
         "terms": "running agent shelf"
-      },
-      "sleep": {
-        "label": "Sleep",
-        "description": "Right-click a chat and choose Sleep to put it in Asleep until a time you pick, on every device. It wakes early if it asks you something, needs an approval or fails, and comes back to the top.",
-        "terms": "snooze later remind wake"
       },
       "archive_section": "Archiving",
       "archive_after": {
@@ -3536,6 +3584,9 @@
     "title_bar": {
       "hide_details": "Hide session details",
       "show_details": "Show session details",
+      "needs_attention": "Needs your attention",
+      "notifications_empty": "You're all caught up",
+      "org_inbox": "Org inbox",
       "panel": "Panel",
       "panel_tooltip": "Panel  {key}"
     },
@@ -3598,6 +3649,7 @@
         "router_forward": "Forward",
         "shell_shortcuts": "Keyboard shortcuts",
         "horizon_mission_control": "Mission Control",
+        "horizon_notifications": "Notifications",
         "horizon_navigator": "New Navigator",
         "horizon_toggle_deck": "Toggle Fleet Observatory",
         "horizon_toggle_mission": "Toggle Mission Board",

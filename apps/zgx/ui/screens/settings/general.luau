@@ -13,6 +13,7 @@ local keys = require("@app/screens/shell/keys")
 
 local storage = require("@app/screens/settings/worktree_storage")
 local activity_page = require("@app/screens/settings/activity")
+local sidebar_hidden = ui.shared("shell.sidebar_hidden", false)
 local files_page = require("@app/screens/settings/files")
 
 local M = {}
@@ -41,13 +42,18 @@ do
 		{ key = "worktree_storage", title = ui.t("settings.storage.enable"), section = ui.t("settings.storage.title"), tab = "files_git", terms = ui.t("settings.storage.terms") },
 		{ key = "worktrees", title = ui.t("settings.general.worktrees.label"), section = ui.t("settings.general.git"), tab = "files_git", terms = ui.t("settings.general.worktrees.terms") },
 	}
-	for _, r in activity_page.SEARCH_ROWS do
-		table.insert(rows, r)
-	end
-	for _, r in files_page.SEARCH_ROWS do
-		table.insert(rows, r)
-	end
-	search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"), rows)
+	ui.effect(function()
+		local visible = table.clone(rows)
+		if not sidebar_hidden:get() then
+			for _, r in activity_page.SEARCH_ROWS do
+				table.insert(visible, r)
+			end
+		end
+		for _, r in files_page.SEARCH_ROWS do
+			table.insert(visible, r)
+		end
+		search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"), visible)
+	end)
 	search.on_open(M.ID, function(hit: search.Hit)
 		if hit.tab then
 			M.tab:set(hit.tab)
@@ -329,7 +335,9 @@ local function behavior_tab(): Node
 				}),
 			},
 		},
-		activity_page.sections(),
+		ui.show(function(): boolean
+			return not sidebar_hidden:get()
+		end, activity_page.sections),
 		ds.Settings.Section {
 			ds.Settings.Group {
 				row("thread_naming", {

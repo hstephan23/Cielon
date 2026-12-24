@@ -13,7 +13,6 @@ M.SEARCH_ROWS = {
 	{ key = "activity", title = ui.t("settings.activity.title"), section = ui.t("settings.general.tabs.behavior"), tab = "behavior", terms = ui.t("settings.activity.terms") },
 	{ key = "view", title = ui.t("settings.activity.view.label"), section = ui.t("settings.activity.title"), tab = "behavior", terms = ui.t("settings.activity.view.terms") },
 	{ key = "working", title = ui.t("settings.activity.working.label"), section = ui.t("settings.activity.title"), tab = "behavior", terms = ui.t("settings.activity.working.terms") },
-	{ key = "sleep", title = ui.t("settings.activity.sleep.label"), section = ui.t("settings.activity.title"), tab = "behavior", terms = ui.t("settings.activity.sleep.terms") },
 	{ key = "archive_after", title = ui.t("settings.activity.archive_after.label"), section = ui.t("settings.activity.title"), tab = "behavior", terms = ui.t("settings.activity.archive_after.terms") },
 }
 
@@ -66,10 +65,6 @@ function M.sections(): Node
 					label = ui.t("settings.activity.working.label"),
 					description = ui.t("settings.activity.working.description"),
 					control = ds.Switch { value = activity.working_shelf, label = ui.t("settings.activity.working.label") },
-				}),
-				while_on("sleep", {
-					label = ui.t("settings.activity.sleep.label"),
-					description = ui.t("settings.activity.sleep.description"),
 				}),
 				while_on("archive_after", {
 					label = ui.t("settings.activity.archive_after.label"),

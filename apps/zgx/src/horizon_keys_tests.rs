@@ -175,6 +175,7 @@ fn horizon_and_core_default_shortcuts_have_zero_collisions_and_valid_menu_bar() 
         ("router.forward", forward),
         ("shell.shortcuts", "cmd+shift+/"),
         ("horizon.mission_control", "cmd+shift+h"),
+        ("horizon.notifications", "cmd+shift+u"),
         ("horizon.navigator", "cmd+alt+n"),
         ("horizon.toggle_deck", "cmd+shift+d"),
         ("horizon.toggle_mission", "cmd+shift+m"),
@@ -217,6 +218,24 @@ fn horizon_hotkeys_execute_end_to_end() {
     // Mission Control (cmd+shift+h)
     assert_eq!(w.press("cmd+shift+h").as_deref(), Some("horizon.mission_control"));
     assert!(w.app.find("#mission-control").is_some(), "cmd+shift+h opens Mission Control");
+
+    // Notifications toggles the same panel as the title bar, including regular chat requests.
+    assert_eq!(w.press("cmd+shift+u").as_deref(), Some("horizon.notifications"));
+    assert!(w.app.shown("#horizon-notifications-popover"));
+    assert!(w.app.find("#horizon-notification-b1 >> \"Needs input\"").is_some());
+    w.press("cmd+shift+u");
+    assert_eq!(w.state("horizon_notifications_open"), Value::Bool(false), "{:?}", w.app.error());
+    assert!(!w.app.shown("#horizon-notifications-popover"));
+    w.app.click("#horizon-notifications");
+    w.app.frames(20);
+    w.app.click("#horizon-notification-b1");
+    w.app.frames(25);
+    assert_eq!(w.route(), "/session/b1");
+    assert_eq!(w.press("cmd+shift+u").as_deref(), Some("horizon.notifications"));
+    w.app.click("#horizon-notifications-mission");
+    w.app.frames(25);
+    assert!(w.app.shown("#mission-control"));
+    assert!(!w.app.shown("#horizon-notifications-popover"));
 
     // New Navigator (cmd+alt+n)
     assert_eq!(w.press("cmd+alt+n").as_deref(), Some("horizon.navigator"));
@@ -321,6 +340,55 @@ fn horizon_hotkeys_execute_end_to_end() {
 }
 
 #[test]
+fn horizon_notification_and_navigator_tooltips_follow_the_current_shortcuts() {
+    let mut w = HorizonWindow::mount();
+    let map = Value::from_json(r#"{"horizon.notifications":"shift+cmd+y","horizon.toggle_deck":"shift+cmd+x"}"#).unwrap();
+    w.app.host.set_state("shell_keymap", map).unwrap();
+    w.app.frames(20);
+    w.rebind_keymap();
+    let modifiers = if cfg!(target_os = "macos") { "⇧⌘" } else { "Ctrl+Shift+" };
+    for (target, label, key) in [
+        ("#mission-dock-navigators", "Navigators", "X"),
+        ("#horizon-notifications", "Notifications", "Y"),
+    ] {
+        w.app.hover(target);
+        let hint = format!("{label} ({modifiers}{key})");
+        assert!(w.app.wait_until(|app| app.texts().contains(&hint)), "missing {hint}");
+    }
+    assert_eq!(w.press("cmd+shift+y").as_deref(), Some("horizon.notifications"));
+    assert!(w.app.shown("#horizon-notifications-popover"));
+    w.press("cmd+shift+u");
+    assert!(w.app.shown("#horizon-notifications-popover"));
+    w.press("cmd+shift+y");
+    assert!(!w.app.shown("#horizon-notifications-popover"));
+    assert_eq!(w.app.error(), None);
+}
+
+#[test]
+fn horizon_deck_shortcut_uses_the_latest_fleet_from_home_mission_control_and_regular_chats() {
+    let mut w = HorizonWindow::mount();
+    assert_eq!(w.press("cmd+shift+d").as_deref(), Some("horizon.toggle_deck"));
+    assert_eq!(w.state("navigator_new_kind"), Value::from("navigator"));
+    assert!(w.app.host.run_command("navigator_chats"));
+    w.app.frames(25);
+    for origin in ["cmd+n", "cmd+shift+h", "cmd+shift+o"] {
+        w.press(origin);
+        if origin == "cmd+shift+o" {
+            w.app.click("#mission-recent-a2");
+            w.app.frames(25);
+            assert_eq!(w.route(), "/session/a2");
+        }
+        assert_eq!(w.press("cmd+shift+d").as_deref(), Some("horizon.toggle_deck"));
+        assert_eq!(w.route(), "/session/nav1");
+        assert!(w.app.shown("#horizon-observatory"));
+        assert_eq!(w.press("cmd+shift+d").as_deref(), Some("horizon.toggle_deck"));
+        assert!(!w.app.shown("#horizon-observatory"));
+        assert_eq!(w.route(), "/session/nav1");
+    }
+    assert_eq!(w.app.error(), None);
+}
+
+#[test]
 fn horizon_settings_shortcuts_shows_section_rebinds_unbinds_and_resets() {
     let mut w = HorizonWindow::mount();
     w.app.ui.scene.borrow_mut().resize(W, 3800.);
@@ -334,6 +402,7 @@ fn horizon_settings_shortcuts_shows_section_rebinds_unbinds_and_resets() {
     for expected in [
         "Horizon",
         "Mission Control",
+        "Notifications",
         "New Navigator",
         "Toggle Fleet Observatory",
         "Toggle Mission Board",

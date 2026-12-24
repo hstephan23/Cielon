@@ -26,8 +26,8 @@ local entries: { search.Row } = {
 	{ key = "theme_dark", title = ui.t("settings.appearance.theme.dark"), terms = ui.t("settings.appearance.theme.terms") },
 	{ key = "themes", title = ui.t("settings.appearance.theme.more"), terms = ui.t("settings.appearance.theme.terms") },
 	{ key = "accent", title = ui.t("settings.appearance.accent.label"), terms = ui.t("settings.appearance.accent.terms") },
+	{ key = "accented", title = ui.t("settings.appearance.accented.label"), terms = ui.t("settings.appearance.accented.terms") },
 	{ key = "reduce_motion", title = ui.t("settings.appearance.reduce_motion.label"), section = ui.t("settings.appearance.motion"), terms = ui.t("settings.appearance.reduce_motion.terms") },
-	{ key = "glass", title = ui.t("settings.appearance.glass.label"), terms = ui.t("settings.appearance.glass.terms") },
 	{ key = "interface_font", title = ui.t("settings.appearance.interface_font.label"), section = ui.t("settings.appearance.fonts"), terms = ui.t("settings.appearance.interface_font.terms") },
 	{ key = "text_size", title = ui.t("settings.appearance.text_size.label"), section = ui.t("settings.appearance.fonts"), terms = ui.t("settings.appearance.text_size.terms") },
 	{ key = "heavier_text", title = ui.t("settings.appearance.heavier_text.label"), section = ui.t("settings.appearance.fonts"), terms = ui.t("settings.appearance.heavier_text.terms") },
@@ -41,6 +41,9 @@ local entries: { search.Row } = {
 	{ key = "wallpaper_image", title = ui.t("settings.appearance.wallpaper.image.label"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.wallpaper.image.terms") },
 	{ key = "effect", title = ui.t("settings.appearance.effect.label"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.effect.terms") },
 }
+if extra.show_glass ~= false then
+	table.insert(entries, { key = "glass", title = ui.t("settings.appearance.glass.label"), terms = ui.t("settings.appearance.glass.terms") })
+end
 for _, entry in extra.entries do
 	table.insert(entries, entry)
 end
@@ -331,6 +334,19 @@ ui.effect(function()
 end)
 
 function M.view(): Node
+	local switches: { Node } = {}
+	if extra.show_glass ~= false then
+		table.insert(switches, row("glass", {
+			label = ui.t("settings.appearance.glass.label"),
+			description = ui.t("settings.appearance.glass.description"),
+			control = ds.Switch { value = material.frosted, label = ui.t("settings.appearance.glass.label") },
+		}))
+	end
+	table.insert(switches, row("accented", {
+		label = ui.t("settings.appearance.accented.label"),
+		description = ui.t("settings.appearance.accented.description"),
+		control = ds.Switch { value = ds.look.accented, label = ui.t("settings.appearance.accented.label") },
+	}))
 	return ds.Settings.Page {
 		title = ui.t("settings.appearance.title"),
 		description = ui.t("settings.appearance.description"),
@@ -357,16 +373,7 @@ function M.view(): Node
 					end,
 					control = ds.AppearancePicker.Accents { value = ds.look.accent },
 				}),
-				row("glass", {
-					label = ui.t("settings.appearance.glass.label"),
-					description = ui.t("settings.appearance.glass.description"),
-					control = ds.Switch { value = material.frosted, label = ui.t("settings.appearance.glass.label") },
-				}),
-				row("accented", {
-					label = ui.t("settings.appearance.accented.label"),
-					description = ui.t("settings.appearance.accented.description"),
-					control = ds.Switch { value = ds.look.accented, label = ui.t("settings.appearance.accented.label") },
-				}),
+				table.unpack(switches),
 			},
 			if extra.section then extra.section() else nil,
 		},
@@ -383,6 +390,7 @@ function M.view(): Node
 					end,
 					control = ds.Switch { value = motion.reduce, label = ui.t("settings.appearance.reduce_motion.label") },
 				}),
+				if extra.motion_rows then extra.motion_rows() else nil,
 			},
 		},
 		ds.Settings.Section {

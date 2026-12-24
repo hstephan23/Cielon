@@ -30,7 +30,7 @@ pub const OFFICIAL: &[Official] = &[
     Official {
         id: "cielon-horizon",
         name: "Cielon Horizon",
-        description: "Mission Control with live decisions, a customizable floating dock, and Navigator chats that orbit their captain.",
+        description: "Mission Control with live decisions, a customizable floating dock, and worker chats that orbit their Navigator.",
     },
 ];
 

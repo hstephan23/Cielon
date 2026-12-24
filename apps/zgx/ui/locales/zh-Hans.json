@@ -1463,6 +1463,59 @@
         "terms": "玻璃 半透明 不透明 透明 模糊 材质 glass translucent opaque transparency blur vibrancy material",
         "description": "透过窗口显示桌面。关闭时窗口不透明。"
       },
+      "horizon": {
+        "title": "Horizon",
+        "apply": "应用",
+        "glow": "环境光晕",
+        "floating_dock": "浮动程序坞",
+        "dock_shortcuts": "程序坞快捷方式",
+        "sidebar_mode": {
+          "label": "侧边栏模式",
+          "description": "隐藏侧边栏、仅显示窄栏，或始终展开完整侧边栏。",
+          "terms": "隐藏 窄栏 固定 抽屉 星座 sidebar mode hidden rail pinned",
+          "hidden": "隐藏",
+          "rail": "窄栏",
+          "pinned": "固定"
+        },
+        "dock_in_chats": {
+          "label": "在对话中显示浮动程序坞",
+          "description": "在对话和导航员工作区中始终显示程序坞。",
+          "terms": "导航员 工作区 显示 隐藏 程序坞 floating dock chats"
+        },
+        "dock_wave": {
+          "label": "波浪放大",
+          "description": "指针滑过程序坞时，放大附近的图标。",
+          "terms": "浮动 程序坞 悬停 放大 图标 动画 wave magnification dock hover zoom"
+        },
+        "ambient_glow": {
+          "label": "天空环境光晕",
+          "description": "调整任务控制台的天空亮度。",
+          "terms": "环境光 光晕 亮度 任务控制台 背景 ambient sky glow mission control"
+        },
+        "dock_navigators": {
+          "label": "导航员",
+          "terms": "浮动 程序坞 快捷方式 舰队 观测台 horizon dock shortcuts navigators"
+        },
+        "dock_chats": {
+          "label": "对话",
+          "terms": "浮动 程序坞 快捷方式 最近 会话 horizon dock shortcuts conversations chats"
+        },
+        "dock_settings": {
+          "label": "设置",
+          "terms": "浮动 程序坞 快捷方式 偏好设置 horizon dock shortcuts settings"
+        },
+        "motion_style": {
+          "label": "动效风格",
+          "terms": "动效 动画 移动 过渡 极简 均衡 生动 horizon motion style minimal balanced expressive",
+          "minimal": "极简",
+          "balanced": "均衡",
+          "expressive": "生动",
+          "minimal_description": "用最少的动效清晰呈现状态变化。",
+          "balanced_description": "通过简短的过渡动画显示导航变化和任务进度。",
+          "expressive_description": "增强层次感，延长过渡动画，让头像更生动。",
+          "reduced": "已开启“减弱动态效果”。关闭后，你的选择将生效。"
+        }
+      },
       "liquid": {
         "title": "Cielon Liquid",
         "reset": "恢复默认设置",
@@ -3025,7 +3078,7 @@
     },
     "activity": {
       "title": "动态",
-      "terms": "动态 收件箱 侧边栏 进行中 休眠 稍后 归档 自动归档 闲置",
+      "terms": "动态 收件箱 侧边栏 进行中 归档 自动归档 闲置",
       "description": "优先显示需要你处理的会话，然后是进行中和最近的会话。休眠和已归档的会话收起在列表末尾。",
       "view": {
         "label": "动态侧边栏",
@@ -3037,11 +3090,6 @@
         "label": "单独显示进行中的会话",
         "description": "在“进行中”里显示正在工作或等待后台任务的会话。关闭后，它们会与最近的会话一起显示。",
         "terms": "运行 代理 分组"
-      },
-      "sleep": {
-        "label": "休眠",
-        "description": "右键点击会话并选择“休眠”，它会在所有设备上进入“已休眠”直到你选的时间。如果它向你提问、需要批准或失败，会提前唤醒并回到顶部。",
-        "terms": "稍后 提醒 唤醒"
       },
       "archive_section": "归档",
       "archive_after": {
@@ -3536,6 +3584,9 @@
     "title_bar": {
       "hide_details": "隐藏会话详情",
       "show_details": "显示会话详情",
+      "needs_attention": "需要你处理",
+      "notifications_empty": "你已查看全部通知",
+      "org_inbox": "组织收件箱",
       "panel": "面板",
       "panel_tooltip": "面板  {key}"
     },
@@ -3598,6 +3649,7 @@
         "router_forward": "前进",
         "shell_shortcuts": "快捷键",
         "horizon_mission_control": "任务控制台",
+        "horizon_notifications": "通知",
         "horizon_navigator": "新建导航员",
         "horizon_toggle_deck": "切换舰队总览",
         "horizon_toggle_mission": "切换任务面板",

@@ -466,9 +466,10 @@ return function(): Node
 		menu = if deck_key then deck_key.menu else "View",
 		key = keys.key("horizon.toggle_deck"),
 		run = function()
-			local deck: any = boundary.load("@app/screens/chat/horizon_deck")
-			if deck and deck.active_nav_id and deck.active_nav_id:peek() ~= nil and deck.toggle_observatory then
-				deck.toggle_observatory()
+			if HorizonDeck.active_nav_id:peek() then
+				HorizonDeck.toggle_observatory()
+			else
+				Control.open_latest_navigator()
 			end
 		end,
 	}

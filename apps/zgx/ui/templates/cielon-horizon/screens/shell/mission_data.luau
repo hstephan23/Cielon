@@ -82,9 +82,12 @@ function M.snapshot(project_id: string?): any
 		local title = text(root.title) or (if owner then "Navigator" else "Untitled chat")
 		local config = if type(root.navigator) == "table" then root.navigator else nil
 		local avatar, name = "", ""
+		local avatar_src, palette
 		if owner then
 			local spec = navigator.avatar_for((config and text(config.avatar)) or root.navigator_avatar, owner)
 			avatar = spec.id
+			avatar_src = spec.src
+			palette = navigator.chat_palette(root, config)
 			name = navigator.chat_name(root, config)
 		end
 
@@ -134,6 +137,8 @@ function M.snapshot(project_id: string?): any
 				owner = owner,
 				name = if owner then name else text(c.harness_name) or text(c.harness) or "Chat",
 				avatar = avatar,
+				avatar_src = avatar_src,
+				palette = palette,
 				mark = mark,
 				title = chat_title,
 				detail = if c == root then project else title,
@@ -162,7 +167,7 @@ function M.snapshot(project_id: string?): any
 			table.insert(cards, {
 				id = owner, name = name, avatar = avatar, title = title, project = project,
 				custom_name = raw_name, accent_hue = navigator.chat_accent_hue(root, config),
-				palette = navigator.chat_palette(root, config), nav_config = config, project_id = root.project,
+				palette = palette, nav_config = config, project_id = root.project,
 				count = math.max(count, (root.running_subagents or 0) + (root.working_side_chats or 0)), marks = marks, updated = updated,
 				status = if need then LABELS[need] elseif working then "Working" else LABELS[root.status or ""] or "Idle",
 				needs = need ~= nil, working = working,
@@ -177,5 +182,9 @@ function M.snapshot(project_id: string?): any
 	table.sort(agents, recent)
 	return { projects = projects, cards = cards, decisions = decisions, agents = agents }
 end
+
+-- The dock and title bar follow every visible project, including when
+-- Mission Control is narrowed to just one of them.
+M.all = ui.computed(function() return M.snapshot(nil) end)
 
 return M

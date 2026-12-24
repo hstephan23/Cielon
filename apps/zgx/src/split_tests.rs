@@ -555,6 +555,19 @@ fn horizon_fill(app: &mut TestApp, selector: &str) -> Color {
     }
 }
 
+fn horizon_icon_color(app: &mut TestApp, selector: &str) -> Color {
+    let button = app.target(selector).unwrap();
+    let scene = app.ui.scene.borrow();
+    let mut ink = None;
+    scene.walk(button, |item| {
+        if let NodeKind::Svg(svg) = scene.kind(item.id) {
+            ink = svg.color();
+        }
+        true
+    });
+    ink.unwrap_or_else(|| panic!("{selector} has no tinted icon"))
+}
+
 #[test]
 fn cielon_horizon_solid_composer_blends_the_selected_palette() {
     let root = scratch("horizon-composer");
@@ -591,53 +604,62 @@ fn cielon_horizon_solid_composer_blends_the_selected_palette() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
+fn open_appearance(app: &mut TestApp) {
+    assert!(app.host.run_command("shell.settings"));
+    app.frames(25);
+    app.click("#settings-nav >> role:tab \"Appearance\"");
+    app.frames(25);
+    assert!(app.shown("#setting-accented"), "{:?}", app.error());
+}
+
 #[test]
-fn cielon_horizon_mission_control_follows_the_theme_unless_a_swatch_is_selected() {
-    use zgx::theme::tok;
+fn cielon_horizon_mission_control_follows_the_app_accent() {
+    use zgx::theme::{tok, token};
     let root = scratch("mission-accent");
     let t = root.join("templates");
     live::sync_zeron(&ui(), &t).unwrap();
     let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
-    assert!(app.host.run_command("horizon.mission_control"));
-    assert_eq!(state_of(&app, "mission_accent"), zgx_script::Value::from(""));
     let theme = app.ui.theme().clone();
-    let check = |app: &mut TestApp, bg: Color, ink: Color| {
+    let check = |app: &mut TestApp, bg: Color| {
         assert_eq!(horizon_fill(app, "#mission-dock-face-new"), bg);
-        let button = app.target("#mission-dock-new").unwrap();
+        assert_eq!(horizon_icon_color(app, "#mission-dock-new"), theme.color(tok::ACCENT_TEXT));
         let sky = app.target("#mission-sky").unwrap();
-        let scene = app.ui.scene.borrow();
-        let mut icon = None;
-        scene.walk(button, |item| {
-            if let NodeKind::Svg(svg) = scene.kind(item.id) {
-                icon = svg.color();
-            }
-            true
-        });
-        assert_eq!(icon, Some(ink));
         let rgba = [bg.0, bg.1, bg.2, bg.3].map(|v| v as f32 / 255.);
-        assert_eq!(scene.shader_uniforms(sky).params[0], rgba);
+        assert_eq!(app.ui.scene.borrow().shader_uniforms(sky).params[0], rgba);
     };
+    assert!(app.host.run_command("horizon.mission_control"));
     for id in ["cielon-dark", "cielon-light"] {
         horizon_palette(&app, id);
-        check(&mut app, theme.color(tok::ACCENT), theme.color(tok::ACCENT_TEXT));
+        check(&mut app, theme.color(tok::ACCENT));
     }
-    let select = |app: &mut TestApp, swatch: &str| {
-        assert!(app.host.run_command("horizon.design"));
-        app.frames(25);
-        assert_eq!(horizon_fill(app, "#mission-swatch-0"), app.ui.theme().color(tok::ACCENT));
-        for i in 1..=6 {
-            assert!(app.find(&format!("#mission-swatch-{i}")).is_some());
-        }
-        app.click(swatch);
-        app.click("#mission-apply");
-        app.frames(25);
-    };
-    select(&mut app, "#mission-swatch-3");
-    check(&mut app, Color(0x8f, 0xde, 0xd5, 255), Color(0x12, 0x14, 0x1d, 255));
-    select(&mut app, "#mission-swatch-0");
-    assert_eq!(state_of(&app, "mission_accent"), zgx_script::Value::from(""));
-    check(&mut app, theme.color(tok::ACCENT), theme.color(tok::ACCENT_TEXT));
-    assert!(app.error().is_none(), "{:?}", app.error());
+    open_appearance(&mut app);
+    app.click("#setting-accent >> role:radio \"Orange\"");
+    assert_eq!(state_of(&app, "accent"), "orange".into());
+    assert!(app.host.run_command("horizon.mission_control"));
+    for id in ["cielon-light", "cielon-dark"] {
+        horizon_palette(&app, id);
+        let orange = theme.get(token("zeron.accents.orange")).color().unwrap();
+        assert_ne!(orange, theme.color(tok::ACCENT));
+        check(&mut app, orange);
+    }
+    // Check live updates while the same dock and sky remain mounted.
+    app.host.set_state("accent", "pink".into()).unwrap();
+    app.frames(25);
+    check(&mut app, theme.get(token("zeron.accents.pink")).color().unwrap());
+    assert!(app.host.run_command("horizon.design"));
+    app.frames(25);
+    assert!(app.shown("#mission-design"));
+    for i in 0..=6 {
+        assert!(app.find(&format!("#mission-swatch-{i}")).is_none());
+    }
+    app.click("#mission-apply");
+    app.frames(25);
+    assert_eq!(state_of(&app, "accent"), "pink".into());
+    check(&mut app, theme.get(token("zeron.accents.pink")).color().unwrap());
+    app.host.set_state("accent", "default".into()).unwrap();
+    app.frames(25);
+    check(&mut app, theme.color(tok::ACCENT));
+    assert_eq!(app.error(), None);
 }
 
 fn assert_horizon_dock_only(app: &mut TestApp) {
@@ -726,7 +748,7 @@ fn cielon_horizon_mission_dock_wave_keeps_click_targets_still() {
     let button = app.find("#mission-dock-new").unwrap();
     let hit = app.ui.scene.borrow().hit_bounds(button);
     let faces = |app: &mut TestApp| {
-        ["home", "projects", "new", "chats", "settings"].map(|id| {
+        ["home", "navigators", "new", "chats", "settings"].map(|id| {
             let face = app.find(&format!("#mission-dock-face-{id}")).unwrap();
             app.ui.scene.borrow().transformed_bounds(face)
         })
@@ -769,9 +791,20 @@ fn cielon_horizon_mission_dock_wave_respects_customization() {
     let root = scratch("mission-dock-custom");
     let t = root.join("templates");
     live::sync_zeron(&ui(), &t).unwrap();
-    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    let fixture = compose(&t, "cielon-horizon").join("shell_fixture.luau");
+    let storage = root.join("state");
+    let app = mount_at(&fixture, &storage);
+    let old = zgx_script::Value::from_json(r#"{"projects":true,"chats":true,"settings":true}"#).unwrap();
+    app.host.set_state("mission_dock_shortcuts", old).unwrap();
+    app.host.save();
+    drop(app);
+
+    let mut app = mount_at(&fixture, &storage);
+    assert!(state_of(&app, "mission_dock_shortcuts").field("navigators").is_none());
+    assert!(app.shown("#mission-dock-navigators"));
     assert!(app.host.run_command("horizon.design"));
     app.frames(25);
+    assert!(app.shown("#mission-dock-navigators"));
     app.click("#mission-show-wave");
     app.click("#mission-apply");
     app.frames(25);
@@ -787,14 +820,15 @@ fn cielon_horizon_mission_dock_wave_respects_customization() {
 
     assert!(app.host.run_command("horizon.design"));
     app.frames(25);
-    app.click("#mission-show-projects");
+    app.click("#mission-show-navigators");
     app.click("#mission-show-wave");
     app.click("#mission-apply");
     app.frames(25);
-    assert!(app.find("#mission-dock-projects").is_none());
+    assert!(app.find("#mission-dock-navigators").is_none());
+    assert_eq!(state_of(&app, "mission_dock_shortcuts").field("navigators"), Some(&false.into()));
     app.hover("#mission-dock-home");
     app.frames(22);
-    // With Projects hidden, Quick prompt should now be Home's immediate neighbor.
+    // With Navigators hidden, Quick prompt should now be Home's immediate neighbor.
     assert!(face_width(&mut app) > rest * 1.1);
     app.hover("#mission-dock-new");
     app.frames(22);
@@ -909,6 +943,195 @@ fn horizon_navigators(label: &str) -> (TestApp, serde_json::Value) {
     app.frames(35);
     assert!(app.error().is_none(), "{:?}", app.error());
     (app, now)
+}
+
+#[test]
+fn cielon_horizon_navigators_dock_opens_latest_visible_then_keeps_the_active_fleet() {
+    use zgx::theme::tok;
+    let (mut app, mut now) = horizon_navigators("mission-dock-latest");
+    now["chats"][1]["updated"] = 10.into();
+    now["chats"][2]["updated"] = 20.into();
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    let allowed = zgx_script::Value::from_json(r#"{"nav1":true,"nav2":true}"#).unwrap();
+    app.host.set_state("screens/shell/streamer.luau::streamer_mode_allowed_chats", allowed).unwrap();
+    app.host.set_state("screens/shell/streamer.luau::streamer_mode_active", true.into()).unwrap();
+    app.frames(30);
+    let button = "#mission-dock-navigators";
+    let theme = app.ui.theme().clone();
+    assert_eq!(horizon_icon_color(&mut app, button), horizon_icon_color(&mut app, "#mission-dock-chats"));
+    app.click(button);
+    app.frames(40);
+    assert!(app.shown("#horizon-observatory"), "{:?}", app.error());
+    assert_eq!(state_of(&app, "fixture_open_chat"), "nav2".into());
+    pointer(&mut app, InputEvent::PointerMove { x: 5., y: 5. });
+    for id in ["cielon-dark", "cielon-light"] {
+        horizon_palette(&app, id);
+        assert_eq!(horizon_icon_color(&mut app, button), theme.color(tok::ACCENT));
+        assert_eq!(horizon_fill(&mut app, "#mission-dock-face-navigators"), theme.color(tok::HOVER));
+    }
+
+    // A newer update elsewhere must not displace the current Navigator.
+    now["chats"][0]["updated"] = 30.into();
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    app.frames(20);
+    app.click(button);
+    app.frames(25);
+    assert!(app.shown("#horizon-observatory"));
+    assert_eq!(state_of(&app, "fixture_open_chat"), "nav2".into());
+    assert!(app.host.run_command("horizon.toggle_deck"));
+    app.frames(30);
+    assert!(!app.shown("#horizon-observatory"));
+    app.click(button);
+    app.frames(35);
+    assert!(app.shown("#horizon-observatory"));
+    assert_eq!(state_of(&app, "fixture_open_chat"), "nav2".into());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn cielon_horizon_navigators_dock_starts_a_navigator_draft_without_a_fleet() {
+    let root = scratch("mission-dock-no-navigators");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    app.click("#mission-dock-home");
+    app.frames(25);
+    assert!(app.shown("#mission-empty"));
+    app.click("#mission-dock-navigators");
+    app.frames(30);
+    assert!(app.shown("#chat-home"));
+    assert_eq!(state_of(&app, "navigator_new_kind"), "navigator".into());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn cielon_horizon_notifications_and_dock_track_decisions_and_open_the_owning_chat() {
+    use zgx::theme::tok;
+    let (mut app, mut now) = horizon_navigators("mission-notifications");
+    let theme = app.ui.theme().clone();
+    let bell = "#horizon-notifications";
+    let badge = "#horizon-notifications-badge";
+    let panel = "#horizon-notifications-popover";
+    assert!(app.shown("#titlebar-actions >> #horizon-notifications"));
+    assert!(app.shown("#horizon-notifications-badge >> \"1\""));
+    assert_eq!(horizon_fill(&mut app, badge), theme.color(tok::WARNING));
+    let (button, count) = (app.bounds(bell), app.bounds(badge));
+    assert_eq!(count.height, 13.);
+    assert!(near(count.y, button.y - 2.) && near(count.x + count.width, button.x + button.width + 2.));
+    for id in ["home", "navigators"] {
+        let dot = format!("#mission-dock-badge-{id}");
+        let (face, mark) = (app.bounds(&format!("#mission-dock-face-{id}")), app.bounds(&dot));
+        assert_eq!((mark.width, mark.height), (7., 7.));
+        assert!(near(mark.y, face.y + 6.) && near(mark.x + mark.width, face.x + face.width - 6.));
+        assert_eq!(horizon_fill(&mut app, &dot), theme.color(tok::WARNING));
+    }
+
+    app.click(bell);
+    app.frames(25);
+    assert!(app.shown(panel), "{:?}", app.error());
+    assert_eq!(app.bounds(panel).width, 320.);
+    assert!(app.shown("#horizon-notifications-mission"));
+    assert!(!app.shown("#horizon-notifications-inbox"));
+    assert!(app.shown("#horizon-notifications-popover >> \"Needs your attention\""));
+    for text in ["Review changes", "Needs review", "Sage · Cielon"] {
+        assert!(app.shown(&format!("#horizon-notification-nav2 >> \"{text}\"")), "{text}");
+    }
+    assert_eq!(horizon_portrait_shift(&mut app, "#horizon-notification-nav2"), Some(-100));
+    app.click("#horizon-notification-nav2");
+    app.frames(35);
+    assert!(!app.shown(panel));
+    assert_eq!(state_of(&app, "fixture_open_chat"), "nav2".into());
+    assert!(!app.shown("#horizon-observatory"));
+
+    assert!(app.host.run_command("horizon.notifications"));
+    app.frames(25);
+    assert!(app.shown(panel));
+    now["chats"][1]["status"] = "done".into();
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    app.frames(25);
+    assert!(app.shown("#horizon-notifications-empty >> \"You're all caught up\""));
+    for gone in [badge, "#horizon-notification-nav2", "#horizon-notifications-mission", "#mission-dock-badge-home"] {
+        assert!(!app.shown(gone), "{gone}");
+    }
+    let working = "#mission-dock-badge-navigators";
+    assert_eq!(app.bounds(working).width, 6.);
+    assert_eq!(horizon_fill(&mut app, working), theme.color(tok::ACCENT));
+    now["chats"][0]["status"] = "done".into();
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    app.frames(25);
+    assert!(!app.shown(working));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn cielon_horizon_notifications_open_blocked_workers_in_their_own_fleet() {
+    let (mut app, mut now) = horizon_navigators("mission-notifications-worker");
+    now["children"]["nav3"] = serde_json::json!([
+        {"id": "worker", "parent": "nav3", "title": "Check references", "status": "blocked", "updated": 1}
+    ]);
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    app.frames(25);
+    app.click("#horizon-notifications");
+    app.frames(25);
+    assert!(app.shown("#horizon-notification-worker >> \"Blocked\""));
+    assert!(text_box(&mut app, "#horizon-notification-worker", "Draft notes").is_some());
+    app.click("#horizon-notification-worker");
+    app.frames(30);
+    assert_eq!(state_of(&app, "fixture_open_chat"), "worker".into());
+    assert!(!app.shown("#horizon-notifications-popover"));
+    assert!(!app.shown("#horizon-observatory"));
+    app.click("#mission-dock-navigators");
+    app.frames(35);
+    assert!(app.shown("#horizon-observatory"));
+    assert_eq!(state_of(&app, "fixture_open_chat"), "nav3".into());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn cielon_horizon_notifications_count_inbox_and_all_projects_but_respect_streamer_mode() {
+    use zgx::theme::tok;
+    let (mut app, mut now) = horizon_navigators("mission-notifications-inbox");
+    now["chats"][1]["project"] = serde_json::Value::Null;
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    assert!(app.host.run_command("settings_stub.sign_in"));
+    app.frames(25);
+    let inbox = serde_json::json!({"org_id":"org_1", "state":"ready", "unread_count":2, "notifications":[]});
+    app.host.set_state("multiplayer.inbox", crate::plugins::json_value(&inbox)).unwrap();
+    app.click("#mission-projects");
+    app.frames(20);
+    app.click("#mission-project-p");
+    app.frames(25);
+    assert!(!app.shown("#mission-review-nav2"));
+    assert!(app.shown("#mission-dock-badge-home"));
+    assert!(app.shown("#horizon-notifications-badge >> \"3\""));
+    app.click("#horizon-notifications");
+    app.frames(25);
+    assert!(app.shown("#horizon-notification-nav2"));
+    assert!(app.shown("#horizon-notifications-inbox >> \"2\""));
+    assert!(app.shown("#horizon-notifications-popover >> \"3\""));
+
+    let streamer = "screens/shell/streamer.luau::streamer_mode_active";
+    app.host.set_state(streamer, true.into()).unwrap();
+    app.frames(30);
+    assert!(!app.shown("#horizon-notifications-badge"));
+    assert!(!app.shown("#mission-dock-badge-home"));
+    assert!(!app.shown("#mission-dock-badge-navigators"));
+    assert!(!app.shown("#horizon-notifications-inbox"));
+    assert!(!app.shown("#horizon-notification-nav2"));
+    assert!(app.shown("#horizon-notifications-empty"));
+
+    now["chats"][1]["status"] = "done".into();
+    app.host.set_state("sessions", crate::plugins::json_value(&now)).unwrap();
+    app.host.set_state(streamer, false.into()).unwrap();
+    app.frames(30);
+    assert!(!app.shown("#horizon-notifications-empty"));
+    assert!(app.shown("#horizon-notifications-badge >> \"2\""));
+    assert_eq!(horizon_fill(&mut app, "#horizon-notifications-badge"), app.ui.theme().color(tok::ACCENT));
+    app.click("#horizon-notifications-inbox");
+    app.frames(30);
+    assert!(!app.shown("#horizon-notifications-popover"));
+    assert!(app.shown("#inbox-modal-body"), "{:?}", app.error());
+    assert_eq!(app.error(), None);
 }
 
 #[test]
@@ -2035,6 +2258,239 @@ fn cielon_horizon_constellation_rail_caps_idle_navigators_with_overflow_pill() {
     app.frames(35);
     assert!(app.bounds("#shell-sidebar").width > 200., "clicking sidebar action in popover opens full sidebar drawer");
     assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+fn assert_checked(app: &mut TestApp, selector: &str, expected: bool) {
+    let id = app.target(selector).unwrap();
+    assert_eq!(app.ui.semantics.borrow().get(id).unwrap().checked, Some(expected), "{selector}");
+}
+
+fn settings_query(app: &mut TestApp, query: &str) {
+    app.fill("#settings-search >> role:textbox", query);
+    app.frames(10);
+}
+
+#[test]
+fn cielon_horizon_appearance_controls_share_live_preferences_with_design_mode() {
+    let root = scratch("horizon-appearance");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let fixture = compose(&t, "cielon-horizon").join("shell_fixture.luau");
+    let storage = root.join("state");
+    let mut app = mount_at(&fixture, &storage);
+    // A dock saved before Navigators were introduced still starts with their shortcut enabled.
+    let legacy = zgx_script::Value::from_json(r#"{"projects":true,"chats":true,"settings":true}"#).unwrap();
+    app.host.set_state("mission_dock_shortcuts", legacy).unwrap();
+    app.ui.scene.borrow_mut().resize(W, 1450.);
+    open_appearance(&mut app);
+    for removed in ["#liquid-preview", "#setting-glass", "#setting-liquid_preset", "#settings-page >> \"Frosted glass\""] {
+        assert!(app.find(removed).is_none(), "{removed}");
+    }
+    assert!(app.shown("#settings-page >> role:group \"Horizon\""));
+    assert!(app.shown("role:group \"Motion\" >> #setting-reduce_motion"));
+    assert!(app.shown("role:group \"Motion\" >> #settings-horizon-motion-style"));
+
+    let sidebar = "#settings-horizon-sidebar-mode";
+    assert_checked(&mut app, &format!("{sidebar} >> role:radio[1]"), true);
+    app.click(&format!("{sidebar} >> \"Rail\""));
+    app.frames(20);
+    assert_eq!(state_of(&app, "horizon_sidebar_mode"), "rail".into());
+    assert_checked(&mut app, &format!("{sidebar} >> role:radio[2]"), true);
+    app.host.set_state("shell_collapsed", true.into()).unwrap();
+    app.frames(25);
+    app.click(&format!("{sidebar} >> \"Pinned\""));
+    app.frames(25);
+    assert_eq!(state_of(&app, "horizon_sidebar_mode"), "pinned".into());
+    assert_eq!(state_of(&app, "shell_collapsed"), false.into());
+    assert_checked(&mut app, &format!("{sidebar} >> role:radio[3]"), true);
+
+    for key in ["in-chats", "wave", "navigators", "chats", "settings"] {
+        let switch = format!("#settings-horizon-dock-{key} >> role:switch");
+        assert_checked(&mut app, &switch, true);
+        app.click(&switch);
+        app.frames(5);
+        assert_checked(&mut app, &switch, false);
+        match key {
+            "in-chats" => assert_eq!(state_of(&app, "mission_dock_in_chats"), false.into()),
+            "wave" => assert_eq!(state_of(&app, "mission_dock_wave"), false.into()),
+            _ => assert_eq!(state_of(&app, "mission_dock_shortcuts").field(key), Some(&false.into())),
+        }
+    }
+    app.click("#settings-horizon-ambient-glow >> role:slider");
+    app.frames(5);
+    assert_eq!(state_of(&app, "mission_sky"), 50.0.into());
+    assert!(app.shown("#settings-horizon-ambient-glow >> \"50%\""));
+    app.keys("ArrowRight");
+    app.frames(5);
+    assert_eq!(state_of(&app, "mission_sky"), 55.0.into());
+    app.keys("ArrowLeft");
+    app.click("#settings-horizon-motion-style >> \"Expressive\"");
+    app.frames(20);
+    assert_eq!(state_of(&app, "horizon_motion_style"), "expressive".into());
+    assert_checked(&mut app, "#settings-horizon-motion-style >> role:radio[3]", true);
+    assert!(app.shown("#setting-horizon_motion_style >> ~\"livelier portraits\""));
+    app.click("#setting-reduce_motion >> role:switch");
+    app.frames(10);
+    assert!(app.shown("#setting-horizon_motion_style >> ~\"Reduce motion is on\""));
+    app.click("#setting-reduce_motion >> role:switch");
+    app.frames(10);
+    assert_eq!(state_of(&app, "horizon_motion_style"), "expressive".into());
+
+    assert!(app.host.run_command("shell.session_1"));
+    app.frames(30);
+    assert!(!app.shown("#mission-dock"));
+    assert!(app.bounds("#shell-sidebar").width > 180.);
+    assert!(app.host.run_command("horizon.mission_control"));
+    app.frames(30);
+    assert!(app.shown("#mission-dock-new"));
+    assert_eq!(app.opacity("#mission-sky"), 0.5);
+    for key in ["navigators", "chats", "settings"] {
+        assert!(!app.shown(&format!("#mission-dock-{key}")));
+    }
+    assert_eq!(app.error(), None);
+    app.host.save();
+    drop(app);
+
+    let mut app = mount_at(&fixture, &storage);
+    assert!(app.host.run_command("horizon.design"));
+    app.frames(25);
+    assert_eq!(state_of(&app, "horizon_sidebar_mode"), "pinned".into());
+    assert_eq!(app.opacity("#mission-sky"), 0.5);
+    assert_checked(&mut app, "#mission-motion >> role:radio[3]", true);
+    for key in ["dock", "wave", "navigators", "chats", "settings"] {
+        assert_checked(&mut app, &format!("#mission-show-{key}"), false);
+    }
+    app.click("#mission-show-chats");
+    app.click("#mission-motion >> \"Minimal\"");
+    app.click("#mission-apply");
+    app.frames(25);
+    assert!(app.shown("#mission-dock-chats"));
+    open_appearance(&mut app);
+    assert_checked(&mut app, "#settings-horizon-dock-chats >> role:switch", true);
+    assert_checked(&mut app, "#settings-horizon-motion-style >> role:radio[1]", true);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn cielon_horizon_appearance_search_opens_the_visible_rows() {
+    let root = scratch("horizon-settings-search");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("shell.settings"));
+    app.frames(25);
+    for (query, title, key) in [
+        ("Accent color throughout", "Accent color throughout", "accented"),
+        ("Sidebar mode", "Sidebar mode", "horizon_sidebar_mode"),
+        ("Show floating dock", "Show floating dock in chats", "horizon_dock_in_chats"),
+        ("Wave magnification", "Wave magnification", "horizon_dock_wave"),
+        ("Dock Navigators", "Navigators", "horizon_dock_navigators"),
+        ("Dock Conversations", "Conversations", "horizon_dock_chats"),
+        ("Dock Settings", "Settings", "horizon_dock_settings"),
+        ("Ambient glow", "Ambient sky glow", "horizon_ambient_glow"),
+        ("Motion style", "Motion style", "horizon_motion_style"),
+    ] {
+        settings_query(&mut app, query);
+        app.click(&format!("#settings-search-results >> role:option \"{title}\""));
+        app.frames(12);
+        assert_eq!(state_of(&app, "shell_route_path"), "/settings/appearance".into());
+        assert_eq!(state_of(&app, "settings_search_lit"), key.into());
+        assert!(app.shown(&format!("#setting-{key}")), "{key}");
+    }
+    for query in ["Cielon Liquid", "Glass preset", "Frosted glass"] {
+        settings_query(&mut app, query);
+        assert!(app.shown("#settings-search-results >> \"No settings match.\""), "{query}");
+    }
+    app.host.set_state("settings_language", "zh-Hans".into()).unwrap();
+    app.frames(20);
+    settings_query(&mut app, "动效风格");
+    assert!(app.shown("#settings-search-results >> role:option \"动效风格\""));
+    assert!(app.shown("#settings-horizon-sidebar-mode >> \"固定\""));
+    assert!(app.shown("#settings-horizon-motion-style >> \"均衡\""));
+    assert!(app.host.run_command("horizon.design"));
+    app.frames(25);
+    assert!(app.shown("#mission-motion >> \"均衡\""));
+    assert!(app.shown("#mission-apply >> \"应用\""));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn cielon_horizon_settings_activity_follows_sidebar_mode_and_template() {
+    let root = scratch("horizon-settings-activity");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("shell.settings"));
+    app.frames(25);
+    assert!(app.shown("#settings-general-behavior-tab"));
+    assert_eq!(state_of(&app, "horizon_sidebar_mode"), "hidden".into());
+    let check_activity = |app: &mut TestApp, visible: bool| {
+        for key in ["activity", "view", "working", "archive_after"] {
+            assert_eq!(app.shown(&format!("#settings-general-behavior-tab >> #setting-{key}")), visible, "{key}");
+        }
+        assert!(app.find("#setting-sleep").is_none());
+        assert!(!app.shown("#settings-general-behavior-tab >> \"Sleep\""));
+        assert_eq!(app.shown("#settings-search-results >> role:option \"Activity sidebar\""), visible);
+    };
+    // Keep a live query open while the sidebar is changed from outside Settings.
+    settings_query(&mut app, "Activity sidebar");
+    check_activity(&mut app, false);
+    for mode in ["pinned", "rail", "hidden"] {
+        app.host.set_state("horizon_sidebar_mode", mode.into()).unwrap();
+        app.frames(25);
+        check_activity(&mut app, mode != "hidden");
+    }
+    assert_eq!(app.error(), None);
+
+    app.host.reload().unwrap();
+    app.frames(30);
+    assert!(app.host.run_command("shell.settings"));
+    app.frames(25);
+    settings_query(&mut app, "Activity sidebar");
+    check_activity(&mut app, false);
+    // Switching templates in the same window must also restore the default Activity controls.
+    compose(&t, live::BUILTIN);
+    app.host.reload().unwrap();
+    app.frames(30);
+    assert!(app.host.run_command("shell.settings"));
+    app.frames(25);
+    settings_query(&mut app, "Activity sidebar");
+    check_activity(&mut app, true);
+    settings_query(&mut app, "Sleep");
+    assert!(!app.shown("#settings-search-results >> role:option \"Sleep\""));
+    settings_query(&mut app, "");
+    open_appearance(&mut app);
+    assert!(app.shown("#setting-glass"));
+    assert!(!app.shown("#settings-horizon-motion-style"));
+    assert!(!app.shown("#liquid-preview"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn cielon_liquid_appearance_keeps_frosted_glass_and_liquid_controls() {
+    let root = scratch("liquid-appearance");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-liquid").join("shell_fixture.luau"), &root.join("state"));
+    open_appearance(&mut app);
+    assert!(app.shown("#setting-glass >> role:switch \"Frosted glass\""));
+    assert!(app.shown("#settings-page >> role:group \"Cielon Liquid\""));
+    assert!(app.shown("#liquid-preview"));
+    assert!(app.shown("#setting-liquid_preset"));
+    assert!(!app.shown("#settings-horizon-sidebar-mode"));
+    assert!(!app.shown("#settings-horizon-motion-style"));
+    app.click("#setting-glass >> role:switch");
+    app.frames(20);
+    assert_eq!(state_of(&app, "frosted"), false.into());
+    assert!(!app.shown("#liquid-preview"));
+    app.click("#setting-glass >> role:switch");
+    app.frames(20);
+    assert!(app.shown("#liquid-preview"));
+    for title in ["Frosted glass", "Glass preset", "Accent color throughout"] {
+        settings_query(&mut app, title);
+        assert!(app.shown(&format!("#settings-search-results >> role:option \"{title}\"")), "{title}");
+    }
+    assert_eq!(app.error(), None);
 }
 
 #[test]

@@ -27,6 +27,11 @@ M.DRAWER_W = 280
 
 export type SidebarMode = "hidden" | "rail" | "pinned"
 M.mode = ui.persist("horizon_sidebar_mode", "hidden" :: SidebarMode)
+local sidebar_hidden = ui.shared("shell.sidebar_hidden", false)
+sidebar_hidden:set(M.mode:peek() == "hidden")
+ui.effect(function()
+	sidebar_hidden:set(M.mode:get() == "hidden")
+end)
 M.pinned = ui.computed(function(): boolean return M.mode:get() == "pinned" end)
 M.drawer_open = ui.state("horizon_drawer_open", false)
 

@@ -28,44 +28,56 @@ local edit_id = ""
 local design = ui.state("mission_design", false)
 local choosing = ui.state("mission_choosing", false)
 local show_all = ui.state("mission_all_decisions", false)
+M.notifications_open = ui.state("horizon_notifications_open", false)
 M.show_dock = ui.persist("mission_dock_in_chats", true)
-local wave = ui.persist("mission_dock_wave", true)
-local draft_wave = ui.state("mission_preview_wave", wave:peek())
+M.wave = ui.persist("mission_dock_wave", true)
+M.glow = ui.persist("mission_sky", 80)
+M.shortcuts = ui.persist("mission_dock_shortcuts", { navigators = true, chats = true, settings = true })
+
+-- Design Mode previews edits until Apply. Settings edits the same preferences directly.
+local draft_wave = ui.state("mission_preview_wave", M.wave:peek())
 local draft_motion = ui.state("mission_preview_motion", motion.style:peek())
-local tint = ui.persist("mission_accent", "")
-local glow = ui.persist("mission_sky", 80)
-local shortcuts = ui.persist("mission_dock_shortcuts", { projects = true, chats = true, settings = true })
-local draft_tint = ui.state("mission_preview_accent", tint:peek())
-local draft_glow = ui.state("mission_preview_sky", glow:peek())
-local draft_shortcuts = ui.state("mission_preview_items", table.clone(shortcuts:peek()))
+local draft_glow = ui.state("mission_preview_sky", M.glow:peek())
+local draft_shortcuts = ui.state("mission_preview_items", M.shortcuts:peek())
 local draft_dock = ui.state("mission_preview_dock", M.show_dock:peek())
 
-local function current_tint(): string
-	return if design:get() then draft_tint:get() else tint:get()
+local function shortcut_enabled(items: { [string]: boolean }, id: string): boolean
+	-- Older dock preferences predate Navigators. Only an explicit opt-out hides it.
+	return if id == "navigators" then items[id] ~= false else items[id] == true
 end
 
-local function is_theme_accent(): boolean
-	return current_tint() == ""
+function M.shortcut_enabled(key: string): boolean
+	return shortcut_enabled(M.shortcuts:get(), key)
 end
 
-local function accent(): string
-	return if is_theme_accent() then "$accent" else ui.raw(current_tint(), "Mission Control accent")
+function M.set_shortcut(key: string, on: boolean)
+	M.shortcuts:set_key(key, on)
 end
 
-local function accent_text(theme: boolean): string
-	return if theme then "$accent.text" else ui.raw("#12141d", "dark ink over light user swatches")
+M.motion_options = {
+	{ value = "minimal", label = ui.t("settings.appearance.horizon.motion_style.minimal") },
+	{ value = "balanced", label = ui.t("settings.appearance.horizon.motion_style.balanced") },
+	{ value = "expressive", label = ui.t("settings.appearance.horizon.motion_style.expressive") },
+}
+
+function M.motion_description(style: string): string
+	if motion.accessibility_reduced() then
+		return ui.t("settings.appearance.horizon.motion_style.reduced"):get()
+	end
+	if style == "minimal" then return ui.t("settings.appearance.horizon.motion_style.minimal_description"):get() end
+	if style == "expressive" then return ui.t("settings.appearance.horizon.motion_style.expressive_description"):get() end
+	return ui.t("settings.appearance.horizon.motion_style.balanced_description"):get()
 end
+
 local function snapshot(): any
 	local id = project:get()
+	if id == "" then return Data.all:get() end
 	local data = Data.snapshot(id)
-	if id ~= "" then
-		for _, p in data.projects do
-			if p.id == id then data.filter = p.name return data end
-		end
-		-- A project may have been removed or hidden while the view was away.
-		data = Data.snapshot(nil)
+	for _, p in data.projects do
+		if p.id == id then data.filter = p.name return data end
 	end
-	return data
+	-- A project may have been removed or hidden while the view was away.
+	return Data.all:get()
 end
 local live = ui.computed(snapshot)
 
@@ -73,10 +85,14 @@ function M.visible(): boolean
 	return route.chat:get().name == "home" and route.home_view:get() == "overview"
 end
 
-local function home()
+function M.home()
 	Travel.depart(Deck.active_nav_id:peek())
 	constellation.close_drawer()
 	route.overview()
+end
+
+function M.toggle_notifications()
+	M.notifications_open:set(not M.notifications_open:peek())
 end
 
 function M.new_chat(nav: boolean)
@@ -96,7 +112,22 @@ local function open_nav(id: string)
 	Deck.open_observatory(id, true)
 end
 
-local function open_chat(item: any)
+function M.open_latest_navigator()
+	local cards = Data.all:peek().cards
+	local active = Deck.active_nav_id:peek()
+	if active then
+		for _, card in cards do
+			if card.id == active then
+				if not Deck.is_observatory_open() then Deck.open_observatory(active) end
+				return
+			end
+		end
+	end
+	local latest = cards[1]
+	if latest then open_nav(latest.id) else M.new_chat(true) end
+end
+
+function M.open_chat(item: any)
 	if item.owner then
 		Deck.open_chat(item.id, item.owner)
 	else
@@ -213,18 +244,18 @@ local function promote()
 end
 
 local function customize()
-	home()
-	draft_tint:set(tint:peek())
-	draft_glow:set(glow:peek())
-	draft_shortcuts:set(table.clone(shortcuts:peek()))
+	M.home()
+	draft_glow:set(M.glow:peek())
+	draft_shortcuts:set(M.shortcuts:peek())
 	draft_dock:set(M.show_dock:peek())
-	draft_wave:set(wave:peek())
+	draft_wave:set(M.wave:peek())
 	draft_motion:set(motion.style:peek())
 	design:set(true)
 end
 
 local HORIZON_KEYS: { keys.Key } = {
 	{ id = "horizon.mission_control", title = "Mission Control", key = "cmd+shift+h", group = "Horizon", menu = "View" },
+	{ id = "horizon.notifications", title = "Notifications", key = "cmd+shift+u", group = "Horizon", menu = "View" },
 	{ id = "horizon.navigator", title = "New Navigator", key = "cmd+alt+n", group = "Horizon", menu = "File" },
 	{ id = "horizon.toggle_deck", title = "Toggle Fleet Observatory", key = "cmd+shift+d", group = "Horizon", menu = "View" },
 	{ id = "horizon.toggle_mission", title = "Toggle Mission Board", key = "cmd+shift+m", group = "Horizon", menu = "View" },
@@ -275,7 +306,8 @@ function M.register()
 			run = run,
 		}
 	end
-	cmd("horizon.mission_control", home)
+	cmd("horizon.mission_control", M.home)
+	cmd("horizon.notifications", M.toggle_notifications)
 	cmd("horizon.navigator", function()
 		M.new_chat(true)
 		local shared: any = boundary.load("@app/screens/chat/shared")
@@ -290,15 +322,15 @@ function M.register()
 		conversations:set(true)
 	end)
 	cmd("horizon.projects", function()
-		home()
+		M.home()
 		choosing:set(true)
 	end)
 	cmd("horizon.all_navigators", function()
-		home()
+		M.home()
 		gallery:set(true)
 	end)
 	cmd("horizon.active_agents", function()
-		home()
+		M.home()
 		agents:set(true)
 	end)
 	cmd("horizon.design", customize)
@@ -338,7 +370,7 @@ end
 function M.key(e: any): boolean
 	if e.editing or e.cmd or e.meta or e.ctrl or view.palette:peek() or view.add_project:peek()
 		or choosing:peek() or gallery:peek() or editing:peek() or conversations:peek() or design:peek() or constellation.drawer_open:peek()
-		or route.current:peek().name == "settings" then return false end
+		or M.notifications_open:peek() or route.current:peek().name == "settings" then return false end
 	if e.alt then return Deck.orbit_key(e) end
 	if M.visible() then
 		if not agents:peek() and Cards.key(e) then return true end
@@ -346,7 +378,7 @@ function M.key(e: any): boolean
 	elseif Deck.is_observatory_open() then
 		if e.key == "i" and not (e.shift or e["repeat"]) then return Deck.focus_composer() end
 		if Deck.orbit_key(e) then return true end
-		if e.key == "Escape" then home() return true end
+		if e.key == "Escape" then M.home() return true end
 	end
 	return false
 end
@@ -430,7 +462,7 @@ local function chat_row(first: any, row: any, decision: boolean): Node
 		label = title, cursor = "pointer", items = "center", w_full = true, bg = "#00000000",
 		px = "$space.4", h = if decision then 74 else 60, gap = "$space.3", shrink = 0,
 		rounded = "$radius.lg", hover = { bg = "$hover" }, focus = control.ring,
-		on_click = function() open_chat(item()) end,
+		on_click = function() M.open_chat(item()) end,
 		ui.row {
 			w = 38, h = 38, shrink = 0, items = "center", justify = "center", rounded = "$radius.lg", bg = "$hover",
 			ds.Icon { name = if decision then "shield-check" else "chat-round-line", size = 19, color = if decision then "$warning" else "$accent" },
@@ -515,13 +547,11 @@ M.View = ui.component(function(): Node
 			width:set(math.min(1090, math.floor(size.w * (if size.w < 900 then .94 else .88))))
 			height:set(size.h)
 		end,
-		ui.presence(accent, function(ink)
-			return ui.div {
-				id = "mission-sky", w_full = true, h_full = true, pointer_events = "none", aria_hidden = true, bg_shader = SKY,
-				shader_params = { ink },
-				opacity = function(): number return (if design:get() then draft_glow:get() else glow:get()) / 100 end,
-			}
-		end, { absolute = true, left = 0, right = 0, top = 0, h = 340, pointer_events = "none" }),
+		ui.div {
+			id = "mission-sky", absolute = true, left = 0, right = 0, top = 0, h = 340, pointer_events = "none", aria_hidden = true,
+			bg_shader = SKY, shader_params = { "$accent" },
+			opacity = function(): number return (if design:get() then draft_glow:get() else M.glow:get()) / 100 end,
+		},
 		ui.scroll {
 			w_full = true, grow = 1, min_h = 0, overscroll = "contain",
 			ui.column {
@@ -589,6 +619,49 @@ end)
 local DOCK_SPRING = { stiffness = 980, damping = 54 }
 local DOCK_SIZE = 42
 
+local function orbit_icon(size: number): Node
+	return ui.svg {
+		w = size, h = size, shrink = 0, aria_hidden = true, tint = "currentColor",
+		src = function(): string
+			-- Match ds.Icon's themed stroke in the 24-unit view box.
+			local points = (ui.theme.get("zeron.glyph.stroke") :: number?) or 1.1667
+			return string.format([[code:<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+				<g fill="none" stroke="currentColor" stroke-width="%f">
+					<circle cx="12" cy="12" r="9.5"/>
+					<circle cx="12" cy="12" r="3.5"/>
+				</g>
+				<g fill="currentColor">
+					<circle cx="5.28" cy="5.28" r="2.5"/>
+					<circle cx="18.72" cy="18.72" r="2.5"/>
+				</g>
+			</svg>]], points * 24 / size)
+		end,
+	}
+end
+
+local function dock_badge(id: string): Node?
+	if id ~= "home" and id ~= "navigators" then return nil end
+	local tone = ui.computed(function(): string?
+		local all = Data.all:get()
+		if id == "home" then return if #all.decisions > 0 then "$warning" else nil end
+		local working = false
+		for _, card in all.cards do
+			if card.needs then return "$warning" end
+			working = working or card.working
+		end
+		return if working then "$accent" else nil
+	end)
+	local function size(): number return if tone:get() == "$warning" then 7 else 6 end
+	return ui.show(function() return tone:get() ~= nil end, function()
+		return ui.div {
+			id = "mission-dock-badge-" .. id, absolute = true, top = 6, right = 6,
+			w = size, h = size, rounded = "$radius.full", bg = tone,
+			border = ui.raw(1.5, "separate the activity dot from the glyph"), border_color = "$surface.raised",
+			aria_hidden = true, pointer_events = "none",
+		}
+	end)
+end
+
 local function lift_prompt(anchor: Ref)
 	local button = anchor:peek()
 	local level = motion.level_now()
@@ -605,12 +678,15 @@ local function dock_button(pointer: State<number>, id: string, label: string, ic
 	local hovered = ui.use_state(false)
 	local pressed = ui.use_state(false)
 	local more = id == "new"
+	local function selected(): boolean
+		return (id == "home" and M.visible()) or (id == "navigators" and Deck.is_observatory_open())
+	end
 	-- Measure the stationary hit box in window points. This also works when
 	-- Design Mode hides a shortcut or the workspace changes width.
 	local distance = ui.computed(function(): number?
 		local x = pointer:get()
 		if x < 0 or motion.level() == 0 then return nil end
-		local enabled = if design:get() then draft_wave:get() else wave:get()
+		local enabled = if design:get() then draft_wave:get() else M.wave:get()
 		if not enabled then return nil end
 		local el = anchor:peek()
 		if not el or not el.x then return nil end
@@ -633,26 +709,27 @@ local function dock_button(pointer: State<number>, id: string, label: string, ic
 		on_press = function() pressed:set(true) end,
 		on_release = function() pressed:set(false) end,
 		color = function(): string
-			if more then return accent_text(is_theme_accent()) end
-			return if id == "home" and M.visible() then "$accent" else "$text.secondary"
+			if more then return "$accent.text" end
+			if selected() then return "$accent" end
+			return if hovered:get() then "$text.primary" else "$text.secondary"
 		end,
-		hover = if more then { bg = "#00000000" } else { color = "$text.primary" },
+		hover = { bg = "#00000000" },
 		active = { opacity = 0.75 }, on_click = function()
 			if more then lift_prompt(anchor) end
 			run()
 		end,
 		ui.div {
 			absolute = true, left = 0, bottom = ui.raw(-8, "edge of dock"), w = DOCK_SIZE, h = 1,
-			pointer_events = "none", bg = accent,
+			pointer_events = "none", bg = "$accent",
 			mask_gradient = { angle = 90, stops = { "#00000000", "#ffffffff", "#00000000" } },
 			opacity = ui.spring(ui.computed(function(): number return strength:get() ^ 3 end), DOCK_SPRING),
 		},
 		ui.div {
-			id = "mission-dock-face-" .. id, pointer_events = "none",
+			id = "mission-dock-face-" .. id, relative = true, pointer_events = "none",
 			w = DOCK_SIZE, h = DOCK_SIZE, shrink = 0, rounded = ui.raw(14, "dock button"), items = "center", justify = "center",
 			bg = function(): string
-				if more then return accent() end
-				return if hovered:get() or (id == "home" and M.visible()) then "$hover" else "#00000000"
+				if more then return "$accent" end
+				return if hovered:get() or selected() then "$hover" else "#00000000"
 			end,
 			x = ui.spring(ui.computed(function(): number
 				return (distance:get() or 0) * 0.245 * strength:get()
@@ -663,7 +740,8 @@ local function dock_button(pointer: State<number>, id: string, label: string, ic
 			scale = ui.spring(ui.computed(function(): number
 				return 1 + (if pressed:get() then 0.175 else 0.28) * strength:get()
 			end), DOCK_SPRING),
-			ds.Icon { name = icon, size = if more then 22 else 19, glyph_stroke = true },
+			if icon == "orbit" then orbit_icon(19) else ds.Icon { name = icon, size = if more then 22 else 19, glyph_stroke = true },
+			dock_badge(id),
 		},
 	}
 end
@@ -672,7 +750,7 @@ M.Dock = ui.component(function(): Node
 	local pointer = ui.use_state(-1)
 	local function optional(id: string, label: string, icon: any, run: () -> (), command_id: string?): Node
 		return ui.show(function(): boolean
-			return (if design:get() then draft_shortcuts:get() else shortcuts:get())[id] == true
+			return if design:get() then shortcut_enabled(draft_shortcuts:get(), id) else M.shortcut_enabled(id)
 		end, function(): Node return dock_button(pointer, id, label, icon, run, command_id) end)
 	end
 	return ui.row {
@@ -684,11 +762,8 @@ M.Dock = ui.component(function(): Node
 			pointer_events = "auto", shrink = 0, items = "center", gap = "$space.2", p = "$space.2",
 			rounded = ui.raw(22, "floating dock corners"), bg = "$surface.raised", border = 1, border_color = "$border",
 			shadow = "$shadow.md",
-			dock_button(pointer, "home", "Mission Control", "widget", home, "horizon.mission_control"),
-			optional("projects", "Projects", "folder", function()
-				home()
-				choosing:set(true)
-			end, "horizon.projects"),
+			dock_button(pointer, "home", "Mission Control", "widget", M.home, "horizon.mission_control"),
+			optional("navigators", "Navigators", "orbit", M.open_latest_navigator, "horizon.toggle_deck"),
 			dock_button(pointer, "new", "Quick prompt", "plus", function() M.new_chat(false) end, "shell.new_chat"),
 			optional("chats", "Conversations", "chat-round-line", function() conversations:set(true) end, "horizon.conversations"),
 			optional("settings", "Settings", "settings-minimalistic", function() route.settings() end, "shell.settings"),
@@ -755,68 +830,40 @@ local function gallery_content(): Node
 end
 
 local function design_content(): Node
-	local function swatch(i: number, label: string, value: string): Node
-		local theme = value == ""
-		return ui.button {
-			id = "mission-swatch-" .. i, label = label, tooltip = label,
-			rounded = "$radius.full", w = 30, h = 30, cursor = "pointer", items = "center", justify = "center",
-			bg = if theme then "$accent" else ui.raw(value, "Mission Control swatch"), focus = control.ring,
-			on_click = function() draft_tint:set(value) end,
-			ui.show(function() return draft_tint:get() == value end, ds.Icon {
-				name = "check", size = 16, color = accent_text(theme),
-			}),
-		}
-	end
-	local function toggle(key: string, label: string): Node
+	local function toggle(key: string, label: Message): Node
 		return Menu.Row {
 			id = "mission-show-" .. key, label = label, bare = true,
 			checked = function()
 				if key == "dock" then return draft_dock:get() end
 				if key == "wave" then return draft_wave:get() end
-				return draft_shortcuts:get()[key] == true
+				return shortcut_enabled(draft_shortcuts:get(), key)
 			end,
 			on_click = function()
 				if key == "dock" then draft_dock:set(not draft_dock:peek()) return end
 				if key == "wave" then draft_wave:set(not draft_wave:peek()) return end
-				local t = table.clone(draft_shortcuts:peek())
-				t[key] = not t[key]
-				draft_shortcuts:set(t)
+				draft_shortcuts:set_key(key, not shortcut_enabled(draft_shortcuts:peek(), key))
 			end,
 		}
 	end
 	return ui.column {
 		id = "mission-design", w_full = true, gap = "$space.2",
-		Menu.Heading { "Accent", first = true },
-		ui.row {
-			items = "center", gap = "$space.3",
-			swatch(0, "Theme", ""), swatch(1, "Lavender", "#c9c8ff"), swatch(2, "Ice", "#a1d0ff"),
-			swatch(3, "Teal", "#8fded5"), swatch(4, "Mint", "#c5ee9f"),
-			swatch(5, "Amber", "#ffcb8a"), swatch(6, "Rose", "#ffafcd"),
-		},
-		Menu.Heading { "Ambient glow" },
-		ds.Slider { value = draft_glow, label = "Ambient glow", min = 0, max = 100, step = 5, w = 230 },
-		Menu.Heading { "Motion" },
+		Menu.Heading { ui.t("settings.appearance.horizon.glow"), first = true },
+		ds.Slider { value = draft_glow, label = ui.t("settings.appearance.horizon.glow"), min = 0, max = 100, step = 5, w = 230 },
+		Menu.Heading { ui.t("settings.appearance.horizon.motion_style.label") },
 		ds.Segmented {
-			id = "mission-motion", label = "Motion", value = draft_motion, fill = true, size = "md",
-			options = {
-				{ value = "minimal", label = "Minimal" },
-				{ value = "balanced", label = "Balanced" },
-				{ value = "expressive", label = "Expressive" },
-			},
+			id = "mission-motion", label = ui.t("settings.appearance.horizon.motion_style.label"),
+			value = draft_motion, fill = true, size = "md", options = M.motion_options,
 		},
 		ui.text {
-			function(): string
-				if motion.accessibility_reduced() then return "Reduce Motion is on. Your choice will apply when it’s off." end
-				if draft_motion:get() == "minimal" then return "Keep state changes clear with minimal movement." end
-				if draft_motion:get() == "expressive" then return "Add more depth, longer transitions and livelier portraits." end
-				return "Use brief transitions to follow navigation and task progress."
-			end,
+			function(): string return M.motion_description(draft_motion:get()) end,
 			literal = true, text_size = "$font.size.sm", color = "$text.secondary", wrap = true,
 		},
-		Menu.Heading { "Floating dock" },
-		toggle("wave", "Wave magnification on hover"),
-		toggle("projects", "Projects"), toggle("chats", "Conversations"), toggle("settings", "Settings"),
-		toggle("dock", "Show the dock in chats and Navigator workspaces"),
+		Menu.Heading { ui.t("settings.appearance.horizon.floating_dock") },
+		toggle("wave", ui.t("settings.appearance.horizon.dock_wave.label")),
+		toggle("navigators", ui.t("settings.appearance.horizon.dock_navigators.label")),
+		toggle("chats", ui.t("settings.appearance.horizon.dock_chats.label")),
+		toggle("settings", ui.t("settings.appearance.horizon.dock_settings.label")),
+		toggle("dock", ui.t("settings.appearance.horizon.dock_in_chats.label")),
 	}
 end
 
@@ -857,13 +904,12 @@ M.Dialogs = ui.component(function(): Node
 			confirm = { id = "mission-gallery-create", label = "New Navigator", on_click = function() M.new_chat(true) end },
 		},
 		ds.Dialog {
-			open = design, title = "Design Mode", size = "md", close_button = true, cancel = "Discard",
-			build = design_content, confirm = { id = "mission-apply", label = "Apply", on_click = function()
-				tint:set(draft_tint:peek())
-				glow:set(draft_glow:peek())
-				shortcuts:set(table.clone(draft_shortcuts:peek()))
+			open = design, title = ui.t("shell.keys.title.horizon_design"), size = "md", close_button = true, cancel = ui.t("common.discard"),
+			build = design_content, confirm = { id = "mission-apply", label = ui.t("settings.appearance.horizon.apply"), on_click = function()
+				M.glow:set(draft_glow:peek())
+				M.shortcuts:set(draft_shortcuts:peek())
 				M.show_dock:set(draft_dock:peek())
-				wave:set(draft_wave:peek())
+				M.wave:set(draft_wave:peek())
 				motion.style:set(draft_motion:peek())
 			end },
 		},

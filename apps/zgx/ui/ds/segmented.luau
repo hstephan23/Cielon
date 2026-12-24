@@ -2,6 +2,7 @@ export type Option = { value: any, label: string | Message | () -> string }
 export type Props = {
 	value: State<any>,
 	options: { Option },
+	on_change: ((value: any) -> ())?,
 	segment: number?,
 	size: ("sm" | "md")?,
 	fill: boolean?,
@@ -48,6 +49,12 @@ return ui.component(function(props: Props): Node
 		local function chosen(): boolean
 			return value:get() == option.value
 		end
+		local function choose()
+			value:set(option.value)
+			if props.on_change then
+				props.on_change(option.value)
+			end
+		end
 		local ref = ui.ref()
 		table.insert(refs, ref)
 		table.insert(
@@ -67,12 +74,10 @@ return ui.component(function(props: Props): Node
 				h_full = true,
 				items = "center",
 				justify = "center",
-				on_click = function()
-					value:set(option.value)
-				end,
+				on_click = choose,
 				on_key = function(e)
 					if e.key == " " or e.key == "Enter" then
-						value:set(option.value)
+						choose()
 						return true
 					end
 					return false

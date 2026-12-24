@@ -3,7 +3,10 @@
 local finish = require("@ds/decoration").glass
 local ds = require("@ds")
 local Menu = require("@ds/menu")
+local focus_ring = require("@ds/control").ring
+local Shortcut = require("@ds/shortcut_recorder")
 local auth = require("@account/auth")
+local multiplayer = require("@account/multiplayer")
 local route = require("@app/screens/shell/route")
 local splits = require("@app/screens/shell/split")
 local fit = require("@app/screens/shell/fit")
@@ -14,6 +17,8 @@ local updates = require("@app/screens/shell/updates")
 local streamer = require("@app/screens/shell/streamer")
 local keys = require("@app/screens/shell/keys")
 local constellation = require("@app/screens/shell/constellation")
+local Control = require("@app/screens/shell/mission_control")
+local Data = require("@app/screens/shell/mission_data")
 local HorizonDeck = require("@app/screens/chat/horizon_deck")
 
 local function tip_with_key(label_key: string, command_id: string): () -> string
@@ -25,6 +30,146 @@ local function tip_with_key(label_key: string, command_id: string): () -> string
 		end
 		return `{label} ({ui.shortcut_text(combo)})`
 	end
+end
+
+local function corner_badge(count: () -> number, bg: string | () -> string, id: string?): Node
+	return ui.show(function() return count() > 0 end, function()
+		return ui.row {
+			id = id, absolute = true, right = -2, top = -2,
+			h = 13, min_w = 13, px = ui.raw(3, "title bar count badge inset"),
+			items = "center", justify = "center", rounded = "$radius.full",
+			bg = bg, pointer_events = "none",
+			ui.text {
+				function(): string
+					local n = count()
+					return if n > 99 then "99+" else tostring(n)
+				end,
+				literal = true, text_size = "$font.size.xs", weight = "$font.weight.medium",
+				color = "$background", tabular = true,
+			},
+		}
+	end)
+end
+
+local function decision_row(first: any, _: number, row: any): Node
+	local function item(): any return row:get() or first end
+	local function title(): string return item().title end
+	local function context(): string
+		local v = item()
+		return v.name .. " · " .. v.detail
+	end
+	return ui.button(Menu.look {
+		id = "horizon-notification-" .. first.id, h = 52, shrink = 0, bg = "#00000000", focus = focus_ring,
+		label = function(): string return title() .. " · " .. item().status .. " · " .. context() end,
+		on_click = function()
+			Control.notifications_open:set(false)
+			Control.open_chat(item())
+		end,
+		if first.owner then constellation.portrait(item, 28)
+			else ds.Mark { name = function() return item().mark end, size = 28 },
+		ui.column {
+			grow = 1, min_w = 0, gap = "$zeron.space.hair",
+			ds.FadeText { title, w_full = true, text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.primary" },
+			ds.FadeText { context, w_full = true, text_size = "$font.size.xs", color = "$text.secondary" },
+		},
+		ds.Badge { function() return item().status end, tone = "warning", shape = "pill" },
+	})
+end
+
+local function notifications(size: number): Node
+	local open = Control.notifications_open
+	local decisions = ui.computed(function() return Data.all:get().decisions end)
+	local function needs_attention(): boolean return #decisions:get() > 0 end
+	local function show_inbox(): boolean return not streamer.active:get() and auth.signed_in:get() end
+	local function unread(): number return if show_inbox() then multiplayer.unread_count:get() else 0 end
+	local function total(): number return #decisions:get() + unread() end
+	local function tone(): string return if needs_attention() then "$warning" else "$accent" end
+	local label = ui.t("shell.keys.title.horizon_notifications")
+	-- An open popover owns keyboard focus, outside the window keymap.
+	local function handle_key(e: KeyEvent): boolean
+		local combo = Shortcut.combo_of(e)
+		if combo and keys.owner(combo) == "horizon.notifications" then
+			if not e["repeat"] then open:set(false) end
+			return true
+		end
+		return false
+	end
+	local trigger = ds.IconButton {
+		id = "horizon-notifications", label = label, expanded = open, lit = open,
+		tooltip = ui.show(function() return not open:get() end, function()
+			return ds.Tooltip { tip_with_key("shell.keys.title.horizon_notifications", "horizon.notifications") }
+		end),
+		tooltip_side = "bottom", tone = "bar", w = size, h = size, relative = true,
+		on_click = Control.toggle_notifications,
+		ds.Icon { name = "bell", size = 15, glyph_stroke = true },
+		corner_badge(total, tone, "horizon-notifications-badge"),
+	}
+	return ui.popover(Menu.panel {
+		id = "horizon-notifications-popover", label = label, open = open, anchor = trigger,
+		placement = { side = "bottom", align = "end", offset = 6 },
+		w = 320, p = "$space.1",
+		autofocus = false, on_key = handle_key,
+		build = function(): Node
+			return ui.column {
+				w_full = true,
+				ui.row {
+					w_full = true, h = 36, px = "$space.2", gap = "$space.2", items = "center",
+					ui.text { label, weight = "$font.weight.semibold", text_size = "$font.size.md", color = "$text.primary" },
+					ds.Badge { function() return tostring(total()) end, shape = "pill", tabular = true },
+					ui.div { grow = 1 },
+					ui.show(needs_attention, function()
+						local mission = ui.t("shell.keys.title.horizon_mission_control")
+						return ui.button {
+							id = "horizon-notifications-mission", label = mission, cursor = "pointer",
+							h = 24, px = "$space.1", items = "center", rounded = "$radius.md",
+							bg = "#00000000", hover = { bg = "$hover" }, focus = focus_ring,
+							on_click = function()
+								open:set(false)
+								Control.home()
+							end,
+							ui.text { mission, text_size = "$font.size.sm", color = "$accent" },
+						}
+					end),
+				},
+				Menu.Rule(),
+				ui.show(needs_attention, function()
+					return ui.column {
+						w_full = true,
+						Menu.Heading { ui.t("shell.title_bar.needs_attention") },
+						ui.scroll {
+							w_full = true, max_h = 312, overscroll = "contain",
+							ui.each(decisions, decision_row, { key = function(v) return v.id end, w_full = true }),
+						},
+					}
+				end),
+				ui.show(function() return total() == 0 end, function()
+					return ui.row {
+						id = "horizon-notifications-empty", w_full = true, h = 52, gap = "$space.2",
+						items = "center", justify = "center", color = "$text.secondary",
+						ds.Icon { name = "check-circle", size = 16 },
+						ui.text { ui.t("shell.title_bar.notifications_empty"), text_size = "$font.size.sm" },
+					}
+				end),
+				ui.show(show_inbox, function()
+					return ui.column {
+						w_full = true, gap = "$space.1",
+						ui.show(function() return needs_attention() or unread() == 0 end, Menu.Rule()),
+						Menu.Row {
+							id = "horizon-notifications-inbox", icon = "inbox", label = ui.t("shell.title_bar.org_inbox"),
+							trail = { ui.show(function() return unread() > 0 end, function()
+								return ds.Badge { function() return tostring(unread()) end, tone = "accent", tabular = true, shape = "pill" }
+							end) },
+							on_click = function()
+								open:set(false)
+								local inbox: any = boundary.load("@app/screens/shell/inbox")
+								if inbox then inbox.open() end
+							end,
+						},
+					}
+				end),
+			}
+		end,
+	})
 end
 
 export type Props = {
@@ -229,6 +374,7 @@ return function(props: Props): Node
 		end, function(): Node
 			return updates.Button {}
 		end),
+		notifications(size),
 		ui.show(function(): boolean
 			return is_split() and splits.zoom_active:get() ~= nil
 		end, function(): Node
@@ -284,34 +430,7 @@ return function(props: Props): Node
 					end,
 					corner_card(16),
 				},
-				ui.show(
-					function(): boolean
-						return badge() > 0
-					end,
-					ui.row {
-						absolute = true,
-						right = -2,
-						top = -2,
-						h = 13,
-						min_w = 13,
-						px = ui.raw(3, "production's titlebar count badge (running_pill.rs): its digits 3 in from its round ends"),
-						items = "center",
-						justify = "center",
-						rounded = "$radius.full",
-						bg = "$zeron.status.working",
-						pointer_events = "none",
-						ui.text {
-							function(): string
-								local n = badge()
-								return if n > 99 then "99+" else tostring(n)
-							end,
-							text_size = "$font.size.xs",
-							weight = "$font.weight.medium",
-							color = "$background",
-							tabular = true,
-						},
-					}
-				),
+				corner_badge(badge, "$zeron.status.working"),
 			}
 		),
 		ui.show(function(): boolean
