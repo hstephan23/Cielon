@@ -121,6 +121,10 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(selected(plan.plan(files("contracts/protocol.json"), "fast")), {"core", "edge"})
         self.assertEqual(selected(plan.plan(files("contracts/protocol.json"), "full")), {"core", "edge"})
 
+    def test_sim_oracles_trigger_core(self):
+        for tier in ("fast", "full"):
+            self.assertTrue(plan.plan(files("crates/sim/tests/sim_oracles.rs"), tier)["core"])
+
     def test_voice_and_microvm_host_trigger_core(self):
         self.assertEqual(selected(plan.plan(files("crates/voice/src/lib.rs", patch="+let x = 1;"), "fast")), {"core"})
         self.assertEqual(

@@ -54,7 +54,7 @@ jobs:
           toolchain_paths=(Cargo.toml Cargo.lock rust-toolchain.toml .cargo)
           rust_paths=("${toolchain_paths[@]}" crates apps/cielon)
           desktop_crates=(crates ':!crates/mobile' ':!crates/mobile-bindgen')
-          scope ci-scripts scripts/ci scripts/tests .github/workflows
+          scope ci-scripts scripts/ci scripts/tests scripts/transport-proxy.py .github/workflows
           scope engine "${rust_paths[@]}" contracts scripts/ci/apt-install.sh scripts/ci/test-core.sh scripts/ci/nextest.toml scripts/ci/install-nextest.sh .github/actions/linux-ci .github/actions/setup-sccache
           scope desktop "${toolchain_paths[@]}" "${desktop_crates[@]}" assets apps/zgx scripts/ci/apt-install.sh scripts/ci/fetch-zgx-cli.sh .github/actions/setup-sccache
           windows_package_paths=(dist/windows scripts/package-windows.ps1 scripts/test-windows-installer.ps1)
@@ -72,6 +72,9 @@ jobs:
       - name: Run CI script tests
         if: steps.paths.outputs.ci-scripts == 'true'
         run: python3 -m unittest discover -s scripts/tests -p 'test_ci_*.py'
+      - name: Test the transport proxy
+        if: steps.paths.outputs.ci-scripts == 'true' || steps.paths.outputs.edge == 'true'
+        run: python3 -m unittest discover -s scripts/tests -p 'test_transport_proxy.py'
 
   engine:
     name: Engine, CLI and services
@@ -193,11 +196,12 @@ jobs:
           add-job-id-key: false
           workspaces: apps/zgx -> target
           save-if: 'false'
-      - name: Build the desktop app and exercise its plugins, CLI and attachments
+      - name: Test desktop templates, headless flows, plugins, CLI and attachments
         working-directory: apps/zgx
         run: |
-          cargo test --locked --features beta --no-fail-fast --test cli --test chat_paste --test chat_drop
+          cargo test --locked --features beta --no-fail-fast --test cli --test chat_paste --test chat_drop --test template_matrix
           cargo test --locked --features beta --no-fail-fast --bin cielon-zgx plugins::
+          cargo test --locked --features beta --bin cielon-zgx -- headless_e2e_tests
       - name: Fetch prebuilt zgx CLI
         run: bash scripts/ci/fetch-zgx-cli.sh
       - name: Exercise chat actions and attachments

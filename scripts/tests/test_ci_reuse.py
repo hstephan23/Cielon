@@ -224,6 +224,7 @@ class RealWorkspaceTests(unittest.TestCase):
             ("cielon-plugin-guard", "crates/plugin-guard"),
             ("cielon-preview-label", "crates/preview-label"),
             ("cielon-term-link", "crates/term-link"),
+            ("cielon-sim", "crates/sim"),
         ):
             self.assertIn(pkg, reuse.SUITE_PACKAGES["core"])
             self.assertIn(path, core)

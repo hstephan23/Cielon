@@ -9,6 +9,7 @@ node_modules
 .wrangler
 build/
 edge/dist/
+edge/vault/dist/
 apps/admin-web/dist/
 edge/public/
 .agents

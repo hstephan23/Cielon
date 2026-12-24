@@ -1,3 +1,5 @@
+use cielon_sync::chat_client::{ChatTransport, RowImportOutcome};
+use cielon_sync::{ChatClient, ChatDocSink, CheckpointFetcher, DocsStore, StaticUrl, SyncError};
 use futures::future::BoxFuture;
 use loro::{ExportMode, LoroDoc, VersionVector};
 use std::sync::{
@@ -5,8 +7,6 @@ use std::sync::{
     atomic::{AtomicU64, Ordering::Relaxed},
 };
 use std::time::{Duration, Instant};
-use cielon_sync::chat_client::{ChatTransport, RowImportOutcome};
-use cielon_sync::{ChatClient, ChatDocSink, CheckpointFetcher, DocsStore, StaticUrl, SyncError};
 
 struct Sink {
     doc: Mutex<LoroDoc>,
@@ -199,17 +199,39 @@ async fn connect(
     }
 }
 
+fn test_origin(input: &str) -> Option<String> {
+    let url = reqwest::Url::parse(input).ok()?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let host = url.host_str()?;
+    let allowed = match url.scheme() {
+        "http" => matches!(host, "127.0.0.1" | "localhost" | "[::1]"),
+        "https" => matches!(
+            host.split('.').collect::<Vec<_>>().as_slice(),
+            ["cielon-transport-385-20260915" | "zeron-transport-385-20260915", account, "workers", "dev"]
+                if !account.is_empty()
+        ),
+        _ => false,
+    };
+    allowed.then(|| url.origin().ascii_serialization())
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let (base, origin, mode) = (&args[1], &args[2], args[3].as_str());
-    assert!(
-        origin.contains("zeron-transport-385-20260915"),
-        "only the isolated test worker is allowed"
-    );
+    let base = test_origin(&args[1]).expect("expected a loopback proxy or isolated test worker");
+    let origin = test_origin(&args[2]).expect("expected a loopback origin or isolated test worker");
+    let (base, mode) = (base.as_str(), args[3].as_str());
     let chat = format!("net-{}", uuid::Uuid::new_v4().simple());
     let token = format!("test-{}", uuid::Uuid::new_v4().simple());
     let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(180))
         .build()
         .unwrap();
@@ -381,4 +403,26 @@ async fn main() {
         .await
         .unwrap();
     println!("PROXY {proxy}");
+}
+
+#[test]
+fn restrict_transport_to_loopback_and_test_workers() {
+    for input in [
+        "http://127.0.0.1:8787",
+        "http://localhost",
+        "http://[::1]:8080",
+        "https://cielon-transport-385-20260915.example.workers.dev",
+        "https://zeron-transport-385-20260915.example.workers.dev",
+    ] {
+        assert_eq!(test_origin(input).as_deref(), Some(input));
+    }
+    for input in [
+        "http://localhost.example.com",
+        "http://127.0.0.1@example.com",
+        "https://example.com/cielon-transport-385-20260915",
+        "https://zeron-transport-385-20260915.example.workers.dev.example.com",
+        "https://production.example.workers.dev",
+    ] {
+        assert_eq!(test_origin(input), None, "{input}");
+    }
 }

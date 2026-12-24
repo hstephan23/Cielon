@@ -41,7 +41,7 @@ SUITE_PACKAGES: dict[str, list[str]] = {
     "core": ["cielon-harness", "cielon-engine", "cielon-sync", "cielon-update", "cielon-doc", "cielon-preview",
              "cielon-mcp", "cielon-proto", "cielon-rpc", "cielon-orb", "cielon-voice-session", "cielon-voice-media",
              "cielon-cli", "cielon-launch", "cielon-notify", "cielon-voice", "cielon-microvm-host",
-             "cielon-plugin-guard", "cielon-preview-label", "cielon-term-link"],
+             "cielon-plugin-guard", "cielon-preview-label", "cielon-term-link", "cielon-sim"],
     "voice": ["cielon-audio", "cielon-voice-media"],
     "windows": ["cielon-harness", "cielon", "cielon-update", "cielon-proto", "cielon-engine", "cielon-voice-media"],
     "macos": ["cielon-update", "cielon-preview", "cielon-text", "cielon"],

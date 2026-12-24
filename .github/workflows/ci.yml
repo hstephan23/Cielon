@@ -41,6 +41,8 @@ jobs:
             apps/cielon
       - name: Planner and admission tests
         run: python3 -m unittest discover -s scripts/tests -p 'test_ci_*.py'
+      - name: Test the transport proxy
+        run: python3 -m unittest discover -s scripts/tests -p 'test_transport_proxy.py'
       - id: plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
