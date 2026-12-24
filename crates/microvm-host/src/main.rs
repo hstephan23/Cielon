@@ -103,11 +103,7 @@ fn opt_path(arg: Option<PathBuf>, env_key: &str, default: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(default))
 }
 
-fn opt_parse<T: std::str::FromStr>(
-    arg: Option<T>,
-    env_key: &str,
-    default: T,
-) -> anyhow::Result<T>
+fn opt_parse<T: std::str::FromStr>(arg: Option<T>, env_key: &str, default: T) -> anyhow::Result<T>
 where
     T::Err: std::fmt::Display,
 {
@@ -140,19 +136,25 @@ async fn main() -> anyhow::Result<()> {
                 .or_else(|| env_str("GCP_MICROVM_AUTH_SECRET"))
                 .unwrap_or_default();
             if auth_secret.trim().is_empty() {
-                anyhow::bail!("GCP_MICROVM_AUTH_SECRET (or --auth-secret) must be set and non-empty");
+                anyhow::bail!(
+                    "GCP_MICROVM_AUTH_SECRET (or --auth-secret) must be set and non-empty"
+                );
             }
 
             let storage_mode =
                 StorageMode::parse(&opt_str(args.storage, "CIELON_MICROVM_STORAGE", "lvm-thin"))?;
-            let backend_mode =
-                BackendMode::parse(&opt_str(args.backend, "CIELON_MICROVM_BACKEND", "firecracker"))?;
+            let backend_mode = BackendMode::parse(&opt_str(
+                args.backend,
+                "CIELON_MICROVM_BACKEND",
+                "firecracker",
+            ))?;
             let bind = opt_parse(
                 args.bind,
                 "CIELON_MICROVM_BIND",
                 "127.0.0.1:8788".parse::<SocketAddr>()?,
             )?;
-            let enable_network = opt_parse(args.enable_network, "CIELON_MICROVM_ENABLE_NETWORK", true)?;
+            let enable_network =
+                opt_parse(args.enable_network, "CIELON_MICROVM_ENABLE_NETWORK", true)?;
             let dns_raw = opt_str(args.dns, "CIELON_MICROVM_DNS", "1.1.1.1,8.8.8.8");
             let dns_servers = dns_raw
                 .split(',')
@@ -165,7 +167,11 @@ async fn main() -> anyhow::Result<()> {
                 host_id: opt_str(args.host_id, "CIELON_MICROVM_HOST_ID", "gcp-microvm-1"),
                 bind,
                 auth_secret,
-                data_dir: opt_path(args.data_dir, "CIELON_MICROVM_DATA_DIR", "/var/lib/cielon-microvm"),
+                data_dir: opt_path(
+                    args.data_dir,
+                    "CIELON_MICROVM_DATA_DIR",
+                    "/var/lib/cielon-microvm",
+                ),
                 kernel_path: opt_path(
                     args.kernel,
                     "CIELON_MICROVM_KERNEL",
@@ -189,15 +195,27 @@ async fn main() -> anyhow::Result<()> {
                 storage_mode,
                 lvm_vg: opt_str(args.lvm_vg, "CIELON_MICROVM_LVM_VG", "cielon-vg"),
                 lvm_thin_pool: opt_str(args.lvm_thin_pool, "CIELON_MICROVM_LVM_POOL", "thinpool"),
-                lvm_base_lv: opt_str(args.lvm_base_lv, "CIELON_MICROVM_LVM_BASE_LV", "rootfs-base"),
+                lvm_base_lv: opt_str(
+                    args.lvm_base_lv,
+                    "CIELON_MICROVM_LVM_BASE_LV",
+                    "rootfs-base",
+                ),
                 uplink_iface: opt_str(args.uplink_iface, "CIELON_MICROVM_UPLINK", "ens4"),
                 enable_network_setup: enable_network && backend_mode == BackendMode::Firecracker,
                 backend_mode,
                 max_running_vms: opt_parse(args.max_running_vms, "CIELON_MICROVM_MAX_VMS", 24)?,
                 max_vcpus: opt_parse(args.max_vcpus, "CIELON_MICROVM_MAX_VCPUS", 64)?,
-                max_memory_mib: opt_parse(args.max_memory_mib, "CIELON_MICROVM_MAX_MEMORY_MIB", 57_344)?,
+                max_memory_mib: opt_parse(
+                    args.max_memory_mib,
+                    "CIELON_MICROVM_MAX_MEMORY_MIB",
+                    57_344,
+                )?,
                 dns_servers,
-                extra_boot_args: opt_str(args.extra_boot_args, "CIELON_MICROVM_EXTRA_BOOT_ARGS", ""),
+                extra_boot_args: opt_str(
+                    args.extra_boot_args,
+                    "CIELON_MICROVM_EXTRA_BOOT_ARGS",
+                    "",
+                ),
             };
 
             let manager = Arc::new(

@@ -71,7 +71,8 @@ async fn send_http(
     let resp = sender.send_request(req).await.expect("send request");
     let status = resp.status();
     let raw = resp.into_body().collect().await.unwrap().to_bytes();
-    let json = serde_json::from_slice(&raw).unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&raw) }));
+    let json = serde_json::from_slice(&raw)
+        .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&raw) }));
     (status, json)
 }
 
@@ -109,18 +110,41 @@ async fn full_microvm_http_lifecycle_suspend_resume_resize_and_metering() {
         "machine": "default",
         "envFileB64": sample_env_b64()
     });
-    let (status, created) = send_http(addr, Method::POST, "/v1/sandboxes", Some(create_body.clone()), Some(t0)).await;
+    let (status, created) = send_http(
+        addr,
+        Method::POST,
+        "/v1/sandboxes",
+        Some(create_body.clone()),
+        Some(t0),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED);
     let sandbox_id = created["sandboxId"].as_str().unwrap().to_string();
     assert!(sandbox_id.starts_with("mvm-"));
     assert_eq!(created["state"], "ready");
 
-    let (status, replay) = send_http(addr, Method::POST, "/v1/sandboxes", Some(create_body), Some(t0)).await;
+    let (status, replay) = send_http(
+        addr,
+        Method::POST,
+        "/v1/sandboxes",
+        Some(create_body),
+        Some(t0 + 1),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(replay["sandboxId"], sandbox_id);
 
     // 3. Clear bootstrap wipes MMDS secrets.
-    assert!(backend.vms.lock().await.get(&sandbox_id).unwrap().mmds_env.is_some());
+    assert!(
+        backend
+            .vms
+            .lock()
+            .await
+            .get(&sandbox_id)
+            .unwrap()
+            .mmds_env
+            .is_some()
+    );
     let (status, cleared) = send_http(
         addr,
         Method::POST,
@@ -131,7 +155,16 @@ async fn full_microvm_http_lifecycle_suspend_resume_resize_and_metering() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(cleared["cleared"], true);
-    assert!(backend.vms.lock().await.get(&sandbox_id).unwrap().mmds_env.is_none());
+    assert!(
+        backend
+            .vms
+            .lock()
+            .await
+            .get(&sandbox_id)
+            .unwrap()
+            .mmds_env
+            .is_none()
+    );
 
     // 4. Advance 60s and suspend to RAM snapshot.
     clock.store(t0 + 60_000, Ordering::SeqCst);
@@ -226,7 +259,10 @@ async fn full_microvm_http_lifecycle_suspend_resume_resize_and_metering() {
     let (status, usage) = send_http(
         addr,
         Method::GET,
-        &format!("/v1/sandboxes/{sandbox_id}/usage?since={t0}&until={}", t0 + 250_000),
+        &format!(
+            "/v1/sandboxes/{sandbox_id}/usage?since={t0}&until={}",
+            t0 + 250_000
+        ),
         None,
         Some(t0 + 250_000),
     )
@@ -237,7 +273,8 @@ async fn full_microvm_http_lifecycle_suspend_resume_resize_and_metering() {
     assert_eq!(usage["running"], true);
 
     // 9. List & host status.
-    let (status, listed) = send_http(addr, Method::GET, "/v1/sandboxes", None, Some(t0 + 250_000)).await;
+    let (status, listed) =
+        send_http(addr, Method::GET, "/v1/sandboxes", None, Some(t0 + 250_000)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(listed["sandboxes"].as_array().unwrap().len(), 1);
 

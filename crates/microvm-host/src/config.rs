@@ -41,7 +41,9 @@ impl BackendMode {
         match raw.trim().to_ascii_lowercase().as_str() {
             "firecracker" | "fc" => Ok(Self::Firecracker),
             "mock" => Ok(Self::Mock),
-            other => anyhow::bail!("unsupported backend mode '{other}' (expected firecracker or mock)"),
+            other => {
+                anyhow::bail!("unsupported backend mode '{other}' (expected firecracker or mock)")
+            }
         }
     }
 }

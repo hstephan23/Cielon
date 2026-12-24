@@ -7,18 +7,21 @@ use base64::Engine;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
+use crate::auth::ReplayCache;
 use crate::config::{BackendMode, HostConfig};
 use crate::error::{HostError, HostResult};
-use crate::firecracker::{FirecrackerBackend, HypervisorBackend, MockBackend, StartVmSpec};
+use crate::firecracker::{
+    FirecrackerBackend, HypervisorBackend, MockBackend, StartVmSpec, StartedVm,
+};
 use crate::model::{
     ActionResponse, ClearBootstrapResponse, CreateSandboxRequest, CreateSandboxResponse,
     DeleteResponse, HealthResponse, HostStatusResponse, ListSandboxesResponse, ListedSandboxDto,
     MachineSize, ResumeSandboxRequest, SandboxInfoResponse, SandboxRecord, SandboxState,
-    UsageResponse, sandbox_id_for_key, slot_network, validate_sandbox_id,
+    UsageResponse, sandbox_id_for_key, validate_sandbox_id,
 };
 use crate::network::NetworkManager;
 use crate::storage::StorageManager;
-use crate::store::Store;
+use crate::store::{HostCapacityLimits, ReservationOutcome, ReserveSandboxInput, Store};
 
 pub type ClockFn = Arc<dyn Fn() -> i64 + Send + Sync>;
 
@@ -29,13 +32,55 @@ pub fn system_now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+// Keep the map lock synchronous and short. A per-ID handle is retained by
+// every waiter, so the last caller can remove the entry even on early returns.
+#[derive(Default)]
+struct SandboxLocks(std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>);
+
+struct SandboxLock<'a> {
+    registry: &'a SandboxLocks,
+    id: &'a str,
+    mutex: Arc<Mutex<()>>,
+}
+
+impl SandboxLocks {
+    fn acquire<'a>(&'a self, id: &'a str) -> SandboxLock<'a> {
+        let mutex = self
+            .0
+            .lock()
+            .unwrap()
+            .entry(id.to_owned())
+            .or_default()
+            .clone();
+        SandboxLock {
+            registry: self,
+            id,
+            mutex,
+        }
+    }
+}
+
+impl Drop for SandboxLock<'_> {
+    fn drop(&mut self) {
+        let mut map = self.registry.0.lock().unwrap();
+        if Arc::strong_count(&self.mutex) == 2 {
+            map.remove(self.id);
+        }
+    }
+}
+
 pub struct SandboxManager {
     config: HostConfig,
-    store: Store,
+    store: Arc<Store>,
     storage: StorageManager,
     network: NetworkManager,
     backend: Arc<dyn HypervisorBackend>,
-    locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Host-level allocation mutex serializing slot reservation + capacity checks +
+    /// `Provisioning` DB transitions BEFORE creating TAP/LV/VM resources.
+    /// Lock ordering: `sandbox_lock(id)` -> `alloc_lock` -> `store.conn`.
+    alloc_lock: Mutex<()>,
+    locks: Arc<SandboxLocks>,
+    replay_cache: ReplayCache,
     now: ClockFn,
 }
 
@@ -53,16 +98,85 @@ impl SandboxManager {
         backend: Arc<dyn HypervisorBackend>,
         now: ClockFn,
     ) -> HostResult<Self> {
-        let store = Store::open(&config.db_path())?;
         let storage = StorageManager::from_config(&config);
         let network = NetworkManager::new(config.uplink_iface.clone(), config.enable_network_setup);
+        Self::with_dependencies(config, storage, network, backend, now)
+    }
+
+    pub fn with_dependencies(
+        config: HostConfig,
+        storage: StorageManager,
+        network: NetworkManager,
+        backend: Arc<dyn HypervisorBackend>,
+        now: ClockFn,
+    ) -> HostResult<Self> {
+        let store = Arc::new(Store::open(&config.db_path())?);
+        let locks = Arc::new(SandboxLocks::default());
+        // Persist the child identity before any UDS configuration or boot.
+        let provisioning_store = store.clone();
+        backend.set_spawn_handler(Arc::new(move |id, pid, identity| {
+            provisioning_store.record_provisioning_pid(id, pid, identity)
+        }));
+
+        // Wire child reaper exit notifications so unexpected Firecracker crashes
+        // update SQLite state and close open billing intervals immediately.
+        let store_for_exit = Arc::clone(&store);
+        let locks_for_exit = Arc::clone(&locks);
+        let now_for_exit = Arc::clone(&now);
+        backend.set_exit_handler(Arc::new(move |sandbox_id, vm, exit| {
+            let pid = vm.pid;
+            let store = Arc::clone(&store_for_exit);
+            let locks = Arc::clone(&locks_for_exit);
+            let now_fn = Arc::clone(&now_for_exit);
+            tokio::spawn(async move {
+                let lock = locks.acquire(&sandbox_id);
+                let _guard = lock.mutex.lock().await;
+                let ts = now_fn();
+                let err_msg = if exit.is_clean() {
+                    None
+                } else {
+                    Some(format!(
+                        "Firecracker process (pid {pid}) exited unexpectedly ({})",
+                        exit.describe()
+                    ))
+                };
+                match store.mark_exited_if_pid_matches(
+                    &sandbox_id,
+                    pid,
+                    vm.pid_identity.as_deref(),
+                    err_msg.as_deref(),
+                    ts,
+                ) {
+                    Ok(true) => {
+                        warn!(
+                            sandbox_id = %sandbox_id,
+                            pid,
+                            exit = %exit.describe(),
+                            "reaper updated SQLite state after unexpected Firecracker exit"
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        warn!(
+                            sandbox_id = %sandbox_id,
+                            pid,
+                            error = %e,
+                            "reaper failed updating SQLite after unexpected Firecracker exit"
+                        );
+                    }
+                }
+            });
+        }));
+
         Ok(Self {
             config,
             store,
             storage,
             network,
             backend,
-            locks: Mutex::new(HashMap::new()),
+            alloc_lock: Mutex::new(()),
+            locks,
+            replay_cache: ReplayCache::new(),
             now,
         })
     }
@@ -71,8 +185,28 @@ impl SandboxManager {
         &self.config
     }
 
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn replay_cache(&self) -> &ReplayCache {
+        &self.replay_cache
+    }
+
+    pub async fn lock_table_len(&self) -> usize {
+        self.locks.0.lock().unwrap().len()
+    }
+
     pub fn now_ms(&self) -> i64 {
         (self.now)()
+    }
+
+    fn capacity_limits(&self) -> HostCapacityLimits {
+        HostCapacityLimits {
+            max_running_vms: self.config.max_running_vms,
+            max_vcpus: self.config.max_vcpus,
+            max_memory_mib: self.config.max_memory_mib,
+        }
     }
 
     pub async fn init_host(&self) -> HostResult<()> {
@@ -87,69 +221,71 @@ impl SandboxManager {
         Ok(())
     }
 
-    /// Reconcile persisted sandboxes after daemon restart: any VM previously marked `ready`
-    /// whose Firecracker process is gone transitions cleanly to `stopped` and closes its
-    /// open billing interval.
+    /// Reconcile persisted sandboxes after daemon restart:
+    /// - `Ready` VMs whose verified Firecracker process is gone (or whose PID was recycled
+    ///   by an unrelated host daemon) transition cleanly to `Stopped` and close open billing intervals.
+    /// - `Provisioning` rows interrupted by a crash before ever reaching `Ready` are cleaned up
+    ///   (stray process stopped, TAP & partial disk removed, DB row deleted) so slots and capacity
+    ///   never leak; interrupted `resume`/`reset` rows (with prior run intervals) preserve their
+    ///   disk and transition to `Error`.
+    /// - `Stopping` rows whose process is gone transition cleanly to `Stopped`.
     pub async fn reconcile_on_boot(&self) -> HostResult<()> {
         let now = self.now_ms();
         for rec in self.store.list()? {
-            if rec.state == SandboxState::Ready && !self.backend.is_alive(&rec).await {
-                warn!(sandbox_id = %rec.id, "reconcile: running microVM PID disappeared; marking stopped");
-                let snap_exists = PathBuf::from(&rec.snapshot_dir).join("vmstate").exists()
-                    && PathBuf::from(&rec.snapshot_dir).join("mem").exists();
-                self.store.update_stopped(&rec.id, snap_exists, now)?;
+            match rec.state {
+                SandboxState::Ready => {
+                    if !self.backend.is_alive(&rec).await {
+                        warn!(
+                            sandbox_id = %rec.id,
+                            pid = ?rec.pid,
+                            "reconcile: running microVM process gone or PID mismatched; marking stopped"
+                        );
+                        let snap_exists = rec.has_snapshot
+                            && PathBuf::from(&rec.snapshot_dir).join("vmstate").exists()
+                            && PathBuf::from(&rec.snapshot_dir).join("mem").exists();
+                        self.store.update_stopped(&rec.id, snap_exists, now)?;
+                    }
+                }
+                SandboxState::Provisioning => {
+                    warn!(
+                        sandbox_id = %rec.id,
+                        slot = rec.slot,
+                        "reconcile: recovering sandbox interrupted in provisioning state"
+                    );
+                    self.backend.stop_cold(&rec).await?;
+                    if self.store.has_run_intervals(&rec.id)? {
+                        // Previously booted sandbox interrupted mid-resume/reset: preserve user disk.
+                        self.store.update_error(
+                            &rec.id,
+                            "Host restarted during sandbox provisioning",
+                            now,
+                        )?;
+                    } else {
+                        // Interrupted initial create: clean up partial resources & release slot.
+                        remove_snapshot_files(&rec.snapshot_dir).await;
+                        self.network.remove_tap(&rec.network()).await;
+                        self.storage.delete_disk(&rec.id, &rec.rootfs_path).await?;
+                        self.store.delete(&rec.id)?;
+                    }
+                }
+                SandboxState::Stopping => {
+                    if !self.backend.is_alive(&rec).await {
+                        let snap_exists = rec.has_snapshot
+                            && PathBuf::from(&rec.snapshot_dir).join("vmstate").exists()
+                            && PathBuf::from(&rec.snapshot_dir).join("mem").exists();
+                        self.store.update_stopped(&rec.id, snap_exists, now)?;
+                    }
+                }
+                SandboxState::Stopped | SandboxState::Error | SandboxState::Deleted => {}
             }
         }
         Ok(())
     }
 
-    async fn sandbox_lock(&self, sandbox_id: &str) -> Arc<Mutex<()>> {
-        let mut guard = self.locks.lock().await;
-        guard
-            .entry(sandbox_id.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone()
-    }
-
-    fn check_capacity(&self, additional: MachineSize, excluding_id: Option<&str>) -> HostResult<()> {
-        let all = self.store.list()?;
-        let mut running = 0usize;
-        let mut vcpus = 0u32;
-        let mut mem_mib = 0u32;
-        for rec in &all {
-            if Some(rec.id.as_str()) == excluding_id {
-                continue;
-            }
-            if rec.state == SandboxState::Ready || rec.state == SandboxState::Provisioning {
-                running += 1;
-                let p = rec.machine.profile();
-                vcpus += p.vcpus;
-                mem_mib += p.memory_mib;
-            }
-        }
-        let add = additional.profile();
-        if running + 1 > self.config.max_running_vms {
-            return Err(HostError::capacity(format!(
-                "Host reached max running microVMs ({running}/{})",
-                self.config.max_running_vms
-            )));
-        }
-        if vcpus + add.vcpus > self.config.max_vcpus {
-            return Err(HostError::capacity(format!(
-                "Host vCPU capacity exhausted ({vcpus}+{} > {})",
-                add.vcpus, self.config.max_vcpus
-            )));
-        }
-        if mem_mib + add.memory_mib > self.config.max_memory_mib {
-            return Err(HostError::capacity(format!(
-                "Host memory capacity exhausted ({mem_mib}+{} MiB > {} MiB)",
-                add.memory_mib, self.config.max_memory_mib
-            )));
-        }
-        Ok(())
-    }
-
-    pub async fn create(&self, req: CreateSandboxRequest) -> HostResult<(CreateSandboxResponse, bool)> {
+    pub async fn create(
+        &self,
+        req: CreateSandboxRequest,
+    ) -> HostResult<(CreateSandboxResponse, bool)> {
         let key = req.idempotency_key.trim();
         if key.is_empty() || key.len() > 256 {
             return Err(HostError::bad_request(
@@ -161,26 +297,11 @@ impl SandboxManager {
         validate_env_b64(&req.env_file_b64)?;
 
         let sandbox_id = sandbox_id_for_key(key);
-        let lock = self.sandbox_lock(&sandbox_id).await;
-        let _guard = lock.lock().await;
+        let lock = self.locks.acquire(&sandbox_id);
+        let _guard = lock.mutex.lock().await;
 
-        // Idempotent replay: return existing sandbox without spawning a duplicate.
-        if let Some(existing) = self.store.get_by_idempotency_key(key)? {
-            return Ok((
-                CreateSandboxResponse {
-                    sandbox_id: existing.id,
-                    state: existing.state,
-                    machine: existing.machine,
-                    created_at: existing.created_at_ms,
-                },
-                false,
-            ));
-        }
-
-        self.check_capacity(machine, None)?;
-        let slot = self.store.allocate_free_slot()?;
-        let net = slot_network(slot)?;
         let now = self.now_ms();
+        let rootfs_path = self.storage.rootfs_path_for(&sandbox_id);
         let snapshot_dir = self
             .config
             .snapshots_dir()
@@ -188,78 +309,160 @@ impl SandboxManager {
             .to_string_lossy()
             .into_owned();
 
-        let rootfs_path = self
+        // Serialize capacity check + slot allocation + DB `Provisioning` row insert under
+        // `alloc_lock` + SQLite IMMEDIATE transaction BEFORE creating disk, TAP, or VM.
+        let reservation = {
+            let _alloc_guard = self.alloc_lock.lock().await;
+            self.store.reserve_provisioning(
+                ReserveSandboxInput {
+                    id: sandbox_id.clone(),
+                    idempotency_key: key.to_string(),
+                    machine,
+                    rootfs_path,
+                    snapshot_dir,
+                    env_file_b64: req.env_file_b64,
+                    now_ms: now,
+                },
+                self.capacity_limits(),
+            )
+        };
+
+        let record = match reservation? {
+            ReservationOutcome::Existing(existing) => {
+                return Ok((
+                    CreateSandboxResponse {
+                        sandbox_id: existing.id,
+                        state: existing.state,
+                        machine: existing.machine,
+                        created_at: existing.created_at_ms,
+                    },
+                    false,
+                ));
+            }
+            ReservationOutcome::Reserved(rec) => rec,
+        };
+
+        let net = record.network();
+
+        let provisioned_rootfs = match self
             .storage
             .provision_disk(&sandbox_id, machine, self.backend.is_mock())
-            .await?;
+            .await
+        {
+            Ok(path) => path,
+            Err(e) => {
+                // A failed rollback must remain discoverable by boot reconciliation.
+                if !matches!(
+                    e,
+                    HostError::Internal {
+                        code: "disk_rollback_failed",
+                        ..
+                    }
+                ) {
+                    self.store.delete(&sandbox_id)?;
+                }
+                return Err(e);
+            }
+        };
 
         if let Err(e) = self.network.ensure_tap(&net).await {
-            self.storage.delete_disk(&sandbox_id, &rootfs_path).await;
+            self.storage
+                .delete_disk(&sandbox_id, &provisioned_rootfs)
+                .await?;
+            self.store.delete(&sandbox_id)?;
             return Err(e);
         }
 
-        let record = SandboxRecord {
-            id: sandbox_id.clone(),
-            idempotency_key: key.to_string(),
-            machine,
-            state: SandboxState::Provisioning,
-            slot,
-            tap_name: net.tap_name.clone(),
-            host_ip: net.host_ip.clone(),
-            guest_ip: net.guest_ip.clone(),
-            guest_mac: net.guest_mac.clone(),
-            rootfs_path: rootfs_path.clone(),
-            snapshot_dir,
-            has_snapshot: false,
-            pid: None,
-            env_file_b64: Some(req.env_file_b64.clone()),
-            created_at_ms: now,
-            stopped_at_ms: None,
-            updated_at_ms: now,
-            error: None,
-        };
-        if let Err(e) = self.store.insert(&record) {
+        if let Err(e) = self.boot_reserved(&record, machine).await {
+            self.stop_partial_start(&record.id).await?;
             self.network.remove_tap(&net).await;
-            self.storage.delete_disk(&sandbox_id, &rootfs_path).await;
+            self.storage
+                .delete_disk(&sandbox_id, &provisioned_rootfs)
+                .await?;
+            self.store.delete(&sandbox_id)?;
             return Err(e);
         }
+        info!(sandbox_id = %sandbox_id, machine = machine.as_str(),slot = record.slot, "created Firecracker microVM");
+        Ok((
+            CreateSandboxResponse {
+                sandbox_id: record.id,
+                state: SandboxState::Ready,
+                machine,
+                created_at: now,
+            },
+            true,
+        ))
+    }
 
-        let spec = StartVmSpec {
-            sandbox_id: sandbox_id.clone(),
-            machine,
-            rootfs_path: rootfs_path.clone(),
-            tap_name: net.tap_name.clone(),
-            host_ip: net.host_ip.clone(),
-            guest_ip: net.guest_ip.clone(),
-            guest_mac: net.guest_mac.clone(),
-            env_file_b64: Some(req.env_file_b64),
-        };
-
-        match self.backend.start_cold(&spec).await {
-            Ok(pid) => {
-                self.store.update_running(&sandbox_id, machine, pid, now)?;
-                info!(sandbox_id = %sandbox_id, machine = machine.as_str(), pid, "created Firecracker microVM");
-                Ok((
-                    CreateSandboxResponse {
-                        sandbox_id,
-                        state: SandboxState::Ready,
-                        machine,
-                        created_at: now,
-                    },
-                    true,
-                ))
-            }
-            Err(e) => {
-                let _ = self.store.delete(&sandbox_id);
-                self.network.remove_tap(&net).await;
-                self.storage.delete_disk(&sandbox_id, &rootfs_path).await;
-                Err(e)
-            }
+    // Do not release capacity or disk ownership if startup rollback left a live VM.
+    async fn stop_partial_start(&self, id: &str) -> HostResult<()> {
+        if let Some(current) = self.store.get_by_id(id)?
+            && self.backend.is_alive(&current).await
+        {
+            self.backend.stop_cold(&current).await?;
         }
+        Ok(())
+    }
+
+    async fn commit_start(
+        &self,
+        rec: &SandboxRecord,
+        machine: MachineSize,
+        started: StartedVm,
+    ) -> HostResult<()> {
+        if let Err(err) = self.store.update_running(
+            &rec.id,
+            machine,
+            started.pid,
+            started.pid_identity.as_deref(),
+            self.now_ms(),
+        ) {
+            let mut live = rec.clone();
+            live.pid = Some(started.pid);
+            live.pid_identity = started.pid_identity;
+            self.backend.stop_cold(&live).await?;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    async fn boot_reserved(&self, rec: &SandboxRecord, machine: MachineSize) -> HostResult<()> {
+        let spec = StartVmSpec {
+            sandbox_id: rec.id.clone(),
+            machine,
+            rootfs_path: rec.rootfs_path.clone(),
+            tap_name: rec.tap_name.clone(),
+            host_ip: rec.host_ip.clone(),
+            guest_ip: rec.guest_ip.clone(),
+            guest_mac: rec.guest_mac.clone(),
+            env_file_b64: rec.env_file_b64.clone(),
+        };
+        let started = self.backend.start_cold(&spec).await?;
+        self.commit_start(rec, machine, started).await
+    }
+
+    async fn restart_reserved(
+        &self,
+        rec: SandboxRecord,
+        machine: MachineSize,
+    ) -> HostResult<ActionResponse> {
+        if let Err(e) = self.boot_reserved(&rec, machine).await {
+            self.stop_partial_start(&rec.id).await?;
+            self.store
+                .update_error(&rec.id, &e.to_string(), self.now_ms())?;
+            return Err(e);
+        }
+        Ok(ActionResponse {
+            sandbox_id: rec.id,
+            state: SandboxState::Ready,
+            stopped_at: None,
+        })
     }
 
     pub async fn get(&self, sandbox_id: &str) -> HostResult<SandboxInfoResponse> {
         validate_sandbox_id(sandbox_id)?;
+        let lock = self.locks.acquire(sandbox_id);
+        let _guard = lock.mutex.lock().await;
         let Some(mut rec) = self.store.get_by_id(sandbox_id)? else {
             return Err(HostError::not_found(sandbox_id));
         };
@@ -282,8 +485,8 @@ impl SandboxManager {
 
     pub async fn suspend(&self, sandbox_id: &str) -> HostResult<ActionResponse> {
         validate_sandbox_id(sandbox_id)?;
-        let lock = self.sandbox_lock(sandbox_id).await;
-        let _guard = lock.lock().await;
+        let lock = self.locks.acquire(sandbox_id);
+        let _guard = lock.mutex.lock().await;
 
         let Some(rec) = self.store.get_by_id(sandbox_id)? else {
             return Err(HostError::not_found(sandbox_id));
@@ -298,6 +501,9 @@ impl SandboxManager {
 
         let now = self.now_ms();
         if self.backend.is_alive(&rec).await {
+            // Fail closed if the LVM thinpool is above safe utilization before snapshotting.
+            self.storage.check_thin_pool_health().await?;
+
             match self.backend.suspend_to_snapshot(&rec).await {
                 Ok(()) => {
                     self.store.update_stopped(&rec.id, true, now)?;
@@ -310,7 +516,7 @@ impl SandboxManager {
                 }
                 Err(e) => {
                     warn!(sandbox_id = %rec.id, error = %e, "snapshot suspend failed; falling back to cold stop");
-                    let _ = self.backend.stop_cold(&rec).await;
+                    self.backend.stop_cold(&rec).await?;
                     remove_snapshot_files(&rec.snapshot_dir).await;
                     self.store.update_stopped(&rec.id, false, now)?;
                     return Ok(ActionResponse {
@@ -332,8 +538,8 @@ impl SandboxManager {
 
     pub async fn stop(&self, sandbox_id: &str) -> HostResult<ActionResponse> {
         validate_sandbox_id(sandbox_id)?;
-        let lock = self.sandbox_lock(sandbox_id).await;
-        let _guard = lock.lock().await;
+        let lock = self.locks.acquire(sandbox_id);
+        let _guard = lock.mutex.lock().await;
 
         let Some(rec) = self.store.get_by_id(sandbox_id)? else {
             return Err(HostError::not_found(sandbox_id));
@@ -362,37 +568,55 @@ impl SandboxManager {
             _ => None,
         };
 
-        let lock = self.sandbox_lock(sandbox_id).await;
-        let _guard = lock.lock().await;
+        let lock = self.locks.acquire(sandbox_id);
+        let _guard = lock.mutex.lock().await;
 
-        let Some(rec) = self.store.get_by_id(sandbox_id)? else {
+        let Some(initial) = self.store.get_by_id(sandbox_id)? else {
             return Err(HostError::not_found(sandbox_id));
         };
-        let target_machine = requested_machine.unwrap_or(rec.machine);
-        let machine_changed = target_machine != rec.machine;
+        let target_machine = requested_machine.unwrap_or(initial.machine);
+        let machine_changed = target_machine != initial.machine;
 
-        if rec.state == SandboxState::Ready
+        if initial.state == SandboxState::Ready
             && !machine_changed
-            && self.backend.is_alive(&rec).await
+            && self.backend.is_alive(&initial).await
         {
             return Ok(ActionResponse {
-                sandbox_id: rec.id,
+                sandbox_id: initial.id,
                 state: SandboxState::Ready,
                 stopped_at: None,
             });
         }
 
-        self.check_capacity(target_machine, Some(&rec.id))?;
-        self.network.ensure_tap(&rec.network()).await?;
-
         let now = self.now_ms();
+        let rec = {
+            let _alloc_guard = self.alloc_lock.lock().await;
+            self.store.reserve_existing_for_start(
+                sandbox_id,
+                target_machine,
+                self.capacity_limits(),
+                now,
+            )?
+        };
+
+        // Never replace a TAP while a live guest is attached to it.
+        let stopped_live_vm = self.backend.is_alive(&rec).await;
+        if stopped_live_vm && let Err(e) = self.backend.stop_cold(&rec).await {
+            self.store.restore_state(&rec, false, now)?;
+            return Err(e);
+        }
+        self.network.remove_tap(&rec.network()).await;
+        if let Err(e) = self.network.ensure_tap(&rec.network()).await {
+            self.store.restore_state(&rec, stopped_live_vm, now)?;
+            return Err(e);
+        }
 
         // Fast path: restore RAM snapshot directly when machine size hasn't changed.
         if !machine_changed && rec.has_snapshot {
             match self.backend.resume_from_snapshot(&rec).await {
-                Ok(pid) => {
-                    self.store.update_running(&rec.id, target_machine, pid, now)?;
-                    info!(sandbox_id = %rec.id, pid, "resumed microVM from RAM snapshot");
+                Ok(started) => {
+                    self.commit_start(&rec, target_machine, started).await?;
+                    info!(sandbox_id = %rec.id, "resumed microVM from RAM snapshot");
                     return Ok(ActionResponse {
                         sandbox_id: rec.id,
                         state: SandboxState::Ready,
@@ -400,19 +624,16 @@ impl SandboxManager {
                     });
                 }
                 Err(e) => {
+                    self.stop_partial_start(&rec.id).await?;
                     warn!(sandbox_id = %rec.id, error = %e, "snapshot restore failed; falling back to cold boot");
                     remove_snapshot_files(&rec.snapshot_dir).await;
                 }
             }
         }
 
-        // Resize or cold boot path: stop if alive, drop stale snapshot, resize disk if needed.
-        if self.backend.is_alive(&rec).await {
-            self.backend.stop_cold(&rec).await?;
-        }
         if machine_changed {
-            remove_snapshot_files(&rec.snapshot_dir).await;
-            self.storage
+            if let Err(e) = self
+                .storage
                 .resize_disk(
                     &rec.id,
                     &rec.rootfs_path,
@@ -420,74 +641,63 @@ impl SandboxManager {
                     target_machine,
                     self.backend.is_mock(),
                 )
-                .await?;
-        }
-
-        let spec = StartVmSpec {
-            sandbox_id: rec.id.clone(),
-            machine: target_machine,
-            rootfs_path: rec.rootfs_path.clone(),
-            tap_name: rec.tap_name.clone(),
-            host_ip: rec.host_ip.clone(),
-            guest_ip: rec.guest_ip.clone(),
-            guest_mac: rec.guest_mac.clone(),
-            env_file_b64: rec.env_file_b64.clone(),
-        };
-        let pid = match self.backend.start_cold(&spec).await {
-            Ok(pid) => pid,
-            Err(e) => {
-                let _ = self.store.update_error(&rec.id, &e.to_string(), now);
+                .await
+            {
+                self.store.restore_state(&rec, stopped_live_vm, now)?;
                 return Err(e);
             }
-        };
-        self.store.update_running(&rec.id, target_machine, pid, now)?;
-        Ok(ActionResponse {
-            sandbox_id: rec.id,
-            state: SandboxState::Ready,
-            stopped_at: None,
-        })
+            remove_snapshot_files(&rec.snapshot_dir).await;
+        }
+
+        self.restart_reserved(rec, target_machine).await
     }
 
     pub async fn reset(&self, sandbox_id: &str) -> HostResult<ActionResponse> {
         validate_sandbox_id(sandbox_id)?;
-        let lock = self.sandbox_lock(sandbox_id).await;
-        let _guard = lock.lock().await;
+        let lock = self.locks.acquire(sandbox_id);
+        let _guard = lock.mutex.lock().await;
 
-        let Some(rec) = self.store.get_by_id(sandbox_id)? else {
+        let Some(existing) = self.store.get_by_id(sandbox_id)? else {
             return Err(HostError::not_found(sandbox_id));
         };
-        let _ = self.backend.stop_cold(&rec).await;
-        remove_snapshot_files(&rec.snapshot_dir).await;
-        self.network.ensure_tap(&rec.network()).await?;
 
         let now = self.now_ms();
-        let spec = StartVmSpec {
-            sandbox_id: rec.id.clone(),
-            machine: rec.machine,
-            rootfs_path: rec.rootfs_path.clone(),
-            tap_name: rec.tap_name.clone(),
-            host_ip: rec.host_ip.clone(),
-            guest_ip: rec.guest_ip.clone(),
-            guest_mac: rec.guest_mac.clone(),
-            env_file_b64: rec.env_file_b64.clone(),
+        // Enforce host capacity check + atomic `Provisioning` reservation BEFORE stopping
+        // or starting anything (prevents stopped VMs from bypassing capacity caps on reset).
+        let rec = {
+            let _alloc_guard = self.alloc_lock.lock().await;
+            self.store.reserve_existing_for_start(
+                sandbox_id,
+                existing.machine,
+                self.capacity_limits(),
+                now,
+            )?
         };
-        let pid = self.backend.start_cold(&spec).await?;
-        self.store.update_running(&rec.id, rec.machine, pid, now)?;
-        Ok(ActionResponse {
-            sandbox_id: rec.id,
-            state: SandboxState::Ready,
-            stopped_at: None,
-        })
+
+        if let Err(e) = self.backend.stop_cold(&rec).await {
+            self.store.restore_state(&rec, false, now)?;
+            return Err(e);
+        }
+        remove_snapshot_files(&rec.snapshot_dir).await;
+        self.network.remove_tap(&rec.network()).await;
+        if let Err(e) = self.network.ensure_tap(&rec.network()).await {
+            self.store.update_error(&rec.id, &e.to_string(), now)?;
+            return Err(e);
+        }
+
+        self.restart_reserved(rec, existing.machine).await
     }
 
     pub async fn clear_bootstrap(&self, sandbox_id: &str) -> HostResult<ClearBootstrapResponse> {
         validate_sandbox_id(sandbox_id)?;
-        let lock = self.sandbox_lock(sandbox_id).await;
-        let _guard = lock.lock().await;
+        let lock = self.locks.acquire(sandbox_id);
+        let _guard = lock.mutex.lock().await;
 
         let Some(rec) = self.store.get_by_id(sandbox_id)? else {
             return Err(HostError::not_found(sandbox_id));
         };
+        // Propagate MMDS wipe errors so HTTP 200 `{ cleared: true }` is NEVER returned and
+        // SQLite `env_file_b64` is NEVER cleared while secrets remain readable in MMDS.
         self.backend.clear_mmds(&rec).await?;
         self.store.clear_bootstrap(&rec.id, self.now_ms())?;
         Ok(ClearBootstrapResponse {
@@ -498,8 +708,8 @@ impl SandboxManager {
 
     pub async fn delete(&self, sandbox_id: &str) -> HostResult<DeleteResponse> {
         validate_sandbox_id(sandbox_id)?;
-        let lock = self.sandbox_lock(sandbox_id).await;
-        let _guard = lock.lock().await;
+        let lock = self.locks.acquire(sandbox_id);
+        let _guard = lock.mutex.lock().await;
 
         let Some(rec) = self.store.get_by_id(sandbox_id)? else {
             return Ok(DeleteResponse {
@@ -508,10 +718,11 @@ impl SandboxManager {
             });
         };
 
-        let _ = self.backend.stop_cold(&rec).await;
+        self.backend.stop_cold(&rec).await?;
+        self.store.update_stopped(&rec.id, false, self.now_ms())?;
         remove_snapshot_files(&rec.snapshot_dir).await;
         self.network.remove_tap(&rec.network()).await;
-        self.storage.delete_disk(&rec.id, &rec.rootfs_path).await;
+        self.storage.delete_disk(&rec.id, &rec.rootfs_path).await?;
         self.store.delete(&rec.id)?;
         info!(sandbox_id = %rec.id, "deleted Firecracker microVM");
         Ok(DeleteResponse {
@@ -570,11 +781,7 @@ impl SandboxManager {
     }
 
     pub fn health(&self) -> HealthResponse {
-        let running_vms = self
-            .store
-            .list()
-            .map(|rows| rows.iter().filter(|r| r.state == SandboxState::Ready).count())
-            .unwrap_or(0);
+        let running_vms = self.store.ready_count().unwrap_or(0);
         HealthResponse {
             ok: true,
             host_id: self.config.host_id.clone(),

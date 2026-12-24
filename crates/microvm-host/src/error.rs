@@ -33,6 +33,10 @@ pub enum HostError {
     #[error("{message}")]
     CapacityExhausted { message: String },
     #[error("{message}")]
+    PayloadTooLarge { code: &'static str, message: String },
+    #[error("{message}")]
+    Timeout { code: &'static str, message: String },
+    #[error("{message}")]
     Internal {
         code: &'static str,
         message: String,
@@ -94,6 +98,20 @@ impl HostError {
         }
     }
 
+    pub fn payload_too_large(code: &'static str, message: impl Into<String>) -> Self {
+        Self::PayloadTooLarge {
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn timeout(code: &'static str, message: impl Into<String>) -> Self {
+        Self::Timeout {
+            code,
+            message: message.into(),
+        }
+    }
+
     pub fn internal(code: &'static str, message: impl Into<String>, retryable: bool) -> Self {
         Self::Internal {
             code,
@@ -109,6 +127,8 @@ impl HostError {
             Self::NotFound { .. } => StatusCode::NOT_FOUND,
             Self::Conflict { .. } => StatusCode::CONFLICT,
             Self::CapacityExhausted { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            Self::PayloadTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::Timeout { .. } => StatusCode::GATEWAY_TIMEOUT,
             Self::Internal { .. } => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -149,6 +169,18 @@ impl HostError {
             },
             Self::CapacityExhausted { message } => ErrorBody {
                 code: "capacity_exhausted".to_string(),
+                message: message.clone(),
+                retryable: Some(true),
+                failure: None,
+            },
+            Self::PayloadTooLarge { code, message } => ErrorBody {
+                code: (*code).to_string(),
+                message: message.clone(),
+                retryable: Some(false),
+                failure: None,
+            },
+            Self::Timeout { code, message } => ErrorBody {
+                code: (*code).to_string(),
                 message: message.clone(),
                 retryable: Some(true),
                 failure: None,

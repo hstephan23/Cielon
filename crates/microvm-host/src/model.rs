@@ -201,6 +201,7 @@ pub struct SandboxRecord {
     pub snapshot_dir: String,
     pub has_snapshot: bool,
     pub pid: Option<u32>,
+    pub pid_identity: Option<String>,
     pub env_file_b64: Option<String>,
     pub created_at_ms: i64,
     pub stopped_at_ms: Option<i64>,

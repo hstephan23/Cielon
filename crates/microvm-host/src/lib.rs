@@ -5,6 +5,7 @@ pub mod firecracker;
 pub mod manager;
 pub mod model;
 pub mod network;
+pub mod os;
 pub mod server;
 pub mod storage;
 pub mod store;

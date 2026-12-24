@@ -1,24 +1,42 @@
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
+use http::header::{CONNECTION, CONTENT_LENGTH};
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
-use hyper_util::server::conn::auto::Builder as AutoBuilder;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Serialize;
 use tokio::net::TcpListener;
 use tracing::{error, info};
 
-use crate::auth::{SIG_HEADER, TS_HEADER, verify_request};
+use crate::auth::{SIG_HEADER, TS_HEADER, verify_auth_headers, verify_body_signature};
 use crate::error::{HostError, HostResult};
 use crate::manager::SandboxManager;
 use crate::model::{CreateSandboxRequest, ResumeSandboxRequest};
 
-const MAX_BODY_BYTES: usize = 1024 * 1024;
+pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+pub struct ServerTimeouts {
+    pub header_read: Duration,
+    pub body_read: Duration,
+    pub request_handle: Duration,
+}
+
+impl Default for ServerTimeouts {
+    fn default() -> Self {
+        Self {
+            header_read: Duration::from_secs(10),
+            body_read: Duration::from_secs(15),
+            request_handle: Duration::from_secs(60),
+        }
+    }
+}
 
 pub async fn serve(manager: Arc<SandboxManager>) -> anyhow::Result<()> {
     let bind = manager.config().bind;
@@ -33,6 +51,14 @@ pub async fn serve_with_listener(
     listener: TcpListener,
     manager: Arc<SandboxManager>,
 ) -> anyhow::Result<()> {
+    serve_with_listener_and_timeouts(listener, manager, ServerTimeouts::default()).await
+}
+
+pub async fn serve_with_listener_and_timeouts(
+    listener: TcpListener,
+    manager: Arc<SandboxManager>,
+    timeouts: ServerTimeouts,
+) -> anyhow::Result<()> {
     loop {
         let (stream, peer) = listener.accept().await?;
         let io = TokioIo::new(stream);
@@ -40,12 +66,16 @@ pub async fn serve_with_listener(
         tokio::spawn(async move {
             let svc = service_fn(move |req| {
                 let mgr = Arc::clone(&mgr);
-                async move { Ok::<_, Infallible>(handle_request(mgr, req).await) }
+                async move {
+                    Ok::<_, Infallible>(handle_request_with_timeouts(mgr, req, timeouts).await)
+                }
             });
-            if let Err(e) = AutoBuilder::new(hyper_util::rt::TokioExecutor::new())
-                .serve_connection(io, svc)
-                .await
-            {
+            // Start the header deadline before reading even the protocol prefix.
+            let mut builder = hyper::server::conn::http1::Builder::new();
+            builder
+                .timer(TokioTimer::new())
+                .header_read_timeout(timeouts.header_read);
+            if let Err(e) = builder.serve_connection(io, svc).await {
                 error!(peer = %peer, error = %e, "HTTP connection error");
             }
         });
@@ -55,10 +85,17 @@ pub async fn serve_with_listener(
 pub async fn spawn_test_server(
     manager: Arc<SandboxManager>,
 ) -> anyhow::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
+    spawn_test_server_with_timeouts(manager, ServerTimeouts::default()).await
+}
+
+pub async fn spawn_test_server_with_timeouts(
+    manager: Arc<SandboxManager>,
+    timeouts: ServerTimeouts,
+) -> anyhow::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let handle = tokio::spawn(async move {
-        let _ = serve_with_listener(listener, manager).await;
+        let _ = serve_with_listener_and_timeouts(listener, manager, timeouts).await;
     });
     Ok((addr, handle))
 }
@@ -66,6 +103,14 @@ pub async fn spawn_test_server(
 pub async fn handle_request(
     manager: Arc<SandboxManager>,
     req: Request<Incoming>,
+) -> Response<Full<Bytes>> {
+    handle_request_with_timeouts(manager, req, ServerTimeouts::default()).await
+}
+
+pub async fn handle_request_with_timeouts(
+    manager: Arc<SandboxManager>,
+    req: Request<Incoming>,
+    timeouts: ServerTimeouts,
 ) -> Response<Full<Bytes>> {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
@@ -91,17 +136,45 @@ pub async fn handle_request(
         .get(SIG_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
+    let declared_content_length = req
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
 
-    let body = match read_body(req.into_body()).await {
-        Ok(b) => b,
-        Err(e) => return error_response(e),
-    };
+    let now_ms = manager.now_ms();
 
-    if let Err(e) = verify_request(
+    // 1. Validate auth headers and timestamp window BEFORE reading a single byte of body.
+    let parsed_auth = match verify_auth_headers(
         &manager.config().auth_secret,
         ts_header.as_deref(),
         sig_header.as_deref(),
-        manager.now_ms(),
+        now_ms,
+    ) {
+        Ok(parsed) => parsed,
+        Err(e) => return error_response_close(e),
+    };
+
+    // 2. Reject declared bodies larger than MAX_BODY_BYTES before buffering anything.
+    if let Some(len) = declared_content_length
+        && len > MAX_BODY_BYTES as u64
+    {
+        return error_response_close(HostError::payload_too_large(
+            "body_too_large",
+            format!("Request body exceeds {} byte limit", MAX_BODY_BYTES),
+        ));
+    }
+
+    // 3. Stream request body incrementally with a hard byte cap and read timeout.
+    let body = match read_body_limited(req.into_body(), MAX_BODY_BYTES, timeouts.body_read).await {
+        Ok(b) => b,
+        Err(e) => return error_response_close(e),
+    };
+
+    // 4. Complete constant-time HMAC signature verification over the bounded body.
+    if let Err(e) = verify_body_signature(
+        &manager.config().auth_secret,
+        &parsed_auth,
         method.as_str(),
         &path_and_query,
         &body,
@@ -109,10 +182,43 @@ pub async fn handle_request(
         return error_response(e);
     }
 
-    match dispatch(&manager, method, &path, query.as_deref(), &body).await {
-        Ok(resp) => resp,
-        Err(e) => error_response(e),
+    // 5. Reject replayed signatures on mutating requests within the ±120s window.
+    if is_mutating_method(&method)
+        && let Err(e) = manager.replay_cache().check_and_record(
+            parsed_auth.sig_bytes,
+            parsed_auth.ts_ms,
+            manager.now_ms(),
+        )
+    {
+        return error_response(e);
     }
+
+    // Once authenticated, let the operation finish or roll back even if its
+    // HTTP client disconnects or exceeds the response deadline.
+    let operation =
+        tokio::spawn(
+            async move { dispatch(&manager, method, &path, query.as_deref(), &body).await },
+        );
+    match tokio::time::timeout(timeouts.request_handle, operation).await {
+        Ok(Ok(Ok(resp))) => resp,
+        Ok(Ok(Err(e))) => error_response(e),
+        Ok(Err(_)) => error_response(HostError::internal(
+            "request_failed",
+            "Request task failed",
+            true,
+        )),
+        Err(_) => error_response(HostError::timeout(
+            "request_timeout",
+            "Request handling timed out",
+        )),
+    }
+}
+
+fn is_mutating_method(method: &Method) -> bool {
+    matches!(
+        *method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    )
 }
 
 async fn dispatch(
@@ -157,7 +263,10 @@ async fn dispatch(
         }
 
         return match (method, sub) {
-            (Method::GET, None) => Ok(json_response(StatusCode::OK, &manager.get(sandbox_id).await?)),
+            (Method::GET, None) => Ok(json_response(
+                StatusCode::OK,
+                &manager.get(sandbox_id).await?,
+            )),
             (Method::DELETE, None) => Ok(json_response(
                 StatusCode::OK,
                 &manager.delete(sandbox_id).await?,
@@ -228,18 +337,46 @@ fn parse_usage_query(query: Option<&str>, now_ms: i64) -> HostResult<(i64, i64)>
     Ok((since.unwrap_or(0), until.unwrap_or(now_ms)))
 }
 
-async fn read_body(body: Incoming) -> HostResult<Bytes> {
-    let collected = body.collect().await.map_err(|e| {
-        HostError::bad_request("body_read_error", format!("Failed reading request body: {e}"))
-    })?;
-    let bytes = collected.to_bytes();
-    if bytes.len() > MAX_BODY_BYTES {
-        return Err(HostError::bad_request(
-            "body_too_large",
-            "Request body exceeds 1 MiB limit",
-        ));
+async fn read_body_limited(
+    mut body: Incoming,
+    max_bytes: usize,
+    timeout: Duration,
+) -> HostResult<Bytes> {
+    let read_fut = async {
+        let mut buf = Vec::new();
+        while let Some(frame_res) = body.frame().await {
+            let frame = frame_res.map_err(|e| {
+                HostError::bad_request(
+                    "body_read_error",
+                    format!("Failed reading request body: {e}"),
+                )
+            })?;
+            if let Some(data) = frame.data_ref() {
+                if buf.len().saturating_add(data.len()) > max_bytes {
+                    return Err(HostError::payload_too_large(
+                        "body_too_large",
+                        format!("Request body exceeds {max_bytes} byte limit"),
+                    ));
+                }
+                // Vec's default geometric growth can overshoot the body limit
+                // when a frame is not a power of two.
+                let needed = buf.len() + data.len();
+                if needed > buf.capacity() {
+                    let capacity = needed.next_power_of_two().min(max_bytes);
+                    buf.reserve_exact(capacity - buf.len());
+                }
+                buf.extend_from_slice(data);
+            }
+        }
+        Ok(Bytes::from(buf))
+    };
+    match tokio::time::timeout(timeout, read_fut).await {
+        Ok(res) => res,
+        Err(_) => Err(HostError::timeout(
+            "body_read_timeout",
+            "Timed out reading HTTP request body",
+        )),
     }
-    Ok(bytes)
 }
 
 fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> HostResult<T> {
@@ -259,4 +396,14 @@ fn json_response<T: Serialize>(status: StatusCode, value: &T) -> Response<Full<B
 
 fn error_response(err: HostError) -> Response<Full<Bytes>> {
     json_response(err.status_code(), &err.body())
+}
+
+fn error_response_close(err: HostError) -> Response<Full<Bytes>> {
+    let payload = serde_json::to_vec(&err.body()).unwrap_or_else(|_| b"{}".to_vec());
+    Response::builder()
+        .status(err.status_code())
+        .header("content-type", "application/json")
+        .header(CONNECTION, "close")
+        .body(Full::new(Bytes::from(payload)))
+        .expect("valid HTTP response")
 }
