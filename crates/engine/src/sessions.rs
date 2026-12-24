@@ -2069,7 +2069,19 @@ impl SessionsEngine {
         harness_id: HarnessId,
         access: cielon_proto::AccessMode,
     ) -> bool {
-        let wanted = self.inner.zeron_tools_mode_for_access(harness_id, access);
+        let sandbox = if self
+            .inner
+            .navigator_turn_context(chat_id)
+            .is_some_and(|(_, _, phase)| {
+                phase == crate::navigator::NavigatorWritePhase::ReadOnlyDelegated
+            }) {
+            cielon_proto::SandboxLevel::ReadOnly
+        } else {
+            cielon_proto::SandboxLevel::WorkspaceWrite
+        };
+        let wanted = self
+            .inner
+            .zeron_tools_mode_for(harness_id, access, sandbox);
         lock(&self.inner.runs)
             .get(chat_id)
             .is_some_and(|h| h.tools_mode != wanted)
@@ -3681,19 +3693,27 @@ impl Inner {
         harness_id: HarnessId,
         request: &RunRequest,
     ) -> ZeronToolsMode {
-        self.zeron_tools_mode_for_access(harness_id, request.effective_access())
+        self.zeron_tools_mode_for(harness_id, request.effective_access(), request.sandbox)
     }
 
-    pub(super) fn zeron_tools_mode_for_access(
+    pub(super) fn zeron_tools_mode_for(
         &self,
         harness_id: HarnessId,
         access: cielon_proto::AccessMode,
+        sandbox: cielon_proto::SandboxLevel,
     ) -> ZeronToolsMode {
         if let Some(endpoint) = lock(&self.mcp_endpoint).as_ref() {
             if legacy_mcp_enabled() {
                 return ZeronToolsMode::LegacyMcp;
             }
-            if harness_id == HarnessId::Codex && access != cielon_proto::AccessMode::FullAccess {
+            // Codex's macOS/Linux Seatbelt shell sandbox blocks local Unix-socket and
+            // loopback connections whenever access != FullAccess OR sandbox == ReadOnly
+            // (e.g. a FullAccess Navigator running in ReadOnlyDelegated phase). Route
+            // those runs through the native CompactBridge MCP server instead of CliOnly.
+            if harness_id == HarnessId::Codex
+                && (access != cielon_proto::AccessMode::FullAccess
+                    || sandbox == cielon_proto::SandboxLevel::ReadOnly)
+            {
                 return ZeronToolsMode::CompactBridge;
             }
             if !self.cli_shim_ready.load(std::sync::atomic::Ordering::Acquire)
@@ -3767,7 +3787,7 @@ impl Inner {
     ) -> ZeronToolsSetup {
         let access = request.effective_access();
         let cwd = Some(request.cwd.clone());
-        let mode = self.zeron_tools_mode_for_access(harness_id, access);
+        let mode = self.zeron_tools_mode(harness_id, request);
         let fallback_mcp = |compact_bridge: bool| {
             let allow_external_pool_calls =
                 Self::allows_external_pool_calls_for(
@@ -4125,7 +4145,7 @@ impl Inner {
         request: &RunRequest,
     ) -> [u8; 32] {
         let access = request.effective_access();
-        let mode = self.zeron_tools_mode_for_access(harness_id, access);
+        let mode = self.zeron_tools_mode(harness_id, request);
         let include = self.include_managed_external_mcp_for(mode, access);
         let mut out = self
             .plugins
@@ -6280,8 +6300,16 @@ async fn drive_run(
         }
     };
     inner.refresh_mcp_servers_for_run().await;
+    let nav_turn_ctx = inner.navigator_turn_context(&chat_id);
+    // Apply Navigator's ReadOnlyDelegated sandbox BEFORE resolving the tools transport
+    // so sandboxed Codex Navigators receive CompactBridge (native MCP) instead of CliOnly.
+    if let Some((_, _, phase)) = &nav_turn_ctx
+        && *phase == crate::navigator::NavigatorWritePhase::ReadOnlyDelegated
+    {
+        request.sandbox = cielon_proto::SandboxLevel::ReadOnly;
+    }
     let expected_access = request.effective_access();
-    let expected_tools_mode = inner.zeron_tools_mode_for_access(harness_id, expected_access);
+    let expected_tools_mode = inner.zeron_tools_mode(harness_id, &request);
     let expected_extra_mcp_key = inner.expected_extra_mcp_key(harness_id, &request);
     let expected_instructions = inner.zeron_system_instructions(
         &chat_id,
@@ -6290,7 +6318,6 @@ async fn drive_run(
         side_chats_only,
         harness.wakes_on_background(),
     );
-    let nav_turn_ctx = inner.navigator_turn_context(&chat_id);
     if let Some(reason) = warm.as_ref().and_then(|taken| {
         if nav_turn_ctx.is_some() {
             Some("Navigator chat requires live mission instructions and sandbox")
@@ -11540,6 +11567,37 @@ mod tests {
                     .system_instructions
                     .as_deref()
                     .is_some_and(|s| s.contains("zeron_discover") && s.contains("zeron_call"))
+            );
+
+            // A FullAccess Codex Navigator in ReadOnlyDelegated phase runs under Codex's
+            // read-only Seatbelt sandbox, so it MUST use CompactBridge (native MCP) instead
+            // of CliOnly, while keeping external pool calls enabled for FullAccess.
+            let mut codex_ro_nav = full_req.clone();
+            codex_ro_nav.sandbox = cielon_proto::SandboxLevel::ReadOnly;
+            let codex_ro_setup = sessions.inner.build_zeron_tools(
+                "chat-1",
+                HarnessId::Codex,
+                &codex_ro_nav,
+                false,
+                false,
+            );
+            assert_eq!(codex_ro_setup.mode, ZeronToolsMode::CompactBridge);
+            assert!(
+                codex_ro_setup.mcp.is_some(),
+                "ReadOnly Codex Navigator must attach native CompactBridge MCP server"
+            );
+            assert!(
+                codex_ro_setup.run_file.is_none(),
+                "ReadOnly Codex Navigator must not rely on CIELON_RUN_FILE shell CLI"
+            );
+            assert!(
+                codex_ro_setup
+                    .system_instructions
+                    .as_deref()
+                    .is_some_and(|s| s.contains("zeron_discover")
+                        && s.contains("zeron_call")
+                        && s.contains("\"kind\": \"mcp\"")),
+                "FullAccess ReadOnly Codex Navigator must get zeron_discover/zeron_call instructions covering both Cielon and external MCP tools"
             );
 
             sessions.set_cli_shim_ready(false);
