@@ -664,7 +664,7 @@ impl MissionBoard {
                     format!(
                         "{:?}@{}",
                         r.verdict,
-                        &r.commit_sha[..r.commit_sha.len().min(7)]
+                        r.commit_sha.chars().take(7).collect::<String>()
                     )
                 })
                 .unwrap_or_else(|| "-".to_string());
@@ -1758,5 +1758,49 @@ mod tests {
         assert_eq!(normalize_navigator_hue(Some(359)), Some(359));
         assert_eq!(normalize_navigator_hue(Some(360)), Some(0));
         assert_eq!(normalize_navigator_hue(Some(725)), Some(5));
+    }
+
+    #[test]
+    fn mission_board_compact_digest_handles_multibyte_utf8_commit_sha() {
+        let make_task = |id: &str, verdict: ReviewVerdict, commit_sha: &str| MissionTask {
+            id: id.into(),
+            title: format!("Task {id}"),
+            status: MissionTaskStatus::Reviewing,
+            harness: Some(HarnessId::Codex),
+            review: Some(ReviewRecord {
+                reviewer_chat_id: "rev-1".into(),
+                harness: HarnessId::ClaudeCode,
+                commit_sha: commit_sha.into(),
+                verdict,
+                summary: None,
+                reviewed_at: Utc::now(),
+            }),
+            ..Default::default()
+        };
+
+        let board = MissionBoard {
+            mission_id: "m-utf8".into(),
+            wave: 1,
+            goal: "Verify UTF-8 safe commit truncation".into(),
+            status: MissionStatus::Active,
+            tasks: vec![
+                make_task("t1", ReviewVerdict::Approved, "abc🎉defgh"),
+                make_task("t2", ReviewVerdict::ChangesRequested, "abcd🎉efgh"),
+                make_task("t3", ReviewVerdict::Approved, "éééééééé"),
+                make_task("t4", ReviewVerdict::Approved, "1234567890abcdef"),
+                make_task("t5", ReviewVerdict::Approved, "short"),
+            ],
+            ..Default::default()
+        };
+
+        let digest = board.compact_digest();
+        assert!(digest.contains("review=Approved@abc🎉def)"), "{digest}");
+        assert!(
+            digest.contains("review=ChangesRequested@abcd🎉ef)"),
+            "{digest}"
+        );
+        assert!(digest.contains("review=Approved@ééééééé)"), "{digest}");
+        assert!(digest.contains("review=Approved@1234567)"), "{digest}");
+        assert!(digest.contains("review=Approved@short)"), "{digest}");
     }
 }
