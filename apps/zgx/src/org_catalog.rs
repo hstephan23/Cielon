@@ -924,22 +924,32 @@ mod tests {
     }
 
     #[test]
-    fn preview_refuses_mutating_actions_but_allows_queries() {
+    fn preview_refuses_all_org_catalog_actions() {
         use crate::plugins::preview;
         preview::set(Some(preview::Preview { id: "agent".into(), name: "Agent".into() }));
         for action in [
+            READ_LIST_KEYS_ACTION,
+            READ_LIST_ACTION,
+            READ_INSPECT_ACTION,
             "org_catalog.add_key",
             "org_catalog.revoke_key",
             "org_catalog.publish",
             "org_catalog.update",
             "org_catalog.delete",
             "org_catalog.install",
+            "org_catalog.cancel_step_up",
         ] {
             assert!(preview::refuse(action).is_err(), "expected preview refusal for {action}");
         }
-        for action in ["org_catalog.list_keys", "org_catalog.list", "org_catalog.inspect_file"] {
-            assert!(preview::refuse(action).is_ok(), "expected read-only query allowed in preview for {action}");
-        }
         preview::set(None);
+        for action in [
+            READ_LIST_KEYS_ACTION,
+            READ_LIST_ACTION,
+            READ_INSPECT_ACTION,
+            "org_catalog.add_key",
+            "org_catalog.install",
+        ] {
+            assert!(preview::refuse(action).is_ok(), "expected allowed outside preview for {action}");
+        }
     }
 }

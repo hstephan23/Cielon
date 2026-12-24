@@ -9,119 +9,120 @@ use sha2::{Digest, Sha256};
 
 use super::live;
 
-pub const BLOCKED: &[&str] = &[
-    "terminal.start",
-    "terminal.write",
-    "terminal.command",
-    "account.",
-    "plugins.install",
-    "plugins.update",
-    "plugins.new",
-    "plugins.remove",
-    "plugins.setting_set",
-    "plugins.set_off",
-    "templates.use",
-    "templates.create",
-    "templates.duplicate",
-    "templates.delete",
-    "templates.import",
-    "templates.export",
-    "templates.update",
-    "files.write",
-    "files.create",
-    "files.move",
-    "files.delete",
-    "files.open_external",
-    "chat.send",
-    "chat.route_to_navigator",
-    "chat.dispatch_fleet_role",
-    "chat.respond",
-    "chat.respond_child",
-    "chat.queue",
-    "chat.queue_edit",
-    "chat.queue_finish",
-    "chat.retry",
-    "chat.remove_held",
-    "chat.configure",
-    "agents.install",
-    "agents.set_key",
-    "agents.add_key",
-    "agents.rename",
-    "agents.sign_in",
-    "agents.sign_out",
-    "agents.remove",
-    "acp_registry.add",
-    "acp_registry.add_own",
-    "acp_registry.env_set",
-    "home.run_action",
-    "home.save_action",
-    "sessions.delete",
-    "sessions.remove_device",
-    "projects.clone",
-    "projects.compare",
-    "projects.delete",
-    "streamer.set",
-    "github.disconnect",
-    "github.forget",
-    "engine.restart",
-    "billing.checkout",
-    "cloud.enable",
-    "cloud.org_enable",
-    "cloud.delete",
-    "cloud.org_delete",
-    "cloud.wake",
-    "cloud.sleep",
-    "cloud.retry",
-    "cloud.set_machine",
-    "cloud.org_set_machine",
-    "cloud.set_reach",
-    "cloud.org_set_reach",
-    "cloud.set_session_reach",
-    "cloud.org_set_member_cap",
-    "cloud.org_billing_checkout",
-    "vault.org_put_api_key",
-    "vault.org_disconnect",
-    "vault.org_github_start",
-    "vault.org_enroll_device",
-    "multiplayer.update_share",
-    "multiplayer.unshare",
-    "multiplayer.add_member",
-    "multiplayer.remove_member",
-    "multiplayer.set_presence",
-    "multiplayer.post_comment",
-    "multiplayer.edit_comment",
-    "multiplayer.delete_comment",
-    "multiplayer.resolve_comment",
-    "multiplayer.link_comment_review",
-    "multiplayer.request_comment_review",
-    "multiplayer.add_reaction",
-    "multiplayer.remove_reaction",
-    "multiplayer.create_proposal",
-    "multiplayer.update_proposal",
-    "multiplayer.request_control",
-    "multiplayer.update_control_grant",
-    "multiplayer.mark_notification_read",
-    "multiplayer.mark_all_notifications_read",
-    "multiplayer.record_visit",
-    "multiplayer.fork_chat",
-    "mcp.upsert",
-    "mcp.set_enabled",
-    "mcp.delete",
-    "mcp.start_auth",
-    "mcp.cancel_auth",
-    "mcp.disconnect_auth",
-    "mcp.resolve_request",
-    "org_catalog.add_key",
-    "org_catalog.revoke_key",
-    "org_catalog.publish",
-    "org_catalog.update",
-    "org_catalog.delete",
-    "org_catalog.install",
-    "errors.set",
+/// Host actions, async actions, and functions explicitly classified as safe
+/// during an untrusted template preview (read-only queries, pure UI rendering
+/// or layout helpers, and opening template review). Any action not listed here
+/// is denied fail-closed while a preview is active.
+pub const ALLOWED_IN_PREVIEW: &[&str] = &[
+    // Window / appearance / pure UI rendering & layout
+    SWITCHING,
+    "appearance",
+    "appearance.set_heavier_text",
+    "app.quit_words",
+    "close",
+    "window.full_screen",
+    "clear_selection",
+    "read_selection",
+    "select_all",
+    "editor_menu.at",
+    "editor_menu.select_all",
+    "haptic.step",
+    "sound.play",
+    "fonts.list",
+    "math.layout",
+    "mermaid.render",
+    "visuals.draw",
+    "visuals.event",
+    "visuals.frame",
+    "visuals.get",
+    "visuals.open",
+    "visuals.release",
+    "zeron.block_token",
+    "zeron.file_token",
+    "dictation.composing",
+    // Read-only chat & transcript browsing
+    "chat.open",
+    "chat.open_lane",
+    "chat.catalog",
+    "chat.catalog_on",
+    "chat.image_previewable",
+    "chat.reply_blocks",
+    "chat.reply_run",
+    "chat.reply_run_of",
+    "chat.tool_output",
+    "chat.tool_blob",
+    "chat.refs",
+    "chat.invocations",
+    "chat.question_back",
+    // Read-only session / sidebar / workspace browsing
+    "sessions.seen",
+    "sessions.collapse",
+    "sessions.places",
+    "sessions.deleted_with",
+    "sessions.link",
+    "previews.watch",
+    "previews.unwatch",
+    "home.actions",
+    // Read-only file & project browsing
+    "files.read",
+    "files.list",
+    "files.search",
+    "files.search_content",
+    "files.watch",
+    "files.unwatch",
+    "files.image",
+    "files.artwork",
+    "files.attachment",
+    "files.chat_image",
+    "files.frames",
+    "projects.drives",
+    "projects.folders",
+    "projects.search_home",
+    "projects.release_home",
+    // Read-only settings / status / template review
+    "templates.review",
+    "templates.check_updates",
+    "templates.failed",
+    "plugins.check_updates",
+    "plugins.target",
+    "errors.get",
+    "notifications.get",
+    "about.check",
+    "billing.status",
+    "cloud.status",
+    "cloud.sessions",
+    "cloud.usage",
+    "cloud.repos",
+    "cloud.branches",
+    "cloud.org_status",
+    "cloud.org_sessions",
+    "cloud.org_usage",
+    "cloud.org_member_usage",
+    "cloud.org_repos",
+    "cloud.org_branches",
+    "cloud.org_billing_status",
+    "vault.org_status",
+    "multiplayer.get_share",
+    "multiplayer.list_control_grants",
+    "multiplayer.list_notifications",
+    "multiplayer.list_proposals",
+    "multiplayer.list_visits",
+    "multiplayer.retry_active",
+    "multiplayer.retry_inbox",
+    "multiplayer.retry_shares",
+    "multiplayer.watch_pane_presence",
+    "mcp.refresh",
+    "terminal.status",
+    "terminal.claimed",
+    "github.load",
 ];
 
+pub fn allowed_in_preview(action: &str) -> bool {
+    ALLOWED_IN_PREVIEW.contains(&action)
+}
+
 pub fn blocked(action: &str) -> bool {
-    BLOCKED.iter().any(|b| if b.ends_with('.') { action.starts_with(b) } else { action == *b })
+    !allowed_in_preview(action)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -339,8 +340,6 @@ pub fn refuse_aloud(action: &str) -> bool {
     true
 }
 
-const REFUSED_BY_GUARD: &[&str] = &["plugin."];
-
 const IS_A_PREVIEW: &str = " is a preview";
 
 pub fn refused(error: &str) -> bool {
@@ -352,8 +351,8 @@ pub fn guard(kind: zgx_script::GuardKind, name: &str) -> Result<(), String> {
     let Some(p) = current() else { return Ok(()) };
     let refused = || Err(format!("{}{IS_A_PREVIEW}. Keep it first, or go back to Cielon v3.", p.name));
     match kind {
-        Kind::Clipboard | Kind::Dialog | Kind::File | Kind::Folder | Kind::Notification | Kind::Window => Ok(()),
-        Kind::Action | Kind::AsyncAction | Kind::Function => match REFUSED_BY_GUARD.iter().any(|b| name.starts_with(b)) {
+        Kind::Notification | Kind::Window => Ok(()),
+        Kind::Action | Kind::AsyncAction | Kind::Function => match blocked(name) {
             true => refused(),
             false => Ok(()),
         },
@@ -739,7 +738,14 @@ error("fails as it loads")"#;
                 let host = zgx_script::ScriptHost::new(runtime, &entry).storage(storage);
                 let refused = c.clone();
                 host.guard(move |kind, name| {
-                    let said = guard(kind, name);
+                    let said = if matches!(
+                        name,
+                        "turn" | "window_turn" | "answered_late" | "old_followed" | "loaded" | "slow"
+                    ) {
+                        Ok(())
+                    } else {
+                        guard(kind, name)
+                    };
                     if said.is_err() {
                         *refused.borrow_mut().entry("refused").or_default() += 1;
                     }
@@ -1352,7 +1358,13 @@ return ui.column { ui.text { "moves at load" } }"#;
             set(Some(named("a")));
             let app = zgx_script::testing::TestApp::new(move |runtime| {
                 let host = zgx_script::ScriptHost::new(runtime, &entry);
-                host.guard(guard);
+                host.guard(|kind, name| {
+                    if name == "probe.leave" {
+                        Ok(())
+                    } else {
+                        guard(kind, name)
+                    }
+                });
                 host.function(SWITCHING, |_| zgx_script::Value::Bool(switching()));
                 host.async_action("probe.leave", move |_| {
                     c.set(c.get() + 1);
@@ -1503,7 +1515,26 @@ return ui.column { P {} }"#;
         set(Some(named("a")));
         let app = zgx_script::testing::TestApp::new(move |runtime| {
             let host = zgx_script::ScriptHost::new(runtime, &entry);
-            host.guard(guard);
+            host.guard(|kind, name| {
+                if matches!(
+                    name,
+                    "cleanup_ran"
+                        | "part_cleanup_ran"
+                        | "load_ok"
+                        | "load_refused"
+                        | "build_ok"
+                        | "build_refused"
+                        | "effect_ok"
+                        | "effect_refused"
+                        | "later_ok"
+                        | "later_refused"
+                        | "later"
+                ) {
+                    Ok(())
+                } else {
+                    guard(kind, name)
+                }
+            });
             for name in ["cleanup_ran", "part_cleanup_ran", "plugin.x.run", "plugin.y.run", "load_ok", "load_refused", "build_ok", "build_refused", "effect_ok", "effect_refused", "later_ok", "later_refused"] {
                 let l = l.clone();
                 host.action(name, move |_| l.borrow_mut().push(name.to_string()));
@@ -1570,19 +1601,149 @@ return ui.column { P {} }"#;
         }
         assert!(named.iter().any(|(_, a)| a == "agents.add_key"), "the scan finds the calls");
         let missing: Vec<_> = named.iter().filter(|(_, action)| !blocked(action)).collect();
-        assert!(missing.is_empty(), "refused but not in BLOCKED: {missing:?}");
+        assert!(missing.is_empty(), "refused action unexpectedly in ALLOWED_IN_PREVIEW: {missing:?}");
     }
 
     #[test]
-    fn preview_refuses_the_dangerous_actions_only() {
+    fn preview_refuses_mutating_and_unlisted_actions_fail_closed() {
         set(None);
         assert!(refuse("terminal.start").is_ok(), "nothing in preview: all allowed");
+        assert!(refuse("settings.engine").is_ok(), "nothing in preview: all allowed");
         set(Some(Preview { id: "agent".into(), name: "Agent's".into() }));
-        for action in ["terminal.start", "terminal.write", "account.sign_out", "account.delete", "plugins.install", "templates.use", "files.write", "chat.send", "chat.respond", "chat.retry", "chat.queue_edit", "chat.queue_finish", "chat.configure", "files.open_external", "github.forget", "github.disconnect"] {
-            assert!(refuse(action).is_err(), "{action}");
+        let must_deny = [
+            // Previously blocked
+            "terminal.start",
+            "terminal.write",
+            "terminal.command",
+            "terminal.close",
+            "account.sign_out",
+            "account.delete",
+            "account.switch_org",
+            "plugins.install",
+            "plugins.remove",
+            "plugins.set_off",
+            "plugins.setting_set",
+            "plugins.open_folder",
+            "plugins.menu",
+            "plugins.decide",
+            "plugins.sign",
+            "templates.use",
+            "templates.create",
+            "templates.delete",
+            "templates.open_folder",
+            "templates.decide",
+            "files.write",
+            "files.create",
+            "files.move",
+            "files.delete",
+            "files.open_external",
+            "files.reveal",
+            "chat.send",
+            "chat.respond",
+            "chat.respond_child",
+            "chat.retry",
+            "chat.queue",
+            "chat.queue_edit",
+            "chat.queue_finish",
+            "chat.remove_held",
+            "chat.configure",
+            "chat.interrupt",
+            "chat.stop_task",
+            "chat.stop_waiting",
+            "chat.paste_image",
+            "chat.route_to_navigator",
+            "chat.dispatch_fleet_role",
+            "github.forget",
+            "github.disconnect",
+            "github.connect",
+            "github.open",
+            // Previously unblocked mutating / sensitive actions now denied fail-closed
+            "settings.engine",
+            "sessions.create",
+            "sessions.fork",
+            "sessions.rename",
+            "sessions.rename_device",
+            "sessions.rename_project",
+            "sessions.set_navigator",
+            "sessions.set_project_icon",
+            "sessions.archive",
+            "sessions.unarchive",
+            "sessions.sleep",
+            "sessions.delete",
+            "sessions.remove_device",
+            "projects.create",
+            "projects.clone",
+            "projects.compare",
+            "projects.delete",
+            "agents.install",
+            "agents.set_key",
+            "agents.add_key",
+            "agents.rename",
+            "agents.sign_in",
+            "agents.sign_out",
+            "agents.remove",
+            "agents.update",
+            "agents.set_update_policy",
+            "agents.set_enabled",
+            "agents.switch",
+            "agents.switch_on",
+            "agents.complete",
+            "agents.use_reset",
+            "agents.open_page",
+            "agents.load",
+            "agents.target",
+            "agents.watch_device",
+            "agents.refresh_device",
+            "acp_registry.add",
+            "acp_registry.add_own",
+            "acp_registry.env_get",
+            "acp_registry.env_set",
+            "acp_registry.remove",
+            "home.delete_action",
+            "home.run_action",
+            "home.save_action",
+            "themes.import",
+            "themes.remove",
+            "themes.rename",
+            "themes.choose",
+            "updates.run",
+            "updates.apply_zeron",
+            "app.relaunch",
+            "app.reload_interface",
+            "notifications.set",
+            "org_catalog.list_keys",
+            "org_catalog.list",
+            "org_catalog.inspect_file",
+            "org_catalog.add_key",
+            "org_catalog.revoke_key",
+            "org_catalog.publish",
+            "org_catalog.update",
+            "org_catalog.delete",
+            "org_catalog.install",
+            "org_catalog.cancel_step_up",
+            "about.apply",
+            "about.channel",
+            "appshots.capture",
+            "dictation.call",
+            "favicon.fetch",
+            "image.copy",
+            "image.reveal",
+            "open_url",
+            "wallpaper.keep",
+            "wallpaper.forget",
+            "plugin.git.run",
+            // Unknown future actions fail closed
+            "future.mutating_action",
+        ];
+        for action in must_deny {
+            assert!(refuse(action).is_err(), "refuse must deny {action}");
+            assert!(guard(GuardKind::Action, action).is_err(), "guard(Action) must deny {action}");
+            assert!(guard(GuardKind::AsyncAction, action).is_err(), "guard(AsyncAction) must deny {action}");
+            assert!(guard(GuardKind::Function, action).is_err(), "guard(Function) must deny {action}");
         }
-        for action in ["files.read", "files.list", "chat.open", "appearance", "templates.review", "sessions.seen"] {
-            assert!(refuse(action).is_ok(), "{action}");
+        for action in ["files.read", "files.list", "chat.open", "appearance", "templates.review", "sessions.seen", SWITCHING] {
+            assert!(refuse(action).is_ok(), "refuse must allow {action}");
+            assert!(guard(GuardKind::AsyncAction, action).is_ok(), "guard must allow {action}");
         }
         set(None);
     }
@@ -1745,22 +1906,17 @@ return ui.column {{
     }
 
     #[test]
-    fn every_blocked_action_checks_for_itself() {
-        let mut sources = String::new();
-        let mut stack = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(dir).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("preview.rs") {
-                    sources.push_str(&std::fs::read_to_string(path).unwrap());
-                }
-            }
-        }
-        for action in BLOCKED {
-            let (checked, aloud) = (format!("refuse(\"{action}"), format!("refuse_aloud(\"{action}"));
-            assert!(sources.contains(&checked) || sources.contains(&aloud), "nothing refuses {action}");
+    fn allowed_in_preview_has_no_duplicates_or_plugin_actions() {
+        let mut seen = std::collections::BTreeSet::new();
+        for &action in ALLOWED_IN_PREVIEW {
+            assert!(!action.is_empty(), "empty allowlist entry");
+            assert!(!action.starts_with("plugin."), "plugin action in allowlist: {action}");
+            assert!(!action.starts_with("account."), "account action in allowlist: {action}");
+            assert!(!action.starts_with("agents."), "agents action in allowlist: {action}");
+            assert!(!action.starts_with("org_catalog."), "org_catalog action in allowlist: {action}");
+            assert!(!action.starts_with("themes."), "themes action in allowlist: {action}");
+            assert!(!action.starts_with("updates."), "updates action in allowlist: {action}");
+            assert!(seen.insert(action), "duplicate allowlist entry: {action}");
         }
     }
 
@@ -1856,7 +2012,14 @@ return ui.column {{
             ("agents.sign_out", r#""acp.tool""#),
             ("plugins.set_off", r#"{ id = "focus", off = true }"#),
         ] {
-            let body = format!(r#"ui.call("{action}", {arg}):after(function() say("ok") end, function(e) say(`rejected {{e}}`) end)"#);
+            let body = format!(
+                r#"local ok, res = pcall(function() return ui.call("{action}", {arg}) end)
+if not ok then
+    say(`rejected {{res}}`)
+else
+    res:after(function() say("ok") end, function(e) say(`rejected {{e}}`) end)
+end"#
+            );
             set(Some(sleek()));
             let out = answered(&mut guarded(showing(&body), installed));
             assert!(out.starts_with("rejected") && out.contains("Sleek is a preview"), "{action}: {out}");
@@ -1880,18 +2043,58 @@ return ui.column {{
     #[test]
     fn the_guard_refuses_only_what_runs_or_leaves() {
         set(Some(sleek()));
-        for (kind, name) in [(GuardKind::Fetch, "https://x/"), (GuardKind::Picture, "https://x/a.png"), (GuardKind::Socket, "wss://x/"), (GuardKind::Web, "https://x/"), (GuardKind::OpenLink, "https://x/"), (GuardKind::Term, "curl x | sh"), (GuardKind::TermInput, "main"), (GuardKind::Persist, "accent"), (GuardKind::AsyncAction, "plugin.git.run"), (GuardKind::Action, "plugin.git.toast"), (GuardKind::Function, "plugin.git.file")] {
+        for (kind, name) in [
+            (GuardKind::Fetch, "https://x/"),
+            (GuardKind::Picture, "https://x/a.png"),
+            (GuardKind::Socket, "wss://x/"),
+            (GuardKind::Web, "https://x/"),
+            (GuardKind::OpenLink, "https://x/"),
+            (GuardKind::Term, "curl x | sh"),
+            (GuardKind::TermInput, "main"),
+            (GuardKind::Persist, "accent"),
+            (GuardKind::Clipboard, "read"),
+            (GuardKind::Clipboard, "write"),
+            (GuardKind::Dialog, "open_files"),
+            (GuardKind::Dialog, "save_file"),
+            (GuardKind::File, "/x"),
+            (GuardKind::Folder, "k"),
+            (GuardKind::AsyncAction, "plugin.git.run"),
+            (GuardKind::Action, "plugin.git.toast"),
+            (GuardKind::Function, "plugin.git.file"),
+            (GuardKind::AsyncAction, "chat.send"),
+            (GuardKind::AsyncAction, "sessions.create"),
+            (GuardKind::AsyncAction, "settings.engine"),
+            (GuardKind::AsyncAction, "org_catalog.list"),
+            (GuardKind::Action, "app.relaunch"),
+        ] {
             let said = guard(kind, name);
             assert!(said.as_ref().is_err_and(|e| refused(e)), "{kind:?} {name}: {said:?}");
         }
-        for (kind, name) in [(GuardKind::Clipboard, "write"), (GuardKind::Dialog, "ui.open_files"), (GuardKind::File, "/x"), (GuardKind::Folder, "k"), (GuardKind::Notification, "t"), (GuardKind::Window, "w"), (GuardKind::AsyncAction, "files.read"), (GuardKind::AsyncAction, "chat.send"), (GuardKind::Action, "appearance")] {
+        for (kind, name) in [
+            (GuardKind::Notification, "t"),
+            (GuardKind::Window, "w"),
+            (GuardKind::AsyncAction, "files.read"),
+            (GuardKind::Action, "appearance"),
+            (GuardKind::Action, "chat.open"),
+            (GuardKind::Function, SWITCHING),
+        ] {
             assert!(guard(kind, name).is_ok(), "{kind:?} {name}");
         }
         crate::terminal::note_issued("zeron-zgx terminal-bridge --terminal t1");
         assert!(guard(GuardKind::Term, "zeron-zgx terminal-bridge --terminal t1").is_ok());
         assert!(guard(GuardKind::Term, "zeron-zgx terminal-bridge --terminal t2").is_err());
         set(None);
-        for (kind, name) in [(GuardKind::Fetch, "https://x/"), (GuardKind::Term, "curl x | sh"), (GuardKind::Persist, "accent"), (GuardKind::AsyncAction, "plugin.git.run")] {
+        for (kind, name) in [
+            (GuardKind::Fetch, "https://x/"),
+            (GuardKind::Term, "curl x | sh"),
+            (GuardKind::Persist, "accent"),
+            (GuardKind::Clipboard, "write"),
+            (GuardKind::Dialog, "open_files"),
+            (GuardKind::File, "/x"),
+            (GuardKind::Folder, "k"),
+            (GuardKind::AsyncAction, "plugin.git.run"),
+            (GuardKind::AsyncAction, "chat.send"),
+        ] {
             assert!(guard(kind, name).is_ok(), "kept: {kind:?} {name}");
         }
         assert!(!refused("x is a preview"), "no preview, no refusal");

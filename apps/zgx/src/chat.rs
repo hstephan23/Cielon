@@ -702,12 +702,21 @@ struct View {
     snapshot: Cell<bool>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct QueuedRetry {
+    params: Json,
+    now_method: Option<&'static str>,
+    target: Option<String>,
+}
+
 struct Pending {
     id: String,
     words: String,
     paths: Vec<String>,
     waiting: &'static str,
     retry: Option<Json>,
+    retry_config: Option<Json>,
+    retry_queue: Option<QueuedRetry>,
     at: Option<String>,
     held: bool,
     row: bool,
@@ -1073,10 +1082,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     }
     let which = {
         let (main, lanes) = (view.clone(), lanes.clone());
-        move |args: &Value| -> Rc<View> {
-            let id = args.field("session").or_else(|| args.field("id")).map(text).unwrap_or_default();
-            lanes.borrow().values().find(|l| l.open_id().as_deref() == Some(id.as_str())).cloned().unwrap_or_else(|| main.clone())
-        }
+        move |args: &Value| -> Rc<View> { resolve_view(&main, &lanes.borrow(), args) }
     };
     let compact = host.shared("chat.compact", Value::Bool(false)).signal();
     let c = chats.clone();
@@ -1108,6 +1114,8 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             paths: local_paths(&req),
             waiting: "sending",
             retry: None,
+            retry_config: None,
+            retry_queue: None,
             at: stamp(now_seconds()),
             held: false,
             row: false,
@@ -1199,16 +1207,32 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             dispatch_fleet_role(req).await
         }
     });
-    host.async_action("chat.interrupt", move |id| async move {
-        let id = text(&id);
-        if is_read_only_share(&id) || is_one_turn_viewer_grant(&id) {
-            return Err("forbidden".to_string());
+    host.async_action("chat.interrupt", move |id| {
+        let allowed = crate::plugins::preview::refuse("chat.interrupt");
+        async move {
+            allowed?;
+            let id = text(&id);
+            if is_read_only_share(&id) || is_one_turn_viewer_grant(&id) {
+                return Err("forbidden".to_string());
+            }
+            command(&id, json!({ "kind": "interrupt" })).await?;
+            Ok(Value::Nil)
         }
-        command(&id, json!({ "kind": "interrupt" })).await?;
-        Ok(Value::Nil)
     });
-    host.async_action("chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
-    host.async_action("chat.stop_waiting", move |id| async move { stop_waiting(text(&id)).await.map_err(String::from) });
+    host.async_action("chat.stop_task", move |args| {
+        let allowed = crate::plugins::preview::refuse("chat.stop_task");
+        async move {
+            allowed?;
+            stop_task(args).await.map_err(String::from)
+        }
+    });
+    host.async_action("chat.stop_waiting", move |id| {
+        let allowed = crate::plugins::preview::refuse("chat.stop_waiting");
+        async move {
+            allowed?;
+            stop_waiting(text(&id)).await.map_err(String::from)
+        }
+    });
     host.async_action("chat.warm", move |args| async move { warm(args).await.map_err(String::from) });
     host.async_action("chat.unwarm", move |args| async move { unwarm(args).await.map_err(String::from) });
     host.async_action("chat.warm_cleared", move |args| async move { warm_cleared(args).await.map_err(String::from) });
@@ -1231,16 +1255,15 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let v = back(&args);
         async move { Ok::<Value, String>(v.question_back(&args)) }
     });
-    let v = view.clone();
+    let pick = which.clone();
     host.async_action("chat.configure", move |args| {
-        let v = v.clone();
-        let access = args.field("access").is_some();
-        let allowed = if access { crate::plugins::preview::refuse("chat.configure") } else { Ok(()) };
+        let v = pick(&args);
+        let allowed = crate::plugins::preview::refuse("chat.configure");
         async move { allowed?; v.configure(args).await.map(|_| Value::Nil).map_err(String::from) }
     });
-    let v = view.clone();
+    let pick = which.clone();
     host.async_action("chat.queue", move |args| {
-        let v = v.clone();
+        let v = pick(&args);
         { let allowed = crate::plugins::preview::refuse("chat.queue"); async move { allowed?; v.queue_op(args).await.map(|_| Value::Nil).map_err(String::from) } }
     });
     let pick = which.clone();
@@ -1264,6 +1287,18 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         { let allowed = crate::plugins::preview::refuse("chat.queue_finish"); async move { allowed?; v.finish_edit(args).await.map(|_| Value::Nil).map_err(String::from) } }
     });
     host.async_action("chat.refs", move |args| async move { refs(args).await.map_err(String::from) });
+}
+
+fn resolve_view(main: &Rc<View>, lanes: &HashMap<String, Rc<View>>, args: &Value) -> Rc<View> {
+    let id = args.field("session").or_else(|| args.field("id")).map(text).unwrap_or_default();
+    if id.is_empty() {
+        return main.clone();
+    }
+    lanes
+        .values()
+        .find(|l| l.open_id().as_deref() == Some(id.as_str()))
+        .cloned()
+        .unwrap_or_else(|| main.clone())
 }
 
 fn blob_ref(chat: Option<&str>, doc: &str) -> String {
@@ -3813,9 +3848,6 @@ impl View {
             }
             let before = frame.get("reset").map(|_| std::mem::take(&mut open.entries));
             let is_reset = before.is_some();
-            if is_reset {
-                open.folding = None;
-            }
             let mut result = apply_counted(&mut open.entries, &mut frame, !waiting);
             if let Some(expected) = frame["orderSum"].as_u64()
                 && result.is_ok()
@@ -3823,12 +3855,18 @@ impl View {
             {
                 result = Err(());
             }
-            if let Some(before) = before {
+            if result.is_err() {
+                if let Some(before) = before {
+                    open.entries = before;
+                }
+                open.has_whole = false;
+                open.rebuild = true;
+                open.built.clear();
+            } else if let Some(before) = before {
+                open.folding = None;
                 keep_unchanged(&mut open.built, &before, &open.entries);
                 open.older_todo = None;
                 self.share_built(open);
-            } else if result.is_err() {
-                open.built.clear();
             } else {
                 for key in ["upsert", "append", "parts"] {
                     for item in frame[key].as_array().into_iter().flatten() {
@@ -4222,6 +4260,8 @@ impl View {
             paths: local_paths(&req),
             waiting: "sending",
             retry: None,
+            retry_config: None,
+            retry_queue: None,
             at: stamp(now_seconds()),
             held: false,
             row: false,
@@ -4322,8 +4362,6 @@ impl View {
                 RunningSendPlan::Queue
                 | RunningSendPlan::QueueAndSteerNow
                 | RunningSendPlan::QueueAndInterruptNow => {
-                    self.forget_pending(&id, &message_id);
-                    self.publish_messages();
                     let mut params = json!({
                         "chatId": id,
                         "text": words,
@@ -4403,32 +4441,22 @@ impl View {
                             params["proposalApply"] = pa_json;
                         }
                     }
-                    let queued = engine::get()
-                        .call("QueueMessage", params)
-                        .await
-                        .map_err(|e| send_error_outcome(&e))?;
-                    let queued_id = queued["id"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
                     let now_method = match plan {
                         RunningSendPlan::QueueAndSteerNow => Some("SteerQueuedMessageNow"),
                         RunningSendPlan::QueueAndInterruptNow => Some("SendQueuedMessageNow"),
                         _ => None,
                     };
-                    if let Some(method) = now_method
-                        && let Some(item_id) = queued_id.as_deref()
-                    {
-                        let mut now_params = json!({ "chatId": id, "id": item_id });
-                        if let Some(t) = &target {
-                            now_params["targetDeviceId"] = json!(t);
-                        }
-                        if let Err(e) = engine::get().call(method, now_params).await {
-                            eprintln!(
-                                "zeron-zgx: chat: {id}: {method} after QueueMessage left row {item_id} queued: {e}"
-                            );
-                        }
-                    }
+                    let queued_id = self
+                        .submit_queued_message(
+                            &id,
+                            &message_id,
+                            params,
+                            now_method,
+                            target,
+                            |p| async move { engine::get().call("QueueMessage", p).await },
+                            |m, p| async move { engine::get().call(m, p).await },
+                        )
+                        .await?;
                     return Ok(SendOutcome { message_id: queued_id, queued: true });
                 }
             }
@@ -4446,21 +4474,22 @@ impl View {
             let sent = if fresh && !config["harness"].is_null() {
                 let switching = changes_agent(&chat["config"], &config);
                 let engine = engine::get();
-                match first_send(
-                    switching,
-                    engine.call("Mutate", json!({ "op": "setChatConfig", "chatId": id, "config": config })),
-                    command_with(&id, post.clone(), &transfers),
-                )
-                .await
+                match self
+                    .run_first_send_with(
+                        &chats,
+                        &id,
+                        &message_id,
+                        switching,
+                        config.clone(),
+                        post.clone(),
+                        transfers.clone(),
+                        engine.call("Mutate", json!({ "op": "setChatConfig", "chatId": id, "config": config })),
+                        command_with(&id, post.clone(), &transfers),
+                    )
+                    .await
                 {
                     Ok(sent) => sent,
-                    Err(e) => {
-                        eprintln!("zeron-zgx: chat: {id}: a new chat's agent wasn't set: {e}");
-                        chats.starting.borrow_mut().remove(&id);
-                        chats.publish_views();
-                        self.mark_failed(&id, &message_id, None);
-                        return Err(engine::outcome(&e));
-                    }
+                    Err(outcome) => return Err(outcome),
                 }
             } else {
                 command_with(&id, post.clone(), &transfers).await
@@ -4494,15 +4523,22 @@ impl View {
         let sent = match set_config {
             Some(params) => {
                 let engine = engine::get();
-                match first_send(switching, engine.call("Mutate", params), command_with(&id, run.clone(), &transfers)).await {
+                match self
+                    .run_first_send_with(
+                        &chats,
+                        &id,
+                        &message_id,
+                        switching,
+                        config.clone(),
+                        run.clone(),
+                        transfers.clone(),
+                        engine.call("Mutate", params),
+                        command_with(&id, run.clone(), &transfers),
+                    )
+                    .await
+                {
                     Ok(sent) => sent,
-                    Err(e) => {
-                        eprintln!("zeron-zgx: chat: {id}: a new chat's agent wasn't set: {e}");
-                        chats.starting.borrow_mut().remove(&id);
-                        chats.publish_views();
-                        self.mark_failed(&id, &message_id, None);
-                        return Err(engine::outcome(&e));
-                    }
+                    Err(outcome) => return Err(outcome),
                 }
             }
             None => command_with(&id, run.clone(), &transfers).await,
@@ -4564,6 +4600,8 @@ impl View {
                         p.row = row;
                         p.waiting = waiting;
                         p.retry = None;
+                        p.retry_config = None;
+                        p.retry_queue = None;
                     }
                     None => {
                         let (words, paths) =
@@ -4574,6 +4612,8 @@ impl View {
                             paths,
                             waiting,
                             retry: None,
+                            retry_config: None,
+                            retry_queue: None,
                             at: stamp(send["createdAt"].as_i64().unwrap_or(0) / 1000),
                             held: true,
                             row,
@@ -4594,12 +4634,122 @@ impl View {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn run_first_send_with<C, S>(
+        self: &Rc<Self>,
+        chats: &Chats,
+        id: &str,
+        message_id: &str,
+        switching: bool,
+        config: Json,
+        command_payload: Json,
+        transfers: Vec<Json>,
+        configure: C,
+        send: S,
+    ) -> Result<S::Output, Outcome>
+    where
+        C: Future<Output = Result<Json, String>>,
+        S: Future,
+    {
+        match first_send(switching, configure, send).await {
+            Ok(sent) => Ok(sent),
+            Err(e) => {
+                eprintln!("zeron-zgx: chat: {id}: a new chat's agent wasn't set: {e}");
+                chats.starting.borrow_mut().remove(id);
+                chats.publish_views();
+                if let Some(pending) = self.pending.borrow_mut().get_mut(id)
+                    && let Some(p) = pending.iter_mut().find(|p| p.id == message_id)
+                {
+                    p.transfers = transfers;
+                }
+                self.mark_failed_with_config(id, message_id, command_payload, config);
+                Err(engine::outcome(&e))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn submit_queued_message<Q, QFut, N, NFut>(
+        self: &Rc<Self>,
+        id: &str,
+        message_id: &str,
+        params: Json,
+        now_method: Option<&'static str>,
+        target: Option<String>,
+        queue_call: Q,
+        now_call: N,
+    ) -> Result<Option<String>, Outcome>
+    where
+        Q: FnOnce(Json) -> QFut,
+        QFut: Future<Output = Result<Json, String>>,
+        N: FnOnce(&'static str, Json) -> NFut,
+        NFut: Future<Output = Result<Json, String>>,
+    {
+        let queued = match queue_call(params.clone()).await {
+            Ok(queued) => queued,
+            Err(e) => {
+                self.mark_failed_queue(
+                    id,
+                    message_id,
+                    QueuedRetry { params, now_method, target },
+                );
+                return Err(send_error_outcome(&e));
+            }
+        };
+        self.forget_pending(id, message_id);
+        self.publish_messages();
+        let queued_id = queued["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if let Some(method) = now_method
+            && let Some(item_id) = queued_id.as_deref()
+        {
+            let mut now_params = json!({ "chatId": id, "id": item_id });
+            if let Some(t) = &target {
+                now_params["targetDeviceId"] = json!(t);
+            }
+            if let Err(e) = now_call(method, now_params).await {
+                eprintln!(
+                    "zeron-zgx: chat: {id}: {method} after QueueMessage left row {item_id} queued: {e}"
+                );
+            }
+        }
+        Ok(queued_id)
+    }
+
     fn mark_failed(&self, id: &str, message_id: &str, retry: Option<Json>) {
         if let Some(pending) = self.pending.borrow_mut().get_mut(id)
             && let Some(p) = pending.iter_mut().find(|p| p.id == message_id)
         {
             p.waiting = "failed";
             p.retry = retry;
+            p.retry_config = None;
+            p.retry_queue = None;
+        }
+        self.publish_messages();
+    }
+
+    fn mark_failed_with_config(&self, id: &str, message_id: &str, retry: Json, config: Json) {
+        if let Some(pending) = self.pending.borrow_mut().get_mut(id)
+            && let Some(p) = pending.iter_mut().find(|p| p.id == message_id)
+        {
+            p.waiting = "failed";
+            p.retry = Some(retry);
+            p.retry_config = Some(config);
+            p.retry_queue = None;
+        }
+        self.publish_messages();
+    }
+
+    fn mark_failed_queue(&self, id: &str, message_id: &str, queued: QueuedRetry) {
+        if let Some(pending) = self.pending.borrow_mut().get_mut(id)
+            && let Some(p) = pending.iter_mut().find(|p| p.id == message_id)
+        {
+            p.waiting = "failed";
+            p.retry = None;
+            p.retry_config = None;
+            p.retry_queue = Some(queued);
         }
         self.publish_messages();
     }
@@ -4634,33 +4784,117 @@ impl View {
     async fn retry(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let id = args.field("id").map(text).unwrap_or_default();
         let message_id = args.field("message").map(text).unwrap_or_default();
-        if self.open_id().as_deref() != Some(&id) {
+        self.retry_with(
+            &id,
+            &message_id,
+            |chat_id| async move {
+                engine::get()
+                    .call("RetryDelivery", json!({ "chatId": chat_id }))
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| engine::outcome(&e))
+            },
+            |chat_id, config| async move {
+                engine::get()
+                    .call("Mutate", json!({ "op": "setChatConfig", "chatId": chat_id, "config": config }))
+                    .await
+            },
+            |chat_id, cmd, transfers| async move { command_with(&chat_id, cmd, &transfers).await },
+            |p| async move { engine::get().call("QueueMessage", p).await },
+            |m, p| async move { engine::get().call(m, p).await },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn retry_with<H, HFut, C, CFut, S, SFut, Q, QFut, N, NFut>(
+        self: &Rc<Self>,
+        id: &str,
+        message_id: &str,
+        retry_held: H,
+        set_config_call: C,
+        send_cmd: S,
+        queue_call: Q,
+        now_call: N,
+    ) -> Result<(), Outcome>
+    where
+        H: FnOnce(String) -> HFut,
+        HFut: Future<Output = Result<(), Outcome>>,
+        C: FnOnce(String, Json) -> CFut,
+        CFut: Future<Output = Result<Json, String>>,
+        S: FnOnce(String, Json, Vec<Json>) -> SFut,
+        SFut: Future<Output = Result<(), Outcome>>,
+        Q: FnOnce(Json) -> QFut,
+        QFut: Future<Output = Result<Json, String>>,
+        N: FnOnce(&'static str, Json) -> NFut,
+        NFut: Future<Output = Result<Json, String>>,
+    {
+        if self.open_id().as_deref() != Some(id) {
             return Err("missing");
         }
-        let (run, transfers, held) = {
+        let (run, retry_config, retry_queue, transfers, held) = {
             let mut pending = self.pending.borrow_mut();
-            let prompts = pending.get_mut(&id).ok_or("missing")?;
+            let prompts = pending.get_mut(id).ok_or("missing")?;
             let p = prompts.iter_mut().find(|p| p.id == message_id).ok_or("missing")?;
             p.waiting = "sending";
-            (p.retry.clone(), p.transfers.clone(), p.held)
+            (
+                p.retry.clone(),
+                p.retry_config.clone(),
+                p.retry_queue.clone(),
+                p.transfers.clone(),
+                p.held,
+            )
         };
         self.publish_messages();
         if held {
-            return engine::get()
-                .call("RetryDelivery", json!({ "chatId": id }))
-                .await
-                .map(|_| ())
-                .map_err(|e| engine::outcome(&e));
+            return retry_held(id.to_owned()).await;
         }
-        let Some(run) = run else {
-            self.forget_pending(&id, &message_id);
+        if let Some(queued) = retry_queue {
+            return self
+                .submit_queued_message(
+                    id,
+                    message_id,
+                    queued.params,
+                    queued.now_method,
+                    queued.target,
+                    queue_call,
+                    now_call,
+                )
+                .await
+                .map(|_| ());
+        }
+        let Some(command) = run else {
+            self.forget_pending(id, message_id);
             self.publish_messages();
             return Err("failed");
         };
-        let sent = command_with(&id, run.clone(), &transfers).await;
-        if sent.is_err() {
-            self.mark_failed(&id, &message_id, Some(run));
-        }
+        let sent = match retry_config {
+            Some(config) => match first_send(
+                true,
+                set_config_call(id.to_owned(), config.clone()),
+                send_cmd(id.to_owned(), command.clone(), transfers),
+            )
+            .await
+            {
+                Ok(sent) => {
+                    if sent.is_err() {
+                        self.mark_failed(id, message_id, Some(command));
+                    }
+                    sent
+                }
+                Err(e) => {
+                    self.mark_failed_with_config(id, message_id, command, config);
+                    return Err(engine::outcome(&e));
+                }
+            },
+            None => {
+                let sent = send_cmd(id.to_owned(), command.clone(), transfers).await;
+                if sent.is_err() {
+                    self.mark_failed(id, message_id, Some(command));
+                }
+                sent
+            }
+        };
         self.publish_messages();
         sent
     }
@@ -4911,6 +5145,22 @@ impl View {
         }
     }
 
+    fn queue_send_method(&self, chats: &Chats, id: &str, item: &str, chat: &Json) -> &'static str {
+        let row_reconfigures = self
+            .open
+            .borrow()
+            .as_ref()
+            .filter(|o| o.id == id)
+            .and_then(|o| o.queue.iter().find(|q| q["id"].as_str() == Some(item)))
+            .is_some_and(|q| !q["config"].is_null() && runs_otherwise(&chat["config"], &q["config"]));
+        let harness = chat["config"]["harness"].as_str().unwrap_or_default();
+        if self.is_running(chats, id) && chats.steers(harness) && !row_reconfigures {
+            "SteerQueuedMessageNow"
+        } else {
+            "SendQueuedMessageNow"
+        }
+    }
+
     async fn queue_op(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
@@ -4929,22 +5179,7 @@ impl View {
         };
         let (method, params) = match args.field("op").map(text).as_deref() {
             Some("remove") => ("RemoveQueuedMessage", routed(params)),
-            Some("send") => {
-                let row_reconfigures = self
-                    .open
-                    .borrow()
-                    .as_ref()
-                    .filter(|o| o.id == id)
-                    .and_then(|o| o.queue.iter().find(|q| q["id"].as_str() == Some(item.as_str())))
-                    .is_some_and(|q| !q["config"].is_null() && runs_otherwise(&chat["config"], &q["config"]));
-                let harness = chat["config"]["harness"].as_str().unwrap_or_default();
-                let method = if self.is_running(&chats, &id) && chats.steers(harness) && !row_reconfigures {
-                    "SteerQueuedMessageNow"
-                } else {
-                    "SendQueuedMessageNow"
-                };
-                (method, routed(params))
-            }
+            Some("send") => (self.queue_send_method(&chats, &id, &item, &chat), routed(params)),
             Some("move") => {
                 let to = args.field("to").and_then(Value::as_f64).unwrap_or(1.);
                 params["toIndex"] = json!((to as i64 - 1).max(0));
@@ -6596,22 +6831,161 @@ fn apply(entries: &mut Vec<Entry>, frame: &mut Json) -> Result<Change, ()> {
 }
 
 fn apply_counted(entries: &mut Vec<Entry>, frame: &mut Json, counted: bool) -> Result<Change, ()> {
-    if let Some(reset) = frame.get_mut("reset") {
-        *entries = match reset.take() {
-            Json::Array(list) => list.into_iter().map(Entry::new).collect(),
+    if frame.get("reset").is_some() {
+        if let Some(expected) = frame["orderSum"].as_u64() {
+            let sum = match frame["reset"].as_array() {
+                Some(list) => order_sum(
+                    list.iter()
+                        .filter_map(|e| e["id"].as_str())
+                        .filter(|id| !id.is_empty()),
+                ),
+                None => order_sum(std::iter::empty()),
+            };
+            if sum != expected {
+                return Err(());
+            }
+        }
+        *entries = match frame.get_mut("reset").map(Json::take) {
+            Some(Json::Array(list)) => list.into_iter().map(Entry::new).collect(),
             _ => Vec::new(),
         };
         return Ok(Change::Rows);
     }
     let frame = &*frame;
+    let removes = frame["remove"].as_array();
+    let upserts = frame["upsert"].as_array();
+    let appends = frame["append"].as_array();
+    let patches = frame["parts"].as_array();
+    let has_structural = removes.is_some_and(|a| !a.is_empty()) || upserts.is_some_and(|a| !a.is_empty());
+
+    // Pre-validate structural ops (`remove`/`upsert`), `count`, and `orderSum` before mutating `entries`.
+    if has_structural {
+        let mut sim_ids: Vec<&str> = entries.iter().map(|e| &*e.id).collect();
+        for id in removes.into_iter().flatten() {
+            sim_ids.retain(|e| id.as_str() != Some(*e));
+        }
+        for up in upserts.into_iter().flatten() {
+            let id = up["entry"]["id"].as_str().unwrap_or_default();
+            sim_ids.retain(|e| *e != id);
+            let at = match up["after"].as_str() {
+                None => 0,
+                Some(after) => sim_ids
+                    .iter()
+                    .position(|e| *e == after)
+                    .map(|i| i + 1)
+                    .ok_or(())?,
+            };
+            sim_ids.insert(at, id);
+        }
+        if counted && frame["count"].as_u64().is_some_and(|n| n as usize != sim_ids.len()) {
+            return Err(());
+        }
+        if let Some(expected) = frame["orderSum"].as_u64()
+            && order_sum(sim_ids.iter().filter(|id| !id.is_empty()).copied()) != expected
+        {
+            return Err(());
+        }
+    } else {
+        if counted && frame["count"].as_u64().is_some_and(|n| n as usize != entries.len()) {
+            return Err(());
+        }
+        if let Some(expected) = frame["orderSum"].as_u64()
+            && order_sum(entries.iter().filter(|e| !e.id.is_empty()).map(|e| &*e.id)) != expected
+        {
+            return Err(());
+        }
+    }
+
+    let removed_ids: Vec<&str> = removes
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .collect();
+    let find_entry_json = |target_id: &str| -> Option<&Json> {
+        if let Some(up) = upserts
+            .into_iter()
+            .flatten()
+            .rev()
+            .find(|u| u["entry"]["id"].as_str() == Some(target_id))
+        {
+            return Some(&up["entry"]);
+        }
+        if removed_ids.contains(&target_id) {
+            return None;
+        }
+        entries
+            .iter()
+            .find(|e| &*e.id == target_id)
+            .and_then(|e| e.json.as_ref())
+    };
+
+    // Pre-validate all `append` ops (including `add["len"]`) before mutating `entries`.
+    if let Some(adds) = appends
+        && !adds.is_empty()
+    {
+        let mut text_lens: Option<HashMap<(&str, &str), usize>> = (adds.len() > 1).then(HashMap::new);
+        for add in adds {
+            let entry_id = add["entry"].as_str().ok_or(())?;
+            let entry_json = find_entry_json(entry_id).ok_or(())?;
+            let part_json = entry_json["parts"]
+                .as_array()
+                .and_then(|parts| parts.iter().find(|p| p["id"] == add["part"]))
+                .ok_or(())?;
+            let more = add["text"].as_str().unwrap_or_default();
+            let part_key = add["part"].as_str().unwrap_or_default();
+            let cur_len = text_lens
+                .as_ref()
+                .and_then(|m| m.get(&(entry_id, part_key)).copied())
+                .unwrap_or_else(|| part_json.get("text").and_then(Json::as_str).map_or(0, str::len));
+            let new_len = cur_len + more.len();
+            if add["len"].as_u64().is_some_and(|want| want as usize != new_len) {
+                return Err(());
+            }
+            if let Some(map) = text_lens.as_mut() {
+                map.insert((entry_id, part_key), new_len);
+            }
+        }
+    }
+
+    // Pre-validate all `parts` patches (including `at`, `id`, and `patch["len"]`) before mutating `entries`.
+    if let Some(patches_list) = patches
+        && !patches_list.is_empty()
+    {
+        let mut sim_parts: HashMap<&str, Vec<Option<&str>>> = HashMap::new();
+        for patch in patches_list {
+            let entry_id = patch["entry"].as_str().ok_or(())?;
+            let at = patch["at"].as_u64().ok_or(())? as usize;
+            let part_id = patch["part"]["id"].as_str().ok_or(())?;
+            let part_ids = match sim_parts.entry(entry_id) {
+                std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    let entry_json = find_entry_json(entry_id).ok_or(())?;
+                    let arr = entry_json["parts"].as_array().ok_or(())?;
+                    v.insert(arr.iter().map(|p| p["id"].as_str()).collect())
+                }
+            };
+            if at < part_ids.len() && part_ids[at] == Some(part_id) {
+                part_ids[at] = Some(part_id);
+            } else if at == part_ids.len() {
+                part_ids.push(Some(part_id));
+            } else {
+                return Err(());
+            }
+            if patch["len"].as_u64().is_some_and(|len| (len as usize) < part_ids.len()) {
+                return Err(());
+            }
+        }
+    }
+
+    // All validations succeeded; apply mutations infallibly.
     let mut rows = false;
     let mut words_changed = false;
-    for id in frame["remove"].as_array().into_iter().flatten() {
+    for id in removes.into_iter().flatten() {
         let before = entries.len();
         entries.retain(|e| id.as_str() != Some(&*e.id));
         rows |= entries.len() != before;
     }
-    for up in frame["upsert"].as_array().into_iter().flatten() {
+    for up in upserts.into_iter().flatten() {
         let entry = &up["entry"];
         let id = entry["id"].as_str().unwrap_or_default();
         entries.retain(|e| &*e.id != id);
@@ -6626,7 +7000,7 @@ fn apply_counted(entries: &mut Vec<Entry>, frame: &mut Json, counted: bool) -> R
         entries.insert(at, Entry::new(entry.clone()));
         rows = true;
     }
-    for add in frame["append"].as_array().into_iter().flatten() {
+    for add in appends.into_iter().flatten() {
         let entry = entries
             .iter_mut()
             .find(|e| add["entry"].as_str() == Some(&*e.id))
@@ -6651,10 +7025,6 @@ fn apply_counted(entries: &mut Vec<Entry>, frame: &mut Json, counted: bool) -> R
                 true
             }
         };
-        let len = part["text"].as_str().map_or(0, str::len);
-        if add["len"].as_u64().is_some_and(|want| want as usize != len) {
-            return Err(());
-        }
         match kind.as_str() {
             "text" if streaming && was_empty && !more.trim().is_empty() => rows = true,
             "text" if streaming => words_changed = true,
@@ -6664,7 +7034,7 @@ fn apply_counted(entries: &mut Vec<Entry>, frame: &mut Json, counted: bool) -> R
             _ => {}
         }
     }
-    for patch in frame["parts"].as_array().into_iter().flatten() {
+    for patch in patches.into_iter().flatten() {
         let entry = entries.iter_mut().find(|e| patch["entry"].as_str() == Some(&*e.id)).ok_or(())?;
         let at = patch["at"].as_u64().ok_or(())? as usize;
         let part = &patch["part"];
@@ -6678,16 +7048,10 @@ fn apply_counted(entries: &mut Vec<Entry>, frame: &mut Json, counted: bool) -> R
         } else {
             return Err(());
         }
-        if patch["len"].as_u64().is_some_and(|len| (len as usize) < parts.len()) {
-            return Err(());
-        }
         if let Some(patched) = &mut entry.patched {
             patched.insert(id);
         }
         rows = true;
-    }
-    if counted && frame["count"].as_u64().is_some_and(|n| n as usize != entries.len()) {
-        return Err(());
     }
     Ok(if rows {
         Change::Rows
@@ -11525,6 +11889,8 @@ mod tests {
                 paths: Vec::new(),
                 waiting: "sending",
                 retry: None,
+                retry_config: None,
+                retry_queue: None,
                 at: None,
                 held: false,
                 row: false,
@@ -11559,6 +11925,8 @@ mod tests {
             paths: Vec::new(),
             waiting: "sending",
             retry: None,
+            retry_config: None,
+            retry_queue: None,
             at: None,
             held: false,
             row: false,
@@ -13049,5 +13417,367 @@ mod turn_liveness_tests {
         assert_eq!(cycle_val.field("parent_chat_id"), Some(&Value::from("cycle_b")));
         assert_eq!(cycle_val.field("parent_title"), Some(&Value::from("Cycle B")));
         assert_eq!(cycle_val.field("parent_navigator_id"), Some(&Value::Nil));
+    }
+
+    fn run_ready<T>(future: impl std::future::Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        match future.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(out) => out,
+            std::task::Poll::Pending => panic!("expected immediately ready future"),
+        }
+    }
+
+    fn make_test_view(app: &TestApp, prefix: &str, is_main: bool) -> Rc<View> {
+        Rc::new(View {
+            is_main,
+            runtime: Some(app.ui.runtime.clone()),
+            session: app.host.shared(&format!("{prefix}.session"), Value::Nil),
+            messages: app.host.shared(&format!("{prefix}.messages"), Value::List(Rc::from([]))),
+            subagents: app.host.shared(&format!("{prefix}.subagents"), Value::List(Rc::from([]))),
+            draft: app.host.shared(&format!("{prefix}.draft"), draft_value("", "")),
+            rpc: RefCell::new(None),
+            open: RefCell::default(),
+            pending: RefCell::default(),
+            generation: Cell::new(0),
+            snapshot: Cell::new(false),
+        })
+    }
+
+    #[test]
+    fn apply_counted_validates_before_mutating_and_heard_frame_prevents_let_go_corruption() {
+        let initial_json = || {
+            json!({
+                "id": "e1",
+                "role": "assistant",
+                "status": "streaming",
+                "parts": [{ "id": "p1", "kind": "text", "text": "hello" }]
+            })
+        };
+
+        // 1. Bad `add["len"]` must return Err(()) without mutating `entries`.
+        let mut entries = vec![Entry::new(initial_json())];
+        let mut bad_append = json!({
+            "append": [{ "entry": "e1", "part": "p1", "text": " world", "len": 999 }]
+        });
+        assert!(super::apply_counted(&mut entries, &mut bad_append, true).is_err());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].json.as_ref().unwrap()["parts"][0]["text"], "hello");
+
+        // 2. Bad `patch["len"]` must return Err(()) without mutating `parts`.
+        let mut entries = vec![Entry::new(initial_json())];
+        let mut bad_patch = json!({
+            "parts": [{ "entry": "e1", "at": 1, "part": { "id": "p2", "kind": "text", "text": "extra" }, "len": 1 }]
+        });
+        assert!(super::apply_counted(&mut entries, &mut bad_patch, true).is_err());
+        assert_eq!(entries[0].json.as_ref().unwrap()["parts"].as_array().unwrap().len(), 1);
+
+        // 3. Bad `frame["count"]` must return Err(()) without applying preceding `upsert` / `remove`.
+        let mut entries = vec![Entry::new(initial_json())];
+        let mut bad_count = json!({
+            "upsert": [{ "after": "e1", "entry": { "id": "e2", "role": "user", "parts": [] } }],
+            "count": 99
+        });
+        assert!(super::apply_counted(&mut entries, &mut bad_count, true).is_err());
+        assert_eq!(entries.len(), 1, "entries must stay unmutated when count fails");
+        assert_eq!(&*entries[0].id, "e1");
+
+        // 4. Bad `orderSum` must return Err(()) without applying `upsert` or `reset`.
+        let mut entries = vec![Entry::new(initial_json())];
+        let mut bad_order = json!({
+            "upsert": [{ "after": "e1", "entry": { "id": "e2", "role": "user", "parts": [] } }],
+            "count": 2,
+            "orderSum": 123456789u64
+        });
+        assert!(super::apply_counted(&mut entries, &mut bad_order, true).is_err());
+        assert_eq!(entries.len(), 1, "entries must stay unmutated when orderSum fails");
+
+        let mut bad_reset = json!({
+            "reset": [{ "id": "e9", "role": "user", "parts": [] }],
+            "orderSum": 987654321u64
+        });
+        assert!(super::apply_counted(&mut entries, &mut bad_reset, true).is_err());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(&*entries[0].id, "e1");
+
+        // 5. `heard_frame()` on Err(()) sets `has_whole = false`, `rebuild = true`, clears `built`,
+        // preserves uncorrupted entries, and ensures `keep_let_go()` NEVER caches the view.
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "heard_err", "return ui.text { \"ok\" }"));
+        let view = make_test_view(&app, "heard_err", false);
+        *view.open.borrow_mut() = Some(Open {
+            id: "chat-corrupt-guard".into(),
+            entries: vec![Entry::new(initial_json())],
+            heard: true,
+            has_whole: true,
+            rebuild: false,
+            ..Open::default()
+        });
+        view.heard_frame(json!({
+            "append": [{ "entry": "e1", "part": "p1", "text": " world", "len": 42 }]
+        }));
+        {
+            let slot = view.open.borrow();
+            let open = slot.as_ref().unwrap();
+            assert!(!open.has_whole, "Err(()) must clear has_whole");
+            assert!(open.rebuild, "Err(()) must mark rebuild = true");
+            assert!(open.built.is_empty(), "Err(()) must clear built cache");
+            assert_eq!(open.entries[0].json.as_ref().unwrap()["parts"][0]["text"], "hello");
+        }
+        let chats = Rc::new(Chats::default());
+        let taken = view.open.borrow_mut().take();
+        chats.keep_let_go(taken);
+        assert!(
+            chats.take_let_go("chat-corrupt-guard").is_none(),
+            "keep_let_go() must never cache a chat after a frame validation error"
+        );
+    }
+
+    #[test]
+    fn failed_first_send_preserves_retry_payload_and_retries_without_deleting_message() {
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "first_send_retry", "return ui.text { \"ok\" }"));
+        let view = make_test_view(&app, "fsr", false);
+        let chats = Chats::default();
+        let chat_id = "fresh-chat-1";
+        let msg_id = "msg-1";
+        *view.open.borrow_mut() = Some(Open { id: chat_id.into(), heard: true, ..Open::default() });
+        view.pending.borrow_mut().insert(
+            chat_id.into(),
+            vec![super::Pending {
+                id: msg_id.into(),
+                words: "Please fix this".into(),
+                paths: Vec::new(),
+                waiting: "sending",
+                retry: None,
+                retry_config: None,
+                retry_queue: None,
+                at: None,
+                held: false,
+                row: false,
+                human_only: false,
+                transfers: Vec::new(),
+            }],
+        );
+        let config = json!({ "harness": "claude", "model": "claude/sonnet" });
+        let run_cmd = json!({ "kind": "run", "messageId": msg_id, "request": { "prompt": "Please fix this" } });
+        let transfers = vec![json!({ "id": "t1" })];
+
+        // Initial first_send fails in setChatConfig when switching=true.
+        let err = run_ready(view.run_first_send_with(
+            &chats,
+            chat_id,
+            msg_id,
+            true,
+            config.clone(),
+            run_cmd.clone(),
+            transfers.clone(),
+            std::future::ready(Err::<Json, String>("offline".into())),
+            std::future::ready(Ok::<(), super::Outcome>(())),
+        ))
+        .unwrap_err();
+        assert_eq!(err, "offline");
+
+        // Pending bubble MUST remain failed with retry payload & transfers preserved (not None!).
+        {
+            let pending = view.pending.borrow();
+            let prompts = pending.get(chat_id).expect("pending bubble must survive failed first_send");
+            assert_eq!(prompts.len(), 1);
+            assert_eq!(prompts[0].waiting, "failed");
+            assert_eq!(prompts[0].transfers, transfers);
+            assert_eq!(prompts[0].retry, Some(run_cmd.clone()));
+            assert_eq!(prompts[0].retry_config, Some(config.clone()));
+        }
+
+        // Clicking Retry while setChatConfig still fails MUST NOT delete the user's message.
+        let retry_err = run_ready(view.retry_with(
+            chat_id,
+            msg_id,
+            |_| std::future::ready(Ok(())),
+            |_, _| std::future::ready(Err("offline".into())),
+            |_, _, _| std::future::ready(Ok(())),
+            |_| std::future::ready(Ok(json!({}))),
+            |_, _| std::future::ready(Ok(json!({}))),
+        ))
+        .unwrap_err();
+        assert_eq!(retry_err, "offline");
+        assert_eq!(
+            view.pending.borrow().get(chat_id).map(Vec::len),
+            Some(1),
+            "failing retry must not delete the user's message"
+        );
+
+        // Clicking Retry once the daemon recovers runs BOTH setChatConfig and command with transfers!
+        let saw_cfg = Rc::new(RefCell::new(None::<Json>));
+        let saw_cmd = Rc::new(RefCell::new(None::<(Json, Vec<Json>)>));
+        let (c_cfg, c_cmd) = (saw_cfg.clone(), saw_cmd.clone());
+        run_ready(view.retry_with(
+            chat_id,
+            msg_id,
+            |_| std::future::ready(Ok(())),
+            move |_, cfg| {
+                *c_cfg.borrow_mut() = Some(cfg);
+                std::future::ready(Ok(json!({})))
+            },
+            move |_, cmd, xfers| {
+                *c_cmd.borrow_mut() = Some((cmd, xfers));
+                std::future::ready(Ok(()))
+            },
+            |_| std::future::ready(Ok(json!({}))),
+            |_, _| std::future::ready(Ok(json!({}))),
+        ))
+        .expect("retry succeeds once daemon recovers");
+        assert_eq!(*saw_cfg.borrow(), Some(config));
+        assert_eq!(*saw_cmd.borrow(), Some((run_cmd, transfers)));
+    }
+
+    #[test]
+    fn queue_message_failure_keeps_pending_bubble_and_succeeds_on_retry() {
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "queue_fail", "return ui.text { \"ok\" }"));
+        let view = make_test_view(&app, "qf", false);
+        let chat_id = "running-chat-1";
+        let msg_id = "qmsg-1";
+        *view.open.borrow_mut() = Some(Open { id: chat_id.into(), heard: true, ..Open::default() });
+        view.pending.borrow_mut().insert(
+            chat_id.into(),
+            vec![super::Pending {
+                id: msg_id.into(),
+                words: "Queued follow-up".into(),
+                paths: Vec::new(),
+                waiting: "sending",
+                retry: None,
+                retry_config: None,
+                retry_queue: None,
+                at: None,
+                held: false,
+                row: false,
+                human_only: false,
+                transfers: Vec::new(),
+            }],
+        );
+        let params = json!({ "chatId": chat_id, "text": "Queued follow-up", "holdForTurnEnd": false });
+
+        // QueueMessage RPC failure must NOT forget pending bubble; it must mark it failed with Queue retry payload.
+        let err = run_ready(view.submit_queued_message(
+            chat_id,
+            msg_id,
+            params.clone(),
+            Some("SteerQueuedMessageNow"),
+            Some("dev-1".into()),
+            |_| std::future::ready(Err("offline".into())),
+            |_, _| std::future::ready(Ok(json!({}))),
+        ))
+        .unwrap_err();
+        assert_eq!(err, "offline");
+        {
+            let pending = view.pending.borrow();
+            let prompts = pending.get(chat_id).expect("pending bubble must remain after QueueMessage failure");
+            assert_eq!(prompts.len(), 1);
+            assert_eq!(prompts[0].waiting, "failed");
+            assert_eq!(
+                prompts[0].retry_queue,
+                Some(super::QueuedRetry {
+                    params: params.clone(),
+                    now_method: Some("SteerQueuedMessageNow"),
+                    target: Some("dev-1".into()),
+                })
+            );
+        }
+
+        // Retrying the failed queued message forgets pending only AFTER QueueMessage succeeds, and invokes now_method.
+        let saw_now = Rc::new(RefCell::new(None::<(&'static str, Json)>));
+        let sn = saw_now.clone();
+        run_ready(view.retry_with(
+            chat_id,
+            msg_id,
+            |_| std::future::ready(Ok(())),
+            |_, _| std::future::ready(Ok(json!({}))),
+            |_, _, _| std::future::ready(Ok(())),
+            move |p| {
+                assert_eq!(p, params);
+                std::future::ready(Ok(json!({ "id": "srv-q-42" })))
+            },
+            move |m, p| {
+                *sn.borrow_mut() = Some((m, p));
+                std::future::ready(Ok(json!({})))
+            },
+        ))
+        .expect("queue retry succeeds");
+        assert!(
+            view.pending.borrow().get(chat_id).is_none(),
+            "pending bubble must be forgotten once QueueMessage succeeds"
+        );
+        assert_eq!(
+            *saw_now.borrow(),
+            Some((
+                "SteerQueuedMessageNow",
+                json!({ "chatId": chat_id, "id": "srv-q-42", "targetDeviceId": "dev-1" })
+            ))
+        );
+    }
+
+    #[test]
+    fn chat_configure_and_queue_route_to_target_lane_view_via_which() {
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "lane_route", "return ui.text { \"ok\" }"));
+        let main = make_test_view(&app, "route_main", true);
+        let lane = make_test_view(&app, "route_lane", false);
+
+        *main.open.borrow_mut() = Some(Open { id: "main-chat".into(), heard: true, ..Open::default() });
+        *lane.open.borrow_mut() = Some(Open {
+            id: "lane-chat".into(),
+            heard: true,
+            entries: vec![Entry::new(json!({
+                "id": "a1",
+                "role": "assistant",
+                "status": "streaming",
+                "parts": [{ "id": "t1", "kind": "text", "text": "working" }]
+            }))],
+            queue: vec![json!({
+                "id": "q1",
+                "config": { "harness": "codex", "model": "codex/gpt-5" }
+            })],
+            ..Open::default()
+        });
+
+        let mut lanes = std::collections::HashMap::new();
+        lanes.insert("split-1".to_string(), lane.clone());
+
+        // `chat.configure` & `chat.queue` pass `{ id = "lane-chat", ... }` -> must resolve to `lane`, not `main`.
+        let picked_by_id = super::resolve_view(&main, &lanes, &Value::record([("id", Value::from("lane-chat"))]));
+        assert!(Rc::ptr_eq(&picked_by_id, &lane), "id='lane-chat' must route to split lane view");
+
+        let picked_by_session = super::resolve_view(&main, &lanes, &Value::record([("session", Value::from("lane-chat"))]));
+        assert!(Rc::ptr_eq(&picked_by_session, &lane), "session='lane-chat' must route to split lane view");
+
+        let picked_main = super::resolve_view(&main, &lanes, &Value::record([("id", Value::from("main-chat"))]));
+        assert!(Rc::ptr_eq(&picked_main, &main), "main chat must route to main view");
+
+        // Verify why routing `chat.queue` to `lane` matters: `lane` sees its queued row reconfigures harness
+        // and chooses `SendQueuedMessageNow`, whereas `main` wouldn't see `lane`'s queue or running state.
+        let chats = Chats::default();
+        chats.harnesses.borrow_mut().push(json!({ "id": "claude", "supportsSteering": true }));
+        let lane_chat = json!({
+            "id": "lane-chat",
+            "config": { "harness": "claude", "model": "claude/sonnet" }
+        });
+        chats.chats.borrow_mut().insert("lane-chat".into(), lane_chat.clone());
+        chats.sessions.borrow_mut().insert(
+            "lane-chat".into(),
+            json!({ "status": "working", "updatedAt": now_seconds() * 1000 }),
+        );
+        assert_eq!(
+            main.queue_send_method(&chats, "lane-chat", "q1", &lane_chat),
+            "SteerQueuedMessageNow",
+            "hardcoded main view misses lane's reconfiguring queued row"
+        );
+        assert_eq!(
+            picked_by_id.queue_send_method(&chats, "lane-chat", "q1", &lane_chat),
+            "SendQueuedMessageNow",
+            "routed lane view sees reconfiguring queued row and selects SendQueuedMessageNow"
+        );
+        // Without reconfiguration, routed lane view sees running + steering harness and picks SteerQueuedMessageNow.
+        lane.open.borrow_mut().as_mut().unwrap().queue[0]["config"] = Json::Null;
+        assert_eq!(
+            picked_by_id.queue_send_method(&chats, "lane-chat", "q1", &lane_chat),
+            "SteerQueuedMessageNow"
+        );
     }
 }

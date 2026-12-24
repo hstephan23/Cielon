@@ -16,6 +16,24 @@ function M.setup()
 		zeron = {
 			space = { hair = 2, tight = 6, snug = 10 },
 			dropdown = { chip = { ink = "{text.tertiary}", ink_hover = "{text.secondary}", detail = "{text.disabled}" } },
+			inset = {
+				gap = 4,
+				radius = "{radius.xl}",
+				inner_radius = "{radius.lg}",
+				bg = "{surface.raised}",
+				active = "{surface.raised}",
+				inactive = "{surface.raised}",
+				edge = "{border.subtle}",
+				edge_hover = "{border.strong}",
+				dim = "alpha({background}, 0.4)",
+				dim_hover = "alpha({background}, 0.2)",
+				pane_dim = "alpha({background}, 0.3)",
+				focus_edge = "{border.subtle}",
+				drop = "alpha({accent}, 0.14)",
+				drop_edge = "alpha({accent}, 0.7)",
+			},
+			panel = { tint = "{surface.raised}" },
+			sidebar = { tint = "{surface.raised}", solid = "{surface.raised}" },
 			list = { gap = 2 },
 			icon_button = {
 				sm = 22,
@@ -24,6 +42,8 @@ function M.setup()
 				glyph = { sm = 14, md = 16, lg = 16 },
 				radius = "{radius.lg}",
 			},
+			bar = { hover = "{hover}", pressed = "{pressed}", ink = "{text.secondary}" },
+			tab = { w = 112, gap = 3, size = 11.5, selected = "{zeron.selected.flat.bg}", hover = "{hover}" },
 			tree = "alpha({text.primary}, 0.12)",
 			title = "alpha({text.primary}, 0.85)",
 			edge = "{border.subtle}",
@@ -247,6 +267,8 @@ function M.setup()
 				edge_focus = "alpha({accent}, 0.7)",
 				edge_error = "alpha({danger}, 0.7)",
 				placeholder = "{text.tertiary}",
+				glass = "{zeron.field.bg}",
+				glass_hover = "{zeron.field.hover}",
 				line = 20,
 			},
 			check = { bg = "{zeron.field.bg}", edge = "{border.strong}", on = "{accent}", mark = "{accent.text}" },
@@ -287,6 +309,9 @@ function M.setup()
 				row = 52,
 				control = 240,
 				card = "{surface.base}",
+				tint = "{zeron.settings.card}",
+				note = "{zeron.settings.card}",
+				comment = "{zeron.settings.card}",
 				edge = "{border.subtle}",
 				rule = "{border.subtle}",
 			},
@@ -404,6 +429,23 @@ function M.setup()
 		palettes.wear(nil)
 	end
 	ui.theme.follow_system(palettes.scheme)
+	ui.effect(function()
+		local kind = ui.theme.kind()
+		local dark = not (kind == "light" or kind == "high-contrast-light")
+		local surface = if dark then "alpha({text.primary}, 0.035)" else "alpha({background}, 0.55)"
+		ui.theme.tokens {
+			zeron = {
+				inset = {
+					bg = surface,
+					active = if dark then "alpha({text.primary}, 0.06)" else "alpha({background}, 0.85)",
+					inactive = surface,
+					dim = "#00000000",
+					dim_hover = "#00000000",
+					pane_dim = "#00000000",
+				},
+			},
+		}
+	end)
 	local control = require("@self/control")
 	ui.effect(function()
 		local chip = control.nest("$zeron.composer.radius", 1, "$zeron.composer.chip.inset")
@@ -412,6 +454,7 @@ function M.setup()
 		ui.theme.tokens {
 			zeron = {
 				menu = { row_radius = control.nest("$radius.lg", 1, "$space.1") },
+				inset = { inner_radius = control.nest("$radius.xl", 1) },
 				tag = { remove_radius = control.nest("$radius.md", 3) },
 				composer = {
 					chip = { radius = chip },
@@ -421,6 +464,21 @@ function M.setup()
 			},
 		}
 	end)
+	local ok_corner, corner = pcall(ui.shared, "window.corner_radius", nil :: number?)
+	if ok_corner then
+		ui.effect(function()
+			local radius = (corner :: any):get()
+			if type(radius) ~= "number" then
+				return
+			end
+			local card = math.max(0, radius - 4)
+			ui.theme.tokens {
+				zeron = {
+					inset = { radius = card, inner_radius = math.max(0, card - 1) },
+				},
+			}
+		end)
+	end
 end
 
 return M

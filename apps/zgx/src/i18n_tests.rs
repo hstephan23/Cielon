@@ -5,10 +5,9 @@ fn ui() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui")
 }
 
-fn catalog(name: &str) -> BTreeMap<String, String> {
-    let path = ui().join("locales").join(name);
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+fn catalog_at(path: &Path) -> BTreeMap<String, String> {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mut out = BTreeMap::new();
     fn walk(prefix: &str, v: &serde_json::Value, out: &mut BTreeMap<String, String>) {
         match v {
@@ -26,6 +25,10 @@ fn catalog(name: &str) -> BTreeMap<String, String> {
     }
     walk("", &json, &mut out);
     out
+}
+
+fn catalog(name: &str) -> BTreeMap<String, String> {
+    catalog_at(&ui().join("locales").join(name))
 }
 
 fn translations() -> Vec<String> {
@@ -348,6 +351,385 @@ return ui.column {
                 "platform {platform}: expected {want:?} in rendered text:\n{tree}"
             );
         }
+    }
+}
+
+fn rendered_arguments(message: &str) -> Result<BTreeSet<String>, String> {
+    let chars: Vec<char> = message.chars().collect();
+    let mut names = BTreeSet::new();
+    let mut i = 0;
+    let _ = text_rendered(&chars, &mut i, 0, &mut names)?;
+    if i < chars.len() {
+        return Err(format!("an unmatched }} at {i}"));
+    }
+    Ok(names)
+}
+
+fn text_rendered(c: &[char], i: &mut usize, depth: usize, names: &mut BTreeSet<String>) -> Result<bool, String> {
+    let mut saw_hash = false;
+    while *i < c.len() {
+        match c[*i] {
+            '{' => argument_rendered(c, i, names)?,
+            '}' if depth > 0 => return Ok(saw_hash),
+            '}' => return Err(format!("an unmatched }} at {i}")),
+            '#' if depth > 0 => {
+                saw_hash = true;
+                *i += 1;
+            }
+            '\'' if c.get(*i + 1) == Some(&'\'') => *i += 2,
+            '\'' if matches!(c.get(*i + 1), Some('{' | '}' | '#' | '|')) => {
+                *i += 1;
+                while *i < c.len() && c[*i] != '\'' {
+                    *i += 1;
+                }
+                *i += 1;
+            }
+            _ => *i += 1,
+        }
+    }
+    if depth > 0 { Err("a branch never closes".into()) } else { Ok(saw_hash) }
+}
+
+fn argument_rendered(c: &[char], i: &mut usize, names: &mut BTreeSet<String>) -> Result<(), String> {
+    *i += 1;
+    let name = word(c, i);
+    if name.is_empty() {
+        return Err(format!("an argument without a name at {i}"));
+    }
+    match c.get(*i) {
+        Some('}') => {
+            names.insert(name);
+            *i += 1;
+            return Ok(());
+        }
+        Some(',') => *i += 1,
+        _ => return Err(format!("expected , or }} after an argument at {i}")),
+    }
+    let kind = word(c, i);
+    if matches!(kind.as_str(), "plural" | "select" | "selectordinal") {
+        if c.get(*i) != Some(&',') {
+            return Err(format!("expected , after {kind}"));
+        }
+        *i += 1;
+        let mut branches = 0;
+        let mut uses_hash = false;
+        loop {
+            let key = word(c, i);
+            if key.is_empty() {
+                break;
+            }
+            if c.get(*i) != Some(&'{') {
+                return Err(format!("expected {{ after `{key}`"));
+            }
+            *i += 1;
+            uses_hash |= text_rendered(c, i, 1, names)?;
+            *i += 1;
+            branches += 1;
+        }
+        if branches == 0 || c.get(*i) != Some(&'}') {
+            return Err(format!("{kind} doesn't close"));
+        }
+        // `select` always carries semantic branch meaning; `plural`/`selectordinal` only
+        // requires the argument in languages without plural inflection if `#` renders the number.
+        if kind == "select" || uses_hash {
+            names.insert(name);
+        }
+        *i += 1;
+        return Ok(());
+    }
+    names.insert(name);
+    while *i < c.len() && c[*i] != '}' {
+        *i += 1;
+    }
+    if *i >= c.len() {
+        return Err(format!("{kind} doesn't close"));
+    }
+    *i += 1;
+    Ok(())
+}
+
+fn builtin_plugin_locale_dirs() -> Vec<(String, PathBuf)> {
+    let builtin = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins-builtin");
+    let mut dirs = Vec::new();
+    for entry in std::fs::read_dir(&builtin).unwrap().flatten() {
+        let locales = entry.path().join("locales");
+        if locales.is_dir() {
+            dirs.push((entry.file_name().to_string_lossy().into_owned(), locales));
+        }
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    dirs
+}
+
+#[test]
+fn builtin_plugins_locales_parse_and_have_key_and_icu_placeholder_parity() {
+    let plugins = builtin_plugin_locale_dirs();
+    let plugin_names: Vec<&str> = plugins.iter().map(|(n, _)| n.as_str()).collect();
+    assert!(
+        plugin_names.contains(&"git")
+            && plugin_names.contains(&"github")
+            && plugin_names.contains(&"parallax-scenes"),
+        "expected built-in plugin locale directories, found: {plugin_names:?}"
+    );
+
+    // Sanity-check `rendered_arguments` vs `arguments`.
+    assert_eq!(
+        rendered_arguments("{n, plural, one {# file} other {# files in {dir}}}")
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        ["dir", "n"]
+    );
+    assert_eq!(
+        rendered_arguments("{n, plural, one {Parent} other {Parents}}")
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        rendered_arguments("{m, select, 1 {Jan} other {}} {day}")
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        ["day", "m"]
+    );
+
+    let mut parse_errors = Vec::new();
+    let mut key_errors = Vec::new();
+    let mut placeholder_errors = Vec::new();
+
+    for (plugin, dir) in plugins {
+        let en_path = dir.join("en.json");
+        assert!(en_path.is_file(), "{plugin} is missing locales/en.json");
+        let zh_path = dir.join("zh-Hans.json");
+        assert!(zh_path.is_file(), "{plugin} is missing locales/zh-Hans.json");
+
+        let en = catalog_at(&en_path);
+        assert!(!en.is_empty(), "{plugin}/locales/en.json is empty");
+        for (key, message) in &en {
+            if let Err(e) = arguments(message) {
+                parse_errors.push(format!("{plugin}/en.json: {key}: {e}: {message:?}"));
+            }
+        }
+
+        let mut locale_files: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".json") && n != "en.json" && !n.starts_with("en-XA"))
+            .collect();
+        locale_files.sort();
+        assert!(
+            locale_files.iter().any(|n| n == "zh-Hans.json"),
+            "{plugin} lacks zh-Hans.json"
+        );
+
+        for name in locale_files {
+            let other = catalog_at(&dir.join(&name));
+            for key in en.keys() {
+                if !other.contains_key(key) {
+                    key_errors.push(format!("{plugin}/{name} lacks {key}"));
+                }
+            }
+            for key in other.keys() {
+                if !en.contains_key(key) {
+                    key_errors.push(format!("{plugin}/{name} has {key}, which en.json doesn't"));
+                }
+            }
+            for (key, message) in &other {
+                let theirs = match arguments(message) {
+                    Ok(args) => args,
+                    Err(e) => {
+                        parse_errors.push(format!("{plugin}/{name}: {key}: {e}: {message:?}"));
+                        continue;
+                    }
+                };
+                let Some(source) = en.get(key) else { continue };
+                let (Ok(ours), Ok(required)) = (arguments(source), rendered_arguments(source)) else {
+                    continue;
+                };
+                if !theirs.is_subset(&ours) || !required.is_subset(&theirs) {
+                    placeholder_errors.push(format!(
+                        "{plugin}/{name}: {key}: got {theirs:?}, English names {ours:?} (required {required:?})"
+                    ));
+                }
+            }
+        }
+    }
+
+    assert!(
+        parse_errors.is_empty(),
+        "built-in plugin locale messages that fail ICU parsing:\n{}",
+        parse_errors.join("\n")
+    );
+    assert!(
+        key_errors.is_empty(),
+        "built-in plugin locale keys out of step:\n{}",
+        key_errors.join("\n")
+    );
+    assert!(
+        placeholder_errors.is_empty(),
+        "built-in plugin locale ICU placeholder mismatches:\n{}",
+        placeholder_errors.join("\n")
+    );
+}
+
+#[test]
+fn zeron_v2_tokens_cover_all_default_zeron_tokens() {
+    use zgx_script::{ScriptHost, testing::TestApp};
+
+    // Collect every `$zeron.<path>` token referenced in default UI scripts,
+    // plus every token group restored from `ds/tokens.luau` into `zeron-v2/ds/tokens.luau`.
+    let mut tokens: BTreeSet<String> = [
+        "zeron.inset.gap",
+        "zeron.inset.radius",
+        "zeron.inset.inner_radius",
+        "zeron.inset.bg",
+        "zeron.inset.active",
+        "zeron.inset.inactive",
+        "zeron.inset.edge",
+        "zeron.inset.edge_hover",
+        "zeron.inset.dim",
+        "zeron.inset.dim_hover",
+        "zeron.inset.pane_dim",
+        "zeron.inset.focus_edge",
+        "zeron.inset.drop",
+        "zeron.inset.drop_edge",
+        "zeron.panel.tint",
+        "zeron.sidebar.tint",
+        "zeron.sidebar.solid",
+        "zeron.bar.hover",
+        "zeron.bar.pressed",
+        "zeron.bar.ink",
+        "zeron.tab.w",
+        "zeron.tab.gap",
+        "zeron.tab.size",
+        "zeron.tab.selected",
+        "zeron.tab.hover",
+        "zeron.field.glass",
+        "zeron.field.glass_hover",
+        "zeron.settings.tint",
+        "zeron.settings.note",
+        "zeron.settings.comment",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    fn collect_refs(dir: &Path, out: &mut BTreeSet<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if !matches!(name.as_str(), ".zgx" | "locales" | "templates" | "demos") {
+                    collect_refs(&path, out);
+                }
+            } else if name.ends_with(".luau") {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let mut rest = text.as_str();
+                while let Some(at) = rest.find("$zeron.") {
+                    rest = &rest[at + 1..];
+                    let end = rest
+                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_'))
+                        .unwrap_or(rest.len());
+                    let tok = &rest[..end];
+                    if tok.starts_with("zeron.") && !tok.ends_with('.') {
+                        out.insert(tok.to_string());
+                    }
+                    rest = &rest[end..];
+                }
+            }
+        }
+    }
+    collect_refs(&ui(), &mut tokens);
+    assert!(tokens.len() > 100, "expected to discover default $zeron.* tokens");
+
+    let list_luau: String = tokens
+        .iter()
+        .map(|t| format!("\t\"{t}\","))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let probe_src = |theme_name: &str| {
+        format!(
+            r#"
+ui.theme.strict("error")
+local tokens = require("@ds/tokens")
+tokens.setup()
+ui.theme.follow_system(false)
+ui.theme.current:set("{theme_name}")
+local wanted = {{
+{list_luau}
+}}
+return ui.column {{
+	ui.text {{
+		id = "present",
+		function(): string
+			local _ = ui.theme.current:get()
+			local present = {{}}
+			for _, name in wanted do
+				local v = ui.theme.get(name)
+				if v ~= nil then
+					table.insert(present, name)
+				end
+			end
+			return table.concat(present, "\n")
+		end,
+	}},
+}}
+"#
+        )
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let templates = dir.path().join("templates");
+    crate::plugins::live::sync_zeron(&ui(), &templates).unwrap();
+    let v2_src = ui().join("templates/zeron-v2");
+    for (rel, path) in crate::plugins::live::files(&v2_src, |_| true) {
+        let dest = templates.join("zeron-v2").join(rel);
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::copy(path, dest).unwrap();
+    }
+
+    let query_present = |template_id: &str, theme_name: &str| -> BTreeSet<String> {
+        crate::plugins::live::compose(&templates, template_id, &Default::default(), false).unwrap();
+        let live_dir = templates.join(crate::plugins::live::LIVE);
+        let probe = live_dir.join("token_probe.luau");
+        std::fs::write(&probe, probe_src(theme_name)).unwrap();
+        let entry = live_dir.join("app.luau");
+        let mut app = TestApp::new(move |runtime| {
+            crate::plugins::lend_design_system(ScriptHost::new(runtime, probe), &entry)
+        });
+        app.frames(5);
+        assert_eq!(
+            app.error(),
+            None,
+            "{template_id} ({theme_name}) failed to load tokens: {:?}",
+            app.error()
+        );
+        app.text("present")
+            .lines()
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect()
+    };
+
+    for theme in ["zeron-dark", "zeron-light"] {
+        let default_present = query_present(crate::plugins::live::BUILTIN, theme);
+        let v2_present = query_present("zeron-v2", theme);
+        assert!(
+            default_present.contains("zeron.inset.bg")
+                && default_present.contains("zeron.panel.tint")
+                && default_present.contains("zeron.sidebar.tint")
+                && default_present.contains("zeron.bar.ink")
+                && default_present.contains("zeron.tab.selected"),
+            "default {theme} probe sanity check failed"
+        );
+        let missing: Vec<&String> = default_present.difference(&v2_present).collect();
+        assert!(
+            missing.is_empty(),
+            "zeron-v2 ({theme}) is missing tokens defined by default ds/tokens.luau: {missing:#?}"
+        );
     }
 }
 

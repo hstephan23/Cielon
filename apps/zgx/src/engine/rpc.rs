@@ -313,6 +313,7 @@ fn serve(
             frames.push(None, Some("closed".into()));
             return;
         }
+        let mut write_blocked = false;
         loop {
             let msg = match pending_out.pop_front() {
                 Some(msg) => msg,
@@ -333,17 +334,38 @@ fn serve(
                     }
                 }
             };
+            // Note on tungstenite's `WebSocket::write` semantics:
+            // - `Err(WriteBufferFull(msg))`: `msg` did NOT fit in tungstenite's internal
+            //   `out_buffer`, so we MUST push `*msg` back to the front of `pending_out`
+            //   whenever flushing cannot accept it yet (never drop it).
+            // - `Err(Io(WouldBlock))`: tungstenite already formatted `msg` into its internal
+            //   `out_buffer` before the underlying non-blocking TCP write returned WouldBlock,
+            //   so `socket.flush()` will drain it without re-queuing (re-queuing would duplicate).
+            //   Setting `write_blocked = true` ensures that if `socket.flush()` succeeds right
+            //   below we loop immediately to keep draining `rx` instead of sleeping in `poll()`.
             match socket.write(msg) {
                 Ok(()) => {}
-                Err(error) if would_block(&error) => break,
+                Err(error) if would_block(&error) => {
+                    write_blocked = true;
+                    break;
+                }
                 Err(tungstenite::Error::WriteBufferFull(msg)) => match socket.flush() {
                     Ok(()) => match socket.write(*msg) {
                         Ok(()) => {}
-                        Err(error) if would_block(&error) => break,
+                        Err(error) if would_block(&error) => {
+                            write_blocked = true;
+                            break;
+                        }
+                        Err(tungstenite::Error::WriteBufferFull(msg)) => {
+                            pending_out.push_front(*msg);
+                            write_blocked = true;
+                            break;
+                        }
                         Err(error) => return fail(error),
                     },
                     Err(error) if would_block(&error) => {
                         pending_out.push_front(*msg);
+                        write_blocked = true;
                         break;
                     }
                     Err(error) => return fail(error),
@@ -356,7 +378,7 @@ fn serve(
             Err(error) if would_block(&error) => true,
             Err(error) => return fail(error),
         };
-        if !flush_blocked && !pending_out.is_empty() {
+        if !flush_blocked && (write_blocked || !pending_out.is_empty()) {
             continue;
         }
         let unsent = flush_blocked || !pending_out.is_empty();
@@ -591,19 +613,24 @@ impl Rpc {
 
     pub fn call(&self, method: &str, params: Value) -> Pin<Box<dyn Future<Output = Result<Value, String>>>> {
         let reply: Reply = Rc::default();
-        if self.is_closed() {
+        let mut guard = if self.is_closed() {
             reply.borrow_mut().0 = Some(Err("closed".into()));
+            PendingCallGuard(None)
         } else {
             let id = self.send(method, params);
             self.0
                 .pending
                 .borrow_mut()
                 .insert(id, Pending::Call(reply.clone()));
-        }
+            PendingCallGuard(Some((self.0.clone(), id)))
+        };
         Box::pin(std::future::poll_fn(move |cx| {
             let mut slot = reply.borrow_mut();
             match slot.0.take() {
-                Some(result) => Poll::Ready(result),
+                Some(result) => {
+                    guard.disarm();
+                    Poll::Ready(result)
+                }
                 None => {
                     slot.1 = Some(cx.waker().clone());
                     Poll::Pending
@@ -659,6 +686,10 @@ impl Rpc {
         on_item: impl FnMut(Value) + 'static,
         on_end: impl FnOnce(String) + 'static,
     ) -> Watch {
+        if self.is_closed() {
+            on_end("closed".into());
+            return Watch { rpc: self.clone(), id: 0 };
+        }
         let id = self.send(method, params);
         self.0.pending.borrow_mut().insert(
             id,
@@ -1313,5 +1344,169 @@ mod tests {
         rpc.route(json!({ "id": outer2_id, "done": true }));
         assert!(rpc.0.pending.borrow().is_empty(), "route(done) must release pending borrow before dropping on_item");
         drop(outer2);
+    }
+
+    #[test]
+    fn call_drop_guard_unregisters_pending_entry_on_drop_and_resolves_normally() {
+        let (rpc, _frames, _heard) = loopback();
+
+        // Dropping an unfinished Rpc::call() future removes its pending entry.
+        let dropped = rpc.call("ListPlugins", json!({}));
+        assert_eq!(rpc.0.pending.borrow().len(), 1);
+        drop(dropped);
+        assert!(rpc.0.pending.borrow().is_empty(), "dropping Rpc::call must unregister pending id");
+
+        // A call that completes normally resolves and leaves pending empty.
+        let mut live = rpc.call("EngineInfo", json!({}));
+        assert_eq!(rpc.0.pending.borrow().len(), 1);
+        let id = *rpc.0.pending.borrow().keys().next().unwrap();
+        rpc.route(json!({ "id": id, "ok": { "workspaceScope": "local" } }));
+        assert!(rpc.0.pending.borrow().is_empty());
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        assert_eq!(
+            live.as_mut().poll(&mut cx),
+            Poll::Ready(Ok(json!({ "workspaceScope": "local" })))
+        );
+    }
+
+    #[test]
+    fn watch_ending_on_closed_rpc_fires_on_end_immediately_without_leaking_pending() {
+        let (heard, bell) = pipe().unwrap();
+        let (tx, rx) = mpsc::channel::<String>();
+        let frames = Frames(Arc::default());
+        let rpc = Rpc(Rc::new(Inner {
+            tx,
+            bell: Arc::new(bell),
+            frames: frames.clone(),
+            closing: Arc::default(),
+            next_id: Cell::new(1),
+            pending: RefCell::default(),
+            closed: Cell::new(false),
+        }));
+        let _heard = heard;
+
+        // 1. Explicitly closed via rpc.close().
+        rpc.close();
+        let ended: Rc<RefCell<Vec<String>>> = Rc::default();
+        let e = ended.clone();
+        let w = rpc.watch_ending("WatchChats", json!({}), |_| {}, move |why| e.borrow_mut().push(why));
+        assert_eq!(*ended.borrow(), vec!["closed".to_string()]);
+        assert!(rpc.0.pending.borrow().is_empty(), "closed watch must not insert into pending");
+        assert!(rx.try_recv().is_err(), "closed watch must not post outbound request");
+        drop(w);
+        assert!(rx.try_recv().is_err(), "dropping closed watch must not post cancel");
+
+        // 2. Closed via pump() draining Pop::Closed.
+        let (rpc2, frames2, _heard2) = loopback();
+        frames2.push(None, Some("gone".into()));
+        let mut pump = std::pin::pin!(rpc2.pump());
+        let waker = std::task::Waker::noop();
+        assert!(pump.as_mut().poll(&mut std::task::Context::from_waker(waker)).is_ready());
+        assert!(rpc2.is_closed());
+        let ended2: Rc<RefCell<Vec<String>>> = Rc::default();
+        let e2 = ended2.clone();
+        let _w2 = rpc2.watch_ending("WatchQueue", json!({}), |_| {}, move |why| e2.borrow_mut().push(why));
+        assert_eq!(*ended2.borrow(), vec!["closed".to_string()]);
+        assert!(rpc2.0.pending.borrow().is_empty());
+    }
+
+    #[test]
+    fn serve_delivers_all_outbound_frames_and_cancel_under_tcp_would_block_without_loss_or_duplication() {
+        use tungstenite::client::IntoClientRequest;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let allow_read = Arc::new(AtomicBool::new(false));
+        let received = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let (s_allow, s_recv) = (allow_read.clone(), received.clone());
+
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            // Pause reading until the client has filled the loopback TCP send buffer and hit WouldBlock.
+            while !s_allow.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            loop {
+                match socket.read() {
+                    Ok(tungstenite::Message::Text(text)) => {
+                        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                            let is_cancel = v["cancel"] == true;
+                            s_recv.lock().unwrap().push(v);
+                            if is_cancel {
+                                break;
+                            }
+                        }
+                    }
+                    Ok(tungstenite::Message::Close(_)) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        });
+
+        let stream = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], port))).unwrap();
+        let _ = stream.set_nodelay(true);
+        let req = format!("ws://127.0.0.1:{port}").into_client_request().unwrap();
+        // Keep write_buffer_size small so tungstenite flushes immediately into the nonblocking
+        // TcpStream, triggering real kernel WouldBlock + WriteBufferFull backpressure.
+        let config = tungstenite::protocol::WebSocketConfig::default()
+            .write_buffer_size(4096)
+            .max_write_buffer_size(16384);
+        let (socket, _) = tungstenite::client::client_with_config(req, stream, Some(config)).unwrap();
+
+        let (tx, rx) = mpsc::channel::<String>();
+        let frames = Frames(Arc::default());
+        let closing = Arc::new(AtomicBool::new(false));
+        let (heard, bell) = pipe().unwrap();
+
+        let (t_frames, t_closing) = (frames.clone(), closing.clone());
+        let client = std::thread::spawn(move || {
+            serve(socket, rx, t_frames, t_closing, heard);
+        });
+
+        // Enqueue ~3.2 MiB of outbound RPCs plus a trailing cancel while the server isn't reading,
+        // overflowing loopback TCP buffers so `serve()` hits real `WouldBlock` and `WriteBufferFull`.
+        let pad = "p".repeat(12 * 1024);
+        let count = 250u64;
+        for seq in 0..count {
+            tx.send(json!({ "id": seq + 1, "seq": seq, "pad": pad }).to_string()).unwrap();
+        }
+        tx.send(json!({ "id": count + 1, "cancel": true }).to_string()).unwrap();
+        ring(&bell);
+
+        // Let serve() block on TCP backpressure briefly before unpausing the server reader.
+        std::thread::sleep(Duration::from_millis(50));
+        allow_read.store(true, Ordering::Release);
+
+        let start = std::time::Instant::now();
+        while received.lock().unwrap().len() < (count as usize + 1) {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "timed out waiting for outbound frames under WouldBlock: got {} of {}",
+                received.lock().unwrap().len(),
+                count + 1
+            );
+            assert!(
+                frames.0.lock().unwrap().closed.is_none(),
+                "connection closed unexpectedly: {:?}",
+                frames.0.lock().unwrap().closed
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let got = received.lock().unwrap().clone();
+        assert_eq!(got.len(), count as usize + 1, "exact count with no loss and no duplication");
+        let seqs: Vec<u64> = got[..count as usize]
+            .iter()
+            .map(|v| v["seq"].as_u64().expect("seq field"))
+            .collect();
+        assert_eq!(seqs, (0..count).collect::<Vec<_>>(), "frames must arrive strictly in order with no drops or duplicates");
+        assert_eq!(got[count as usize]["cancel"], true, "trailing cancel frame must arrive intact");
+
+        closing.store(true, Ordering::Release);
+        ring(&bell);
+        client.join().unwrap();
+        server.join().unwrap();
     }
 }

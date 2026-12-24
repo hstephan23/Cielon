@@ -127,9 +127,9 @@ pub struct Engine {
     target: RefCell<Option<OrgTarget>>,
     observed_org: RefCell<Option<String>>,
     target_gen: Cell<u64>,
-    conn_gen: Cell<u64>,
+    conn_gen: Rc<Cell<u64>>,
     signed_in: Cell<bool>,
-    restarting: Cell<bool>,
+    restarting: Rc<Cell<bool>>,
     listeners: RefCell<Vec<Listener>>,
     answered: Cell<bool>,
     down_since: Cell<Instant>,
@@ -196,9 +196,9 @@ impl Engine {
             target: RefCell::default(),
             observed_org: RefCell::default(),
             target_gen: Cell::new(0),
-            conn_gen: Cell::new(0),
+            conn_gen: Rc::new(Cell::new(0)),
             signed_in: Cell::new(false),
-            restarting: Cell::new(false),
+            restarting: Rc::new(Cell::new(false)),
             listeners: RefCell::default(),
             answered: Cell::new(false),
             down_since: Cell::new(Instant::now()),
@@ -220,9 +220,9 @@ impl Engine {
             target: RefCell::default(),
             observed_org: RefCell::default(),
             target_gen: Cell::new(0),
-            conn_gen: Cell::new(0),
+            conn_gen: Rc::new(Cell::new(0)),
             signed_in: Cell::new(true),
-            restarting: Cell::new(false),
+            restarting: Rc::new(Cell::new(false)),
             listeners: RefCell::default(),
             answered: Cell::new(false),
             down_since: Cell::new(Instant::now()),
@@ -666,13 +666,27 @@ impl Engine {
     }
 
     fn follow_session(&self) {
-        if !self.signed_in.get() && self.target.borrow().is_some() {
-            *self.target.borrow_mut() = None;
+        if !self.signed_in.get() {
             *self.observed_org.borrow_mut() = None;
+            if self.target.borrow().is_some() {
+                *self.target.borrow_mut() = None;
+                self.target_gen.set(self.target_gen.get().wrapping_add(1));
+                self.conn_gen.set(self.conn_gen.get().wrapping_add(1));
+                if let Some(old) = self.rpc.borrow_mut().take() {
+                    old.close();
+                }
+                self.scope.borrow_mut().take();
+                self.restarting.set(false);
+                self.wake_supervisor();
+                return;
+            }
         }
         let scope = self.scope.borrow().clone();
         let keep_local = self.keeps_chats_local();
         if self.restarting.get() || !manager::needs_restart(scope.as_deref(), self.signed_in.get(), keep_local) {
+            return;
+        }
+        if self.tasks.borrow().is_none() {
             return;
         }
         let Some(rpc) = self.rpc.borrow().clone() else {
@@ -684,12 +698,11 @@ impl Engine {
         } else {
             eprintln!("zeron-zgx: engine: signed in on a local workspace; starting it again to sync");
         }
+        let restarting = self.restarting.clone();
+        let conn_gen = self.conn_gen.clone();
+        let my_gen = conn_gen.get();
         self.spawn(async move {
-            if let Err(error) = rpc.call("StopEngine", json!({})).await
-                && error != "closed"
-            {
-                eprintln!("zeron-zgx: engine: didn't stop: {error}");
-            }
+            stop_engine_for_restart(&rpc, &restarting, &conn_gen, my_gen).await;
         });
     }
 
@@ -827,6 +840,22 @@ impl Engine {
                 }
             }
             delay = next_delay(delay, stale && refused_now);
+        }
+    }
+}
+
+async fn stop_engine_for_restart(
+    rpc: &Rpc,
+    restarting: &Cell<bool>,
+    conn_gen: &Cell<u64>,
+    my_gen: u64,
+) {
+    if let Err(error) = rpc.call("StopEngine", json!({})).await
+        && error != "closed"
+    {
+        eprintln!("zeron-zgx: engine: didn't stop: {error}");
+        if conn_gen.get() == my_gen {
+            restarting.set(false);
         }
     }
 }
@@ -1164,5 +1193,127 @@ mod tests {
 
         // Invalid path traversal IDs are rejected
         assert_eq!(run(engine.switch_org("../evil", "user_1")), Err("invalid".into()));
+    }
+
+    #[test]
+    fn sign_out_closes_org_rpc_and_bumps_generations() {
+        use std::fs::File;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let stop_a = Arc::new(AtomicBool::new(false));
+        let port_a = mock_ws_daemon("tok-a".into(), stop_a);
+
+        let root = descriptor::synced_profile_root(&data_dir, "org_a", "user_1");
+        std::fs::create_dir_all(&root).unwrap();
+        let lock = File::options().create(true).read(true).write(true).open(root.join("engine.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let token_file = root.join("ipc-token");
+        std::fs::write(&token_file, "tok-a").unwrap();
+        let desc = descriptor::EngineDescriptor {
+            pid: 3001,
+            port: port_a,
+            build_id: None,
+            org_id: Some("org_a".into()),
+            user_id: Some("user_1".into()),
+            scope: "synced".into(),
+            ipc_token_file: token_file,
+            started_at_ms: 1_700_000_000_000,
+        };
+        std::fs::write(descriptor::descriptor_path(&root), serde_json::to_string(&desc).unwrap()).unwrap();
+
+        let config = Config::test_config(port_a, &data_dir);
+        let engine = Rc::new(Engine::test_engine(config));
+        run(engine.switch_org("org_a", "user_1")).expect("switch to org_a");
+        let org_rpc = engine.current().expect("connected to org daemon");
+        assert!(!org_rpc.is_closed());
+        assert_eq!(engine.active_org().as_deref(), Some("org_a"));
+
+        let target_gen_before = engine.target_gen.get();
+        let conn_gen_before = engine.conn_gen.get();
+        let seq_before = engine.supervisor_seq.get();
+
+        // Sign out while attached to the org daemon: must close the org socket,
+        // clear target/observed_org/scope, bump both generations, and wake supervisor.
+        engine.session(false);
+
+        assert!(org_rpc.is_closed(), "sign-out must close the previous org daemon socket");
+        assert!(engine.current().is_none(), "sign-out must detach self.rpc");
+        assert!(engine.target.borrow().is_none(), "sign-out must clear org target");
+        assert!(engine.active_org().is_none(), "sign-out must clear active_org");
+        assert!(engine.scope.borrow().is_none(), "sign-out must clear scope");
+        assert_eq!(engine.target_gen.get(), target_gen_before.wrapping_add(1));
+        assert_eq!(engine.conn_gen.get(), conn_gen_before.wrapping_add(1));
+        assert!(engine.supervisor_seq.get() > seq_before, "sign-out must wake supervisor");
+    }
+
+    #[test]
+    fn stop_engine_non_closed_error_clears_restarting_flag() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let Ok(mut socket) = tungstenite::accept(stream) else { return };
+                    while let Ok(msg) = socket.read() {
+                        if let tungstenite::Message::Text(text) = msg {
+                            let req: Json = serde_json::from_str(&text).unwrap_or_default();
+                            if req["method"].as_str() == Some("StopEngine") {
+                                let reply = json!({ "id": req["id"], "err": "busy" }).to_string();
+                                let _ = socket.send(tungstenite::Message::text(reply));
+                            }
+                        } else if matches!(msg, tungstenite::Message::Close(_)) {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let rpc = run(rpc::connect(port, None)).expect("connect to mock daemon");
+        let restarting = Cell::new(true);
+        let conn_gen = Cell::new(7);
+
+        // Non-"closed" StopEngine error must clear `restarting` for the matching generation.
+        run(async {
+            let mut work = std::pin::pin!(stop_engine_for_restart(&rpc, &restarting, &conn_gen, 7));
+            let mut pump = std::pin::pin!(rpc.pump());
+            std::future::poll_fn(|cx| {
+                if work.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(());
+                }
+                let _ = pump.as_mut().poll(cx);
+                work.as_mut().poll(cx)
+            })
+            .await;
+        });
+        assert!(!restarting.get(), "non-'closed' StopEngine error must clear restarting so transitions never wedge");
+
+        // Stale generation error must NOT clear a newer generation's restarting flag.
+        restarting.set(true);
+        conn_gen.set(8);
+        run(async {
+            let mut work = std::pin::pin!(stop_engine_for_restart(&rpc, &restarting, &conn_gen, 7));
+            let mut pump = std::pin::pin!(rpc.pump());
+            std::future::poll_fn(|cx| {
+                if work.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(());
+                }
+                let _ = pump.as_mut().poll(cx);
+                work.as_mut().poll(cx)
+            })
+            .await;
+        });
+        assert!(restarting.get(), "stale conn_gen StopEngine error must not clobber newer restarting flag");
+
+        // "closed" error means the engine is already stopping/gone, so restarting remains set until reconnect.
+        rpc.close();
+        restarting.set(true);
+        run(stop_engine_for_restart(&rpc, &restarting, &conn_gen, 8));
+        assert!(restarting.get(), "'closed' StopEngine error keeps restarting until attach_rpc resets it");
     }
 }
