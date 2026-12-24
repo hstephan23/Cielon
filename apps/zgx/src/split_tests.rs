@@ -601,11 +601,90 @@ fn cielon_horizon_constellation_rail_drawer_and_horizon_deck() {
     app.frames(30);
     assert!(app.find("#horizon-observatory").is_some(), "clicking back pill returns to 3D observatory");
     assert!(app.find("#horizon-breadcrumb").is_some(), "observatory restores editorial breadcrumb");
+    let hub = app.target("#horizon-instrument").unwrap();
+    let reopened = app.ui.scene.borrow().shader_uniforms(hub);
+    assert!(reopened.time > 0., "the instrument starts again after returning from chat");
 
     // Verify narrow width & Cielon White light theme produce zero errors.
     app.ui.scene.borrow_mut().resize(760., 640.);
     assert!(app.host.run_command("theme_light"));
     app.frames(30);
+    assert!(app.ui.scene.borrow().shader_uniforms(hub).time > reopened.time);
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn cielon_horizon_solid_chat_continues_the_window_background() {
+    use zgx::scene::NodeKind;
+    let root = scratch("horizon-paper");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("shell.session_1"));
+    for scheme in ["theme_light", "theme_dark"] {
+        assert!(app.host.run_command(scheme));
+        app.frames(40);
+        let window = app.target("#shell").unwrap();
+        let card = app.target("#shell-page-card").unwrap();
+        let scene = app.ui.scene.borrow();
+        let surface = |node| match scene.kind(node) {
+            NodeKind::Panel { quad, .. } | NodeKind::Quad(quad) => quad,
+            other => panic!("expected surface, got {other:?}"),
+        };
+        assert_eq!(surface(window).fill, surface(card).fill, "{scheme} margin");
+        assert!(surface(card).radius > 0., "chat uses the inset radius");
+    }
+}
+
+#[test]
+fn cielon_horizon_instrument_opens_and_animates_only_with_motion() {
+    let root = scratch("horizon-motion");
+    let t = root.join("templates");
+    live::sync_zeron(&ui(), &t).unwrap();
+    let mut app = mount_at(&compose(&t, "cielon-horizon").join("shell_fixture.luau"), &root.join("state"));
+    assert!(app.host.run_command("navigator_chats"));
+    app.frames(20);
+    app.click("#constellation-nav-nav1");
+    app.frames(10);
+    let hub = app.target("#horizon-instrument").unwrap();
+    let chart = app.target("#horizon-chart").unwrap();
+    let links = app.target("#horizon-links").unwrap();
+    let start = app.ui.scene.borrow().shader_uniforms(hub);
+    assert!((0.0..1.0).contains(&start.params[2][2]), "opening sweep");
+    assert_eq!(start.params[2][1], 0., "a healthy fleet has no alert tint");
+    assert!(app.find("#horizon-obs-input").is_some(), "composer available during launch");
+    app.frames(80);
+    let opened = app.ui.scene.borrow().shader_uniforms(hub);
+    assert!(opened.time > start.time, "the orbital clock must advance");
+    assert_eq!(opened.params[2][2], 1.);
+    assert_eq!(app.ui.scene.borrow().shader_uniforms(links).time, 0., "empty fleet stays still");
+    let sent = |app: &TestApp| serde_json::from_str::<serde_json::Value>(&state_of(app, "fixture_sent").to_json()).unwrap();
+    app.fill("#horizon-obs-input", "Run the tests");
+    app.click("#horizon-obs-mission-pill");
+    assert_eq!(sent(&app), serde_json::json!([]), "leaving the field keeps the draft");
+    app.click("#horizon-obs-send");
+    app.frames(8);
+    assert_eq!(sent(&app)[0]["text"], "Run the tests");
+    let pulse = app.ui.scene.borrow().shader_uniforms(hub).params[2][3];
+    assert!(pulse > 0. && pulse < 1., "sending a command launches a pulse");
+    app.host.set_state("motion_reduce", true.into()).unwrap();
+    app.frames(5);
+    let still = app.ui.scene.borrow().shader_uniforms(hub);
+    app.frames(90);
+    let after = app.ui.scene.borrow().shader_uniforms(hub);
+    assert_eq!(still.time, after.time);
+    assert_eq!(still.params, after.params, "no pulse continues after motion is reduced");
+    assert_eq!(app.ui.scene.borrow().shader_uniforms(chart).params[0][3], 0.);
+    app.fill("#horizon-obs-input", "Check the results");
+    app.keys("Enter");
+    app.frames(8);
+    assert_eq!(sent(&app)[1]["text"], "Check the results");
+    assert_eq!(app.ui.scene.borrow().shader_uniforms(hub).params[2][3], 0.);
+    app.host.set_state("motion_reduce", false.into()).unwrap();
+    app.frames(12);
+    let resumed = app.ui.scene.borrow().shader_uniforms(hub);
+    assert!(resumed.time > still.time, "motion resumes");
+    assert_eq!(resumed.params[2][2], 1., "resuming skips the opening sweep");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -662,6 +741,16 @@ fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
     assert!(app.find("#horizon-landed-toggle").is_some(), "landed tasks summarize behind pill");
     assert!(app.find("#horizon-overflow-toggle").is_some(), "5th live task rolls cleanly into +1 more orbiting pill");
     assert!(app.find("#horizon-station-land-t3").is_some(), "reviewing worktree task exposes 1-click Land chip");
+    let instrument = app.target("#horizon-instrument").unwrap();
+    let links = app.target("#horizon-links").unwrap();
+    assert_eq!(app.ui.scene.borrow().shader_uniforms(instrument).params[2][1], 1., "approval tint");
+    let routes = app.ui.scene.borrow().shader_uniforms(links);
+    assert!(routes.time > 0., "live traffic");
+    assert_eq!(routes.params[2], [3., 2., 1., 4.], "approval, review, running, planned");
+    assert!(app.host.run_command("theme_light"));
+    app.frames(30);
+    assert_eq!(app.ui.scene.borrow().shader_uniforms(instrument).params[2][1], 1., "theme keeps approval tint");
+    assert_eq!(app.ui.scene.borrow().shader_uniforms(links).params[2], routes.params[2]);
 
     // Top 4 priority live tasks (t1 approval, t3 landable, t2 working, t4 planned) sit on the 4 main filaments;
     // t5 sits in the +1 overflow popover so cards never collide.
@@ -681,6 +770,15 @@ fn cielon_horizon_orbiting_stations_overlap_free_and_worker_split() {
         assert!(obs.height > 700., "at {width}px: observatory must occupy full window height, got {obs:?}");
 
         let cap = app.bounds("#horizon-obs-captain");
+        assert!(near(cap.width, cap.height), "the dial stays round: {cap:?}");
+        assert!(near(middle(cap).0, middle(obs).0), "the dial stays centered");
+        let paths = app.ui.scene.borrow().shader_uniforms(links).params;
+        for (i, tid) in ["t1", "t3", "t2", "t4"].iter().enumerate() {
+            let card = app.bounds(&format!("#horizon-station-{tid}"));
+            let edge = if i < 2 { card.x + card.width } else { card.x };
+            assert!(near(paths[0][i], (middle(cap).0 - edge).abs()), "path to {tid} at {width}px");
+            assert!(near(paths[1][i], middle(card).1 - middle(cap).1), "height of {tid} at {width}px");
+        }
         let cards = ["t1", "t2", "t3", "t4"]
             .into_iter()
             .map(|tid| (tid, app.bounds(&format!("#horizon-station-{tid}"))))
