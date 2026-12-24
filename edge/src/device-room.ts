@@ -10,7 +10,7 @@ import {
 } from "./device-nudges";
 import { BytesReader, BytesWriter } from "loro-protocol";
 import { createBlobStore, getJsonBlob, putJsonBlob, type BlobStore } from "./blobs";
-import { AUTH_USER_HEADER, CALLER_DEVICE_HEADER, PEER_GRANT_HEADER, type Env } from "./env";
+import { AUTH_USER_HEADER, CALLER_DEVICE_HEADER, PEER_GRANT_HEADER, RUNNER_DEVICE_HEADER, type Env } from "./env";
 import { callDurableObjectRpc } from "./forward";
 import { orgRoomName } from "./org-policies";
 import type { OrgRoom } from "./org-room";
@@ -56,7 +56,17 @@ interface SocketState {
   runner?: RunnerDrop;
   joinedAt?: number;
   nudgeAck?: boolean;
+  superseded?: boolean;
 }
+
+const CONN_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+const sha256Hex12 = async (input: string): Promise<string> => {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return [...new Uint8Array(digest).subarray(0, 6)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+};
 
 const socketKey = (state: SocketState): string => state.socketId ?? state.connId;
 
@@ -374,6 +384,7 @@ export class DeviceRoom implements DurableObject {
     for (const host of this.ctx.getWebSockets(HOST_TAG)) {
       if (host === exclude || host.readyState !== WebSocket.OPEN) continue;
       const state = host.deserializeAttachment() as SocketState | null;
+      if (state?.superseded) continue;
       if (this.currentHostSocketId !== undefined) {
         if (state && socketKey(state) === this.currentHostSocketId) return host;
         continue;
@@ -392,41 +403,40 @@ export class DeviceRoom implements DurableObject {
   }
 
   private liveHost(exclude?: WebSocket): WebSocket | undefined {
-    const hosts: Array<{ ws: WebSocket; lastSeenAt: number }> = [];
-    for (const ws of this.ctx.getWebSockets(HOST_TAG)) {
-      if (ws === exclude || ws.readyState !== WebSocket.OPEN) continue;
+    const host = this.openCurrentHost(exclude);
+    if (!host) return undefined;
+    const state = host.deserializeAttachment() as SocketState | null;
+    const lastSeenAt = Math.max(
+      this.ctx.getWebSocketAutoResponseTimestamp(host)?.getTime() ?? 0,
+      state?.joinedAt ?? 0,
+      state ? (this.hostLastSeenAt.get(socketKey(state)) ?? 0) : 0
+    );
+    return pickLiveHost([{ ws: host, lastSeenAt }], Date.now(), exclude);
+  }
+
+  private pickClientTarget(connId: string): WebSocket | undefined {
+    let latest: WebSocket | undefined;
+    let latestJoinedAt = -1;
+    for (const ws of this.ctx.getWebSockets(clientTag(connId))) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
       const state = ws.deserializeAttachment() as SocketState | null;
-      if (this.currentHostSocketId !== undefined && (!state || socketKey(state) !== this.currentHostSocketId)) {
-        continue;
+      if (state?.superseded) continue;
+      const joinedAt = state?.joinedAt ?? 0;
+      if (latest === undefined || joinedAt >= latestJoinedAt) {
+        latest = ws;
+        latestJoinedAt = joinedAt;
       }
-      hosts.push({
-        ws,
-        lastSeenAt: Math.max(
-          this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0,
-          state?.joinedAt ?? 0,
-          state ? (this.hostLastSeenAt.get(socketKey(state)) ?? 0) : 0
-        )
-      });
     }
-    return pickLiveHost(hosts, Date.now(), exclude);
+    return latest;
   }
 
   /** Identify the non-superseded open host socket independently of heartbeat age. */
   private isCurrentHost(ws: WebSocket, state: SocketState): boolean {
+    if (state.superseded) return false;
     if (this.currentHostSocketId !== undefined) {
       return socketKey(state) === this.currentHostSocketId;
     }
-    let latest: WebSocket | undefined;
-    let latestJoinedAt = -1;
-    for (const host of this.ctx.getWebSockets(HOST_TAG)) {
-      if (host.readyState !== WebSocket.OPEN) continue;
-      const joinedAt = (host.deserializeAttachment() as SocketState | null)?.joinedAt ?? 0;
-      if (latest === undefined || joinedAt >= latestJoinedAt) {
-        latest = host;
-        latestJoinedAt = joinedAt;
-      }
-    }
-    return latest === ws;
+    return this.openCurrentHost() === ws;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -467,8 +477,11 @@ export class DeviceRoom implements DurableObject {
     if (this.checkPurged()) {
       return url.pathname === PURGE_PATH && request.method === "POST" ? json({ ok: true }) : purgedResponse();
     }
+    const isRunner = request.headers.has(RUNNER_DEVICE_HEADER);
+    const requestRunner = admittedRunner(request);
 
     if (url.pathname === PURGE_PATH && request.method === "POST") {
+      if (isRunner) return new Response("forbidden", { status: 403 });
       const owner = this.getOwner();
       if (owner && owner !== userId) return new Response("forbidden", { status: 403 });
       if (!this.purgeFlight) {
@@ -508,6 +521,25 @@ export class DeviceRoom implements DurableObject {
       return json({ owner: owner ?? null });
     }
 
+    if (url.pathname === RUNNER_DROP_PATH && request.method === "POST") {
+      if (isRunner) return new Response("forbidden", { status: 403 });
+      if (owner && owner !== userId) return new Response("forbidden", { status: 403 });
+      const drop = parseDrop(await request.json().catch(() => null));
+      if (this.purgeFlight || this.checkPurged()) return purgedResponse();
+      if (!drop) return json({ error: "bad_request" }, 400);
+      const closed = applyDrop(
+        drop,
+        { get: (key) => this.getMeta(key), set: (key, value) => this.setMeta(key, value) },
+        this.ctx.getWebSockets(),
+        (socket) => (socket.deserializeAttachment() as SocketState | null)?.runner
+      );
+      return json({ closed });
+    }
+
+    if (requestRunner && revoked(requestRunner, this.getMeta(runnerDroppedKey(requestRunner.device)))) {
+      return json({ error: "forbidden" }, 403);
+    }
+
     const parseRequestPeerGrant = (): SharedPeerGrant | null | "invalid" => {
       const rawPeerGrant = request.headers.get(PEER_GRANT_HEADER);
       if (rawPeerGrant === null) return null;
@@ -537,18 +569,52 @@ export class DeviceRoom implements DurableObject {
       } else if (!peerGrant) {
         if (!owner || owner !== userId) return new Response("forbidden", { status: 403 });
       }
-      const runner = role === "client" ? admittedRunner(request) : undefined;
-      if (runner && revoked(runner, this.getMeta(runnerDroppedKey(runner.device)))) {
-        return new Response("forbidden", { status: 403 });
+      const runner = role === "client" ? requestRunner : undefined;
+      const rawConnId = url.searchParams.get("connId");
+      if (rawConnId !== null && !CONN_ID_RE.test(rawConnId)) {
+        return json({ error: "bad_conn_id" }, 400);
       }
-      const connId = url.searchParams.get("connId") ?? crypto.randomUUID();
-      const pair = new WebSocketPair();
+      const rawId = rawConnId ?? crypto.randomUUID();
+      const connId =
+        role === "client" && peerGrant
+          ? `peer_${await sha256Hex12(peerGrant.userId)}_${rawId}`
+          : rawId;
       let replacedHost = false;
+      if (role === "client") {
+        const existingClients = this.ctx.getWebSockets(clientTag(connId));
+        for (const stale of existingClients) {
+          const staleState = stale.deserializeAttachment() as SocketState | null;
+          if (!staleState || staleState.superseded) continue;
+          if (staleState.userId !== userId) {
+            return json({ error: "conn_id_in_use" }, 409);
+          }
+        }
+        for (const stale of existingClients) {
+          const staleState = stale.deserializeAttachment() as SocketState | null;
+          if (!staleState || staleState.superseded || staleState.userId !== userId) continue;
+          try {
+            stale.serializeAttachment({ ...staleState, superseded: true });
+          } catch {
+          }
+          try {
+            stale.close(4409, "superseded by new client connection");
+          } catch {
+          }
+        }
+      }
+      const pair = new WebSocketPair();
       if (role === "host") {
         this.nudgeInflight.clear();
         this.hostLastSeenAt.clear();
         for (const stale of this.ctx.getWebSockets(HOST_TAG)) {
           replacedHost = true;
+          const staleState = stale.deserializeAttachment() as SocketState | null;
+          if (staleState && !staleState.superseded) {
+            try {
+              stale.serializeAttachment({ ...staleState, superseded: true });
+            } catch {
+            }
+          }
           try {
             stale.close(4409, "superseded by new host connection");
           } catch {
@@ -664,20 +730,6 @@ export class DeviceRoom implements DurableObject {
       if (targetUserId && allForUser && candidates !== this.ctx.getWebSockets()) {
         for (const ws of this.ctx.getWebSockets()) maybeClose(ws);
       }
-      return json({ closed });
-    }
-
-    if (url.pathname === RUNNER_DROP_PATH && request.method === "POST") {
-      if (owner && owner !== userId) return new Response("forbidden", { status: 403 });
-      const drop = parseDrop(await request.json().catch(() => null));
-      if (this.purgeFlight || this.checkPurged()) return purgedResponse();
-      if (!drop) return json({ error: "bad_request" }, 400);
-      const closed = applyDrop(
-        drop,
-        { get: (key) => this.getMeta(key), set: (key, value) => this.setMeta(key, value) },
-        this.ctx.getWebSockets(),
-        (socket) => (socket.deserializeAttachment() as SocketState | null)?.runner
-      );
       return json({ closed });
     }
 
@@ -1169,7 +1221,7 @@ export class DeviceRoom implements DurableObject {
     }
     const to = frame.header.to;
     if (!to) return;
-    const target = this.ctx.getWebSockets(clientTag(to))[0];
+    const target = this.pickClientTarget(to);
     if (!target) {
       this.deliver(ws, { s: frame.header.s, k: RELAY_KIND, to }, encodeRelayError("client_gone"));
       return;
@@ -1202,6 +1254,7 @@ export class DeviceRoom implements DurableObject {
     }
     if (this.purgeFlight || this.checkPurged()) return;
     if (state.role === "client") {
+      if (state.superseded) return;
       const host = this.liveHost();
       if (host) {
         this.deliver(host, { s: "", k: RELAY_KIND, from: state.connId }, encodeRelayError("client_closed"));

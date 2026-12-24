@@ -34,7 +34,8 @@ export const ORG_LOCK_MS = 30_000;
 
 const USERNAME_ATTEMPTS_PER_MINUTE = 60;
 const MAX_TRACKED_ATTEMPTS = 10_000;
-const MAX_LIVE_CHALLENGES = 10_000;
+export const MAX_LIVE_CHALLENGES = 10_000;
+export const MAX_LIVE_CHALLENGES_PER_CLIENT = 64;
 const MAX_ACTIVE_TEAM_INVITES = 50;
 const TEAM_INVITE_RETENTION_MS = 30 * 86_400_000;
 
@@ -474,8 +475,16 @@ export class UserDirectory extends DurableObject<Env> {
       revoked_at INTEGER, PRIMARY KEY (user_id, device_id))`);
     this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS native_devices_pub_key ON native_devices(device_pub_key)");
     this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS native_challenges (
-      nonce TEXT PRIMARY KEY, purpose TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`);
+      nonce TEXT PRIMARY KEY, purpose TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, client_key TEXT)`);
+    const challengeCols = this.ctx.storage.sql
+      .exec("PRAGMA table_info(native_challenges)")
+      .toArray()
+      .map((r) => String(r.name));
+    if (!challengeCols.includes("client_key")) {
+      this.ctx.storage.sql.exec("ALTER TABLE native_challenges ADD COLUMN client_key TEXT");
+    }
     this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS native_challenges_expires ON native_challenges(expires_at)");
+    this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS native_challenges_client ON native_challenges(client_key)");
     this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS team_invites (
       invite_id TEXT PRIMARY KEY, org_id TEXT NOT NULL, code_hash TEXT UNIQUE NOT NULL, code_hint TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'member', created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
@@ -1554,29 +1563,41 @@ export class UserDirectory extends DurableObject<Env> {
 
   // ── Native accountless identity, devices, orgs & shareable team invites ──
 
-  issueNativeChallenge(purpose: NativeChallengePurpose, ttlMs = 60_000): NativeChallenge {
+  issueNativeChallenge(
+    purpose: NativeChallengePurpose,
+    ttlMs = 60_000,
+    clientKey?: string
+  ): NativeChallenge | null {
     const now = Date.now();
     const expiresAt = now + ttlMs;
     const nonce = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
-    this.ctx.storage.transactionSync(() => {
+    const normalizedClientKey =
+      typeof clientKey === "string" && clientKey.length > 0 ? clientKey.slice(0, 128) : null;
+    const issued = this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("DELETE FROM native_challenges WHERE expires_at <= ?", now);
+      if (normalizedClientKey !== null) {
+        const clientCount = this.ctx.storage.sql
+          .exec("SELECT COUNT(*) AS n FROM native_challenges WHERE client_key = ?", normalizedClientKey)
+          .one().n as number;
+        if (clientCount >= MAX_LIVE_CHALLENGES_PER_CLIENT) {
+          return false;
+        }
+      }
       const count = this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM native_challenges").one().n as number;
       if (count >= MAX_LIVE_CHALLENGES) {
-        this.ctx.storage.sql.exec(
-          `DELETE FROM native_challenges WHERE nonce IN
-             (SELECT nonce FROM native_challenges ORDER BY created_at ASC LIMIT ?)`,
-          count - MAX_LIVE_CHALLENGES + 1
-        );
+        return false;
       }
       this.ctx.storage.sql.exec(
-        "INSERT INTO native_challenges (nonce, purpose, created_at, expires_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO native_challenges (nonce, purpose, created_at, expires_at, client_key) VALUES (?, ?, ?, ?, ?)",
         nonce,
         purpose,
         now,
-        expiresAt
+        expiresAt,
+        normalizedClientKey
       );
+      return true;
     });
-    return { nonce, expiresAt };
+    return issued ? { nonce, expiresAt } : null;
   }
 
   consumeNativeChallenge(nonce: string, purpose: NativeChallengePurpose): boolean {

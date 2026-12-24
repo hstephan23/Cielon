@@ -59,7 +59,11 @@ export const dialDeviceRoom = async (
   peerGrant?: SharedPeerGrant
 ): Promise<Response> => {
   const role = url.searchParams.get("role") === "host" ? "host" : "client";
-  const connId = url.searchParams.get("connId") ?? crypto.randomUUID();
+  const rawConnId = url.searchParams.get("connId");
+  if (rawConnId !== null && !ID_RE.test(rawConnId)) {
+    return json({ error: "bad_conn_id" }, 400);
+  }
+  const connId = rawConnId ?? crypto.randomUUID();
   const nudgeAck = role === "host" && url.searchParams.get("nudgeAck") === "1" ? "&nudgeAck=1" : "";
   const chatQuery = peerGrant ? `&chatId=${encodeURIComponent(peerGrant.chatId)}` : "";
   const caller = role === "client" ? await callerDevice(env, auth, url, deviceId, connId) : undefined;
@@ -289,7 +293,7 @@ export const handleDeviceRoute = async (
   }
 
   let runnerEpoch: number | undefined;
-  if (action === "ws" || action === "nudge") {
+  if (action === "ws" || action === "nudge" || action === "status") {
     const admission = await runnerDeviceGate(env, auth, deviceId);
     if (admission.refused) return admission.refused;
     runnerEpoch = admission.epoch;
@@ -338,15 +342,15 @@ export const handleDeviceRoute = async (
       ) {
         targetRoom = fallbackRoomName;
       }
-      return forward(env.DEVICE_ROOMS, targetRoom, cloneReq(), auth, path, "", undefined, undefined, undefined, forwardOpts);
+      return forward(env.DEVICE_ROOMS, targetRoom, cloneReq(), auth, path, "", undefined, undefined, runnerEpoch, forwardOpts);
     }
     if (!fallbackRoomName) {
-      return forward(env.DEVICE_ROOMS, roomName!, cloneReq(), auth, path, "", undefined, undefined, undefined, forwardOpts);
+      return forward(env.DEVICE_ROOMS, roomName!, cloneReq(), auth, path, "", undefined, undefined, runnerEpoch, forwardOpts);
     }
-    const primaryRes = await forward(env.DEVICE_ROOMS, roomName!, cloneReq(), auth, path, "", undefined, undefined, undefined, forwardOpts);
+    const primaryRes = await forward(env.DEVICE_ROOMS, roomName!, cloneReq(), auth, path, "", undefined, undefined, runnerEpoch, forwardOpts);
     if (!peerGrant && (await shouldFallbackToAltRoom(env, primaryRes, roomName!, auth.userId))) {
       await drainBody(primaryRes);
-      return forward(env.DEVICE_ROOMS, fallbackRoomName, cloneReq(), auth, path, "", undefined, undefined, undefined, forwardOpts);
+      return forward(env.DEVICE_ROOMS, fallbackRoomName, cloneReq(), auth, path, "", undefined, undefined, runnerEpoch, forwardOpts);
     }
     return primaryRes;
   };

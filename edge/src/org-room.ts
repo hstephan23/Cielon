@@ -414,7 +414,13 @@ export const callOrgRoom = <R>(
 
 export class OrgRoom extends DurableObject<Env> {
   private purged?: boolean;
-  private readonly promoting = new Set<string>();
+  private readonly promoting = new Map<
+    string,
+    {
+      readonly key: string;
+      readonly promise: Promise<{ readonly status: number; readonly body: Record<string, unknown> } | undefined>;
+    }
+  >();
   private readonly isolated = new Map<string, string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -1040,8 +1046,8 @@ export class OrgRoom extends DurableObject<Env> {
       try {
         const parsed: unknown = JSON.parse(row.value_json as string);
         if (key === "orgCloudMemberMonthlyCreditCap") {
-          if (parsed === null || (typeof parsed === "number" && Number.isFinite(parsed) && parsed >= 0)) {
-            out.orgCloudMemberMonthlyCreditCap = parsed;
+          if (parsed === null || (typeof parsed === "number" && Number.isSafeInteger(parsed) && parsed >= 0)) {
+            out.orgCloudMemberMonthlyCreditCap = parsed === 0 ? 0 : parsed;
           }
         } else if (typeof parsed === "boolean") {
           (out as unknown as Record<string, boolean>)[key] = parsed;
@@ -1436,39 +1442,60 @@ export class OrgRoom extends DurableObject<Env> {
     if (hostKind === "local" && (!confirmed || !this.readPolicies().allowLocalHostDrivers)) {
       return json({ error: "policy_denied", message: "Local Driver access requires owner confirmation and organization permission." }, 403);
     }
-    if (this.promoting.has(chatId)) return json({ error: "conflict" }, 409);
-    this.promoting.add(chatId);
-    try {
-      const personal = this.env.CLOUD_ACCOUNTS;
-      const org = this.env.ORG_CLOUD_ACCOUNTS;
-      const personalAccount = personal?.get(personal.idFromName(cloudAccountName(orgId, userId)));
-      const orgAccount = org?.get(org.idFromName(orgCloudAccountName(orgId)));
-      // Never let a client relabel a managed cloud session to bypass isolation.
-      const [personalDevice, orgDevice] = await Promise.all([
-        personalAccount?.sessionDevice(chatId), orgAccount?.sessionDevice(chatId)
-      ]);
-      const actual = orgDevice ?? personalDevice;
-      const actualKind = orgDevice ? "org_cloud" : personalDevice ? "personal_cloud" : "local";
-      if ((orgDevice && personalDevice) || hostKind !== actualKind || (actual && actual !== deviceId)) {
-        return json({ error: "host_mismatch", message: "Refresh the thread before granting Driver access." }, 409);
-      }
-      if (actual) {
-        const account = orgDevice ? orgAccount : personalAccount;
-        const result = await account!.setSessionReach({ orgId, userId }, chatId, "isolated");
-        if (!result.ok || result.value.deviceId !== actual || result.value.reach !== "isolated") {
-          return json({ error: "isolation_failed", message: "Could not isolate this Cloud thread. Try again." }, 503);
+    const key = `${orgId}:${hostKind}:${deviceId}:${share.acl_version}`;
+    const existing = this.promoting.get(chatId);
+    if (existing) {
+      if (existing.key !== key) return json({ error: "conflict" }, 409);
+      const err = await existing.promise;
+      return err ? json(err.body, err.status) : undefined;
+    }
+    type PrepErr = { readonly status: number; readonly body: Record<string, unknown> } | undefined;
+    const entry: { readonly key: string; promise: Promise<PrepErr> } = {
+      key,
+      promise: Promise.resolve(undefined)
+    };
+    const promise: Promise<PrepErr> = (async (): Promise<PrepErr> => {
+      try {
+        const personal = this.env.CLOUD_ACCOUNTS;
+        const org = this.env.ORG_CLOUD_ACCOUNTS;
+        const personalAccount = personal?.get(personal.idFromName(cloudAccountName(orgId, userId)));
+        const orgAccount = org?.get(org.idFromName(orgCloudAccountName(orgId)));
+        // Never let a client relabel a managed cloud session to bypass isolation.
+        const [personalDevice, orgDevice] = await Promise.all([
+          personalAccount?.sessionDevice(chatId), orgAccount?.sessionDevice(chatId)
+        ]);
+        const actual = orgDevice ?? personalDevice;
+        const actualKind = orgDevice ? "org_cloud" : personalDevice ? "personal_cloud" : "local";
+        if ((orgDevice && personalDevice) || hostKind !== actualKind || (actual && actual !== deviceId)) {
+          return { status: 409, body: { error: "host_mismatch", message: "Refresh the thread before granting Driver access." } };
+        }
+        if (actual) {
+          const account = orgDevice ? orgAccount : personalAccount;
+          const result = await account!.setSessionReach({ orgId, userId }, chatId, "isolated");
+          if (!result.ok || result.value.deviceId !== actual || result.value.reach !== "isolated") {
+            return { status: 503, body: { error: "isolation_failed", message: "Could not isolate this Cloud thread. Try again." } };
+          }
+        }
+        if (this.readShareRow(chatId)?.acl_version !== share.acl_version || this.isRevoked(userId)) {
+          return { status: 409, body: { error: "conflict" } };
+        }
+        if (hostKind === "local" && !this.readPolicies().allowLocalHostDrivers) {
+          return { status: 403, body: { error: "policy_denied" } };
+        }
+        if (actual) this.isolated.set(chatId, actual);
+        return undefined;
+      } catch {
+        return { status: 503, body: { error: "unavailable" } };
+      } finally {
+        if (this.promoting.get(chatId) === entry) {
+          this.promoting.delete(chatId);
         }
       }
-      if (this.readShareRow(chatId)?.acl_version !== share.acl_version || this.isRevoked(userId)) {
-        return json({ error: "conflict" }, 409);
-      }
-      if (hostKind === "local" && !this.readPolicies().allowLocalHostDrivers) return json({ error: "policy_denied" }, 403);
-      if (actual) this.isolated.set(chatId, actual);
-    } catch {
-      return json({ error: "unavailable" }, 503);
-    } finally {
-      this.promoting.delete(chatId);
-    }
+    })();
+    entry.promise = promise;
+    this.promoting.set(chatId, entry);
+    const err = await promise;
+    return err ? json(err.body, err.status) : undefined;
   }
 
   private async checkThreadOwner(chatId: string, userId: string, orgId: string): Promise<Response | undefined> {
@@ -1490,29 +1517,40 @@ export class OrgRoom extends DurableObject<Env> {
     }
   }
 
-  private async directoryMembership(orgId: string, userId: string): Promise<OrgMembershipStatus | undefined> {
-    if (!orgId || !this.env.USER_DIRECTORY) return undefined;
+  private async directoryMembership(
+    orgId: string,
+    userId: string
+  ): Promise<{ readonly ok: true; readonly status: OrgMembershipStatus | undefined } | { readonly ok: false }> {
+    if (!orgId || !this.env.USER_DIRECTORY) return { ok: true, status: undefined };
     try {
-      return await callUserDirectory(this.env, (d) => d.orgMembershipStatus(orgId, userId), {
+      const status = await callUserDirectory(this.env, (d) => d.orgMembershipStatus(orgId, userId), {
         safeToRetry: true
       });
+      return { ok: true, status };
     } catch {
-      return undefined;
+      return { ok: false };
     }
   }
 
-  private async resolveIsAdmin(orgId: string, userId: string, hinted?: boolean): Promise<{ active: boolean; isAdmin: boolean; deletedOrg: boolean }> {
+  private async resolveIsAdmin(
+    orgId: string,
+    userId: string,
+    hinted?: boolean
+  ): Promise<{ active: boolean; isAdmin: boolean; deletedOrg: boolean; unrecorded?: boolean }> {
     if (hinted !== undefined) {
       return { active: true, isAdmin: hinted, deletedOrg: false };
     }
-    const status = await this.directoryMembership(orgId, userId);
-    if (!status) return { active: true, isAdmin: false, deletedOrg: false };
+    const res = await this.directoryMembership(orgId, userId);
+    if (!res.ok) return { active: false, isAdmin: false, deletedOrg: false };
+    const status = res.status;
+    if (!status) return { active: false, isAdmin: false, deletedOrg: false };
     if (status.orgDeleted) return { active: false, isAdmin: false, deletedOrg: true };
     if (status.anyMembersRecorded) {
       const active = !status.memberDeleted && status.memberStatus === "active";
       return { active, isAdmin: active && status.memberRole === "admin", deletedOrg: false };
     }
-    return { active: true, isAdmin: false, deletedOrg: false };
+    const devUnrecorded = this.env.AUTH_MODE === "dev" && !userId.startsWith("cid_");
+    return { active: false, isAdmin: false, deletedOrg: false, ...(devUnrecorded ? { unrecorded: true } : {}) };
   }
 
   private listVisibleShares(userId: string, orgId: string): ShareRecord[] {
@@ -1874,6 +1912,7 @@ export class OrgRoom extends DurableObject<Env> {
     return {
       rootChatId: share.root_chat_id,
       ownerUserId: share.owner_user_id,
+      hostDeviceId: share.host_device_id,
       hostKind: share.host_kind,
       orgRole: effectiveOrgRole,
       frozen: share.frozen !== 0,
@@ -1919,11 +1958,14 @@ export class OrgRoom extends DurableObject<Env> {
     if (!share || share.deleted_at !== null) {
       return { shareExists: false, revoked: revokedInRoom, access: null };
     }
-    if (revokedInRoom || !membership.active) {
+    const members = this.readShareMembers(share.chat_id);
+    const devUnrecordedAllowed =
+      membership.unrecorded === true &&
+      (share.owner_user_id === userId || members.some((m) => m.userId === userId));
+    if (revokedInRoom || (!membership.active && !devUnrecordedAllowed)) {
       return { shareExists: true, revoked: revokedInRoom, access: null };
     }
     const policies = this.readPolicies();
-    const members = this.readShareMembers(share.chat_id);
     const role = this.resolveRoleForShareRow(share, members, userId, policies.allowWholeOrgShare);
     if (role === null) {
       return { shareExists: true, revoked: false, access: null };
@@ -2012,6 +2054,7 @@ export class OrgRoom extends DurableObject<Env> {
       (grant.expiresAt === null || grant.expiresAt > Date.now()) &&
       access.hostKind !== "local";
     if (access.role !== "owner" && access.role !== "driver" && !grantedCloudDriver) return null;
+    if (access.role !== "owner" && access.ownerDrivenReason) return null;
     if (access.role !== "owner" && !orgFeatures(this.env, { userId, orgId: access.orgId }).driving) return null;
     if (access.hostDeviceId !== deviceId) return null;
 
@@ -2060,11 +2103,18 @@ export class OrgRoom extends DurableObject<Env> {
     if (this.isRevoked(input.userId)) return { active: false, reason: "membership_revoked" };
     const orgId = this.getMeta(ORG_ID_META_KEY) ?? "";
     const membership = await this.resolveIsAdmin(orgId, input.userId);
-    if (membership.deletedOrg || !membership.active) {
+    if (membership.deletedOrg) {
       return { active: false, reason: "membership_revoked" };
     }
     const share = this.resolveRootShareForChat(input.chatId);
     if (!share || share.deleted_at !== null) return { active: false, reason: "share_deleted" };
+    const members = this.readShareMembers(share.chat_id);
+    const devUnrecordedAllowed =
+      membership.unrecorded === true &&
+      (share.owner_user_id === input.userId || members.some((m) => m.userId === input.userId));
+    if (!membership.active && !devUnrecordedAllowed) {
+      return { active: false, reason: "membership_revoked" };
+    }
     if (share.frozen !== 0) return { active: false, reason: "session_frozen" };
     if ((share.archived ?? 0) !== 0) return { active: false, reason: "share_archived" };
     if (share.host_kind === "local") return { active: false, reason: "policy_denied" };
@@ -2073,7 +2123,6 @@ export class OrgRoom extends DurableObject<Env> {
     if (input.hostDeviceId && share.host_device_id !== input.hostDeviceId) {
       return { active: false, reason: "host_changed" };
     }
-    const members = this.readShareMembers(share.chat_id);
     const role = this.resolveRoleForShareRow(share, members, input.userId);
     if (role === null) return { active: false, reason: "access_revoked" };
     if (!orgFeatures(this.env, { userId: input.userId, orgId }).driving) {
@@ -2929,14 +2978,20 @@ export class OrgRoom extends DurableObject<Env> {
       return deny(403, "membership_revoked", "Organization membership was revoked.");
     }
     const membership = await this.resolveIsAdmin(orgId, input.userId);
-    if (membership.deletedOrg || !membership.active) {
+    if (membership.deletedOrg) {
+      return deny(403, "membership_revoked", "Organization membership is inactive.");
+    }
+    const members = this.readShareMembers(share.chat_id);
+    const devUnrecordedAllowed =
+      membership.unrecorded === true &&
+      (share.owner_user_id === input.userId || members.some((m) => m.userId === input.userId));
+    if (!membership.active && !devUnrecordedAllowed) {
       return deny(403, "membership_revoked", "Organization membership is inactive.");
     }
     if (share.frozen !== 0) {
       return deny(403, "session_frozen", "Session is frozen (read-only).");
     }
 
-    const members = this.readShareMembers(share.chat_id);
     const baseRole = this.resolveRoleForShareRow(share, members, input.userId);
     if (baseRole === null) {
       return deny(403, "forbidden", "No active access to this shared thread.");
@@ -3972,9 +4027,11 @@ export class OrgRoom extends DurableObject<Env> {
     if (!ownerRevoked && ownerUserId && orgId) {
       const membership = await this.directoryMembership(orgId, ownerUserId);
       if (
-        membership &&
-        (membership.orgDeleted ||
-          (membership.anyMembersRecorded && (membership.memberDeleted || membership.memberStatus !== "active")))
+        membership.ok &&
+        membership.status &&
+        (membership.status.orgDeleted ||
+          (membership.status.anyMembersRecorded &&
+            (membership.status.memberDeleted || membership.status.memberStatus !== "active")))
       ) {
         ownerRevoked = true;
       }

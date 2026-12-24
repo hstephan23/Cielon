@@ -266,7 +266,8 @@ describe("relay layer regressions", () => {
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(await queueCount()).toBe(1);
 
-    // 3) Owner's RegistryRoom records hostDevice; guest spoofing device=hostDevice STILL cannot retire m1!
+    // 3) Owner's RegistryRoom records hostDevice; guest spoofing device=hostDevice is blocked at hello
+    //    and STILL cannot retire m1!
     const ownerRegistry = env.REGISTRY_ROOMS.get(env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${ownerId}`));
     await runInDurableObject(ownerRegistry, (_instance, state) => {
       state.storage.sql.exec(
@@ -275,10 +276,27 @@ describe("relay layer regressions", () => {
         JSON.stringify({ deviceId: hostDevice })
       );
     });
-    const guestSpoof = await connectAs(guestId, hostDevice, true);
-    guestSpoof.sendFrame(FRAME.delivered, { batchIds: ["m1"] });
-    guestSpoof.sendFrame(FRAME.probe, {});
-    expect(await guestSpoof.nextOf(FRAME.probeOk)).not.toBe("timeout");
+    const spoofRes = await room(name).fetch(`https://chat/ws?device=${hostDevice}&chatId=${name}`, {
+      headers: { [AUTH_USER_HEADER]: guestId, [AUTH_ORG_HEADER]: orgId, upgrade: "websocket" }
+    });
+    expect(spoofRes.status).toBe(101);
+    const spoofSocket = spoofRes.webSocket!;
+    spoofSocket.accept();
+    spoofSocket.binaryType = "arraybuffer";
+    const spoofFrames: Frame[] = [];
+    spoofSocket.addEventListener("message", event => {
+      const frame = decodeFrame(new Uint8Array(event.data as ArrayBuffer));
+      if (frame) spoofFrames.push(frame);
+    });
+    const sendSpoof = (type: Frame["type"], header: Record<string, unknown>) => {
+      const frame = encodeFrame(type, header);
+      spoofSocket.send(frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.byteLength) as ArrayBuffer);
+    };
+    sendSpoof(FRAME.hello, { cursor: 0, device: hostDevice, relay: 1 });
+    await expect.poll(() => spoofFrames.find(f => f.type === FRAME.error)?.header.code).toBe("forbidden");
+    sendSpoof(FRAME.delivered, { batchIds: ["m1"] });
+    sendSpoof(FRAME.probe, {});
+    await expect.poll(() => spoofFrames.some(f => f.type === FRAME.probeOk)).toBe(true);
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(await queueCount()).toBe(1);
 
@@ -299,7 +317,7 @@ describe("relay layer regressions", () => {
       .toBe(0);
 
     // 5) Non-relay guest connecting with gen: 3 (no hostDevice hint) wakes OWNER's host from OWNER's registry,
-    // even though guest's own registry still points to "guest-dev" and guestSpoof is spoofing hostDevice!
+    // even though guest's own registry still points to "guest-dev" and spoofSocket tried to spoof hostDevice!
     const guestLegacy = await connectAs(guestId, "guest-legacy", false, { gen: 3 });
     await expect
       .poll(() =>
@@ -307,7 +325,8 @@ describe("relay layer regressions", () => {
       )
       .toMatchObject({ host_device: hostDevice, user_id: ownerId });
 
-    for (const c of [ownerSender, guest, guestSpoof, guestLegacy]) c.socket.close();
+    for (const c of [ownerSender, guest, guestLegacy]) c.socket.close();
+    spoofSocket.close();
   });
 });
 

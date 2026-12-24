@@ -1,8 +1,10 @@
 import type { Verified } from "./auth";
+import { isOrgCloudDevice, orgCloudAccountName } from "./cloud/policy";
 import { AUTH_USER_HEADER, type Env } from "./env";
 import { json } from "./http";
 import { orgFeatures, type OrgFeaturesEnv, type OrgFeatureTarget } from "./org-features";
 import { callOrgRoom } from "./org-room";
+import { readCapped } from "./read-capped";
 import { gatedChat, runnerChatGate } from "./runner-access";
 import type { ControlGrant, ResolvedChatAccess } from "./share-types";
 
@@ -28,7 +30,7 @@ export const DEFAULT_QUOTA_OBJECTS = 500;
 
 type QuotaEnv = Pick<Env, "ATTACHMENT_QUOTA_BYTES" | "ATTACHMENT_QUOTA_OBJECTS">;
 export type BlobGateEnv = Pick<Env, "BLOBS" | "REGISTRY_ROOMS"> &
-  Partial<Pick<Env, "ORG_ROOMS" | "CHAT_ROOMS">> &
+  Partial<Pick<Env, "ORG_ROOMS" | "CHAT_ROOMS" | "ORG_CLOUD_ACCOUNTS">> &
   OrgFeaturesEnv &
   QuotaEnv;
 
@@ -49,10 +51,11 @@ export const canWriteSharedBlob = (
   now = Date.now()
 ): boolean => {
   if (shared.frozen || (shared.archived && shared.role !== "owner")) return false;
+  if (shared.role === "owner") return true;
+  if (shared.ownerDrivenReason) return false;
   if (shared.role !== "viewer") return true;
   return (
     shared.supportsControlGrants === true &&
-    !shared.ownerDrivenReason &&
     orgFeatures(env, auth).driving &&
     isControlGrantLive(shared.activeControlGrant, now)
   );
@@ -145,12 +148,18 @@ const cancelObjectBody = async (object: R2ObjectBody | R2Object | null): Promise
   }
 };
 
-const chatRoomAclOwnerMatches = async (
+interface ChatRoomOwnerInfo {
+  readonly owner: string | null;
+  readonly orgId: string | null;
+  readonly hostKind: string | null;
+}
+
+const chatRoomAclOwnerInfo = async (
   env: BlobGateEnv,
   userId: string,
   chatId: string
-): Promise<boolean> => {
-  if (!env.CHAT_ROOMS) return false;
+): Promise<ChatRoomOwnerInfo> => {
+  if (!env.CHAT_ROOMS) return { owner: null, orgId: null, hostKind: null };
   const gated = gatedChat(chatId);
   const candidates = gated !== chatId ? [chatId, gated] : [chatId];
   for (const id of candidates) {
@@ -160,28 +169,132 @@ const chatRoomAclOwnerMatches = async (
         headers: { [AUTH_USER_HEADER]: userId }
       });
       if (!res.ok) continue;
-      const body = (await res.json()) as { owner?: string | null };
-      if (body.owner) return body.owner === userId;
+      const body = (await res.json()) as {
+        owner?: string | null;
+        orgId?: string | null;
+        hostKind?: string | null;
+      };
+      if (body.owner || body.orgId || body.hostKind) {
+        return {
+          owner: body.owner ?? null,
+          orgId: body.orgId ?? null,
+          hostKind: body.hostKind ?? null
+        };
+      }
     } catch {
     }
   }
-  return false;
+  return { owner: null, orgId: null, hostKind: null };
+};
+
+const orgCloudSessionOwner = async (
+  env: BlobGateEnv,
+  orgId: string | undefined,
+  chatId: string
+): Promise<string | null> => {
+  if (!orgId || !env.ORG_CLOUD_ACCOUNTS) return null;
+  const gated = gatedChat(chatId);
+  try {
+    const stub = env.ORG_CLOUD_ACCOUNTS.get(env.ORG_CLOUD_ACCOUNTS.idFromName(orgCloudAccountName(orgId)));
+    const owner = await stub.sessionOwner(gated);
+    return owner ?? null;
+  } catch {
+    return null;
+  }
 };
 
 const isOwnedUnsharedObject = async (
   env: BlobGateEnv,
-  userId: string,
+  auth: Verified,
   chatId: string,
   object: R2Object
 ): Promise<boolean> => {
   const metaOwner = object.customMetadata?.ownerUserId;
-  if (metaOwner !== undefined) return metaOwner === userId;
-  return chatRoomAclOwnerMatches(env, userId, chatId);
+  const metaOrgId = object.customMetadata?.orgId;
+  const metaOrgCloud = object.customMetadata?.hostKind === "org_cloud";
+  const isOrgScoped = Boolean(metaOrgId) || metaOrgCloud;
+
+  if (isOrgScoped) {
+    if (!auth.orgId) return false;
+    if (metaOrgId && auth.orgId !== metaOrgId) return false;
+  }
+
+  const roomInfo = await chatRoomAclOwnerInfo(env, auth.userId, chatId);
+  if (roomInfo.orgId && (!auth.orgId || auth.orgId !== roomInfo.orgId)) {
+    return false;
+  }
+  if (roomInfo.hostKind === "org_cloud" && !auth.orgId) {
+    return false;
+  }
+
+  const cloudOrgId = metaOrgId ?? roomInfo.orgId ?? (metaOrgCloud ? auth.orgId : undefined);
+  if (cloudOrgId) {
+    const cloudOwner = await orgCloudSessionOwner(env, cloudOrgId, chatId);
+    if (cloudOwner !== null) {
+      return cloudOwner === auth.userId;
+    }
+  }
+
+  if (roomInfo.owner !== null) {
+    return roomInfo.owner === auth.userId;
+  }
+
+  if (metaOwner !== undefined) return metaOwner === auth.userId;
+  return false;
+};
+
+const isOwnedPrivateObject = async (
+  env: BlobGateEnv,
+  auth: Verified,
+  chatId: string,
+  object: R2Object
+): Promise<boolean> => {
+  if (object.customMetadata?.orgId || object.customMetadata?.hostKind === "org_cloud") {
+    return isOwnedUnsharedObject(env, auth, chatId, object);
+  }
+  const roomInfo = await chatRoomAclOwnerInfo(env, auth.userId, chatId);
+  if (roomInfo.orgId && (!auth.orgId || auth.orgId !== roomInfo.orgId)) {
+    return false;
+  }
+  if (roomInfo.owner !== null && roomInfo.owner !== auth.userId) {
+    return false;
+  }
+  if (auth.orgId) {
+    const cloudOwner = await orgCloudSessionOwner(env, auth.orgId, chatId);
+    if (cloudOwner !== null && cloudOwner !== auth.userId) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const canWriteUnsharedChatBlob = async (
+  env: BlobGateEnv,
+  auth: Verified,
+  chatId: string
+): Promise<{ readonly allowed: boolean; readonly orgCloudOrgId?: string }> => {
+  const roomInfo = await chatRoomAclOwnerInfo(env, auth.userId, chatId);
+  if (roomInfo.orgId && (!auth.orgId || auth.orgId !== roomInfo.orgId)) {
+    return { allowed: false };
+  }
+  if (roomInfo.owner !== null && roomInfo.owner !== auth.userId) {
+    return { allowed: false };
+  }
+  const isCloudRunner = isOrgCloudDevice(auth.deviceId);
+  const cloudOwner = auth.orgId ? await orgCloudSessionOwner(env, auth.orgId, chatId) : null;
+  if (cloudOwner !== null && cloudOwner !== auth.userId) {
+    return { allowed: false };
+  }
+  const orgCloudOrgId =
+    auth.orgId && (isCloudRunner || roomInfo.hostKind === "org_cloud" || cloudOwner !== null)
+      ? auth.orgId
+      : undefined;
+  return { allowed: true, ...(orgCloudOrgId ? { orgCloudOrgId } : {}) };
 };
 
 const resolveUnsharedReadableObject = async (
   env: BlobGateEnv,
-  userId: string,
+  auth: Verified,
   chatId: string,
   method: "GET" | "HEAD",
   privateKey: string,
@@ -189,10 +302,16 @@ const resolveUnsharedReadableObject = async (
 ): Promise<{ readonly object: R2ObjectBody | R2Object | null; readonly rejectedForeign?: boolean }> => {
   const fetchOne = (k: string) => (method === "GET" ? env.BLOBS.get(k) : env.BLOBS.head(k));
   const privateObj = await fetchOne(privateKey);
-  if (privateObj) return { object: privateObj };
+  if (privateObj) {
+    if (await isOwnedPrivateObject(env, auth, chatId, privateObj)) {
+      return { object: privateObj };
+    }
+    await cancelObjectBody(privateObj);
+    return { object: null, rejectedForeign: true };
+  }
   const sharedObj = await fetchOne(sharedKey);
   if (!sharedObj) return { object: null };
-  if (await isOwnedUnsharedObject(env, userId, chatId, sharedObj)) {
+  if (await isOwnedUnsharedObject(env, auth, chatId, sharedObj)) {
     return { object: sharedObj };
   }
   await cancelObjectBody(sharedObj);
@@ -216,8 +335,17 @@ export const handleAttachmentBlob = async (
 
   switch (request.method) {
     case "PUT": {
-      if (shared && !canWriteSharedBlob(shared, env, auth)) {
-        return json({ error: "forbidden", message: "Read-only access to shared session." }, 403);
+      let unsharedOrgCloudOrgId: string | undefined;
+      if (shared) {
+        if (!canWriteSharedBlob(shared, env, auth)) {
+          return json({ error: "forbidden", message: "Read-only access to shared session." }, 403);
+        }
+      } else {
+        const writeCheck = await canWriteUnsharedChatBlob(env, auth, chatId);
+        if (!writeCheck.allowed) {
+          return json({ error: "forbidden", message: "Not authorized to write blobs for this session." }, 403);
+        }
+        unsharedOrgCloudOrgId = writeCheck.orgCloudOrgId;
       }
       const declared = request.headers.get("content-length");
       if (declared === null) return json({ error: "length_required" }, 411);
@@ -245,11 +373,20 @@ export const handleAttachmentBlob = async (
           507
         );
       }
+      const putMeta = shared
+        ? {
+            ownerUserId: shared.ownerUserId,
+            orgId: shared.orgId,
+            ...(shared.hostKind === "org_cloud" ? { hostKind: "org_cloud" } : {})
+          }
+        : unsharedOrgCloudOrgId
+          ? { ownerUserId: auth.userId, orgId: unsharedOrgCloudOrgId, hostKind: "org_cloud" }
+          : undefined;
       try {
         await env.BLOBS.put(key, request.body ?? new Uint8Array(), {
           ...(sha256 ? { sha256 } : {}),
           httpMetadata: { contentType: "application/octet-stream" },
-          ...(shared ? { customMetadata: { ownerUserId: shared.ownerUserId } } : {})
+          ...(putMeta ? { customMetadata: putMeta } : {})
         });
       } catch (e) {
         console.warn("attachment store failed", String(e));
@@ -261,7 +398,7 @@ export const handleAttachmentBlob = async (
     case "HEAD": {
       const object = shared
         ? await readWithFallback(env.BLOBS, request.method, key, legacyKey)
-        : (await resolveUnsharedReadableObject(env, auth.userId, chatId, request.method, privateKey, sharedKey)).object;
+        : (await resolveUnsharedReadableObject(env, auth, chatId, request.method, privateKey, sharedKey)).object;
       if (!object) return json({ error: "not_found" }, 404);
       const headers = new Headers({
         "content-type": "application/octet-stream",
@@ -285,12 +422,18 @@ export const handleAttachmentBlob = async (
       const privateObj = await env.BLOBS.head(privateKey);
       const sharedObj = await env.BLOBS.head(sharedKey);
       const keysToDelete: string[] = [];
-      if (privateObj) keysToDelete.push(privateKey);
       let rejectedForeign = false;
+      if (privateObj) {
+        if (await isOwnedPrivateObject(env, auth, chatId, privateObj)) {
+          keysToDelete.push(privateKey);
+        } else {
+          rejectedForeign = true;
+        }
+      }
       if (sharedObj) {
-        if (await isOwnedUnsharedObject(env, auth.userId, chatId, sharedObj)) {
+        if (await isOwnedUnsharedObject(env, auth, chatId, sharedObj)) {
           keysToDelete.push(sharedKey);
-        } else if (!privateObj) {
+        } else if (keysToDelete.length === 0) {
           rejectedForeign = true;
         }
       }
@@ -310,11 +453,11 @@ const MAX_TOOL_BLOB_CAS_ATTEMPTS = 4;
 const TOOL_BLOB_FRAME_PREFIX = "ZERON-BLOB-V1\n";
 const TEXT_ENCODER = new TextEncoder();
 
-const frameRevisionedBlob = (rev: string, payload: ArrayBuffer): Uint8Array => {
+const frameRevisionedBlob = (rev: string, payload: Uint8Array): Uint8Array => {
   const header = TEXT_ENCODER.encode(`${TOOL_BLOB_FRAME_PREFIX}rev:${rev}\n\n`);
   const framed = new Uint8Array(header.byteLength + payload.byteLength);
   framed.set(header, 0);
-  framed.set(new Uint8Array(payload), header.byteLength);
+  framed.set(payload, header.byteLength);
   return framed;
 };
 
@@ -349,8 +492,17 @@ export const handleToolSidecarBlob = async (
   const legacyKey = shared ? sidecarKey(shared.ownerUserId, chatId, partId) : undefined;
 
   if (request.method === "PUT") {
-    if (shared && !canWriteSharedBlob(shared, env, auth)) {
-      return json({ error: "forbidden", message: "Read-only access to shared session." }, 403);
+    let unsharedOrgCloudOrgId: string | undefined;
+    if (shared) {
+      if (!canWriteSharedBlob(shared, env, auth)) {
+        return json({ error: "forbidden", message: "Read-only access to shared session." }, 403);
+      }
+    } else {
+      const writeCheck = await canWriteUnsharedChatBlob(env, auth, chatId);
+      if (!writeCheck.allowed) {
+        return json({ error: "forbidden", message: "Not authorized to write blobs for this session." }, 403);
+      }
+      unsharedOrgCloudOrgId = writeCheck.orgCloudOrgId;
     }
     const revHeader = request.headers.get("x-zeron-blob-rev");
     let incomingRev: bigint | undefined;
@@ -360,19 +512,28 @@ export const handleToolSidecarBlob = async (
       }
       incomingRev = BigInt(revHeader);
     }
-    const body = await request.arrayBuffer();
-    if (body.byteLength > maxBytes) return json({ error: "too_large" }, 413);
+    const bodyBytes = await readCapped(request, maxBytes);
+    if (!bodyBytes) return json({ error: "too_large" }, 413);
     const contentType = request.headers.get("content-type") ?? "text/plain; charset=utf-8";
-    const storedBody = incomingRev !== undefined ? frameRevisionedBlob(incomingRev.toString(), body) : body;
+    const storedBody = incomingRev !== undefined ? frameRevisionedBlob(incomingRev.toString(), bodyBytes) : bodyBytes;
     const casMetadata =
       incomingRev !== undefined
-        ? { rev: incomingRev.toString(), framed: "1", payloadBytes: String(body.byteLength) }
+        ? { rev: incomingRev.toString(), framed: "1", payloadBytes: String(bodyBytes.byteLength) }
+        : undefined;
+    const ownershipMetadata = shared
+      ? {
+          ownerUserId: shared.ownerUserId,
+          orgId: shared.orgId,
+          ...(shared.hostKind === "org_cloud" ? { hostKind: "org_cloud" } : {})
+        }
+      : unsharedOrgCloudOrgId
+        ? { ownerUserId: auth.userId, orgId: unsharedOrgCloudOrgId, hostKind: "org_cloud" }
         : undefined;
     const customMetadata =
-      shared || casMetadata
+      ownershipMetadata || casMetadata
         ? {
             ...(casMetadata ?? {}),
-            ...(shared ? { ownerUserId: shared.ownerUserId } : {})
+            ...(ownershipMetadata ?? {})
           }
         : undefined;
     for (let attempt = 0; attempt < MAX_TOOL_BLOB_CAS_ATTEMPTS; attempt++) {
@@ -389,7 +550,7 @@ export const handleToolSidecarBlob = async (
         onlyIf
       });
       if (stored !== null) {
-        return json({ ok: true, bytes: body.byteLength, ...(casMetadata ? { rev: casMetadata.rev } : {}) });
+        return json({ ok: true, bytes: bodyBytes.byteLength, ...(casMetadata ? { rev: casMetadata.rev } : {}) });
       }
     }
     return json({ error: "concurrent_conflict", retryable: true }, 503);
@@ -397,7 +558,7 @@ export const handleToolSidecarBlob = async (
   if (request.method === "GET" || request.method === "HEAD") {
     const object = shared
       ? await readWithFallback(env.BLOBS, request.method, key, legacyKey)
-      : (await resolveUnsharedReadableObject(env, auth.userId, chatId, request.method, privateKey, sharedKey)).object;
+      : (await resolveUnsharedReadableObject(env, auth, chatId, request.method, privateKey, sharedKey)).object;
     if (!object) return json({ error: "not_found" }, 404);
     const headers = new Headers();
     object.writeHttpMetadata(headers);
@@ -427,9 +588,12 @@ export const handleToolSidecarBlob = async (
     }
     if (!shared) {
       const privateObj = await env.BLOBS.head(privateKey);
+      if (privateObj && !(await isOwnedPrivateObject(env, auth, chatId, privateObj))) {
+        return json({ error: "not_found" }, 404);
+      }
       if (!privateObj) {
         const sharedObj = await env.BLOBS.head(sharedKey);
-        if (sharedObj && !(await isOwnedUnsharedObject(env, auth.userId, chatId, sharedObj))) {
+        if (sharedObj && !(await isOwnedUnsharedObject(env, auth, chatId, sharedObj))) {
           return json({ error: "not_found" }, 404);
         }
       }

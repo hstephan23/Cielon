@@ -44,11 +44,11 @@ export const parseOrgPolicyPatch = (raw: unknown): Partial<OrgPolicies> | undefi
     if (key === "orgCloudMemberMonthlyCreditCap") {
       if (
         value !== null &&
-        (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > MAX_MONTHLY_CREDIT_CAP)
+        (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > MAX_MONTHLY_CREDIT_CAP)
       ) {
         return undefined;
       }
-      patch.orgCloudMemberMonthlyCreditCap = value;
+      patch.orgCloudMemberMonthlyCreditCap = value === 0 ? 0 : value;
       continue;
     }
     if (typeof value !== "boolean") return undefined;

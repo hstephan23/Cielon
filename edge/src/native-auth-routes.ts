@@ -142,11 +142,27 @@ export const handleNativeAndInviteAuthRoute = async (
       if (!isNativeChallengePurpose(rawPurpose)) {
         return json({ error: "invalid", message: "Unknown challenge purpose." }, 400);
       }
+      const rawClientKey =
+        request.headers.get("cf-connecting-ip")?.trim() ||
+        request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+        undefined;
       const challenge = await callUserDirectory(
         env,
-        (d) => d.issueNativeChallenge(rawPurpose, NATIVE_CHALLENGE_TTL_MS),
+        (d) => d.issueNativeChallenge(rawPurpose, NATIVE_CHALLENGE_TTL_MS, rawClientKey),
         { safeToRetry: false }
       );
+      if (!challenge) {
+        return new Response(
+          JSON.stringify({
+            error: "rate_limited",
+            message: "Too many pending authentication challenges. Try again shortly."
+          }),
+          {
+            status: 429,
+            headers: { "content-type": "application/json", "retry-after": "60" }
+          }
+        );
+      }
       return json({ ...challenge, purpose: rawPurpose });
     }
 

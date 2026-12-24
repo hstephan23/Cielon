@@ -1,5 +1,5 @@
 import { handleAttachmentBlob, handleToolSidecarBlob } from "../../src/attachment-blobs";
-import { chatRoute } from "../../src/chat-route";
+import { chatRoute, type ChatRouteRunner } from "../../src/chat-route";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { authenticate } from "../../src/auth";
 import { handlePublicCardRoute, handleUsernameRoute } from "../../src/card-routes";
@@ -14,7 +14,6 @@ import type { Env } from "../../src/env";
 import { handleDeviceRoute } from "../../src/device-link";
 import { deviceParam, forward, isRegistryRowsSafeToRetry } from "../../src/forward";
 import { runnerChatGate } from "../../src/runner-access";
-import type { RunnerDrop } from "../../src/runner-revocation";
 import { previewRoute } from "../../src/preview-route";
 import { releaseRoute } from "../../src/releases";
 import { modelListRoute } from "../../src/model-list";
@@ -481,6 +480,9 @@ const routeFixture = async (request: Request, env: Env, ctx: ExecutionContext, u
     if (users) return users;
     const card = await publicCardGate(request, env, url, () => handlePublicCardRoute(request, env, ctx, url));
     if (card) return card;
+    if ((request.method === "GET" || request.method === "HEAD") && url.pathname.startsWith("/card/")) {
+      return env.ASSETS ? env.ASSETS.fetch(request) : json({ error: "not_found" }, 404);
+    }
     const auth = await authenticate(env, request);
     if (!auth) return new Response("Unauthorized", { status: 401 });
     const revoked = await checkNativeDeviceNotRevoked(env, auth);
@@ -539,11 +541,16 @@ const routeFixture = async (request: Request, env: Env, ctx: ExecutionContext, u
         );
       }
     }
-    let chatRunner: RunnerDrop | undefined;
+    let chatRunner: ChatRouteRunner | undefined;
     if (parts[0] === "chat2" && parts[1] && id.test(parts[1])) {
       const admission = await runnerChatGate(env, auth, parts[1]);
       if (admission.refused) return admission.refused;
-      if (admission.epoch !== undefined && auth.deviceId) chatRunner = { device: auth.deviceId, epoch: admission.epoch };
+      if (auth.kind === "runner") {
+        chatRunner = {
+          device: auth.deviceId ?? "-",
+          ...(admission.epoch !== undefined ? { epoch: admission.epoch } : {})
+        };
+      }
     }
     const chat = chatRoute(request, env, auth.userId, auth.orgId, chatRunner);
     if (chat) return chat;

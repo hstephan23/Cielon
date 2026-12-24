@@ -11,7 +11,6 @@ import { resolveCloudLocationHint, type CloudLocationEnv } from "./cloud/locatio
 import { isAnyCloudDevice } from "./cloud/policy";
 import { fetchDurableObject } from "./forward";
 import { hasExplicitOrgFeatureConfig, orgFeatures, type OrgFeaturesEnv } from "./org-features";
-import type { RunnerDrop } from "./runner-revocation";
 
 const COMMAND_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 
@@ -23,12 +22,17 @@ const safeDecode = (segment: string): string | undefined => {
   }
 };
 
+export interface ChatRouteRunner {
+  readonly device: string;
+  readonly epoch?: number;
+}
+
 export function chatRoute(
   request: Request,
   env: Pick<Env, "CHAT_ROOMS"> & Partial<CloudLocationEnv> & OrgFeaturesEnv,
   userId: string,
   orgId?: string,
-  runner?: RunnerDrop
+  runner?: ChatRouteRunner
 ): Promise<Response> | Response | undefined {
   const url = new URL(request.url);
   const parts = url.pathname.split("/").filter(Boolean);
@@ -103,7 +107,9 @@ export function chatRoute(
   stripInternalHeaders(headers);
   if (runner) {
     headers.set(RUNNER_DEVICE_HEADER, runner.device);
-    headers.set(RUNNER_EPOCH_HEADER, String(runner.epoch));
+    if (runner.epoch !== undefined) {
+      headers.set(RUNNER_EPOCH_HEADER, String(runner.epoch));
+    }
   }
   headers.set(AUTH_USER_HEADER, userId);
   if (orgId) headers.set(AUTH_ORG_HEADER, orgId);

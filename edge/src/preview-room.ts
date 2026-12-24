@@ -235,7 +235,7 @@ export class PreviewRoom {
     } else if (value.type === "signal" && typeof value.to === "string" && ID.test(value.to) && value.to !== info.device) {
       const signal = previewSignal(value.signal) as { kind?: string } | undefined;
       if (!signal) { ws.close(1008, "Invalid preview signaling"); return; }
-      if (info.publisher && (signal.kind === "connect" || !(info.peers ?? []).includes(value.to))) {
+      if (info.publisher && signal.kind === "connect") {
         ws.close(1008, "A Cloud machine only answers preview requests");
         return;
       }
@@ -247,6 +247,10 @@ export class PreviewRoom {
           })
         : this.sockets().find(peer => this.info(peer).device === value.to);
       if (target) {
+        if (info.publisher && !(info.peers ?? []).includes(value.to)) {
+          ws.close(1008, "A Cloud machine only answers preview requests");
+          return;
+        }
         const peer = this.info(target);
         if (peer.publisher && !(peer.peers ?? []).includes(info.device)) {
           target.serializeAttachment({ ...peer, peers: [...(peer.peers ?? []), info.device].slice(-32) });

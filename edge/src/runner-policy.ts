@@ -13,6 +13,37 @@ const deviceRouteRefusal = (auth: Verified, method: string, url: URL, devicePart
   return "a runner reaches another device's room only as a client";
 };
 
+const chatRouteRefusal = (method: string, parts: readonly string[]): string | undefined => {
+  const route = parts[2] ?? "";
+  if (parts.length === 3) {
+    if (route === "ws" && method === "GET") return undefined;
+    if ((route === "rows" || route === "checkpoint") && (method === "GET" || method === "POST")) return undefined;
+    if (
+      (route === "checkpoint-part" || route === "checkpoint-upload-part" || route === "checkpoint-upload-commit") &&
+      method === "POST"
+    ) {
+      return undefined;
+    }
+    if ((route === "tail" || route === "diff") && (method === "GET" || method === "PUT")) return undefined;
+    if (
+      (route === "stats" ||
+        route === "comments" ||
+        route === "reactions" ||
+        route === "proposals" ||
+        route === "control-grants") &&
+      method === "GET"
+    ) {
+      return undefined;
+    }
+    return "runner tokens cannot mutate chat control-plane state";
+  }
+  if (parts.length === 4) {
+    if (route === "control-grants" && parts[3] === "authorize-command" && method === "POST") return undefined;
+    if (route === "command-authors" && method === "GET") return undefined;
+  }
+  return "runner tokens cannot mutate chat control-plane state";
+};
+
 export const runnerRefusal = (auth: Verified, method: string, url: URL): string | undefined => {
   if (auth.kind !== "runner") return undefined;
   const parts = url.pathname.split("/").filter(Boolean);
@@ -102,6 +133,7 @@ export const runnerRefusal = (auth: Verified, method: string, url: URL): string 
       if (parts.length === 4 && parts[1] === "chat" && parts[3] === "ws") return undefined;
       return "runner tokens cannot use this route";
     case "chat2":
+      return chatRouteRefusal(method, parts);
     case "blob":
       return undefined;
     case "runner":

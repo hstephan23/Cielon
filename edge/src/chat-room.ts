@@ -1,7 +1,7 @@
 import { createBlobStore, type BlobStore } from "./blobs";
 import { textDecoder, textEncoder } from "./blobs";
 import { readCapped } from "./read-capped";
-import { deleteOwnedSharedPrefix, isPurged, PURGE_PATH, purgedResponse, wipeRoom } from "./room-purge";
+import { deleteOwnedSharedPrefix, deletePrefix, isPurged, PURGE_PATH, purgedResponse, wipeRoom } from "./room-purge";
 import {
   appendRow,
   CHECKPOINT_BLOB,
@@ -86,6 +86,7 @@ const MAX_ANCHOR_HUNK_CHARS = 256;
 const MAX_ANCHOR_REV_CHARS = 128;
 const MAX_REACTION_EMOJI_BYTES = 32;
 const COMMENT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const DEVICE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const USER_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const COMMAND_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 const MESSAGE_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -128,6 +129,7 @@ interface CachedAclState {
   orgId: string;
   rootChatId: string;
   ownerUserId: string;
+  hostDeviceId?: string;
   hostKind: HostKind;
   orgRole: OrgShareRole;
   frozen: boolean;
@@ -148,6 +150,7 @@ interface CallerAccess {
   isShared: boolean;
   orgId?: string;
   ownerUserId: string;
+  hostDeviceId?: string;
   supportsControlGrants?: boolean;
   ownerDrivenReason?: OwnerDrivenReason | null;
   activeControlGrant?: ControlGrant | null;
@@ -230,6 +233,8 @@ interface SocketState {
   relay?: boolean;
   orgId?: string;
   runner?: RunnerDrop;
+  isRunner?: boolean;
+  runnerDevice?: string;
   role?: ShareRole;
   frozen?: boolean;
   archived?: boolean;
@@ -237,6 +242,7 @@ interface SocketState {
   wsFeatureDriving?: boolean;
   driverAccessChecked?: boolean;
   activeControlGrant?: ControlGrant | null;
+  ownerDrivenReason?: OwnerDrivenReason | null;
   presenceState?: PresenceState;
   presenceAt?: number;
   presenceViewport?: PresenceViewport;
@@ -303,8 +309,12 @@ export class ChatRoom implements DurableObject {
     const sql = this.ctx.storage.sql;
     if (isPurged(sql)) return url.pathname === PURGE_PATH ? json({ ok: true }) : purgedResponse();
     const owner = getMeta(sql, "owner");
+    const isRunner = request.headers.has(RUNNER_DEVICE_HEADER);
+    const runnerDevice = request.headers.get(RUNNER_DEVICE_HEADER) ?? undefined;
+    const runner = admittedRunner(request);
 
     if (url.pathname === PURGE_PATH && request.method === "POST") {
+      if (isRunner) return json({ error: "forbidden", message: "Runner tokens cannot purge chat rooms." }, 403);
       let purgeReason: string | undefined = url.searchParams.get("reason")?.trim() || undefined;
       let bodyOwnerUserId: string | undefined;
       const rawText = await request.text();
@@ -325,10 +335,16 @@ export class ChatRoom implements DurableObject {
       if (bodyOwnerUserId && bodyOwnerUserId !== userId) return json({ error: "forbidden" }, 403);
       if (owner && owner !== userId) return json({ error: "forbidden" }, 403);
       const chatId = url.searchParams.get("chatId") ?? getMeta(sql, "chatId");
+      const backupCheckpointObject = getMeta(sql, "backupCheckpointObject");
       this.roomGeneration += 1;
       const prefix = `backup/chat2/${this.ctx.id.toString()}`;
       if (this.env.BLOBS) {
-        await this.env.BLOBS.delete([`${prefix}/latest.json`, `${prefix}/checkpoint.bin`]);
+        const keysToDelete = [`${prefix}/latest.json`, `${prefix}/checkpoint.bin`];
+        if (backupCheckpointObject) keysToDelete.push(backupCheckpointObject);
+        await this.env.BLOBS.delete(keysToDelete);
+        if (typeof this.env.BLOBS.list === "function") {
+          await deletePrefix(this.env.BLOBS, `${prefix}/`);
+        }
       }
       if (chatId && this.env.BLOBS) {
         const verifiedOwner = owner === userId;
@@ -359,13 +375,23 @@ export class ChatRoom implements DurableObject {
     }
 
     if (url.pathname === "/claim-owner" && request.method === "POST") {
+      if (isRunner) return json({ error: "forbidden" }, 403);
       if (owner && owner !== userId) return json({ error: "forbidden" }, 403);
       if (!owner) setMeta(sql, "owner", userId);
       return new Response(null, { status: 204 });
     }
 
     if (url.pathname === "/acl-owner" && request.method === "GET") {
-      return json({ owner: owner ?? null });
+      const aclState = this.readAclState();
+      const boundOrgId =
+        aclState?.orgId && (!aclState.deleted || aclState.hostKind === "org_cloud")
+          ? aclState.orgId
+          : null;
+      return json({
+        owner: owner ?? null,
+        orgId: boundOrgId,
+        hostKind: aclState?.hostKind ?? null
+      });
     }
 
     if (url.pathname === "/acl-sync" && request.method === "POST") {
@@ -381,6 +407,7 @@ export class ChatRoom implements DurableObject {
     }
 
     if (url.pathname === RUNNER_DROP_PATH && request.method === "POST") {
+      if (isRunner) return json({ error: "forbidden" }, 403);
       if (owner && owner !== userId) return json({ error: "forbidden" }, 403);
       const drop = parseDrop(await request.json().catch(() => null));
       if (!drop) return json({ error: "bad_request" }, 400);
@@ -391,6 +418,10 @@ export class ChatRoom implements DurableObject {
         (socket) => (socket.deserializeAttachment() as SocketState | null)?.runner
       );
       return json({ closed });
+    }
+
+    if (runner && revoked(runner, getMeta(sql, runnerDroppedKey(runner.device)))) {
+      return json({ error: "forbidden" }, 403);
     }
 
     const requestChatId = url.searchParams.get("chatId") ?? getMeta(sql, "chatId") ?? "";
@@ -410,12 +441,12 @@ export class ChatRoom implements DurableObject {
 
     if (url.pathname === "/ws") {
       if (access.role === "driver" && !features.driving) return featureDisabledResponse("driving");
-      const runner = admittedRunner(request);
-      if (runner && revoked(runner, getMeta(sql, runnerDroppedKey(runner.device)))) return json({ error: "forbidden" }, 403);
-      const device = url.searchParams.get("device") ?? "";
+      const rawDevice = url.searchParams.get("device") ?? "";
+      const device = rawDevice && DEVICE_ID_RE.test(rawDevice) ? rawDevice : "";
       const chatId = requestChatId;
       const hint = url.searchParams.get("hostDevice") ?? "";
-      const hostDevice = hint && validWakeRoute(chatId, hint) ? hint : "";
+      const resolvedHost = hint || access.hostDeviceId || "";
+      const hostDevice = resolvedHost && validWakeRoute(chatId, resolvedHost) ? resolvedHost : "";
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1]);
       const state: SocketState = {
@@ -430,7 +461,9 @@ export class ChatRoom implements DurableObject {
         wsFeatureDriving: features.driving,
         driverAccessChecked: true,
         ...(access.activeControlGrant ? { activeControlGrant: access.activeControlGrant } : {}),
+        ...(access.ownerDrivenReason ? { ownerDrivenReason: access.ownerDrivenReason } : {}),
         ...(runner ? { runner } : {}),
+        ...(isRunner ? { isRunner: true, ...(runnerDevice ? { runnerDevice } : {}) } : {}),
         ...(access.orgId ? { orgId: access.orgId } : {})
       };
       pair[1].serializeAttachment(state);
@@ -439,11 +472,15 @@ export class ChatRoom implements DurableObject {
 
     if (url.pathname === "/comments") {
       if (request.method === "GET") return this.handleGetCommentsHttp(url);
-      if (request.method === "POST") return this.handlePostCommentHttp(request, access, requestChatId);
+      if (request.method === "POST") {
+        if (isRunner) return json({ error: "forbidden", message: "Runner tokens cannot mutate comments." }, 403);
+        return this.handlePostCommentHttp(request, access, requestChatId);
+      }
     }
 
     const commentMatch = url.pathname.match(/^\/comments\/([A-Za-z0-9_-]{1,128})$/);
     if (commentMatch) {
+      if (isRunner) return json({ error: "forbidden", message: "Runner tokens cannot mutate comments." }, 403);
       const commentId = commentMatch[1]!;
       if (request.method === "PATCH") {
         return this.handlePatchCommentHttp(request, commentId, access, driverFeatureBlocked);
@@ -453,11 +490,13 @@ export class ChatRoom implements DurableObject {
 
     const reviewReqMatch = url.pathname.match(/^\/comments\/([A-Za-z0-9_-]{1,128})\/request-review$/);
     if (reviewReqMatch && request.method === "POST") {
+      if (isRunner) return json({ error: "forbidden", message: "Runner tokens cannot request comment review." }, 403);
       return this.handleRequestCommentReviewHttp(request, reviewReqMatch[1]!, access, requestChatId);
     }
 
     if (url.pathname === "/reactions") {
       if (request.method === "GET") return this.handleGetReactionsHttp(url);
+      if (isRunner) return json({ error: "forbidden", message: "Runner tokens cannot mutate reactions." }, 403);
       if (request.method === "POST") {
         return this.handleMutateReactionHttp(request, access, requestChatId, "add");
       }
@@ -468,17 +507,22 @@ export class ChatRoom implements DurableObject {
 
     if (url.pathname === "/proposals") {
       if (request.method === "GET") return this.handleGetProposalsHttp(url, access);
-      if (request.method === "POST") return this.handlePostProposalHttp(request, access, requestChatId);
+      if (request.method === "POST") {
+        if (isRunner) return json({ error: "forbidden", message: "Runner tokens cannot mutate proposals." }, 403);
+        return this.handlePostProposalHttp(request, access, requestChatId);
+      }
     }
 
     const proposalMatch = url.pathname.match(/^\/proposals\/([A-Za-z0-9_-]{1,128})$/);
     if (proposalMatch && request.method === "PATCH") {
+      if (isRunner) return json({ error: "forbidden", message: "Runner tokens cannot mutate proposals." }, 403);
       return this.handlePatchProposalHttp(request, proposalMatch[1]!, access, driverFeatureBlocked);
     }
 
     if (url.pathname === "/control-grants") {
       if (request.method === "GET") return this.handleGetControlGrantsHttp(url, access, userId, requestChatId);
       if (request.method === "POST") {
+        if (isRunner) return json({ error: "forbidden", message: "Runner tokens cannot create control grants." }, 403);
         return this.handlePostControlGrantHttp(request, access, userId, requestChatId, features.driving);
       }
     }
@@ -489,15 +533,18 @@ export class ChatRoom implements DurableObject {
 
     const controlGrantMatch = url.pathname.match(/^\/control-grants\/([A-Za-z0-9_-]{1,128})$/);
     if (controlGrantMatch && request.method === "PATCH") {
+      if (isRunner) return json({ error: "forbidden", message: "Runner tokens cannot update control grants." }, 403);
       return this.handlePatchControlGrantHttp(request, controlGrantMatch[1]!, access, userId, requestChatId, features.driving);
     }
 
     if (url.pathname === "/command-authors" && request.method === "POST") {
+      if (isRunner) return json({ error: "forbidden", message: "Runner tokens cannot record command authors." }, 403);
       if (driverFeatureBlocked) return featureDisabledResponse("driving");
       return this.handlePostCommandAuthorHttp(request, access, requestChatId, features.driving);
     }
 
     if (url.pathname === "/mentions" && request.method === "POST") {
+      if (isRunner) return json({ error: "forbidden", message: "Runner tokens cannot create mentions." }, 403);
       return this.handlePostMentionsHttp(request, access, requestChatId);
     }
 
@@ -513,6 +560,7 @@ export class ChatRoom implements DurableObject {
     }
 
     const readOnly = this.isAccessReadOnly(access);
+    const httpOwnerDrivenReason = this.effectiveOwnerDrivenReason(access.role, access.ownerDrivenReason);
 
     if (
       (url.pathname === "/checkpoint" || url.pathname === "/checkpoint-upload-commit")
@@ -520,6 +568,7 @@ export class ChatRoom implements DurableObject {
     ) {
       if (driverFeatureBlocked) return featureDisabledResponse("driving");
       if (readOnly) return json({ error: "forbidden", message: "Read-only session access." }, 403);
+      if (httpOwnerDrivenReason) return json(providerTosOwnerOnlyError(httpOwnerDrivenReason), 403);
       const seqCovered = Number(url.searchParams.get("seqCovered") ?? "");
       if (!Number.isInteger(seqCovered) || seqCovered < 0) {
         return json({ error: "bad_seq_covered" }, 400);
@@ -550,10 +599,14 @@ export class ChatRoom implements DurableObject {
         }
         const atFloor = this.relayEnabled() && relayEra;
         const covered = atFloor ? seqFloor(sql) : seqCovered;
-        outcome = commitStagedCheckpoint(sql, this.blobs, covered, frontier, size, Date.now(), stagedBlob);
-        if (outcome.ok) {
-          this.finishStagedUpload(stagedBlob);
-        } else if (isolated && (outcome.error === "floor_regression" || outcome.error === "ahead_of_head")) {
+        outcome = this.ctx.storage.transactionSync(() => {
+          const committed = commitStagedCheckpoint(sql, this.blobs, covered, frontier, size, Date.now(), stagedBlob);
+          if (committed.ok) {
+            this.finishStagedUpload(stagedBlob);
+          }
+          return committed;
+        });
+        if (!outcome.ok && isolated && (outcome.error === "floor_regression" || outcome.error === "ahead_of_head")) {
           this.dropStagedUpload(stagedBlob);
           await this.syncStagedUploadAlarm();
         }
@@ -565,7 +618,9 @@ export class ChatRoom implements DurableObject {
         }
         const atFloor = this.relayEnabled() && relayEra;
         const covered = atFloor ? seqFloor(sql) : seqCovered;
-        outcome = commitCheckpoint(sql, this.blobs, covered, frontier, body, Date.now());
+        outcome = this.ctx.storage.transactionSync(() =>
+          commitCheckpoint(sql, this.blobs, covered, frontier, body, Date.now())
+        );
       }
       if (!outcome.ok) return json({ error: outcome.error }, 409);
       await this.markBackupDirty();
@@ -584,6 +639,7 @@ export class ChatRoom implements DurableObject {
     ) {
       if (driverFeatureBlocked) return featureDisabledResponse("driving");
       if (readOnly) return json({ error: "forbidden", message: "Read-only session access." }, 403);
+      if (httpOwnerDrivenReason) return json(providerTosOwnerOnlyError(httpOwnerDrivenReason), 403);
       const offset = Number(url.searchParams.get("offset") ?? "");
       if (!Number.isSafeInteger(offset) || offset < 0) return json({ error: "bad_offset" }, 400);
       const uploadParam = url.searchParams.get("upload");
@@ -669,7 +725,7 @@ export class ChatRoom implements DurableObject {
         url.searchParams.get("excludeOwn") === "1" && device !== "" ? device : undefined;
       if (readOnly || url.searchParams.get("relay") !== "1" || url.searchParams.get("fallback") === "1") {
         this.noteLegacyRead(device);
-        const orgId = request.headers.get(AUTH_ORG_HEADER);
+        const orgId = access.orgId ?? request.headers.get(AUTH_ORG_HEADER);
         if (!readOnly && orgId && this.relayEnabled() && this.relayDirty()) {
           this.wakeAbsentHost({ userId, device, chatId: url.searchParams.get("chatId") ?? "", orgId });
         }
@@ -732,6 +788,7 @@ export class ChatRoom implements DurableObject {
     if (url.pathname === "/rows" && request.method === "POST") {
       if (driverFeatureBlocked) return featureDisabledResponse("driving");
       if (readOnly) return json({ error: "forbidden", message: "Read-only session access." }, 403);
+      if (httpOwnerDrivenReason) return json(providerTosOwnerOnlyError(httpOwnerDrivenReason), 403);
       const device = url.searchParams.get("device") ?? "";
       const batchId = url.searchParams.get("batchId") ?? "";
       const chatId = url.searchParams.get("chatId") ?? "";
@@ -741,12 +798,11 @@ export class ChatRoom implements DurableObject {
         this.recordPush(device, false);
         return json({ error: "bad_push" }, 400);
       }
-      const declared = Number(request.headers.get("content-length") ?? "0");
-      if (declared > MAX_ROW_BYTES + 4096) {
+      const payload = await readCapped(request, MAX_ROW_BYTES);
+      if (!payload) {
         this.recordPush(device, false);
         return json({ error: "too_large" }, 413);
       }
-      const payload = new Uint8Array(await request.arrayBuffer());
       if (!this.admitQuota(device, payload.byteLength)) {
         this.recordPush(device, false);
         return json({ error: "quota" }, 429);
@@ -778,9 +834,10 @@ export class ChatRoom implements DurableObject {
     if ((url.pathname === "/tail" || url.pathname === "/diff") && request.method === "PUT") {
       if (driverFeatureBlocked) return featureDisabledResponse("driving");
       if (readOnly) return json({ error: "forbidden", message: "Read-only session access." }, 403);
+      if (httpOwnerDrivenReason) return json(providerTosOwnerOnlyError(httpOwnerDrivenReason), 403);
       const name = url.pathname === "/tail" ? "sidecar-tail" : "sidecar-diff";
-      const body = new Uint8Array(await request.arrayBuffer());
-      if (body.byteLength > MAX_SIDECAR_BYTES) return json({ error: "too_large" }, 413);
+      const body = await readCapped(request, MAX_SIDECAR_BYTES);
+      if (!body) return json({ error: "too_large" }, 413);
       this.blobs.put(name, body);
       setMeta(sql, `${name}-type`, request.headers.get("content-type") ?? "application/json");
       return json({ ok: true, bytes: body.byteLength });
@@ -814,12 +871,16 @@ export class ChatRoom implements DurableObject {
     }
 
     if (url.pathname === "/reset" && request.method === "POST") {
+      if (isRunner) {
+        return json({ error: "forbidden", message: "Runner tokens cannot reset chat rooms." }, 403);
+      }
       if (readOnly || access.role !== "owner") {
         return json({ error: "forbidden", message: "Only the session owner can reset." }, 403);
       }
       const savedAcl = getMeta(sql, ACL_STATE_META);
       const savedOwner = getMeta(sql, "owner");
       const savedChatId = getMeta(sql, "chatId");
+      const prevBackupCheckpointObject = getMeta(sql, "backupCheckpointObject");
       this.ctx.storage.transactionSync(() => {
         const prevCheckpointSeq =
           this.blobs.size(CHECKPOINT_BLOB) !== undefined ? getMeta(sql, "checkpointSeq") : undefined;
@@ -851,6 +912,9 @@ export class ChatRoom implements DurableObject {
       this.presenceAnnounced.clear();
       this.flushAt = undefined;
       this.roomGeneration += 1;
+      if (prevBackupCheckpointObject && this.env.BLOBS) {
+        await this.env.BLOBS.delete(prevBackupCheckpointObject).catch(() => {});
+      }
       this.backupDueAt = null;
       this.wakeNextAt = null;
       this.stagedUploadExpiry = Infinity;
@@ -914,7 +978,10 @@ export class ChatRoom implements DurableObject {
     if (
       frame &&
       readOnly &&
-      (frame.type === FRAME.push || frame.type === FRAME.driverCmd || RELAY_FRAME_TYPES.has(frame.type))
+      (frame.type === FRAME.push ||
+        frame.type === FRAME.driverCmd ||
+        frame.type === FRAME.enqueue ||
+        RELAY_FRAME_TYPES.has(frame.type))
     ) {
       const batchId = typeof frame.header.batchId === "string" ? frame.header.batchId : undefined;
       send(ws, FRAME.error, {
@@ -925,6 +992,21 @@ export class ChatRoom implements DurableObject {
               : "forbidden"
             : "read_only",
         message: state.frozen ? "Session is frozen (read-only)." : "Viewers have read-only access.",
+        ...(batchId ? { batchId } : {})
+      });
+      return;
+    }
+    const wsOwnerDrivenReason = this.effectiveOwnerDrivenReason(state.role, state.ownerDrivenReason, true);
+    if (
+      frame &&
+      wsOwnerDrivenReason &&
+      (frame.type === FRAME.push || frame.type === FRAME.enqueue || RELAY_FRAME_TYPES.has(frame.type))
+    ) {
+      const batchId = typeof frame.header.batchId === "string" ? frame.header.batchId : undefined;
+      send(ws, FRAME.error, {
+        code: "provider_tos_owner_only",
+        reason: wsOwnerDrivenReason,
+        message: ownerDrivenTosMessage(wsOwnerDrivenReason),
         ...(batchId ? { batchId } : {})
       });
       return;
@@ -954,6 +1036,10 @@ export class ChatRoom implements DurableObject {
         send(ws, FRAME.probeOk, { headSeq: headSeq(this.ctx.storage.sql) });
         return;
       case FRAME.commentPost:
+        if (state.isRunner || state.runner) {
+          send(ws, FRAME.error, { code: "forbidden", message: "Runner tokens cannot post comments." });
+          return;
+        }
         await this.handleCommentPostWs(ws, state, frame.header, frame.payload);
         return;
       case FRAME.commentsSync:
@@ -969,6 +1055,15 @@ export class ChatRoom implements DurableObject {
         await this.handleControlGrantsSyncWs(ws, state, frame.header);
         return;
       case FRAME.driverCmd:
+        if (state.isRunner || state.runner) {
+          const commandId = typeof frame.header.commandId === "string" ? frame.header.commandId : undefined;
+          send(ws, FRAME.error, {
+            code: "forbidden",
+            message: "Runner tokens cannot dispatch driver commands.",
+            ...(commandId ? { commandId } : {})
+          });
+          return;
+        }
         await this.handleDriverCmdWs(ws, state, frame.header, frame.payload);
         return;
       case FRAME.relay:
@@ -1035,13 +1130,47 @@ export class ChatRoom implements DurableObject {
   }
 
   private handleHello(ws: WebSocket, state: SocketState, header: Record<string, unknown>): void {
-    if (typeof header.device === "string" && header.device.length > 0) {
-      state.device = header.device;
+    if (header.device !== undefined) {
+      if (typeof header.device !== "string" || !DEVICE_ID_RE.test(header.device)) {
+        send(ws, FRAME.error, { code: "bad_device", message: "Invalid device ID in hello." });
+        return;
+      }
     }
+    const nextDevice = typeof header.device === "string" ? header.device : state.device;
+    if (!nextDevice || !DEVICE_ID_RE.test(nextDevice)) {
+      send(ws, FRAME.error, { code: "bad_device", message: "Missing or invalid device ID." });
+      return;
+    }
+    if (state.ready && state.device && nextDevice !== state.device) {
+      send(ws, FRAME.error, { code: "device_mismatch", message: "Device ID cannot change mid-session." });
+      return;
+    }
+    if (state.runnerDevice && state.runnerDevice !== "-" && nextDevice !== state.runnerDevice) {
+      send(ws, FRAME.error, { code: "forbidden", message: "Runner device ID mismatch." });
+      return;
+    }
+    if (state.role !== "owner") {
+      const acl = this.readAclState();
+      const knownHostDevice = (acl && !acl.deleted ? acl.hostDeviceId : undefined) || state.hostDevice || undefined;
+      if (knownHostDevice && nextDevice === knownHostDevice) {
+        send(ws, FRAME.error, { code: "forbidden", message: "Non-owner peer cannot spoof host device ID." });
+        return;
+      }
+      for (const other of this.ctx.getWebSockets()) {
+        if (other === ws) continue;
+        const peer = other.deserializeAttachment() as SocketState | null;
+        if (peer?.role === "owner" && (peer.device === nextDevice || peer.hostDevice === nextDevice)) {
+          send(ws, FRAME.error, { code: "forbidden", message: "Non-owner peer cannot spoof host device ID." });
+          return;
+        }
+      }
+    }
+    state.device = nextDevice;
     state.ready = true;
     const readOnly = this.isSocketReadOnly(state);
+    const ownerDriven = Boolean(this.effectiveOwnerDrivenReason(state.role, state.ownerDrivenReason, true));
     const layer = this.relayEnabled();
-    state.relay = !readOnly && layer && header.relay === 1;
+    state.relay = !readOnly && !ownerDriven && layer && header.relay === 1;
     if (!state.relay) delete state.relay;
     ws.serializeAttachment(state);
     if (state.relay && header.relaying === 1) this.markRelayDirty();
@@ -1689,8 +1818,9 @@ export class ChatRoom implements DurableObject {
       delete state.presenceViewport;
       delete state.presenceOpenDoor;
     } else {
+      const prevViewport = prev ? prev.viewport : state.presenceViewport;
       const hw = this.presenceHighWater.get(memberKey) ?? {
-        viewportSeq: prev?.viewport?.seq ?? 0,
+        viewportSeq: prevViewport?.seq ?? 0,
         pointerSeq: prev?.pointer?.seq ?? 0,
         pointerCleared: false
       };
@@ -1704,7 +1834,7 @@ export class ChatRoom implements DurableObject {
           if (clean) {
             const nextSeq = clean.seq ?? 0;
             if (hw.viewportSeq > 0 && nextSeq > 0 && nextSeq < hw.viewportSeq) {
-              nextViewport = prev?.viewport;
+              nextViewport = prevViewport;
               viewportStaleOrInvalid = true;
             } else {
               nextViewport = clean;
@@ -1712,12 +1842,12 @@ export class ChatRoom implements DurableObject {
             }
           } else {
             // Invalid / unsafe viewport payload is rejected rather than forwarding raw fields.
-            nextViewport = prev?.viewport;
+            nextViewport = prevViewport;
             viewportStaleOrInvalid = true;
           }
         }
       } else {
-        nextViewport = prev?.viewport;
+        nextViewport = prevViewport;
       }
 
       // Pointer: short-lived & strictly monotonic per sender device across expiry and explicit clear.
@@ -1998,6 +2128,23 @@ export class ChatRoom implements DurableObject {
     return !this.isControlGrantLive(access.activeControlGrant);
   }
 
+  private effectiveOwnerDrivenReason(
+    role: ShareRole | undefined,
+    accessReason?: OwnerDrivenReason | null,
+    preferAcl = false
+  ): OwnerDrivenReason | null {
+    if (role === "owner") return null;
+    if (preferAcl) {
+      const acl = this.readAclState();
+      if (acl && !acl.deleted) {
+        return acl.hostKind !== "org_cloud" && isOwnerDrivenReason(acl.ownerDrivenReason)
+          ? acl.ownerDrivenReason
+          : null;
+      }
+    }
+    return isOwnerDrivenReason(accessReason) ? accessReason : null;
+  }
+
   private isSocketReadOnly(state: SocketState | null | undefined): boolean {
     if (!state || state.frozen === true) return true;
     if (state.role === "owner") return false;
@@ -2034,6 +2181,7 @@ export class ChatRoom implements DurableObject {
           orgId: access.orgId,
           rootChatId: access.rootChatId,
           ownerUserId: access.ownerUserId,
+          ...(access.hostDeviceId ? { hostDeviceId: access.hostDeviceId } : {}),
           hostKind: access.hostKind,
           orgRole: access.orgRole,
           frozen: access.frozen,
@@ -2061,7 +2209,12 @@ export class ChatRoom implements DurableObject {
     const sql = this.ctx.storage.sql;
     const owner = getMeta(sql, "owner");
     const aclState = this.readAclState();
-    const effectiveOrgId = requestOrgId ?? (aclState?.orgId || undefined);
+    const persistedOrgId = aclState?.orgId || undefined;
+    const hasBoundOrg = Boolean(persistedOrgId && (!aclState?.deleted || aclState.hostKind === "org_cloud"));
+    if (hasBoundOrg && requestOrgId && requestOrgId !== persistedOrgId) {
+      return { denied: json({ error: "forbidden" }, 403) };
+    }
+    const effectiveOrgId = (hasBoundOrg ? persistedOrgId : undefined) || requestOrgId || persistedOrgId || undefined;
 
     if (!owner) {
       if (effectiveOrgId && this.env.ORG_ROOMS && chatId) {
@@ -2083,6 +2236,7 @@ export class ChatRoom implements DurableObject {
               isShared: true,
               orgId: effectiveOrgId,
               ownerUserId: detail.access.ownerUserId,
+              ...(detail.access.hostDeviceId ? { hostDeviceId: detail.access.hostDeviceId } : {}),
               supportsControlGrants: Boolean(detail.access.supportsControlGrants),
               ownerDrivenReason: detail.access.ownerDrivenReason ?? null,
               activeControlGrant: detail.access.activeControlGrant ?? null
@@ -2129,6 +2283,7 @@ export class ChatRoom implements DurableObject {
               isShared: true,
               orgId: effectiveOrgId,
               ownerUserId: detail.access.ownerUserId,
+              ...(detail.access.hostDeviceId ? { hostDeviceId: detail.access.hostDeviceId } : {}),
               supportsControlGrants: Boolean(detail.access.supportsControlGrants),
               ownerDrivenReason: detail.access.ownerDrivenReason ?? null,
               activeControlGrant: detail.access.activeControlGrant ?? null
@@ -2138,7 +2293,7 @@ export class ChatRoom implements DurableObject {
         if (detail.shareExists) {
           return { denied: json({ error: "forbidden" }, 403) };
         }
-        if (aclState && !aclState.deleted) {
+        if (aclState && !aclState.deleted && effectiveOrgId === aclState.orgId) {
           setMeta(sql, ACL_STATE_META, JSON.stringify({ ...aclState, frozen: false, archived: false, deleted: true }));
           sql.exec("DELETE FROM acl_members");
         }
@@ -2155,6 +2310,7 @@ export class ChatRoom implements DurableObject {
             isShared: true,
             orgId: effectiveOrgId,
             ownerUserId: owner,
+            ...(aclState.hostDeviceId ? { hostDeviceId: aclState.hostDeviceId } : {}),
             supportsControlGrants: Boolean(aclState.supportsControlGrants),
             ownerDrivenReason: aclState.ownerDrivenReason ?? null
           }
@@ -2196,6 +2352,7 @@ export class ChatRoom implements DurableObject {
             isShared: true,
             orgId: effectiveOrgId,
             ownerUserId: detail.access.ownerUserId,
+            ...(detail.access.hostDeviceId ? { hostDeviceId: detail.access.hostDeviceId } : {}),
             supportsControlGrants: Boolean(detail.access.supportsControlGrants),
             ownerDrivenReason: detail.access.ownerDrivenReason ?? null,
             activeControlGrant: detail.access.activeControlGrant ?? null
@@ -2228,6 +2385,7 @@ export class ChatRoom implements DurableObject {
         isShared: true,
         orgId: effectiveOrgId,
         ownerUserId: owner,
+        ...(aclState.hostDeviceId ? { hostDeviceId: aclState.hostDeviceId } : {}),
         ownerDrivenReason: aclState.ownerDrivenReason ?? null
       }
     };
@@ -2246,6 +2404,7 @@ export class ChatRoom implements DurableObject {
       chatId,
       rootChatId,
       ownerUserId,
+      hostDeviceId,
       hostKind,
       orgRole,
       frozen,
@@ -2320,6 +2479,11 @@ export class ChatRoom implements DurableObject {
           orgId,
           rootChatId,
           ownerUserId,
+          ...(typeof hostDeviceId === "string" && hostDeviceId.length > 0
+            ? { hostDeviceId }
+            : existingAcl?.hostDeviceId
+              ? { hostDeviceId: existingAcl.hostDeviceId }
+              : {}),
           hostKind,
           orgRole,
           frozen,
@@ -2445,7 +2609,20 @@ export class ChatRoom implements DurableObject {
       sock.archived = deleted ? false : normalizedArchived;
       sock.isShared = nextShared;
       if (orgId) sock.orgId = orgId;
-      if (nextRole === "viewer" || nextFrozen) {
+      if (normalizedOwnerDrivenReason !== undefined) {
+        if (normalizedOwnerDrivenReason && !deleted) {
+          sock.ownerDrivenReason = normalizedOwnerDrivenReason;
+        } else {
+          delete sock.ownerDrivenReason;
+        }
+      } else if (deleted) {
+        delete sock.ownerDrivenReason;
+      }
+      if (
+        nextRole === "viewer" ||
+        nextFrozen ||
+        (nextRole !== "owner" && Boolean(sock.ownerDrivenReason))
+      ) {
         delete sock.relay;
       }
       if (
@@ -5379,7 +5556,7 @@ export class ChatRoom implements DurableObject {
             .stream(CHECKPOINT_BLOB, 0, () => this.currentCheckpointRev() === rev)
             .pipeThrough(new FixedLengthStream(size))
         );
-        if (this.roomGeneration !== generation) {
+        if (this.roomGeneration !== generation || isPurged(sql)) {
           await this.env.BLOBS.delete(checkpointObject).catch(() => {});
           return;
         }
@@ -5393,6 +5570,12 @@ export class ChatRoom implements DurableObject {
           return;
         }
       }
+      if (this.roomGeneration !== generation || isPurged(sql)) {
+        if (checkpointObject && !alreadyUploaded) {
+          await this.env.BLOBS.delete(checkpointObject).catch(() => {});
+        }
+        return;
+      }
       await this.env.BLOBS.put(
         `${prefix}/latest.json`,
         JSON.stringify({
@@ -5404,7 +5587,12 @@ export class ChatRoom implements DurableObject {
           rows
         })
       );
-      if (this.roomGeneration !== generation) return;
+      if (this.roomGeneration !== generation || isPurged(sql)) {
+        const toDelete = [`${prefix}/latest.json`];
+        if (checkpointObject) toDelete.push(checkpointObject);
+        await this.env.BLOBS.delete(toDelete).catch(() => {});
+        return;
+      }
       setMeta(sql, "backupSeq", String(head));
       setMeta(sql, "backupRev", rev);
       if (checkpointObject) {
@@ -5414,10 +5602,10 @@ export class ChatRoom implements DurableObject {
       }
       if (prevObject && prevObject !== checkpointObject) {
         await this.env.BLOBS.delete(prevObject).catch(() => {});
-        if (this.roomGeneration !== generation) return;
+        if (this.roomGeneration !== generation || isPurged(sql)) return;
       }
     }
-    if (this.roomGeneration !== generation) return;
+    if (this.roomGeneration !== generation || isPurged(sql)) return;
     if (headSeq(sql) === head && this.currentCheckpointRev() === rev) {
       setMeta(sql, "backupDirty", "0");
       sql.exec("DELETE FROM meta WHERE key='backupDue'");

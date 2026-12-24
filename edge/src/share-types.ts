@@ -365,6 +365,7 @@ export interface AclSyncPayload {
   readonly chatId: string;
   readonly rootChatId: string;
   readonly ownerUserId: string;
+  readonly hostDeviceId?: string;
   readonly hostKind: HostKind;
   readonly orgRole: OrgShareRole;
   readonly frozen: boolean;

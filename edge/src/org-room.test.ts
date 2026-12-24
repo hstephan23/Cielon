@@ -67,6 +67,8 @@ describe("org-room helpers", () => {
       { orgCloudEnabled: 0 },
       { orgCloudMemberMonthlyCreditCap: "100" },
       { orgCloudMemberMonthlyCreditCap: -1 },
+      { orgCloudMemberMonthlyCreditCap: 12.5 },
+      { orgCloudMemberMonthlyCreditCap: 0.1 },
       { orgCloudMemberMonthlyCreditCap: Number.NaN },
       { orgCloudMemberMonthlyCreditCap: Number.POSITIVE_INFINITY },
       { allowWholeOrgShare: false, extra: 1 }

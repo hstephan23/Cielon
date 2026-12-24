@@ -14,13 +14,14 @@
   "rules": [{ "type": "Text", "globs": ["**/*.sh"], "fallthrough": true }],
   // Static files at /card/* (apps/card-web) and /admin/* (apps/admin-web),
   // copied into public/ by `npm run card-assets` and `npm run admin-assets`
-  // before a deploy; the folder isn't committed. `/admin/*` runs the Worker
-  // first so `pages.cielon.dev` enforces host isolation before static assets are
-  // served, while `admin.cielon.dev` serves `/admin/*` via `env.ASSETS`.
+  // before a deploy; the folder isn't committed. `/admin/*` and `/card/*` run
+  // the Worker first so `pages.cielon.dev` and `admin.cielon.dev` enforce host
+  // isolation before static assets are served, while `admin.cielon.dev` serves
+  // `/admin/*` and the main edge host serves `/card/*` via `env.ASSETS`.
   "assets": {
     "directory": "public",
     "binding": "ASSETS",
-    "run_worker_first": ["/admin", "/admin/*"]
+    "run_worker_first": ["/admin", "/admin/*", "/card/*"]
   },
   // Browser Run draws each card's still picture (src/card-image.ts).
   "browser": { "binding": "BROWSER" },

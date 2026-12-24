@@ -1827,9 +1827,9 @@ describe("Cielon Pages (MCP + Admin API + isolated pages.cielon.dev)", () => {
     expect(v2SnapBody.page.title).toBe("Committed V2 Title");
     expect(v2SnapBody.page.visibility).toBe("private");
 
-    // [f_6] Wrangler configures run_worker_first for /admin and /admin/* so pages.cielon.dev
-    // never serves the Admin SPA static bundle, while admin.cielon.dev serves /admin/* with headers!
-    expect(wranglerConfigRaw).toMatch(/"run_worker_first"\s*:\s*\[\s*"\/admin"\s*,\s*"\/admin\/\*"\s*\]/);
+    // [f_6] Wrangler configures run_worker_first for /admin, /admin/*, and /card/* so pages.cielon.dev
+    // and admin.cielon.dev enforce strict host isolation before static assets are served!
+    expect(wranglerConfigRaw).toMatch(/"run_worker_first"\s*:\s*\[\s*"\/admin"\s*,\s*"\/admin\/\*"\s*,\s*"\/card\/\*"\s*\]/);
     const fakeAssets: Fetcher = {
       fetch: async (input: RequestInfo | URL) => {
         const u = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
@@ -1845,17 +1845,27 @@ describe("Cielon Pages (MCP + Admin API + isolated pages.cielon.dev)", () => {
             headers: { "content-type": "application/javascript; charset=utf-8" }
           });
         }
+        if (u.pathname === "/card/card-page.js") {
+          return new Response("console.log('card-bundle');", {
+            status: 200,
+            headers: { "content-type": "application/javascript; charset=utf-8" }
+          });
+        }
         return new Response("not found", { status: 404 });
       }
     } as unknown as Fetcher;
     const assetsEnv: Env = { ...customEnv, ASSETS: fakeAssets };
-    for (const blockedPath of ["/admin", "/admin/", "/admin/index.html", "/admin/assets/app.js"]) {
+    for (const blockedPath of ["/admin", "/admin/", "/admin/index.html", "/admin/assets/app.js", "/card/card-page.js"]) {
       const pagesAdminRes = await callPublic(`https://pages.cielon.dev${blockedPath}`, { method: "GET" }, assetsEnv);
       expect(pagesAdminRes.status).toBe(404);
       const bodyText = await pagesAdminRes.text();
       expect(bodyText).not.toContain("admin-root");
       expect(bodyText).not.toContain("admin-bundle");
+      expect(bodyText).not.toContain("card-bundle");
     }
+    const adminCardRes = await callAdmin("https://admin.cielon.dev/card/card-page.js", { method: "GET" }, assetsEnv);
+    expect(adminCardRes.status).toBe(404);
+    expect(await adminCardRes.text()).not.toContain("card-bundle");
     for (const spaPath of ["/admin", "/admin/", "/admin/index.html"]) {
       const adminSpaRes = await callAdmin(`https://admin.cielon.dev${spaPath}`, { method: "GET" }, assetsEnv);
       expect(adminSpaRes.status).toBe(200);

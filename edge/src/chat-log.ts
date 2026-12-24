@@ -164,19 +164,22 @@ const landCheckpoint = (
   sql.exec("DELETE FROM rows WHERE seq <= ?", seqCovered);
   const pruned = before - rowCount(sql);
   const prevSeq = getMeta(sql, "checkpointSeq");
+  const prevRev = getMeta(sql, "checkpointRev");
+  const prevReplaced = getMeta(sql, "checkpointSameSeqReplaced") === "1";
   const resetSeq = getMeta(sql, "resetCheckpointSeq");
-  const resetSeqNum = resetSeq !== undefined ? Number(resetSeq) : undefined;
-  const sameSeqReplaced =
-    (prevSeq !== undefined && prevSeq === String(seqCovered))
-    || (resetSeqNum !== undefined && seqCovered <= resetSeqNum);
+  // Once any prior checkpoint has existed or the room has been reset, bare Range
+  // requests without If-Range are no longer safe (even when seqCovered advances)
+  // because an in-flight downloader of an older revision would splice mismatched halves.
+  const checkpointReplaced =
+    prevReplaced || prevSeq !== undefined || prevRev !== undefined || resetSeq !== undefined;
   const nextRev = crypto.randomUUID();
   setMeta(sql, "seqFloor", String(seqCovered));
   setMeta(sql, "checkpointSeq", String(seqCovered));
   setMeta(sql, "checkpointSize", String(size));
   setMeta(sql, "checkpointAt", String(committedAt));
   setMeta(sql, "checkpointRev", nextRev);
-  setMeta(sql, "checkpointSameSeqReplaced", sameSeqReplaced ? "1" : "0");
-  if (resetSeqNum !== undefined && seqCovered >= resetSeqNum) {
+  setMeta(sql, "checkpointSameSeqReplaced", checkpointReplaced ? "1" : "0");
+  if (resetSeq !== undefined) {
     sql.exec("DELETE FROM meta WHERE key = 'resetCheckpointSeq'");
   }
   return { ok: true, seqFloor: seqCovered, pruned };
