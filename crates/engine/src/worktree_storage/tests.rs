@@ -1592,7 +1592,8 @@ async fn deferred_pending_hibernate_completes_after_lease_drop_even_when_disable
     assert_eq!(
         pending_entry.pending_hibernate,
         Some(PendingHibernate {
-            allow_unmerged: false
+            allow_unmerged: false,
+            force_prune_branch: false,
         })
     );
 
@@ -2981,4 +2982,143 @@ async fn pool_slot_persists_cargo_build_dir_and_injects_sccache_incremental_zero
         Some(stub.to_str().unwrap())
     );
     assert!(!launch_override.env.contains_key("CARGO_INCREMENTAL"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn verify_clean_index_accepts_submodules_and_sparse_and_rejects_hidden_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let sub_src = root.join("sub-src");
+    let repo = root.join("main-repo");
+    fs::create_dir_all(&sub_src).unwrap();
+    fs::create_dir_all(&repo).unwrap();
+
+    // Create a local submodule source repo.
+    git(&sub_src, &["init", "-b", "main"]);
+    fs::write(sub_src.join("lib.txt"), "sub-content\n").unwrap();
+    git(&sub_src, &["add", "."]);
+    git(&sub_src, &["commit", "-m", "sub init"]);
+
+    // Create main repo with committed gitlink (160000) submodule.
+    git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join("README.md"), "# Main\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "main init"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            sub_src.to_str().unwrap(),
+            "deps/sub",
+        ],
+    );
+    git(&repo, &["commit", "-m", "add submodule"]);
+
+    // verify_clean_index must accept the gitlink 160000 entry.
+    let tracked = checkout::verify_clean_index(&repo).expect("gitlink submodule must pass verify_clean_index");
+    assert!(tracked.iter().any(|p| p == Path::new("deps/sub")));
+
+    // Acquiring & releasing a pooled slot in a submodule repo must NOT quarantine the slot!
+    let storage_dir = root.join("storage");
+    fs::create_dir_all(&storage_dir).unwrap();
+    let storage = Storage::new(&storage_dir, "dev-sub");
+    Fixture::attach(
+        &storage,
+        &root,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let worktrees_root = root.join("trees");
+    let slot = storage
+        .acquire_pool_slot(&repo, &worktrees_root, "main", "cielon/sub-task", "sub-task")
+        .await
+        .unwrap()
+        .unwrap();
+    let released = storage
+        .release_pool_slot(&slot.path, true, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        released.released && released.quarantine_reason.is_none(),
+        "submodule repo must not quarantine pooled slot: {released:?}"
+    );
+
+    // Sparse-checkout skip-worktree (`S`) entries must also pass verify_clean_index.
+    let sparse_repo = root.join("sparse-repo");
+    fs::create_dir_all(&sparse_repo).unwrap();
+    git(&sparse_repo, &["init", "-b", "main"]);
+    fs::create_dir_all(sparse_repo.join("a")).unwrap();
+    fs::create_dir_all(sparse_repo.join("b")).unwrap();
+    fs::write(sparse_repo.join("a/one.txt"), "one\n").unwrap();
+    fs::write(sparse_repo.join("b/two.txt"), "two\n").unwrap();
+    git(&sparse_repo, &["add", "."]);
+    git(&sparse_repo, &["commit", "-m", "init sparse"]);
+    git(&sparse_repo, &["sparse-checkout", "init", "--cone"]);
+    git(&sparse_repo, &["sparse-checkout", "set", "a"]);
+    checkout::verify_clean_index(&sparse_repo)
+        .expect("sparse-checkout skip-worktree entries must pass verify_clean_index");
+
+    // Assume-unchanged (`h`) hidden entries MUST still be rejected!
+    git(&sparse_repo, &["update-index", "--assume-unchanged", "a/one.txt"]);
+    assert!(
+        checkout::verify_clean_index(&sparse_repo).is_err(),
+        "assume-unchanged hidden index entries must still be rejected"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn release_pool_slot_with_squash_force_prune_cleans_up_unmerged_branch_and_keeps_recovery_ref() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join("README.md"), "# Squash\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "init"]);
+
+    let storage_dir = root.join("storage");
+    fs::create_dir_all(&storage_dir).unwrap();
+    let storage = Storage::new(&storage_dir, "dev-squash");
+    Fixture::attach(
+        &storage,
+        &root,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let worktrees_root = root.join("trees");
+    let slot = storage
+        .acquire_pool_slot(&repo, &worktrees_root, "main", "cielon/squash-1", "squash-1")
+        .await
+        .unwrap()
+        .unwrap();
+    fs::write(slot.path.join("feat.txt"), "squashed\n").unwrap();
+    git(&slot.path, &["add", "feat.txt"]);
+    git(&slot.path, &["commit", "-m", "feature commit"]);
+
+    // Simulate LandMode::Squash: create a squash commit on main so cielon/squash-1 is NOT an ancestor of main.
+    git(&repo, &["merge", "--squash", "cielon/squash-1"]);
+    git(&repo, &["commit", "-m", "squash land"]);
+
+    let released = storage
+        .release_pool_slot_with_prune(&slot.path, false, false, true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(released.released);
+    assert!(
+        released.branch_pruned,
+        "squash-landed branch must be pruned cleanly"
+    );
+    let entry_id = released.sleeping_entry_id.unwrap();
+    assert!(storage.get(&entry_id).unwrap().branch_pruned);
+    // Local branch is gone, but recovery ref still exists for restore!
+    assert!(checkout::hex_head(&repo, "refs/heads/cielon/squash-1").is_err());
+    assert!(checkout::hex_head(&repo, &format!("refs/cielon/sleep/{entry_id}")).is_ok());
 }

@@ -387,6 +387,7 @@ struct Inner {
     runs: Mutex<HashMap<String, RunHandle>>,
     hubs: Mutex<HashMap<String, broadcast::Sender<JournaledEvent>>>,
     statuses: Mutex<HashMap<String, Session>>,
+    last_activity: Mutex<HashMap<String, chrono::DateTime<Utc>>>,
     sessions_tx: watch::Sender<Vec<Session>>,
     activity_tx: OnceLock<watch::Sender<Vec<Session>>>,
     activity_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -584,6 +585,7 @@ impl SessionsEngine {
                 runs: Mutex::new(HashMap::new()),
                 hubs: Mutex::new(HashMap::new()),
                 statuses: Mutex::new(HashMap::new()),
+                last_activity: Mutex::new(HashMap::new()),
                 sessions_tx,
                 activity_tx: OnceLock::new(),
                 activity_task: Mutex::new(None),
@@ -1196,6 +1198,15 @@ impl SessionsEngine {
             .values()
             .filter(|session| is_active(session))
             .count()
+    }
+
+    pub fn last_activity_at(&self, chat_id: &str) -> Option<chrono::DateTime<Utc>> {
+        lock(&self.inner.last_activity).get(chat_id).copied()
+    }
+
+    #[doc(hidden)]
+    pub fn set_last_activity_at_for_test(&self, chat_id: &str, at: chrono::DateTime<Utc>) {
+        lock(&self.inner.last_activity).insert(chat_id.to_owned(), at);
     }
 
     pub fn any_active(&self) -> bool {
@@ -3109,6 +3120,10 @@ impl Inner {
         (state.count > 0, state.left_at)
     }
 
+    fn note_activity(&self, chat_id: &str) {
+        lock(&self.last_activity).insert(chat_id.to_owned(), Utc::now());
+    }
+
     fn touch_session(&self, chat_id: &str) {
         let _ = self.touch_sessions_and_next_in([chat_id]);
     }
@@ -3327,10 +3342,15 @@ impl Inner {
             match status {
                 SessionStatus::Working if fresh_start || !was_active => {
                     entry.started_at = Some(now);
+                    lock(&self.last_activity).insert(chat_id.to_owned(), now);
                 }
-                SessionStatus::Working | SessionStatus::AwaitingInput => {}
+                SessionStatus::AwaitingInput => {
+                    lock(&self.last_activity).insert(chat_id.to_owned(), now);
+                }
+                SessionStatus::Working => {}
                 SessionStatus::Idle | SessionStatus::Errored => {
                     entry.started_at = None;
+                    lock(&self.last_activity).remove(chat_id);
                 }
             }
             let session = entry.clone();
@@ -4489,6 +4509,7 @@ impl Inner {
             && let Some(h) = runs.remove(chat_id)
         {
             lock(&h.routed_steers).closed = true;
+            lock(&self.last_activity).remove(chat_id);
         }
     }
 }
@@ -7084,6 +7105,7 @@ async fn drive_run(
                     last_waiting = waiting_on.borrow_and_update().clone();
                     self_continued_turn = true;
                     last_stream_activity = tokio::time::Instant::now();
+                    inner.note_activity(&chat_id);
                     entry_id = new_id();
                     segment_started = now_ms();
                     if let Some(turn_state) = lock(&inner.runs)
@@ -7451,6 +7473,38 @@ async fn drive_run(
                         inner.note_message(&chat_id, &folded_text(&folded));
                     }
                     exec_correlator.finalize_turn(&inner.journal, &chat_id, cli_grant_active);
+                    inner.publish(
+                        &chat_id,
+                        &AgentEvent::Done {
+                            status: DoneStatus::Completed,
+                            result: None,
+                            error: None,
+                            session_id: run_session.as_ref().map(|(id, _)| id.clone()),
+                        },
+                    );
+                    inner.journal.flush(&chat_id);
+                    inner.journal.clear_resume_attempts(&chat_id);
+                    if let Some((ledger, turn_state)) = lock(&inner.runs)
+                        .get(&chat_id)
+                        .filter(|h| h.run_id == run_id)
+                        .map(|h| (h.routed_steers.clone(), h.turn_state.clone()))
+                    {
+                        let mut st = lock(&turn_state);
+                        let mut pending = lock(&ledger);
+                        if !pending.entries.is_empty() {
+                            st.generation += 1;
+                            st.active = true;
+                            awaiting_promoted_steered = true;
+                            for steer in pending.entries.iter_mut() {
+                                if steer.turn_gen < st.generation {
+                                    steer.turn_gen = st.generation;
+                                }
+                            }
+                        } else {
+                            st.active = false;
+                            awaiting_promoted_steered = false;
+                        }
+                    }
                     folded.clear();
                     dirty = false;
                     entry_id = new_id();
@@ -7814,6 +7868,7 @@ async fn drive_run(
         }
 
         inner.touch_session(&chat_id);
+        inner.note_activity(&chat_id);
         last_stream_activity = tokio::time::Instant::now();
         if let AgentEvent::InputRequested { request_id, .. } = &event {
             let input_state = lock(&inner.runs).get(&chat_id).map(|h| {

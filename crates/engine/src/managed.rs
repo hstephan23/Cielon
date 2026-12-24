@@ -1547,7 +1547,10 @@ impl Engine {
         let synced = engine.workspace_scope == WorkspaceScope::Synced;
         let mut stop_requested = false;
         let outcome = tokio::select! {
-            result = crate::shutdown_signal() => result.map_err(anyhow::Error::from),
+            result = crate::shutdown_signal() => {
+                cielon_update::transaction::note_trial_interrupted();
+                result.map_err(anyhow::Error::from)
+            }
             _ = stop_rx.recv() => {
                 tracing::info!("background engine stop requested");
                 stop_requested = true;

@@ -1,4 +1,127 @@
-pub use cielon_term_link::remote::*;
+pub use cielon_term_link::remote::{Direct, Relay, TerminalPath, Write};
+
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::task::{Context, Poll};
+
+use futures::Stream;
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use tokio::sync::watch;
+
+use cielon_rpc::RpcError;
+
+struct TrackedRemoteStream {
+    inner: BoxStream<'static, serde_json::Value>,
+    active: Arc<AtomicUsize>,
+    counted: AtomicBool,
+}
+
+impl TrackedRemoteStream {
+    fn new(inner: BoxStream<'static, serde_json::Value>, active: Arc<AtomicUsize>) -> Self {
+        active.fetch_add(1, Ordering::SeqCst);
+        Self {
+            inner,
+            active,
+            counted: AtomicBool::new(true),
+        }
+    }
+
+    fn release(&self) {
+        if self.counted.swap(false, Ordering::SeqCst) {
+            self.active.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Stream for TrackedRemoteStream {
+    type Item = serde_json::Value;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match self.inner.as_mut().poll_next(cx) {
+            Poll::Ready(None) => {
+                self.release();
+                Poll::Ready(None)
+            }
+            other => other,
+        }
+    }
+}
+
+impl Drop for TrackedRemoteStream {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct RemoteTerminals {
+    inner: cielon_term_link::remote::RemoteTerminals,
+    active: Arc<AtomicUsize>,
+}
+
+impl RemoteTerminals {
+    pub fn any_open(&self) -> bool {
+        self.active.load(Ordering::Acquire) > 0
+    }
+
+    pub fn send(
+        &self,
+        relay: &Arc<dyn Relay>,
+        target: &str,
+        terminal_id: &str,
+        write: Write,
+    ) -> Result<(), RpcError> {
+        self.inner.send(relay, target, terminal_id, write)
+    }
+
+    pub fn ended(&self, target: &str, terminal_id: &str) {
+        self.inner.ended(target, terminal_id)
+    }
+
+    #[doc(hidden)]
+    pub fn direct_attached(&self, target: &str, terminal_id: &str) -> bool {
+        self.inner.direct_attached(target, terminal_id)
+    }
+
+    pub async fn subscribe(
+        &self,
+        relay: Arc<dyn Relay>,
+        direct: Option<Arc<dyn Direct>>,
+        target: &str,
+        terminal_id: &str,
+        after_seq: u64,
+        host_replies: bool,
+    ) -> Result<BoxStream<'static, serde_json::Value>, RpcError> {
+        self.subscribe_tracked(relay, direct, target, terminal_id, after_seq, host_replies)
+            .await
+            .map(|(events, _)| events)
+    }
+
+    pub async fn subscribe_tracked(
+        &self,
+        relay: Arc<dyn Relay>,
+        direct: Option<Arc<dyn Direct>>,
+        target: &str,
+        terminal_id: &str,
+        after_seq: u64,
+        host_replies: bool,
+    ) -> Result<
+        (
+            BoxStream<'static, serde_json::Value>,
+            watch::Receiver<TerminalPath>,
+        ),
+        RpcError,
+    > {
+        let (stream, path) = self
+            .inner
+            .subscribe_tracked(relay, direct, target, terminal_id, after_seq, host_replies)
+            .await?;
+        let tracked = TrackedRemoteStream::new(stream, self.active.clone()).boxed();
+        Ok((tracked, path))
+    }
+}
 
 #[cfg(all(test, unix))]
 mod tests {
@@ -223,10 +346,14 @@ mod tests {
         let host = Host::new();
         host.set_direct(true);
         let mut viewer = Viewer::open(&host).await;
+        let hub = viewer.hub.clone();
+        assert!(hub.any_open(), "subscribed remote terminal must report any_open()");
         viewer.type_line("echo d''irect-$((1+1))\n");
         viewer.until("direct-2").await;
         assert_eq!(host.relay_writes.load(Ordering::SeqCst), 0);
         viewer.assert_contiguous();
+        drop(viewer);
+        assert!(!hub.any_open(), "dropped remote terminal must clear any_open()");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

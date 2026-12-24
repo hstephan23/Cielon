@@ -4648,7 +4648,42 @@ const NO_PROMPT_MODES: [&str; 7] = [
     "full-access",
 ];
 
-const ASKING_MODES: [&str; 1] = ["default"];
+const ASKING_MODES: [&str; 3] = ["default", "ask", "normal"];
+
+fn is_permissive_mode(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    NO_PROMPT_MODES
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case(value))
+        || lower.contains("bypass")
+        || lower.contains("yolo")
+        || lower.contains("full-access")
+        || lower.contains("full_access")
+        || lower.contains("danger")
+        || lower.contains("dontask")
+        || lower.contains("dont_ask")
+        || lower.contains("dont-ask")
+        || lower.contains("unrestricted")
+        || lower.contains("allow-all")
+        || lower.contains("allow_all")
+}
+
+fn is_auto_mode(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "auto" | "auto_edit" | "auto-edit" | "accept-edits" | "accept_edits" | "acceptedits"
+    )
+}
+
+fn pick_asking_mode<'a>(available: &[&'a str]) -> Option<&'a str> {
+    ASKING_MODES.into_iter().find_map(|want| {
+        available
+            .iter()
+            .copied()
+            .find(|v| v.eq_ignore_ascii_case(want))
+    })
+}
 
 fn config_option_sets(
     harness: HarnessId,
@@ -4657,12 +4692,12 @@ fn config_option_sets(
     efforts: &[&'static str],
     model_options: &serde_json::Map<String, Value>,
     access: AccessMode,
-) -> Vec<(String, Value)> {
+) -> Result<Vec<(String, Value)>, HarnessError> {
     let Some(options) = session_response
         .get("configOptions")
         .and_then(Value::as_array)
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let window = model_options.get("contextWindow").and_then(Value::as_str);
     let mut sets = Vec::new();
@@ -4695,16 +4730,39 @@ fn config_option_sets(
             ("select", Some("mode"))
                 if access == AccessMode::Auto && harness == HarnessId::Antigravity =>
             {
-                ["auto"]
-                    .into_iter()
-                    .chain(ASKING_MODES)
-                    .find(|v| available.contains(v))
-                    .map(|v| Value::String(v.to_owned()))
+                let picked = available
+                    .iter()
+                    .copied()
+                    .find(|v| v.eq_ignore_ascii_case("auto"))
+                    .or_else(|| pick_asking_mode(&available))
+                    .map(|v| Value::String(v.to_owned()));
+                if picked.is_none()
+                    && let Some(cur) = current.and_then(Value::as_str)
+                    && is_permissive_mode(cur)
+                {
+                    return Err(HarnessError::Protocol(format!(
+                        "agent started in permissive mode {cur:?} and offers no asking mode ({}) for {}",
+                        ASKING_MODES.join(", "),
+                        access.label()
+                    )));
+                }
+                picked
             }
-            ("select", Some("mode")) => ASKING_MODES
-                .into_iter()
-                .find(|v| available.contains(v))
-                .map(|v| Value::String(v.to_owned())),
+            ("select", Some("mode")) => {
+                let picked = pick_asking_mode(&available).map(|v| Value::String(v.to_owned()));
+                if picked.is_none()
+                    && let Some(cur) = current.and_then(Value::as_str)
+                    && (is_permissive_mode(cur)
+                        || (access == AccessMode::Supervised && is_auto_mode(cur)))
+                {
+                    return Err(HarnessError::Protocol(format!(
+                        "agent started in permissive mode {cur:?} and offers no asking mode ({}) for {}",
+                        ASKING_MODES.join(", "),
+                        access.label()
+                    )));
+                }
+                picked
+            }
             ("select", Some("thought_level")) => efforts
                 .iter()
                 .find(|c| available.contains(*c))
@@ -4739,7 +4797,7 @@ fn config_option_sets(
             sets.push((config_id.to_owned(), payload));
         }
     }
-    sets
+    Ok(sets)
 }
 
 enum SubagentObserver {
@@ -6285,7 +6343,7 @@ async fn select_session_config(
         &efforts,
         &request.model_options,
         rules.access,
-    );
+    )?;
     let deferred = matches!(rules.harness, HarnessId::Devin | HarnessId::Antigravity)
         && sets
             .iter()
@@ -6376,7 +6434,7 @@ async fn select_session_config(
             &efforts,
             &request.model_options,
             rules.access,
-        );
+        )?;
         sets.retain(|(id, _)| !is_model_config_option(&options_snapshot, id));
         for mode_set in std::mem::take(&mut initial_mode_sets) {
             if !sets.iter().any(|(id, _)| id == &mode_set.0) {
@@ -9190,7 +9248,8 @@ mod tests {
                 &[],
                 &serde_json::Map::new(),
                 AccessMode::Auto
-            ),
+            )
+            .unwrap(),
             vec![("mode".into(), json!({ "value": "auto" }))]
         );
         assert_eq!(
@@ -9201,7 +9260,8 @@ mod tests {
                 &[],
                 &serde_json::Map::new(),
                 AccessMode::Supervised
-            ),
+            )
+            .unwrap(),
             vec![]
         );
         let grok_session = json!({
@@ -9221,7 +9281,8 @@ mod tests {
                 &[],
                 &serde_json::Map::new(),
                 AccessMode::Auto
-            ),
+            )
+            .unwrap(),
             vec![("mode".into(), json!({ "value": "default" }))]
         );
 
@@ -10099,7 +10160,8 @@ mod tests {
                 &["medium"],
                 &no_opts,
                 full
-            ),
+            )
+            .unwrap(),
             vec![
                 ("model".to_owned(), json!({ "value": "claude-opus-5" })),
                 ("effort".to_owned(), json!({ "value": "medium" })),
@@ -10113,7 +10175,8 @@ mod tests {
                 &["xhigh", "max"],
                 &no_opts,
                 full
-            ),
+            )
+            .unwrap(),
             vec![("effort".to_owned(), json!({ "value": "max" }))]
         );
         let mut opts = serde_json::Map::new();
@@ -10127,7 +10190,8 @@ mod tests {
                 &["high"],
                 &opts,
                 full
-            ),
+            )
+            .unwrap(),
             vec![
                 ("model".to_owned(), json!({ "value": "claude-opus-5[1m]" })),
                 (
@@ -10144,7 +10208,8 @@ mod tests {
                 &["high"],
                 &no_opts,
                 full
-            ),
+            )
+            .unwrap(),
             Vec::new()
         );
         assert_eq!(
@@ -10155,7 +10220,8 @@ mod tests {
                 &[],
                 &no_opts,
                 full
-            ),
+            )
+            .unwrap(),
             Vec::new()
         );
         assert_eq!(
@@ -10166,7 +10232,8 @@ mod tests {
                 &["high"],
                 &no_opts,
                 full
-            ),
+            )
+            .unwrap(),
             Vec::new()
         );
     }
@@ -10558,7 +10625,7 @@ mod tests {
         let no_opts = serde_json::Map::new();
         let full = AccessMode::FullAccess;
         assert_eq!(
-            config_option_sets(HarnessId::Codex, &codex, None, &[], &no_opts, full),
+            config_option_sets(HarnessId::Codex, &codex, None, &[], &no_opts, full).unwrap(),
             vec![("mode".to_owned(), json!({ "value": "agent-full-access" }))]
         );
     }
@@ -10592,6 +10659,7 @@ mod tests {
                 &opts,
                 access,
             )
+            .unwrap()
         };
         let mode = |value: &str| vec![("mode".to_owned(), json!({ "value": value }))];
         assert_eq!(sets("default", AccessMode::FullAccess), mode("yolo"));
@@ -10600,6 +10668,95 @@ mod tests {
             assert_eq!(sets("yolo", access), mode("default"), "{access:?}");
             assert_eq!(sets("auto_edit", access), mode("default"), "{access:?}");
         }
+    }
+
+    #[test]
+    fn config_option_sets_fails_closed_when_permissive_without_asking_mode_and_recognizes_ask_normal() {
+        let no_opts = serde_json::Map::new();
+        let make = |current: &str, values: &[&str]| {
+            json!({
+                "sessionId": "s-fc",
+                "configOptions": [{
+                    "id": "mode",
+                    "category": "mode",
+                    "type": "select",
+                    "currentValue": current,
+                    "options": values.iter().map(|v| json!({ "value": v })).collect::<Vec<_>>(),
+                }],
+            })
+        };
+
+        // Starts in bypass/permissive mode with no asking mode offered -> must fail closed!
+        for current in ["bypassPermissions", "yolo", "full-access", "agent-full-access"] {
+            for access in [AccessMode::Supervised, AccessMode::AutoAcceptEdits] {
+                let err = config_option_sets(
+                    HarnessId::Antigravity,
+                    &make(current, &[current, "plan"]),
+                    None,
+                    &[],
+                    &no_opts,
+                    access,
+                )
+                .unwrap_err();
+                assert!(
+                    err.to_string().contains("permissive mode"),
+                    "expected permissive mode error for {current}/{access:?}, got {err}"
+                );
+            }
+        }
+
+        // Supervised also fails closed if started in auto_edit with no asking mode.
+        assert!(
+            config_option_sets(
+                HarnessId::Antigravity,
+                &make("auto_edit", &["auto_edit", "yolo"]),
+                None,
+                &[],
+                &no_opts,
+                AccessMode::Supervised,
+            )
+            .is_err()
+        );
+
+        // Recognizes "ask" and "normal" as asking modes when "default" is absent.
+        assert_eq!(
+            config_option_sets(
+                HarnessId::Grok,
+                &make("yolo", &["ask", "yolo"]),
+                None,
+                &[],
+                &no_opts,
+                AccessMode::Supervised,
+            )
+            .unwrap(),
+            vec![("mode".to_owned(), json!({ "value": "ask" }))]
+        );
+        assert_eq!(
+            config_option_sets(
+                HarnessId::Grok,
+                &make("bypassPermissions", &["normal", "bypassPermissions"]),
+                None,
+                &[],
+                &no_opts,
+                AccessMode::Supervised,
+            )
+            .unwrap(),
+            vec![("mode".to_owned(), json!({ "value": "normal" }))]
+        );
+
+        // Safe non-permissive current mode (e.g. read-only / plan) without asking mode stays Ok.
+        assert_eq!(
+            config_option_sets(
+                HarnessId::Codex,
+                &make("read-only", &["read-only", "agent"]),
+                None,
+                &[],
+                &no_opts,
+                AccessMode::Supervised,
+            )
+            .unwrap(),
+            Vec::new()
+        );
     }
 
     fn antigravity_signed_in_catalog() -> Value {

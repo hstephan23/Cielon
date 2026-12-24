@@ -55,7 +55,7 @@ struct LiveTerminal {
     process_id: u32,
     shell_pid: Option<u32>,
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
-    writer: Option<Box<dyn Write + Send>>,
+    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
     #[cfg(windows)]
     reader_thread: Option<std::thread::JoinHandle<()>>,
@@ -498,7 +498,7 @@ impl Terminals {
             process_id: child.process_id().expect("ConPTY child has a process id"),
             shell_pid: child.process_id(),
             master: Some(master),
-            writer: Some(writer),
+            writer: Arc::new(Mutex::new(Some(writer))),
             killer,
             #[cfg(windows)]
             reader_thread: None,
@@ -683,17 +683,20 @@ impl Terminals {
             return Err(EngineError::Other("Terminal input is too large".into()));
         }
         let session = self.session(terminal_id)?;
-        let mut session = lock(&session);
-        if session.exited {
-            return Err(EngineError::Other("Terminal has exited".into()));
-        }
-        session.last_active_at = std::time::Instant::now();
-        let writer = session
-            .writer
+        let writer_slot = {
+            let mut session = lock(&session);
+            if session.exited {
+                return Err(EngineError::Other("Terminal has exited".into()));
+            }
+            session.last_active_at = std::time::Instant::now();
+            session.writer.clone()
+        };
+        let mut guard = lock(&writer_slot);
+        let writer = guard
             .as_mut()
             .ok_or_else(|| EngineError::Other("Terminal has exited".into()))?;
         writer
-            .write_all(&bytes)
+            .write_all(bytes)
             .and_then(|_| writer.flush())
             .map_err(|e| EngineError::Other(format!("Terminal write failed: {e}")))
     }
@@ -775,7 +778,9 @@ impl Terminals {
     }
 
     pub fn any_open(&self) -> bool {
-        !lock(&self.inner.sessions).is_empty()
+        lock(&self.inner.sessions)
+            .values()
+            .any(|session| !lock(session).exited)
     }
 
     pub fn shutdown(&self) {
@@ -839,12 +844,9 @@ async fn pump_output(
         let mut session = lock(&session);
         let update = session.programs.feed(&buffer);
         let answers = session.replies.feed(&buffer);
-        if !answers.is_empty()
-            && session.host_answers()
-            && let Some(writer) = session.writer.as_mut()
-            && let Err(error) = writer.write_all(&answers).and_then(|_| writer.flush())
-        {
-            tracing::debug!(%error, "terminal query answer failed");
+        let mut replies_to_write: Vec<Vec<u8>> = Vec::new();
+        if !answers.is_empty() && session.host_answers() {
+            replies_to_write.push(answers);
         }
         if update.queries > 0 && session.support_window.elapsed() >= SUPPORT_WINDOW {
             session.support_window = std::time::Instant::now();
@@ -852,18 +854,25 @@ async fn pump_output(
         }
         if update.queries > 0 && session.support_replies < MAX_SUPPORT_REPLIES {
             session.support_replies += 1;
-            if let Some(writer) = session.writer.as_mut()
-                && let Err(error) = writer.write_all(SUPPORT_REPLY).and_then(|_| writer.flush())
-            {
-                tracing::debug!(%error, "program status detection reply failed");
-            }
+            replies_to_write.push(SUPPORT_REPLY.to_vec());
         }
+        let writer_slot = (!replies_to_write.is_empty()).then(|| session.writer.clone());
         let seq = session.next_seq();
         session.emit(TerminalEvent::Data {
             seq,
             data: BASE64.encode(&buffer),
         });
         drop(session);
+        if let Some(writer_slot) = writer_slot
+            && let Ok(mut guard) = writer_slot.try_lock()
+            && let Some(writer) = guard.as_mut()
+        {
+            for payload in replies_to_write {
+                if let Err(error) = writer.write_all(&payload).and_then(|_| writer.flush()) {
+                    tracing::debug!(%error, "terminal reply write failed");
+                }
+            }
+        }
         if update.changed
             && let Some(terminals) = terminals.upgrade()
         {
@@ -947,13 +956,13 @@ async fn pump_output(
                 }
                 #[cfg(not(windows))]
                 {
-                    let (master, writer) = {
+                    let (master, writer_slot) = {
                         let mut session = lock(&session);
-                        (session.master.take(), session.writer.take())
+                        (session.master.take(), session.writer.clone())
                     };
                     let _ = tokio::task::spawn_blocking(move || {
-                        drop(writer);
                         drop(master);
+                        drop(lock(&writer_slot).take());
                     }).await;
                 }
             }
@@ -1076,7 +1085,9 @@ mod windows_tests {
             {
                 let live = super::lock(&session);
                 assert!(
-                    live.master.is_none() && live.writer.is_none() && live.reader_thread.is_none()
+                    live.master.is_none()
+                        && super::lock(&live.writer).is_none()
+                        && live.reader_thread.is_none()
                 );
                 assert!(!live.cleanup.as_ref().unwrap().wait(Duration::ZERO));
             }
@@ -1741,5 +1752,124 @@ mod initial_command_tests {
         assert_eq!(terminal_event_seq(&first_after), last_seen + 1);
 
         terminals.close(&session.id).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn exited_terminal_does_not_count_as_any_open() {
+        let root = tempfile::tempdir().unwrap();
+        let terminals = Terminals::new();
+        let session = terminals
+            .open_session(
+                root.path().to_str().unwrap(),
+                80,
+                24,
+                Some("/bin/sh"),
+                &HashMap::new(),
+                Some("exit 0"),
+            )
+            .unwrap();
+        let mut rx = terminals.subscribe(&session.id, None).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(event) = rx.recv().await {
+                if matches!(event, TerminalEvent::Exit { .. }) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("terminal exited");
+
+        // The exited terminal remains in the replay map for 30 min, but must NOT report `any_open()`.
+        assert!(
+            terminals.session(&session.id).is_ok(),
+            "exited terminal stays in replay map"
+        );
+        assert!(
+            !terminals.any_open(),
+            "exited terminals retained for replay must not block update quiescence"
+        );
+        terminals.close(&session.id).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn write_bytes_on_stopped_pty_does_not_deadlock_resize_status_or_close() {
+        let root = tempfile::tempdir().unwrap();
+        let terminals = Terminals::new();
+        let session = terminals
+            .open_with_shell(root.path().to_str().unwrap(), 80, 24, Some("/bin/sh"))
+            .unwrap();
+        let mut rx = terminals.subscribe(&session.id, None).unwrap();
+        terminals
+            .write_bytes(&session.id, b"echo pty_ready\n")
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut text = String::new();
+            while let Some(ev) = rx.recv().await {
+                if let TerminalEvent::Data { data, .. } = ev {
+                    if let Ok(bytes) = BASE64.decode(data) {
+                        text.push_str(&String::from_utf8_lossy(&bytes));
+                        if text.contains("pty_ready") {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("shell ready");
+
+        let pid = lock(&terminals.session(&session.id).unwrap())
+            .shell_pid
+            .expect("shell pid") as libc::pid_t;
+        // Stop the child process so it stops reading from the PTY slave and the kernel buffer fills.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+
+        let writer_terminals = terminals.clone();
+        let writer_id = session.id.clone();
+        let writes_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writes_started_bg = writes_started.clone();
+        let writer_thread = std::thread::spawn(move || {
+            let chunk = vec![b'x'; 16 * 1024];
+            writes_started_bg.store(true, std::sync::atomic::Ordering::SeqCst);
+            for _ in 0..64 {
+                if writer_terminals.write_bytes(&writer_id, &chunk).is_err() {
+                    break;
+                }
+            }
+        });
+
+        while !writes_started.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Give the writer thread a moment to saturate the PTY buffer and block inside write_all.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        // resize, status, and close MUST NOT deadlock on Mutex<LiveTerminal>!
+        let resize_terminals = terminals.clone();
+        let resize_id = session.id.clone();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::task::spawn_blocking(move || {
+                resize_terminals.resize(&resize_id, 100, 30).unwrap();
+                let st = resize_terminals.status(&resize_id).unwrap();
+                assert!(!st.exited);
+                resize_terminals.close(&resize_id).unwrap();
+            }),
+        )
+        .await
+        .expect("resize/status/close must not deadlock while write_bytes blocks on full PTY")
+        .unwrap();
+
+        // Resume any stopped process just in case, then verify writer thread unblocked cleanly.
+        let _ = unsafe { libc::kill(pid, libc::SIGCONT) };
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            tokio::task::spawn_blocking(move || writer_thread.join().unwrap()),
+        )
+        .await
+        .expect("writer thread unblocks after close")
+        .unwrap();
     }
 }

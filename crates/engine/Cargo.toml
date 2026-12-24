@@ -69,7 +69,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 
 [dev-dependencies]
 tracing-subscriber.workspace = true
-cielon-harness = { workspace = true, features = ["installer-fixture"] }
+cielon-harness = { workspace = true, features = ["installer-fixture", "test-rig"] }
 tokio = { workspace = true, features = ["test-util"] }
 zip.workspace = true
 tokio-tungstenite.workspace = true

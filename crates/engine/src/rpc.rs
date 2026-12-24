@@ -14483,6 +14483,9 @@ mod m3_tests {
             allow_file_write,
             allow_terminal,
             owner_only_approvals: true,
+            control_grant_id: None,
+            expires_at: None,
+            host_device_id: None,
         }
     }
 
@@ -17050,6 +17053,9 @@ mod m3_tests {
                 allow_file_write: false,
                 allow_terminal: false,
                 owner_only_approvals: true,
+                control_grant_id: None,
+                expires_at: None,
+                host_device_id: None,
             }),
         ] {
             let err = cielon_rpc::with_caller(

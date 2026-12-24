@@ -371,6 +371,43 @@ impl Delegations {
             })
     }
 
+    /// Cancels and unqueues any open delegated tasks associated with a discarded MissionBoard task
+    /// (matched either by queued slot metadata or by child chat id) so an `awaiting_slot` task
+    /// cannot later promote and launch after the board task was cancelled.
+    pub fn cancel_for_mission_task(
+        &self,
+        mission_owner_id: &str,
+        mission_task_id: &str,
+        child_chat_ids: &[&str],
+    ) -> usize {
+        self.update(|state| {
+            let now = Utc::now();
+            let mut matched_ids = Vec::new();
+            for task in state.tasks.iter_mut() {
+                if !task.is_open() {
+                    continue;
+                }
+                let matches_queued = state.queued_commands.get(&task.task_id).is_some_and(|cmd| {
+                    cmd.mission_owner_id.as_deref() == Some(mission_owner_id)
+                        && cmd.mission_task_id.as_deref() == Some(mission_task_id)
+                });
+                let matches_child = child_chat_ids.contains(&task.child_chat_id.as_str());
+                if matches_queued || matches_child {
+                    task.status = DelegatedStatus::Cancelled;
+                    task.settled_at = Some(now);
+                    task.awaiting_slot = false;
+                    task.delivery_state = DeliveryState::Disposed;
+                    task.updated_at = now;
+                    matched_ids.push(task.task_id.clone());
+                }
+            }
+            for id in &matched_ids {
+                state.queued_commands.remove(id);
+            }
+            matched_ids.len()
+        })
+    }
+
     pub fn make_async(&self, parent: &str, task_id: &str) -> bool {
         self.owned(parent, task_id).is_some()
             && self
@@ -747,8 +784,10 @@ impl Supervisor {
                 if row.is_some_and(|r| !r.background_tasks.is_empty() || r.waiting.is_some()) {
                     continue;
                 }
-                let last_touch = row
-                    .map(|r| r.updated_at)
+                let last_touch = self
+                    .sessions
+                    .last_activity_at(&task.child_chat_id)
+                    .or_else(|| row.map(|r| r.updated_at))
                     .or_else(|| lock(&self.tasks.inner.last_live).get(&task.task_id).copied())
                     .unwrap_or(task.updated_at);
                 let idle_for = (now - last_touch).num_seconds();
@@ -757,7 +796,6 @@ impl Supervisor {
                         .get(&task.task_id)
                         .is_some_and(|at| (now - *at).num_seconds() < stall_secs);
                     if !recently_notified {
-                        lock(&self.tasks.inner.stalled).insert(task.task_id.clone(), now);
                         stalled_by_parent
                             .entry(task.parent_chat_id.clone())
                             .or_default()
@@ -769,6 +807,12 @@ impl Supervisor {
                 if !self.sessions.turn_in_flight(&parent)
                     && !lock(&self.tasks.inner.waking).contains(&parent)
                 {
+                    {
+                        let mut stalled = lock(&self.tasks.inner.stalled);
+                        for task in &stalled_tasks {
+                            stalled.insert(task.task_id.clone(), now);
+                        }
+                    }
                     let held = self.tasks.held_for(&parent);
                     self.deliver(&parent, WakeKind::Anomaly, stalled_tasks, held);
                 }
@@ -1866,5 +1910,179 @@ mod tests {
         let stopped = reopened.stop_parent("parent", Some("t1"));
         assert!(stopped.iter().any(|t| t.task_id == t5.task_id && t.awaiting_slot));
         assert!(reopened.take_slot_command(&t5.task_id).is_none());
+    }
+
+    #[tokio::test]
+    async fn stall_watchdog_uses_real_activity_not_heartbeat_and_defers_stalled_mark_while_parent_busy() {
+        use cielon_harness::scripted::{Gate, ScriptedHarness, TurnScript};
+
+        let dir = tempfile::tempdir().unwrap();
+        let parent_gate = Gate::new();
+        let worker_gate = Gate::new();
+        let harness = Arc::new(
+            ScriptedHarness::as_claude()
+                .with_id(HarnessId::Mock)
+                .push_turn(
+                    TurnScript::new()
+                        .emit(cielon_proto::AgentEvent::SessionStarted {
+                            harness: HarnessId::Mock,
+                            model: "mock".into(),
+                            tools: Vec::new(),
+                            cwd: dir.path().to_string_lossy().into_owned(),
+                            session_id: "s-nav".into(),
+                            assistant_message_id: "a-nav".into(),
+                        })
+                        .wait_for_gate(parent_gate.clone())
+                        .emit_done(DoneStatus::Completed),
+                )
+                .push_turn(
+                    TurnScript::new()
+                        .emit(cielon_proto::AgentEvent::SessionStarted {
+                            harness: HarnessId::Mock,
+                            model: "mock".into(),
+                            tools: Vec::new(),
+                            cwd: dir.path().to_string_lossy().into_owned(),
+                            session_id: "s-worker".into(),
+                            assistant_message_id: "a-worker".into(),
+                        })
+                        .wait_for_gate(worker_gate.clone())
+                        .emit_done(DoneStatus::Completed),
+                ),
+        );
+        let registry = Arc::new(crate::HarnessRegistry::new());
+        registry.register(harness);
+        let core = crate::EngineCore::assemble(dir.path(), registry, HarnessId::Mock, None).unwrap();
+
+        let mut nav_settings = core.navigator.settings();
+        nav_settings.stall_timeout_secs = 30;
+        core.navigator.set_settings(nav_settings).unwrap();
+
+        core.workspace
+            .create_chat_hosted_with_kind(
+                "nav-stall",
+                None,
+                Some(&core.device_id),
+                None,
+                None,
+                Some(dir.path().to_string_lossy().into_owned()),
+                None,
+                None,
+                cielon_proto::ChatKind::Navigator,
+                Some(cielon_proto::NavigatorConfig::default()),
+            )
+            .unwrap();
+        core.workspace
+            .create_chat_with_parent(
+                "worker-stall",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(dir.path().to_string_lossy().into_owned()),
+                Some("nav-stall".into()),
+            )
+            .unwrap();
+
+        let req = |prompt: &str| cielon_proto::RunRequest {
+            mcp: None,
+            prompt: prompt.into(),
+            harness: Some(HarnessId::Mock),
+            model: None,
+            reasoning: None,
+            model_options: Default::default(),
+            cwd: dir.path().to_string_lossy().into_owned(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+            auto_approve: true,
+            access: cielon_proto::AccessMode::FullAccess,
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            resume: None,
+            attachments: Vec::new(),
+            worktree: None,
+            env: Default::default(),
+            extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
+        };
+
+        // Start BOTH parent Navigator turn and worker turn so both are in-flight.
+        core.sessions
+            .dispatch("nav-stall", HarnessId::Mock, req("plan"), None)
+            .await
+            .unwrap();
+        parent_gate.wait_entered().await;
+
+        core.sessions
+            .dispatch("worker-stall", HarnessId::Mock, req("work"), None)
+            .await
+            .unwrap();
+        worker_gate.wait_entered().await;
+
+        let task = core
+            .sessions
+            .delegations()
+            .register(NewTask {
+                parent_chat_id: "nav-stall".into(),
+                parent_turn_id: "t1".into(),
+                child_chat_id: "worker-stall".into(),
+                target_device_id: core.device_id.clone(),
+                message_id: "m-w1".into(),
+                harness: HarnessId::Mock,
+                model: None,
+                title: "Wedged worker".into(),
+                mode: DelegationMode::Async,
+                completion_wake: CompletionWake::Always,
+                baseline: DelegationBaseline::default(),
+            })
+            .unwrap();
+
+        let sup = Supervisor {
+            tasks: core.sessions.delegations().clone(),
+            doc_host: core.doc_host.clone(),
+            workspace: core.workspace.clone(),
+            sessions: core.sessions.clone(),
+            navigator: Some(core.navigator.clone()),
+        };
+
+        let chats = core.workspace.read_chats().unwrap();
+        let mut sessions_snap = core.sessions.watch_sessions().borrow().clone();
+        // Keep session row `updated_at` brand-new (simulating 25s live_heartbeat!),
+        // while real stream activity `last_activity_at` is 90s old (> 30s stall_timeout_secs).
+        for s in &mut sessions_snap {
+            if s.chat_id == "worker-stall" {
+                s.updated_at = Utc::now();
+            }
+        }
+        core.sessions
+            .set_last_activity_at_for_test("worker-stall", Utc::now() - chrono::Duration::seconds(90));
+
+        // 1. First look() marks task Running AND sees stall while parent IS busy (`turn_in_flight`).
+        //    It MUST NOT insert into `stalled` yet, so the alert isn't suppressed for a full window!
+        sup.look(&sessions_snap, &chats).await;
+        assert!(core.sessions.turn_in_flight("nav-stall"));
+        assert!(
+            !lock(&sup.tasks.inner.stalled).contains_key(&task.task_id),
+            "Supervisor::look must not mark task stalled while parent turn is in flight"
+        );
+
+        // 2. Release parent Navigator turn so parent becomes idle.
+        parent_gate.open();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while core.sessions.turn_in_flight("nav-stall") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("nav-stall finishes turn");
+
+        // 3. Next look() sees `!turn_in_flight("nav-stall")`, marks `stalled`, and queues Anomaly wake!
+        sup.look(&sessions_snap, &chats).await;
+        assert!(
+            lock(&sup.tasks.inner.stalled).contains_key(&task.task_id),
+            "wedged local worker must trip stall_timeout_secs despite fresh live_heartbeat updated_at"
+        );
+
+        worker_gate.open();
+        core.shutdown().await;
     }
 }

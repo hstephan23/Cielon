@@ -3552,7 +3552,8 @@ fn apply_locked_inner(
     // blocked rollback is still recovered or preserved.
     cleanup_installation_directory(directory, packaged_update.then_some(version.as_str()));
     refresh_installer_version(directory, &version);
-    let _ = std::fs::write(directory.join(VERSION_FILE), &version);
+    let _ = write_durable_file(&directory.join(VERSION_FILE), version.as_bytes());
+    super::transaction::clear_windows_commit_marker(directory);
     if relaunch {
         std::process::Command::new(&installed)
             .args(["--wait-for-exit", &std::process::id().to_string()])
@@ -3658,7 +3659,18 @@ pub(super) fn commit_trial(incoming: &Path, directory: &Path, version: &str) -> 
         }
     }
     let backup = directory.join(BACKUP);
+    // Durably record incoming's SHA-256 + target version BEFORE swapping `cielon.exe` so a crash
+    // between the executable swap and `VERSION_FILE` write still identifies `cielon.exe` as
+    // `version` and settles cleanly instead of rolling back old SQLite snapshots under `version`.
+    if let Err(err) = super::transaction::write_windows_commit_marker(directory, incoming, version)
+    {
+        if outcome == InstalledVersionFiles::MovedFromStage {
+            let _ = restore_staged_version_files(incoming, directory, version);
+        }
+        return Err(err);
+    }
     if let Err(err) = super::transaction::rename_replacing(&installed, &backup) {
+        super::transaction::clear_windows_commit_marker(directory);
         if outcome == InstalledVersionFiles::MovedFromStage {
             let _ = restore_staged_version_files(incoming, directory, version);
         }
@@ -3667,6 +3679,7 @@ pub(super) fn commit_trial(incoming: &Path, directory: &Path, version: &str) -> 
     if let Err(err) = super::transaction::rename_replacing(incoming, &installed) {
         super::transaction::rename_replacing(&backup, &installed)
             .context("restoring the previous executable after a failed update")?;
+        super::transaction::clear_windows_commit_marker(directory);
         if outcome == InstalledVersionFiles::MovedFromStage {
             let _ = restore_staged_version_files(incoming, directory, version);
         }
@@ -3676,8 +3689,10 @@ pub(super) fn commit_trial(incoming: &Path, directory: &Path, version: &str) -> 
         commit_moved_version_files(incoming, directory, version)
             .map_err(CommitMovedError::into_anyhow)?;
     }
+    write_durable_file(&directory.join(VERSION_FILE), version.as_bytes())
+        .context("recording the installed version")?;
+    super::transaction::clear_windows_commit_marker(directory);
     refresh_installer_version(directory, version);
-    std::fs::write(directory.join(VERSION_FILE), version).context("recording the installed version")?;
     Ok(())
 }
 
@@ -3898,10 +3913,7 @@ fn swap_into_place(staged: &Path, installed: &Path) -> anyhow::Result<()> {
 }
 
 pub(super) fn installed_version(directory: &Path) -> Option<String> {
-    std::fs::read_to_string(directory.join(VERSION_FILE))
-        .ok()
-        .map(|version| version.trim().to_owned())
-        .filter(|version| !version.is_empty())
+    super::transaction::resolve_windows_installed_version(directory)
 }
 
 pub fn wait_for_exit(pid: u32) -> anyhow::Result<()> {
@@ -6047,5 +6059,42 @@ mod tests {
             "return { state = 'only-backup' }",
             "when beta\\<version> is absent, recovery must restore the backup rather than discarding it"
         );
+    }
+
+    #[test]
+    fn commit_trial_writes_version_file_atomically_and_recovers_mid_swap_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let installed = dir.path().join("cielon.exe");
+        let stage = dir.path().join(".cielon-update-trial-commit");
+        std::fs::create_dir_all(&stage).unwrap();
+        let incoming = stage.join("cielon.exe");
+        std::fs::write(&installed, b"old-exe-1.0.0").unwrap();
+        std::fs::write(&incoming, b"new-exe-2.0.0").unwrap();
+        write_durable_file(&dir.path().join(VERSION_FILE), b"1.0.0").unwrap();
+
+        commit_trial(&incoming, dir.path(), "2.0.0").unwrap();
+        assert_eq!(std::fs::read(&installed).unwrap(), b"new-exe-2.0.0");
+        assert_eq!(installed_version(dir.path()).as_deref(), Some("2.0.0"));
+        assert!(!dir.path().join(super::transaction::WINDOWS_COMMIT_MARKER).exists());
+
+        // Simulate a crash strictly between exe swap and VERSION_FILE update:
+        // commit marker holds 3.0.0 hash, cielon.exe already holds 3.0.0 bytes,
+        // while VERSION_FILE still holds 2.0.0.
+        let stage2 = dir.path().join(".cielon-update-trial-crash");
+        std::fs::create_dir_all(&stage2).unwrap();
+        let incoming2 = stage2.join("cielon.exe");
+        std::fs::write(&incoming2, b"new-exe-3.0.0").unwrap();
+        super::transaction::write_windows_commit_marker(dir.path(), &incoming2, "3.0.0").unwrap();
+        super::transaction::rename_replacing(&incoming2, &installed).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(VERSION_FILE)).unwrap(),
+            "2.0.0"
+        );
+        assert_eq!(installed_version(dir.path()).as_deref(), Some("3.0.0"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(VERSION_FILE)).unwrap(),
+            "3.0.0"
+        );
+        assert!(!dir.path().join(super::transaction::WINDOWS_COMMIT_MARKER).exists());
     }
 }

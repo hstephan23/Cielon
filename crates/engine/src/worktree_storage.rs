@@ -68,6 +68,8 @@ impl Default for Settings {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 struct PendingHibernate {
     allow_unmerged: bool,
+    #[serde(default)]
+    force_prune_branch: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -123,7 +125,7 @@ pub(crate) struct Activity {
 }
 type Observe = dyn Fn(&Path, bool) -> Result<Activity> + Send + Sync;
 type Rebind = dyn Fn(&Path, &str) -> Result<()> + Send + Sync;
-type RebindSlot = dyn Fn(&Path, &Path, Option<&str>) -> Result<()> + Send + Sync;
+type RebindSlot = dyn Fn(&Path, &Path, Option<&str>, Option<&str>) -> Result<()> + Send + Sync;
 
 struct Inner {
     root: PathBuf,
@@ -398,19 +400,32 @@ impl Storage {
     /// recording a Git recovery ref before removing the checkout directory.
     /// Matches only the exact managed worktree root (never enclosing ancestors)
     /// and never force-deletes dirty checkouts (even when `allow_unmerged` is true).
+    #[allow(dead_code)]
     pub(crate) async fn hibernate_ephemeral(
         &self,
         path: &Path,
         allow_unmerged: bool,
     ) -> Result<bool, EngineError> {
+        self.hibernate_ephemeral_with_prune(path, allow_unmerged, false)
+            .await
+    }
+
+    pub(crate) async fn hibernate_ephemeral_with_prune(
+        &self,
+        path: &Path,
+        allow_unmerged: bool,
+        force_prune_branch: bool,
+    ) -> Result<bool, EngineError> {
         if !self.db_path().exists() {
             return Ok(false);
         }
         let (s, p) = (self.clone(), path.to_owned());
-        tokio::task::spawn_blocking(move || s.hibernate_ephemeral_sync(&p, allow_unmerged))
-            .await
-            .map_err(|e| EngineError::Other(e.to_string()))?
-            .map_err(error)
+        tokio::task::spawn_blocking(move || {
+            s.hibernate_ephemeral_sync_with_prune(&p, allow_unmerged, force_prune_branch)
+        })
+        .await
+        .map_err(|e| EngineError::Other(e.to_string()))?
+        .map_err(error)
     }
 
     /// Reclaims a freshly provisioned, clean, unmerged-free managed worktree by

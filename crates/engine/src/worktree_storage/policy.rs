@@ -568,7 +568,13 @@ impl Storage {
             let Some(pending) = e.pending_hibernate.as_ref() else {
                 continue;
             };
-            match self.hibernate_entry_ephemeral_sync(&e.id, None, pending.allow_unmerged, false) {
+            match self.hibernate_entry_ephemeral_sync(
+                &e.id,
+                None,
+                pending.allow_unmerged,
+                false,
+                pending.force_prune_branch,
+            ) {
                 Ok(true) => {
                     tracing::info!(
                         worktree = %e.id,
@@ -609,6 +615,7 @@ impl Storage {
                     slot.pending_allow_unmerged,
                     slot.pending_require_merged,
                     slot.pending_require_merged,
+                    slot.pending_force_prune_branch,
                 ) {
                     Ok(Some(res)) if res.released => {
                         tracing::info!(slot = %slot.id, "Completed deferred pool slot release");
@@ -700,7 +707,13 @@ impl Storage {
                 .as_ref()
                 .is_some_and(|p| p.allow_unmerged);
             let require_merged = e.pending_hibernate.is_none();
-            match self.hibernate_entry_ephemeral_sync(&e.id, None, allow_unmerged, require_merged) {
+            match self.hibernate_entry_ephemeral_sync(
+                &e.id,
+                None,
+                allow_unmerged,
+                require_merged,
+                false,
+            ) {
                 Ok(true) => {
                     swept += 1;
                     reclaimed_bytes = reclaimed_bytes.saturating_add(measured);

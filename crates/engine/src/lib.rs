@@ -534,12 +534,17 @@ impl EngineCore {
 
     pub fn update_quiescence(&self, cloud: bool) -> cielon_update::QuiescentCheck {
         let sessions = self.sessions.clone();
+        let delegations = self.sessions.delegations().clone();
         let terminals = self.terminals.clone();
+        let remote_terminals = self.remote_terminals.clone();
         let commands = self.commands.clone();
         let doc_host = cloud.then(|| self.doc_host.clone());
         Arc::new(move || {
             !sessions.any_active()
+                && sessions.background_count() == 0
+                && delegations.parents_expecting(chrono::Utc::now()) == 0
                 && !terminals.any_open()
+                && !remote_terminals.any_open()
                 && commands.running() == 0
                 && !doc_host.as_ref().is_some_and(DocHost::has_waiting_commands)
         })
@@ -2330,5 +2335,129 @@ mod idle_exit_tests {
             cielon_launch::read_descriptor(dir.path()).is_none(),
             "descriptor must be absent once idle exit commits"
         );
+    }
+
+    #[tokio::test]
+    async fn update_quiescence_checks_background_delegations_and_remote_terminals() {
+        use std::time::Duration;
+        use cielon_harness::scripted::{Gate, ScriptedHarness, TurnScript};
+        use cielon_proto::{
+            BackgroundTask, CompletionWake, DelegationBaseline, DelegationMode, DoneStatus,
+            HarnessId, RunRequest, SandboxLevel, SessionStatus,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let wake_gate = Gate::new();
+        let harness = Arc::new(
+            ScriptedHarness::as_claude()
+                .with_id(HarnessId::Mock)
+                .push_turn(
+                    TurnScript::new()
+                        .emit(cielon_proto::AgentEvent::SessionStarted {
+                            harness: HarnessId::Mock,
+                            model: "mock".into(),
+                            tools: Vec::new(),
+                            cwd: dir.path().to_string_lossy().into_owned(),
+                            session_id: "s-bg".into(),
+                            assistant_message_id: "a-bg".into(),
+                        })
+                        .spawn_background_waking_on(
+                            vec![BackgroundTask {
+                                id: "bg-1".into(),
+                                command: "cargo test".into(),
+                                description: Some("tests".into()),
+                                started_at: chrono::Utc::now(),
+                            }],
+                            wake_gate.clone(),
+                        )
+                        .emit_done(DoneStatus::Completed)
+                        .park_after_turn(),
+                ),
+        );
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(harness);
+        let core = EngineCore::assemble(dir.path(), registry, HarnessId::Mock, None).unwrap();
+        let quiescent = core.update_quiescence(false);
+
+        // Fresh idle engine is quiescent.
+        assert!(quiescent());
+
+        // 1. Open delegation expecting wake (`parents_expecting > 0`) blocks quiescence.
+        let task = core
+            .sessions
+            .delegations()
+            .register(crate::delegation::NewTask {
+                parent_chat_id: "parent-q".into(),
+                parent_turn_id: "t1".into(),
+                child_chat_id: "child-q".into(),
+                target_device_id: core.device_id.clone(),
+                message_id: "m1".into(),
+                harness: HarnessId::Mock,
+                model: None,
+                title: "delegated".into(),
+                mode: DelegationMode::Async,
+                completion_wake: CompletionWake::Always,
+                baseline: DelegationBaseline::default(),
+            })
+            .unwrap();
+        assert!(!quiescent(), "open delegation must block update_quiescence");
+        assert!(core.sessions.delegations().discard("parent-q", &task.task_id));
+        assert!(quiescent());
+
+        // 2. Parked session with live background task (`background_count() > 0`) blocks quiescence.
+        let req = RunRequest {
+            mcp: None,
+            prompt: "start bg".into(),
+            harness: Some(HarnessId::Mock),
+            model: None,
+            reasoning: None,
+            model_options: Default::default(),
+            cwd: dir.path().to_string_lossy().into_owned(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+            auto_approve: true,
+            access: cielon_proto::AccessMode::FullAccess,
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            resume: None,
+            attachments: Vec::new(),
+            worktree: None,
+            env: Default::default(),
+            extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
+        };
+        core.sessions
+            .dispatch("bg-chat", HarnessId::Mock, req, None)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while core
+                .sessions
+                .session_status("bg-chat")
+                .is_none_or(|s| s.status != SessionStatus::Idle)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("bg-chat parks idle");
+        assert!(!core.sessions.any_active());
+        assert_eq!(core.sessions.background_count(), 1);
+        assert!(
+            !quiescent(),
+            "live background task on parked session must block update_quiescence"
+        );
+        wake_gate.wait_entered().await;
+        wake_gate.open();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while core.sessions.background_count() > 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("background task clears");
+
+        core.shutdown().await;
     }
 }

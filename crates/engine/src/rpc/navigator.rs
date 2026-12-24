@@ -2042,11 +2042,12 @@ impl EngineRpc {
         wt: &str,
         task_id: &str,
         allow_unmerged: bool,
+        force_prune_branch: bool,
     ) -> (bool, Option<String>, Option<String>) {
         match self
             .repos
             .storage()
-            .release_pool_slot(Path::new(wt), allow_unmerged, false)
+            .release_pool_slot_with_prune(Path::new(wt), allow_unmerged, false, force_prune_branch)
             .await
         {
             Ok(Some(rel)) if rel.released => {
@@ -2095,7 +2096,7 @@ impl EngineRpc {
         match self
             .repos
             .storage()
-            .hibernate_ephemeral(Path::new(wt), allow_unmerged)
+            .hibernate_ephemeral_with_prune(Path::new(wt), allow_unmerged, force_prune_branch)
             .await
         {
             Ok(true) => (true, None, None),
@@ -2239,8 +2240,9 @@ impl EngineRpc {
                     .await;
             }
             let allow_unmerged = task.status == MissionTaskStatus::Cancelled;
+            let force_prune_branch = task.status == MissionTaskStatus::Landed;
             let (hibernated, _, mut sleeping_path_override) = self
-                .hibernate_navigator_worktree(path, &task.id, allow_unmerged)
+                .hibernate_navigator_worktree(path, &task.id, allow_unmerged, force_prune_branch)
                 .await;
             if hibernated {
                 if sleeping_path_override.is_none()
@@ -2639,8 +2641,13 @@ impl EngineRpc {
                                     .stop_for_worktree_release(reviewer_chat_id)
                                     .await;
                             }
-                            self.hibernate_navigator_worktree(wt, &p.task_id, false)
-                                .await
+                            self.hibernate_navigator_worktree(
+                                wt,
+                                &p.task_id,
+                                false,
+                                eff.land_mode == cielon_proto::LandMode::Squash,
+                            )
+                            .await
                         }
                         _ => (false, None, None),
                     };
@@ -2749,6 +2756,20 @@ impl EngineRpc {
             .task(&p.task_id)
             .cloned()
             .ok_or_else(|| RpcError::Failed(format!("No mission task '{}'", p.task_id)))?;
+        let mut cancel_children: Vec<&str> = Vec::new();
+        if let Some(worker_chat_id) = task_snapshot.worker_chat_id.as_deref() {
+            cancel_children.push(worker_chat_id);
+        }
+        if let Some(reviewer_chat_id) = task_snapshot.reviewer_chat_id.as_deref()
+            && task_snapshot.worker_chat_id.as_deref() != Some(reviewer_chat_id)
+        {
+            cancel_children.push(reviewer_chat_id);
+        }
+        self.sessions.delegations().cancel_for_mission_task(
+            &p.chat_id,
+            &p.task_id,
+            &cancel_children,
+        );
         if let Some(worker_chat_id) = task_snapshot.worker_chat_id.as_deref() {
             crate::delegation::interrupt(&self.doc_host, worker_chat_id);
             self.sessions.stop_for_worktree_release(worker_chat_id).await;
@@ -2779,7 +2800,7 @@ impl EngineRpc {
                             None,
                         )
                     } else {
-                        self.hibernate_navigator_worktree(wt, &p.task_id, true)
+                        self.hibernate_navigator_worktree(wt, &p.task_id, true, false)
                             .await
                     }
                 }
@@ -3458,31 +3479,77 @@ impl EngineRpc {
         let sessions = self
             .workspace
             .merged_sessions(&self.sessions.watch_sessions());
-        let child_chat = self
-            .workspace
-            .chat(&child_chat_id)
-            .map_err(|e| RpcError::Failed(e.to_string()))?
-            .ok_or_else(|| RpcError::Failed("newly created specialist chat missing".into()))?;
-        let task = self
-            .sessions
-            .delegations()
-            .register(crate::delegation::NewTask {
-                parent_turn_id: crate::delegation::current_turn(&self.doc_host, &parent_chat.id),
-                parent_chat_id: parent_chat.id.clone(),
-                target_device_id: device_id.clone(),
-                message_id: message_id.clone(),
-                harness: child_config.harness,
-                model: child_config.model.clone(),
-                title: title.chars().take(120).collect(),
-                mode: cielon_proto::DelegationMode::Async,
-                completion_wake: cielon_proto::CompletionWake::Always,
-                baseline: crate::delegation::baseline_of(&sessions, &child_chat),
-                child_chat_id: child_chat_id.clone(),
-            })
-            .map_err(|err| {
+        let child_chat = match self.workspace.chat(&child_chat_id) {
+            Ok(Some(chat)) => chat,
+            Ok(None) => {
                 self.clear_pending_auto_writer(&child_chat_id);
-                RpcError::Failed(err)
-            })?;
+                let _ = self.workspace.set_chat_archived(&child_chat_id, true);
+                if let Some(wt_id) = provisioned_worktree_id.as_deref() {
+                    self.take_provisioned_worktree(&child_chat_id, wt_id);
+                    let _ = self
+                        .reclaim_navigator_worktree_by_id(
+                            wt_id,
+                            provisioned_worktree_path.as_deref().map(Path::new),
+                        )
+                        .await;
+                }
+                return Err(RpcError::Failed("newly created specialist chat missing".into()));
+            }
+            Err(e) => {
+                self.clear_pending_auto_writer(&child_chat_id);
+                let _ = self.workspace.set_chat_archived(&child_chat_id, true);
+                if let Some(wt_id) = provisioned_worktree_id.as_deref() {
+                    self.take_provisioned_worktree(&child_chat_id, wt_id);
+                    let _ = self
+                        .reclaim_navigator_worktree_by_id(
+                            wt_id,
+                            provisioned_worktree_path.as_deref().map(Path::new),
+                        )
+                        .await;
+                }
+                return Err(RpcError::Failed(e.to_string()));
+            }
+        };
+        let new_task = crate::delegation::NewTask {
+            parent_turn_id: crate::delegation::current_turn(&self.doc_host, &parent_chat.id),
+            parent_chat_id: parent_chat.id.clone(),
+            target_device_id: device_id.clone(),
+            message_id: message_id.clone(),
+            harness: child_config.harness,
+            model: child_config.model.clone(),
+            title: title.chars().take(120).collect(),
+            mode: cielon_proto::DelegationMode::Async,
+            completion_wake: cielon_proto::CompletionWake::Always,
+            baseline: crate::delegation::baseline_of(&sessions, &child_chat),
+            child_chat_id: child_chat_id.clone(),
+        };
+        let (guardrail_outcome, task) = match self.register_delegated_with_navigator_guardrails(
+            &parent_chat.id,
+            &child_chat_id,
+            false,
+            |awaiting_slot| {
+                self.sessions
+                    .delegations()
+                    .register_with_slot(new_task, awaiting_slot)
+                    .map_err(RpcError::Failed)
+            },
+        ) {
+            Ok(res) => res,
+            Err(err) => {
+                self.clear_pending_auto_writer(&child_chat_id);
+                let _ = self.workspace.set_chat_archived(&child_chat_id, true);
+                if let Some(wt_id) = provisioned_worktree_id.as_deref() {
+                    self.take_provisioned_worktree(&child_chat_id, wt_id);
+                    let _ = self
+                        .reclaim_navigator_worktree_by_id(
+                            wt_id,
+                            provisioned_worktree_path.as_deref().map(Path::new),
+                        )
+                        .await;
+                }
+                return Err(err);
+            }
+        };
         self.clear_pending_auto_writer(&child_chat_id);
 
         let request = cielon_proto::RunRequest {
@@ -3507,17 +3574,54 @@ impl EngineRpc {
             system_instructions: None,
             disable_native_subagents: false,
         };
-        if let Err(err) = self.doc_host.queue_command(
-            &child_chat_id,
-            cielon_doc::SessionCommandPayload::Run {
-                request,
-                message_id,
-            },
-        ) {
+        let dispatch_result: Result<(), RpcError> = if guardrail_outcome.queued_for_slot {
+            self.sessions
+                .delegations()
+                .attach_slot_command(
+                    &parent_chat.id,
+                    &task.task_id,
+                    crate::delegation::QueuedSlotCommand {
+                        child_chat_id: child_chat_id.clone(),
+                        payload: cielon_doc::SessionCommandPayload::Run {
+                            request,
+                            message_id,
+                        },
+                        mission_owner_id: None,
+                        mission_task_id: None,
+                        is_reviewer: role == "reviewer",
+                        origin_user_id: None,
+                        origin_share_chat_id: None,
+                    },
+                )
+                .map(|_| ())
+                .map_err(RpcError::Failed)
+        } else {
+            self.doc_host
+                .queue_command(
+                    &child_chat_id,
+                    cielon_doc::SessionCommandPayload::Run {
+                        request,
+                        message_id,
+                    },
+                )
+                .map(|_| ())
+                .map_err(super::engine_rpc_error)
+        };
+        if let Err(err) = dispatch_result {
             self.sessions
                 .delegations()
                 .discard(&parent_chat.id, &task.task_id);
-            return Err(super::engine_rpc_error(err));
+            let _ = self.workspace.set_chat_archived(&child_chat_id, true);
+            if let Some(wt_id) = provisioned_worktree_id.as_deref() {
+                self.take_provisioned_worktree(&child_chat_id, wt_id);
+                let _ = self
+                    .reclaim_navigator_worktree_by_id(
+                        wt_id,
+                        provisioned_worktree_path.as_deref().map(Path::new),
+                    )
+                    .await;
+            }
+            return Err(err);
         }
 
         let role_link = cielon_proto::fleet_mentions::role_mention_link(&role, None)
@@ -3536,14 +3640,18 @@ impl EngineRpc {
             )
             .map_err(super::engine_rpc_error)?;
 
-        Ok(json!({
+        let mut reply = json!({
             "childChatId": child_chat_id,
             "taskId": task.task_id,
             "role": role,
             "harness": child_config.harness,
             "model": child_config.model,
             "title": title,
-        }))
+        });
+        if guardrail_outcome.queued_for_slot {
+            reply["queuedForSlot"] = json!(true);
+        }
+        Ok(reply)
     }
 }
 
@@ -6331,6 +6439,9 @@ mod registration_tests {
         fn reasoning_levels(&self) -> &[cielon_proto::ReasoningLevel] {
             &[cielon_proto::ReasoningLevel::Medium]
         }
+        fn access_modes(&self) -> &[AccessMode] {
+            &AccessMode::ALL
+        }
         async fn models(
             &self,
         ) -> Result<Vec<cielon_proto::Model>, cielon_harness::HarnessError> {
@@ -6942,6 +7053,9 @@ mod registration_tests {
             fn reasoning_levels(&self) -> &[cielon_proto::ReasoningLevel] {
                 &[cielon_proto::ReasoningLevel::Medium]
             }
+            fn access_modes(&self) -> &[AccessMode] {
+                &AccessMode::ALL
+            }
             async fn models(
                 &self,
             ) -> Result<Vec<cielon_proto::Model>, cielon_harness::HarnessError> {
@@ -7552,7 +7666,7 @@ mod registration_tests {
                     isolation: TaskIsolation::Worktree,
                     status: MissionTaskStatus::Running,
                     worker_chat_id: Some("worker-def".into()),
-                    worktree_id: Some(slot_def_id),
+                    worktree_id: Some(slot_def_id.clone()),
                     worktree_path: Some(wt_def.path.clone()),
                     branch: Some(wt_def.branch.clone()),
                     ..Default::default()
@@ -7731,6 +7845,24 @@ mod registration_tests {
             Some(wt_def.path.as_str()),
             "deferred release must not rebind chats on a different branch"
         );
+        // Deferred PendingRelease must also update MissionBoard task `t-def` so a subsequent task
+        // acquiring slot-1 cannot collide with `t-def`.
+        let board_after_def = core.doc_host.mission_board("nav-def").unwrap().unwrap();
+        let t_def_after = board_after_def.task("t-def").unwrap();
+        assert!(
+            t_def_after.worktree_hibernated,
+            "deferred PendingRelease must set worktree_hibernated = true on MissionBoard task"
+        );
+        assert_eq!(
+            t_def_after.worktree_path.as_deref(),
+            Some(rebound_def_cwd.as_str()),
+            "deferred PendingRelease must rebind MissionBoard task worktree_path away from slot"
+        );
+        assert_ne!(
+            t_def_after.worktree_id.as_deref(),
+            Some(slot_def_id.as_str()),
+            "deferred PendingRelease must switch MissionBoard worktree_id to sleeping entry"
+        );
 
         // Archive Navigator -> sweeps Landed pooled slot-4, rebinding board + worker-sweep.
         let RpcReply::Value(_) = rpc
@@ -7756,6 +7888,259 @@ mod registration_tests {
         assert_eq!(
             core.workspace.chat("worker-sweep").unwrap().unwrap().cwd.as_deref(),
             Some(sweep_sleeping)
+        );
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn discard_mission_task_cancels_awaiting_slot_delegation_so_it_cannot_promote() {
+        use cielon_rpc::RpcService;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let repo_dir = root.join("repo");
+        let engine_dir = root.join("engine");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&engine_dir).unwrap();
+
+        let registry = Arc::new(crate::default_registry());
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(&engine_dir).unwrap(),
+            registry,
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+        let cfg = config(SandboxLevel::WorkspaceWrite);
+
+        core.workspace
+            .create_chat_hosted_with_kind(
+                "nav-await",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg.clone()),
+                Some(repo_dir.to_string_lossy().into_owned()),
+                None,
+                None,
+                ChatKind::Navigator,
+                Some(NavigatorConfig::default()),
+            )
+            .unwrap();
+        core.workspace
+            .create_chat_hosted(
+                "worker-await",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg),
+                Some(repo_dir.to_string_lossy().into_owned()),
+                Some("nav-await".into()),
+                Some(cielon_proto::ChildKind::Subagent),
+            )
+            .unwrap();
+
+        let task = core
+            .sessions
+            .delegations()
+            .register_with_slot(
+                crate::delegation::NewTask {
+                    parent_chat_id: "nav-await".into(),
+                    parent_turn_id: "t-nav".into(),
+                    child_chat_id: "worker-await".into(),
+                    target_device_id: core.device_id.clone(),
+                    message_id: "m-await".into(),
+                    harness: HarnessId::Mock,
+                    model: None,
+                    title: "Queued worker".into(),
+                    mode: cielon_proto::DelegationMode::Async,
+                    completion_wake: cielon_proto::CompletionWake::Always,
+                    baseline: cielon_proto::DelegationBaseline::default(),
+                },
+                true,
+            )
+            .unwrap();
+        assert!(
+            core.sessions
+                .delegations()
+                .attach_slot_command(
+                    "nav-await",
+                    &task.task_id,
+                    crate::delegation::QueuedSlotCommand {
+                        child_chat_id: "worker-await".into(),
+                        payload: cielon_doc::SessionCommandPayload::Run {
+                            request: test_worker_request(&repo_dir),
+                            message_id: "m-await".into(),
+                        },
+                        mission_owner_id: Some("nav-await".into()),
+                        mission_task_id: Some("mt-await".into()),
+                        is_reviewer: false,
+                        origin_user_id: None,
+                        origin_share_chat_id: None,
+                    },
+                )
+                .unwrap()
+        );
+
+        let board = MissionBoard {
+            mission_id: "m-await".into(),
+            status: MissionStatus::Active,
+            tasks: vec![MissionTask {
+                id: "mt-await".into(),
+                title: "Queued task".into(),
+                role: MissionRole::Implementer,
+                isolation: TaskIsolation::Shared,
+                status: MissionTaskStatus::Planned,
+                worker_chat_id: Some("worker-await".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        core.doc_host.set_mission_board("nav-await", &board).unwrap();
+
+        let RpcReply::Value(reply) = rpc
+            .handle(
+                methods::DISCARD_MISSION_TASK,
+                json!({
+                    "chatId": "nav-await",
+                    "taskId": "mt-await",
+                    "reason": "cancelled before launch",
+                }),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Value reply");
+        };
+        assert_eq!(reply["ok"], true, "{reply}");
+
+        // The awaiting_slot delegation must be cancelled and its queued command dropped.
+        let updated = core
+            .sessions
+            .delegations()
+            .of_parent("nav-await")
+            .into_iter()
+            .find(|t| t.task_id == task.task_id)
+            .expect("delegation record exists");
+        assert_eq!(updated.status, cielon_proto::DelegatedStatus::Cancelled);
+        assert!(!updated.awaiting_slot);
+        assert!(
+            core.sessions
+                .delegations()
+                .promote_slot_task(&task.task_id)
+                .is_none(),
+            "discarded mission task must never promote and launch later"
+        );
+
+        core.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dispatch_fleet_role_enforces_guardrails_and_cleans_up_child_and_worktree_on_rejection() {
+        use cielon_rpc::RpcService;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let repo_dir = root.join("repo");
+        let engine_dir = root.join("engine");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&engine_dir).unwrap();
+
+        git_run_test(&repo_dir, &["init", "-b", "main"]);
+        std::fs::write(repo_dir.join("README.md"), "# Fleet\n").unwrap();
+        git_run_test(&repo_dir, &["add", "."]);
+        git_run_test(&repo_dir, &["commit", "-m", "init"]);
+
+        let registry = Arc::new(crate::default_registry());
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(&engine_dir).unwrap(),
+            registry,
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+
+        // Set a hard soft-budget ceiling ($1.00) and record $2.00 spend on the Navigator so
+        // Navigator guardrails reject new dispatches.
+        let mut settings = core.navigator.settings();
+        settings.soft_budget_usd = Some(1.0);
+        core.navigator.set_settings(settings).unwrap();
+
+        let cfg = config(SandboxLevel::WorkspaceWrite);
+        core.workspace
+            .create_chat_hosted_with_kind(
+                "nav-fleet-guard",
+                None,
+                Some(&core.device_id),
+                None,
+                Some(cfg),
+                Some(repo_dir.to_string_lossy().into_owned()),
+                None,
+                None,
+                ChatKind::Navigator,
+                Some(NavigatorConfig::default()),
+            )
+            .unwrap();
+        core.workspace
+            .record_api_usage(
+                "nav-fleet-guard",
+                "mock-model",
+                cielon_proto::ApiUsage {
+                    input: 100,
+                    output: 100,
+                    cost_nanos: 2_000_000_000,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // Dispatching a writer Fleet role ("implementer") allocates slot-1 BEFORE guardrail check,
+        // hits the SoftBudget guardrail, and MUST archive the child chat AND reclaim slot-1!
+        let err = rpc
+            .handle(
+                methods::DISPATCH_FLEET_ROLE,
+                json!({
+                    "parentChatId": "nav-fleet-guard",
+                    "role": "implementer",
+                    "prompt": "implement feature",
+                }),
+            )
+            .await
+            .err()
+            .expect("SoftBudget guardrail must reject DISPATCH_FLEET_ROLE");
+        assert!(
+            err.to_string().contains("guardrail"),
+            "unexpected error: {err}"
+        );
+
+        // Orphaned child chat must be archived (never left active).
+        let children: Vec<_> = core
+            .workspace
+            .read_chats()
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.parent_chat_id.as_deref() == Some("nav-fleet-guard"))
+            .collect();
+        assert_eq!(children.len(), 1);
+        assert!(
+            children[0].archived,
+            "failed DISPATCH_FLEET_ROLE must archive its orphaned child chat"
+        );
+
+        // Provisioned pool slot-1 must have been reclaimed so the next worktree immediately reuses slot-1!
+        let (wt_next, _) = core
+            .repos
+            .create_navigator_worktree(&repo_dir, "main")
+            .await
+            .unwrap();
+        assert!(
+            Path::new(&wt_next.path).ends_with(".slots/slot-1"),
+            "reclaimed slot-1 must be reused instead of leaking to slot-2: {}",
+            wt_next.path
         );
 
         core.shutdown().await;

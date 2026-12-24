@@ -523,6 +523,8 @@ pub mod opencode;
 pub mod pi;
 pub mod process;
 mod scratch;
+#[cfg(any(test, feature = "test-rig"))]
+pub mod scripted;
 pub mod shell_env;
 pub(crate) mod skills;
 #[cfg(windows)]

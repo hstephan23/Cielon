@@ -289,6 +289,7 @@ impl Repos {
             cmd.current_dir(cwd);
         }
         cmd.args(args);
+        cmd.env("GIT_TERMINAL_PROMPT", "0");
         cmd.stdin(std::process::Stdio::null());
         let output = cmd.output().await.map_err(|e| {
             EngineError::Other(format!("git {args:?} in {cwd:?} failed to start: {e}"))
@@ -324,6 +325,7 @@ impl Repos {
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
+        cmd.env("GIT_TERMINAL_PROMPT", "0");
         cmd.stdin(std::process::Stdio::null());
         let output = cmd
             .output()
@@ -1707,6 +1709,16 @@ impl Repos {
             .head_sha(target_cwd)
             .await?
             .ok_or_else(|| EngineError::Other("target checkout has no HEAD commit".into()))?;
+        let pre_existing_staged = self
+            .git(&["diff", "--cached", "--name-only"], Some(target_cwd))
+            .await
+            .unwrap_or_default();
+        if !pre_existing_staged.trim().is_empty() {
+            return Err(EngineError::Other(
+                "target checkout has pre-existing staged changes; commit or unstage them before landing"
+                    .into(),
+            ));
+        }
 
         let merge_result = match mode {
             cielon_proto::LandMode::Merge => {
@@ -1770,8 +1782,35 @@ impl Repos {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .collect();
-            let _ = self.git(&["merge", "--abort"], Some(target_cwd)).await;
-            let _ = self.git(&["reset", "--merge", "HEAD"], Some(target_cwd)).await;
+            let merge_head_exists = self
+                .git_probe(&["rev-parse", "--verify", "-q", "MERGE_HEAD"], Some(target_cwd))
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+            let squash_msg = self
+                .git_probe(&["rev-parse", "--git-path", "SQUASH_MSG"], Some(target_cwd))
+                .await
+                .ok()
+                .flatten()
+                .map(|p| {
+                    let pb = PathBuf::from(p);
+                    if pb.is_absolute() {
+                        pb
+                    } else {
+                        target_cwd.join(pb)
+                    }
+                });
+            let squash_started = squash_msg.as_ref().is_some_and(|p| p.exists());
+            if merge_head_exists {
+                let _ = self.git(&["merge", "--abort"], Some(target_cwd)).await;
+            }
+            if merge_head_exists || squash_started || !files.is_empty() {
+                let _ = self.git(&["reset", "--merge", "HEAD"], Some(target_cwd)).await;
+            }
+            if let Some(squash_path) = squash_msg.filter(|p| p.exists()) {
+                let _ = std::fs::remove_file(squash_path);
+            }
             if !files.is_empty() {
                 return Ok(LandOutcome::Conflict {
                     files,
@@ -1779,6 +1818,31 @@ impl Repos {
                 });
             }
             return Err(err);
+        }
+
+        if mode == cielon_proto::LandMode::Squash {
+            // If `source_ref` is an unattached local branch (not checked out in target or a live
+            // worktree), prune it immediately so squash-landed branches never leak. Checked-out
+            // worktree branches are detached and pruned during worktree hibernation/release.
+            let branch_ref = format!("refs/heads/{source_ref}");
+            if self
+                .git_probe(&["show-ref", "--verify", "--quiet", &branch_ref], Some(target_cwd))
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                let current_branch = self
+                    .git_probe(&["symbolic-ref", "--short", "-q", "HEAD"], Some(target_cwd))
+                    .await
+                    .ok()
+                    .flatten();
+                if current_branch.as_deref() != Some(source_ref) {
+                    let _ = self
+                        .git(&["branch", "-D", "--", source_ref], Some(target_cwd))
+                        .await;
+                }
+            }
         }
 
         let after_head = self
@@ -3826,5 +3890,106 @@ tmpfs /run tmpfs rw 0 0
         assert_eq!(reused.path, slot1_wt.path);
         assert_eq!(reused_id.as_deref(), Some(slot1_id.as_str()));
         assert_ne!(reused.branch, slot1_wt.branch);
+    }
+
+    #[tokio::test]
+    async fn land_branch_squash_prunes_branch_and_preserves_preexisting_staged_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]).await;
+        std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+        git(&repo, &["add", "."]).await;
+        git(&repo, &["commit", "-m", "init"]).await;
+
+        // Create a feature branch with a commit, then return to main.
+        git(&repo, &["checkout", "-b", "feat/squash-me"]).await;
+        std::fs::write(repo.join("feat.txt"), "hello\n").unwrap();
+        git(&repo, &["add", "feat.txt"]).await;
+        git(&repo, &["commit", "-m", "add feat"]).await;
+        git(&repo, &["checkout", "main"]).await;
+
+        let data = root.join("data");
+        let repos = Repos::with_worktrees_root(&data, "dev", data.join("worktrees"));
+
+        // 1. Pre-existing staged user changes in target_cwd MUST NOT be destroyed on error/refusal!
+        std::fs::write(repo.join("user_staged.txt"), "precious\n").unwrap();
+        git(&repo, &["add", "user_staged.txt"]).await;
+        let err = repos
+            .land_branch(
+                &repo,
+                "feat/squash-me",
+                cielon_proto::LandMode::Squash,
+                "squash feat",
+            )
+            .await
+            .expect_err("pre-existing staged changes must refuse landing");
+        assert!(err.to_string().contains("staged"), "{err}");
+        let still_staged = repos
+            .git(&["diff", "--cached", "--name-only"], Some(&repo))
+            .await
+            .unwrap();
+        assert_eq!(
+            still_staged.trim(),
+            "user_staged.txt",
+            "pre-existing staged user changes must remain intact"
+        );
+        // Clean up the staged user file.
+        git(&repo, &["reset", "HEAD", "--", "user_staged.txt"]).await;
+        std::fs::remove_file(repo.join("user_staged.txt")).unwrap();
+
+        // 2. Squash landing an unattached branch lands cleanly AND prunes the squashed branch!
+        let outcome = repos
+            .land_branch(
+                &repo,
+                "feat/squash-me",
+                cielon_proto::LandMode::Squash,
+                "squash feat",
+            )
+            .await
+            .unwrap();
+        assert!(matches!(outcome, LandOutcome::Landed { .. }), "{outcome:?}");
+        assert_eq!(std::fs::read_to_string(repo.join("feat.txt")).unwrap(), "hello\n");
+        let branch_exists = repos
+            .git_probe(
+                &["show-ref", "--verify", "--quiet", "refs/heads/feat/squash-me"],
+                Some(&repo),
+            )
+            .await
+            .unwrap();
+        assert!(
+            branch_exists.is_none(),
+            "LandMode::Squash must prune unattached squashed branch"
+        );
+
+        // 3. Real merge conflict still aborts cleanly and reports LandOutcome::Conflict.
+        git(&repo, &["checkout", "-b", "feat/conflict"]).await;
+        std::fs::write(repo.join("base.txt"), "branch-version\n").unwrap();
+        git(&repo, &["add", "base.txt"]).await;
+        git(&repo, &["commit", "-m", "conflict branch"]).await;
+        git(&repo, &["checkout", "main"]).await;
+        std::fs::write(repo.join("base.txt"), "main-version\n").unwrap();
+        git(&repo, &["add", "base.txt"]).await;
+        git(&repo, &["commit", "-m", "main change"]).await;
+
+        let conflict = repos
+            .land_branch(
+                &repo,
+                "feat/conflict",
+                cielon_proto::LandMode::Merge,
+                "merge conflict",
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(conflict, LandOutcome::Conflict { ref files, .. } if files.iter().any(|f| f == "base.txt")),
+            "{conflict:?}"
+        );
+        let status = repos
+            .git(&["status", "--porcelain"], Some(&repo))
+            .await
+            .unwrap();
+        assert!(status.is_empty(), "target checkout must be left clean after conflict: {status}");
     }
 }
