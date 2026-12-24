@@ -1255,12 +1255,14 @@ impl Repos {
     }
 
     pub async fn switch_ref(&self, cwd: &Path, ref_name: &str) -> Result<String, EngineError> {
+        let ref_name = crate::diff_sync::validate_git_ref_arg(ref_name)?;
         let local = self
             .git(
                 &[
                     "show-ref",
                     "--verify",
                     "--quiet",
+                    "--",
                     &format!("refs/heads/{ref_name}"),
                 ],
                 Some(cwd),
@@ -1268,7 +1270,8 @@ impl Repos {
             .await
             .is_ok();
         if local {
-            self.git(&["checkout", ref_name], Some(cwd)).await?;
+            self.git(&["checkout", "--end-of-options", ref_name], Some(cwd))
+                .await?;
         } else {
             let remote = format!("origin/{ref_name}");
             let has_remote = self
@@ -1277,6 +1280,7 @@ impl Repos {
                         "show-ref",
                         "--verify",
                         "--quiet",
+                        "--",
                         &format!("refs/remotes/{remote}"),
                     ],
                     Some(cwd),
@@ -1284,10 +1288,14 @@ impl Repos {
                 .await
                 .is_ok();
             if has_remote {
-                self.git(&["checkout", "--track", &remote], Some(cwd))
-                    .await?;
+                self.git(
+                    &["checkout", "--track", "--end-of-options", &remote],
+                    Some(cwd),
+                )
+                .await?;
             } else {
-                self.git(&["checkout", ref_name], Some(cwd)).await?;
+                self.git(&["checkout", "--end-of-options", ref_name], Some(cwd))
+                    .await?;
             }
         }
         let out = self.git(&["branch", "--show-current"], Some(cwd)).await?;
@@ -1370,6 +1378,7 @@ impl Repos {
         repo_path: &Path,
         branch: &str,
     ) -> Result<Worktree, EngineError> {
+        let branch = crate::diff_sync::validate_git_ref_arg(branch)?;
         let (_, base) = self.validate_worktrees_base(repo_path)?;
         let (name, branch_name) = self.allocate_worktree_name(repo_path, &base).await?;
         let path = base.join(&name);
@@ -1386,6 +1395,7 @@ impl Repos {
                 "add",
                 "-b",
                 &branch_name,
+                "--end-of-options",
                 &path.to_string_lossy(),
                 branch,
             ],
@@ -1413,6 +1423,7 @@ impl Repos {
         branch_name: &str,
         base: &str,
     ) -> Result<(), EngineError> {
+        let base = crate::diff_sync::validate_git_ref_arg(base)?;
         #[cfg(windows)]
         let git_path = windows_git_worktree_path(&path.to_string_lossy());
         #[cfg(not(windows))]
@@ -1424,6 +1435,7 @@ impl Repos {
                 "--no-checkout",
                 "-b",
                 branch_name,
+                "--end-of-options",
                 &git_path,
                 base,
             ],
@@ -1549,6 +1561,7 @@ impl Repos {
         repo_path: &Path,
         branch: &str,
     ) -> Result<(Worktree, Option<String>), EngineError> {
+        let branch = crate::diff_sync::validate_git_ref_arg(branch)?;
         let (_, base) = self.validate_worktrees_base(repo_path)?;
         let (name, branch_name) = self.allocate_worktree_name(repo_path, &base).await?;
         match self
@@ -1666,9 +1679,18 @@ impl Repos {
         base: &str,
         head: &str,
     ) -> (Option<u32>, Option<u32>) {
+        let (Ok(base), Ok(head)) = (
+            crate::diff_sync::validate_git_ref_arg(base),
+            crate::diff_sync::validate_git_ref_arg(head),
+        ) else {
+            return (None, None);
+        };
         let range = format!("{base}..{head}");
         let Ok(out) = self
-            .git(&["diff", "--numstat", &range], Some(repo_path))
+            .git(
+                &["diff", "--numstat", "--end-of-options", &range, "--"],
+                Some(repo_path),
+            )
             .await
         else {
             return (None, None);
@@ -1703,6 +1725,7 @@ impl Repos {
         mode: cielon_proto::LandMode,
         commit_msg: &str,
     ) -> Result<LandOutcome, EngineError> {
+        let source_ref = crate::diff_sync::validate_git_ref_arg(source_ref)?;
         let lock = self.land_lock(target_cwd);
         let _guard = lock.lock().await;
         let before_head = self
@@ -1732,6 +1755,7 @@ impl Repos {
                         "--no-ff",
                         "-m",
                         commit_msg,
+                        "--end-of-options",
                         source_ref,
                     ],
                     Some(target_cwd),
@@ -1740,7 +1764,10 @@ impl Repos {
             }
             cielon_proto::LandMode::Squash => {
                 match self
-                    .git(&["merge", "--squash", source_ref], Some(target_cwd))
+                    .git(
+                        &["merge", "--squash", "--end-of-options", source_ref],
+                        Some(target_cwd),
+                    )
                     .await
                 {
                     Ok(_) => {
@@ -1826,7 +1853,10 @@ impl Repos {
             // worktree branches are detached and pruned during worktree hibernation/release.
             let branch_ref = format!("refs/heads/{source_ref}");
             if self
-                .git_probe(&["show-ref", "--verify", "--quiet", &branch_ref], Some(target_cwd))
+                .git_probe(
+                    &["show-ref", "--verify", "--quiet", "--", &branch_ref],
+                    Some(target_cwd),
+                )
                 .await
                 .ok()
                 .flatten()
@@ -1868,21 +1898,30 @@ impl Repos {
     ) -> Result<ExportedBundle, EngineError> {
         use base64::Engine as _;
         const MAX_BUNDLE_BYTES: usize = 8 * 1024 * 1024;
+        let validated_base = match base {
+            Some(b) if !b.is_empty() => Some(crate::diff_sync::validate_git_ref_arg(b)?),
+            _ => None,
+        };
         let head_sha = self.commit_all_if_dirty(worktree_path, commit_message).await?;
         let tmp = tempfile::NamedTempFile::new()
             .map_err(|e| EngineError::Other(format!("temp bundle file: {e}")))?;
         let tmp_path = tmp.path().to_string_lossy().to_string();
-        let range = base
-            .filter(|b| !b.trim().is_empty())
+        let range = validated_base
             .map(|b| format!("{b}..HEAD"))
             .unwrap_or_else(|| "HEAD".to_string());
         if self
-            .git(&["bundle", "create", &tmp_path, &range], Some(worktree_path))
+            .git(
+                &["bundle", "create", &tmp_path, "--end-of-options", &range],
+                Some(worktree_path),
+            )
             .await
             .is_err()
         {
-            self.git(&["bundle", "create", &tmp_path, "HEAD"], Some(worktree_path))
-                .await?;
+            self.git(
+                &["bundle", "create", &tmp_path, "--end-of-options", "HEAD"],
+                Some(worktree_path),
+            )
+            .await?;
         }
         let bytes = tokio::fs::read(tmp.path())
             .await
@@ -1893,7 +1932,7 @@ impl Repos {
                 bytes.len()
             )));
         }
-        let (diff_added, diff_removed) = match base.filter(|b| !b.trim().is_empty()) {
+        let (diff_added, diff_removed) = match validated_base {
             Some(b) => self.diff_shortstat(worktree_path, b, &head_sha).await,
             None => (None, None),
         };
@@ -3991,5 +4030,51 @@ tmpfs /run tmpfs rw 0 0
             .await
             .unwrap();
         assert!(status.is_empty(), "target checkout must be left clean after conflict: {status}");
+    }
+
+    #[tokio::test]
+    async fn repo_ref_operations_reject_option_injection_and_control_chars() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]).await;
+        std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+        git(&repo, &["add", "."]).await;
+        git(&repo, &["commit", "-m", "init"]).await;
+
+        let data = root.join("data");
+        let repos = Repos::with_worktrees_root(&data, "dev", data.join("worktrees"));
+
+        for bad in ["--orphan", "--all", "-f", "", "main\n--all", "main\0", "main --force"] {
+            assert!(
+                repos.switch_ref(&repo, bad).await.is_err(),
+                "switch_ref must reject {bad:?}"
+            );
+            assert!(
+                repos.create_worktree(&repo, bad).await.is_err(),
+                "create_worktree must reject {bad:?}"
+            );
+            assert!(
+                repos
+                    .land_branch(&repo, bad, cielon_proto::LandMode::Merge, "msg")
+                    .await
+                    .is_err(),
+                "land_branch(Merge) must reject {bad:?}"
+            );
+            assert!(
+                repos
+                    .land_branch(&repo, bad, cielon_proto::LandMode::Squash, "msg")
+                    .await
+                    .is_err(),
+                "land_branch(Squash) must reject {bad:?}"
+            );
+            if !bad.is_empty() {
+                assert!(
+                    repos.export_git_bundle(&repo, Some(bad), "msg").await.is_err(),
+                    "export_git_bundle must reject {bad:?}"
+                );
+            }
+        }
     }
 }

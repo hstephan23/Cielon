@@ -123,6 +123,12 @@ const MIGRATIONS: &[&str] = &[
      WHERE pending_body IS NOT NULL AND pending_rev IS NULL;",
     "ADD COLUMN IF MISSING processed_commands outcome_status TEXT",
     "ADD COLUMN IF MISSING processed_commands outcome_resolution TEXT",
+    "CREATE TABLE IF NOT EXISTS local_owner_commands (
+        id TEXT PRIMARY KEY,
+        created_at INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX IF NOT EXISTS local_owner_commands_created_at
+        ON local_owner_commands(created_at);",
 ];
 
 const STORE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1895,6 +1901,49 @@ impl DocsStore {
             .optional()
         })?;
         Ok(row.map(|(status, resolution)| status.map(|s| (s, resolution))))
+    }
+
+    pub fn record_local_owner_command(&self, id: &str, now_ms: i64) -> Result<(), StoreError> {
+        store_blocking(|| self.record_local_owner_command_blocking(id, now_ms))
+    }
+
+    fn record_local_owner_command_blocking(&self, id: &str, now_ms: i64) -> Result<(), StoreError> {
+        self.retry_conn(|conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO local_owner_commands (id, created_at) VALUES (?1, ?2)",
+                params![id, now_ms],
+            )
+        })?;
+        Ok(())
+    }
+
+    pub fn is_local_owner_command(&self, id: &str) -> Result<bool, StoreError> {
+        store_blocking(|| self.is_local_owner_command_blocking(id))
+    }
+
+    fn is_local_owner_command_blocking(&self, id: &str) -> Result<bool, StoreError> {
+        let hit = self.retry_conn(|conn| {
+            conn.query_row(
+                "SELECT 1 FROM local_owner_commands WHERE id = ?1",
+                params![id],
+                |_| Ok(()),
+            )
+            .optional()
+        })?;
+        Ok(hit.is_some())
+    }
+
+    pub fn prune_local_owner_commands(&self, older_than_ms: i64) -> Result<usize, StoreError> {
+        store_blocking(|| self.prune_local_owner_commands_blocking(older_than_ms))
+    }
+
+    fn prune_local_owner_commands_blocking(&self, older_than_ms: i64) -> Result<usize, StoreError> {
+        self.retry_conn(|conn| {
+            conn.execute(
+                "DELETE FROM local_owner_commands WHERE created_at < ?1",
+                params![older_than_ms],
+            )
+        })
     }
 
     fn invalidate_failed_publication(
@@ -4003,5 +4052,32 @@ mod maintenance_tests {
             "StoreFault::Full on save_snapshot must return Err"
         );
         store.set_fault_hook(None);
+    }
+
+    #[test]
+    fn local_owner_commands_record_lookup_prune_and_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let store = DocsStore::open(dir.path()).unwrap();
+            assert!(!store.is_local_owner_command("cmd-1").unwrap());
+
+            store.record_local_owner_command("cmd-1", 1_000).unwrap();
+            // INSERT OR IGNORE preserves the original timestamp.
+            store.record_local_owner_command("cmd-1", 9_999).unwrap();
+            store.record_local_owner_command("cmd-2", 5_000).unwrap();
+            assert!(store.is_local_owner_command("cmd-1").unwrap());
+            assert!(store.is_local_owner_command("cmd-2").unwrap());
+            assert!(!store.is_local_owner_command("cmd-forged").unwrap());
+
+            let pruned = store.prune_local_owner_commands(3_000).unwrap();
+            assert_eq!(pruned, 1);
+            assert!(!store.is_local_owner_command("cmd-1").unwrap());
+            assert!(store.is_local_owner_command("cmd-2").unwrap());
+        }
+
+        // Survives reopening the store.
+        let reopened = DocsStore::open(dir.path()).unwrap();
+        assert!(!reopened.is_local_owner_command("cmd-1").unwrap());
+        assert!(reopened.is_local_owner_command("cmd-2").unwrap());
     }
 }

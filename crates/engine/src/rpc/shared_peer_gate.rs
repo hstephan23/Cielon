@@ -12,6 +12,20 @@ fn denied(message: impl Into<String>) -> RpcError {
     RpcError::PermissionDenied(message.into())
 }
 
+fn ensure_safe_git_ref_param(params: &Value, key: &str) -> Result<(), RpcError> {
+    let Some(value) = params.get(key) else {
+        return Ok(());
+    };
+    if value.is_null() {
+        return Ok(());
+    }
+    let Some(raw) = value.as_str() else {
+        return Err(denied(format!("invalid {key}")));
+    };
+    crate::diff_sync::validate_git_ref_arg(raw).map_err(|_| denied(format!("invalid {key}")))?;
+    Ok(())
+}
+
 fn contains_git_or_parent(raw: &str) -> bool {
     if raw.contains('\0') || raw.contains('\\') || raw.contains('?') || raw.chars().any(char::is_control) {
         return true;
@@ -867,6 +881,8 @@ impl EngineRpc {
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| denied(format!("{method} requires cwd")))?;
                 canonical_dir_within_root(&checkout_root, cwd)?;
+                ensure_safe_git_ref_param(&params, "commitSha")?;
+                ensure_safe_git_ref_param(&params, "baseRef")?;
                 Ok(params)
             }
 
@@ -880,6 +896,8 @@ impl EngineRpc {
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| denied("GetCheckoutFileDiffText requires cwd"))?;
                 canonical_dir_within_root(&checkout_root, cwd)?;
+                ensure_safe_git_ref_param(&params, "commitSha")?;
+                ensure_safe_git_ref_param(&params, "baseRef")?;
                 if let Some(path) = params.get("path").and_then(|v| v.as_str()) {
                     if contains_git_or_parent(path) {
                         return Err(denied(".git path is restricted"));
@@ -1751,6 +1769,127 @@ mod tests {
             .await,
             Err(RpcError::PermissionDenied(_))
         ));
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn shared_peer_gate_rejects_git_option_injection_in_commit_sha_and_base_ref() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("repo");
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::write(checkout.join("main.rs"), "fn main() {}\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("engine")).unwrap();
+        std::fs::write(dir.path().join("engine/device-id"), "org-cloud-git-gate-test").unwrap();
+
+        let registry = Arc::new(crate::default_registry());
+        let core = crate::EngineCore::assemble(
+            &dir.path().join("engine"),
+            registry,
+            cielon_proto::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let dev_id = core.device_id.clone();
+        core.workspace
+            .create_space(
+                "sp-1",
+                &dev_id,
+                checkout.to_str().unwrap(),
+                Some("Repo".into()),
+                true,
+            )
+            .unwrap();
+        core.workspace
+            .create_chat(
+                "chat-shared",
+                Some("sp-1"),
+                Some(&dev_id),
+                None,
+                Some(checkout.to_string_lossy().into_owned()),
+            )
+            .unwrap();
+
+        let rpc = core.rpc_service();
+        let grant = SharedPeerGrant {
+            user_id: "u-peer".into(),
+            org_id: "org-1".into(),
+            chat_id: "chat-shared".into(),
+            root_chat_id: "chat-shared".into(),
+            space_id: Some("sp-1".into()),
+            role: ShareRole::Driver,
+            host_kind: SessionHostKind::OrgCloud,
+            allow_file_write: false,
+            allow_terminal: false,
+            owner_only_approvals: true,
+            control_grant_id: None,
+            expires_at: None,
+            host_device_id: None,
+        };
+        let target_file = dir.path().join("should-not-exist.txt");
+        let output_flag = format!("--output={}", target_file.display());
+        let cwd = checkout.to_string_lossy().to_string();
+
+        for (method, params) in [
+            (
+                methods::GET_CHECKOUT_DIFF,
+                json!({ "chatId": "chat-shared", "cwd": cwd, "mode": "commit", "commitSha": output_flag }),
+            ),
+            (
+                methods::GET_CHECKOUT_DIFF,
+                json!({ "chatId": "chat-shared", "cwd": cwd, "mode": "commit", "commitSha": "--ext-diff" }),
+            ),
+            (
+                methods::GET_CHECKOUT_DIFF,
+                json!({ "chatId": "chat-shared", "cwd": cwd, "mode": "branch", "baseRef": "--all" }),
+            ),
+            (
+                methods::GET_CHECKOUT_DIFF,
+                json!({ "chatId": "chat-shared", "cwd": cwd, "mode": "branch", "baseRef": "main\n--all" }),
+            ),
+            (
+                methods::GET_CHECKOUT_FILE_DIFF_TEXT,
+                json!({ "chatId": "chat-shared", "cwd": cwd, "path": "main.rs", "mode": "commit", "commitSha": output_flag }),
+            ),
+            (
+                methods::GET_CHECKOUT_FILE_DIFF_TEXT,
+                json!({ "chatId": "chat-shared", "cwd": cwd, "path": "main.rs", "mode": "commit", "commitSha": "--ext-diff" }),
+            ),
+            (
+                methods::GET_CHECKOUT_FILE_DIFF_TEXT,
+                json!({ "chatId": "chat-shared", "cwd": cwd, "path": "main.rs", "mode": "branch", "baseRef": "--all" }),
+            ),
+        ] {
+            let err = rpc
+                .shared_peer_gate(method, params, &grant)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, RpcError::PermissionDenied(_)),
+                "{method} must deny option injection, got {err:?}"
+            );
+            assert!(!target_file.exists());
+        }
+
+        // Valid commitSha and baseRef pass the gate.
+        assert!(
+            rpc.shared_peer_gate(
+                methods::GET_CHECKOUT_DIFF,
+                json!({ "chatId": "chat-shared", "cwd": cwd, "mode": "commit", "commitSha": "deadbeef" }),
+                &grant,
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            rpc.shared_peer_gate(
+                methods::GET_CHECKOUT_FILE_DIFF_TEXT,
+                json!({ "chatId": "chat-shared", "cwd": cwd, "path": "main.rs", "mode": "branch", "baseRef": "origin/main" }),
+                &grant,
+            )
+            .await
+            .is_ok()
+        );
 
         core.shutdown().await;
     }
