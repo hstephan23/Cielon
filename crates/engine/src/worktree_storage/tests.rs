@@ -3122,3 +3122,80 @@ async fn release_pool_slot_with_squash_force_prune_cleans_up_unmerged_branch_and
     assert!(checkout::hex_head(&repo, "refs/heads/cielon/squash-1").is_err());
     assert!(checkout::hex_head(&repo, &format!("refs/cielon/sleep/{entry_id}")).is_ok());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn warm_pool_reuse_refuses_to_overwrite_existing_branch() {
+    let f = Fixture::new();
+    let worktrees_root = f.root.join("trees");
+
+    // 1. Provision and release slot-1 so it sits in Available state for warm reuse.
+    let slot1 = f
+        .storage
+        .acquire_pool_slot(&f.repo, &worktrees_root, "main", "cielon/first", "first")
+        .await
+        .unwrap()
+        .expect("should provision slot-1");
+    let released = f
+        .storage
+        .release_pool_slot(&slot1.path, false, false)
+        .await
+        .unwrap()
+        .expect("should release slot-1");
+    assert!(released.released);
+    assert_eq!(
+        f.storage.get_slot(&slot1.slot_id).unwrap().phase,
+        pool::SlotPhase::Available
+    );
+
+    // 2. Create a pre-existing branch with distinct work in the repository.
+    let main_head = git(&f.repo, &["rev-parse", "main"]);
+    git(&f.repo, &["checkout", "-b", "cielon/existing", "main"]);
+    fs::write(f.repo.join("keep-me.txt"), "do not overwrite\n").unwrap();
+    git(&f.repo, &["add", "keep-me.txt"]);
+    git(&f.repo, &["commit", "-m", "existing branch commit"]);
+    let existing_head = git(&f.repo, &["rev-parse", "refs/heads/cielon/existing"]);
+    assert_ne!(existing_head, main_head);
+    git(&f.repo, &["checkout", "main"]);
+
+    // 3. Reusing the warm slot with the pre-existing branch name MUST fail without resetting it.
+    let err = f
+        .storage
+        .acquire_pool_slot(
+            &f.repo,
+            &worktrees_root,
+            "main",
+            "cielon/existing",
+            "existing",
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("already exists"),
+        "expected existing-branch error, got: {err}"
+    );
+    assert_eq!(
+        git(&f.repo, &["rev-parse", "refs/heads/cielon/existing"]),
+        existing_head,
+        "pre-existing branch tip must remain untouched"
+    );
+    assert_eq!(
+        f.storage.get_slot(&slot1.slot_id).unwrap().phase,
+        pool::SlotPhase::Available,
+        "slot must stay Available after failed branch creation"
+    );
+
+    // 4. Reusing the warm slot with a fresh branch name still succeeds.
+    let reused = f
+        .storage
+        .acquire_pool_slot(&f.repo, &worktrees_root, "main", "cielon/fresh", "fresh")
+        .await
+        .unwrap()
+        .expect("should reuse slot-1 with fresh branch");
+    assert!(reused.reused);
+    assert_eq!(reused.slot_id, slot1.slot_id);
+    assert_eq!(
+        git(&reused.path, &["branch", "--show-current"]),
+        "cielon/fresh"
+    );
+}

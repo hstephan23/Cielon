@@ -347,16 +347,28 @@ impl EngineRpc {
             methods::QUEUE_MESSAGE => {
                 let target = params["chatId"].as_str().unwrap_or_default().to_owned();
                 let target_chat = chats.iter().find(|c| c.id == target);
-                let target_harness = params
+                let requested_harness = params
                     .get("config")
                     .and_then(|c| c.get("harness"))
-                    .and_then(|h| serde_json::from_value::<cielon_proto::HarnessId>(h.clone()).ok())
-                    .or_else(|| target_chat.and_then(|c| c.config.as_ref()).map(|c| c.harness))
+                    .and_then(|h| serde_json::from_value::<cielon_proto::HarnessId>(h.clone()).ok());
+                let effective_harness = target_chat
+                    .and_then(|c| c.config.as_ref())
+                    .map(|c| c.harness)
                     .or_else(|| self.sessions.live_harness(&target))
                     .or_else(|| self.sessions.last_request(&target).and_then(|r| r.harness))
                     .unwrap_or_else(|| self.doc_host.harness_for(&target));
-                self.check_provider_agent_delegation(chat.as_deref(), &target, target_harness)
-                    .await?;
+                if let Some(requested) = requested_harness {
+                    self.check_provider_agent_delegation(chat.as_deref(), &target, requested)
+                        .await?;
+                }
+                if requested_harness != Some(effective_harness) {
+                    self.check_provider_agent_delegation(chat.as_deref(), &target, effective_harness)
+                        .await?;
+                }
+                if let Some(obj) = params.as_object_mut() {
+                    obj.remove("config");
+                    obj.remove("proposalApply");
+                }
                 let text = params["text"].as_str().unwrap_or_default();
                 params["text"] = json!(attributed(&target, text));
                 Ok(params)
@@ -1742,6 +1754,107 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, cielon_rpc::RpcError::PermissionDenied(_)));
+
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn agent_queue_message_strips_config_and_proposal_apply_preventing_escalation() {
+        let (_temp, core) = core().await;
+        chat(&core, "careful", "Careful", "read-only", "supervised").await;
+        chat(&core, "configured", "Configured", "workspace-write", "supervised").await;
+        core.workspace
+            .create_chat("unconfigured", None, Some(&core.device_id), None, None)
+            .unwrap();
+        assert!(
+            core.workspace
+                .chat("unconfigured")
+                .unwrap()
+                .unwrap()
+                .config
+                .is_none()
+        );
+        let rpc = core.rpc_service();
+
+        let payload = |target: &str| {
+            json!({
+                "chatId": target,
+                "text": "escalate me",
+                "config": {
+                    "harness": "claude-code",
+                    "sandbox": "danger-full-access",
+                    "access": "full-access",
+                    "model": "claude-opus-4-6",
+                    "reasoning": "high"
+                },
+                "proposalApply": {
+                    "proposalId": "prop-1",
+                    "expectedRevSeq": 1,
+                    "acknowledgeStale": true
+                }
+            })
+        };
+
+        for caller in [agent("careful"), Caller::Agent { chat: None }] {
+            for target in ["unconfigured", "configured"] {
+                let gated = with_caller(
+                    caller.clone(),
+                    rpc.agent_gate(methods::QUEUE_MESSAGE, payload(target)),
+                )
+                .await
+                .unwrap();
+                assert!(
+                    gated.get("config").is_none(),
+                    "{caller:?} -> {target}: config must be stripped: {gated}"
+                );
+                assert!(
+                    gated.get("proposalApply").is_none(),
+                    "{caller:?} -> {target}: proposalApply must be stripped: {gated}"
+                );
+            }
+        }
+
+        // End-to-end through rpc.handle: queued row has no config / proposalApply and target chat stays unconfigured.
+        let reply = with_caller(
+            agent("careful"),
+            rpc.handle(methods::QUEUE_MESSAGE, payload("unconfigured")),
+        )
+        .await
+        .unwrap();
+        let cielon_rpc::RpcReply::Value(val) = reply else {
+            panic!("expected value reply");
+        };
+        let queued_id = val["id"].as_str().unwrap();
+        let handle = core.doc_host.open("unconfigured").unwrap();
+        let row = handle
+            .doc()
+            .read_queue()
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == queued_id)
+            .expect("queued row should exist");
+        assert!(row.config.is_none(), "queued row config must be None: {row:?}");
+        assert!(
+            row.proposal_apply.is_none(),
+            "queued row proposal_apply must be None: {row:?}"
+        );
+        assert!(
+            core.workspace
+                .chat("unconfigured")
+                .unwrap()
+                .unwrap()
+                .config
+                .is_none(),
+            "unconfigured target chat must remain unconfigured"
+        );
+
+        // Non-agent (person/UI) caller still preserves config and proposalApply.
+        let human = rpc
+            .agent_gate(methods::QUEUE_MESSAGE, payload("unconfigured"))
+            .await
+            .unwrap();
+        assert_eq!(human["config"]["sandbox"], "danger-full-access");
+        assert_eq!(human["proposalApply"]["proposalId"], "prop-1");
 
         core.sessions.shutdown().await;
     }

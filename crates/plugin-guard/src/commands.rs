@@ -286,6 +286,64 @@ fn enclosing_git_dir(base: &Path) -> Option<PathBuf> {
     None
 }
 
+fn git_metadata_root(git_dir: &Path) -> PathBuf {
+    if let Some(commondir) = git_pointer(&git_dir.join("commondir"))
+        && let Ok(common) = git_dir.join(commondir.trim()).canonicalize()
+        && path_starts_with_for(git_dir, &common, cfg!(windows))
+    {
+        return common;
+    }
+    for ancestor in git_dir.ancestors().skip(1) {
+        if ancestor
+            .join("HEAD")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+            && path_starts_with_for(git_dir, &ancestor.join("worktrees"), cfg!(windows))
+        {
+            return ancestor.to_path_buf();
+        }
+    }
+    git_dir.to_path_buf()
+}
+
+fn has_symlink_at_or_inside_git_root(git_dir: &Path, raw_target: &Path) -> bool {
+    if raw_target
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return true;
+    }
+    let Some(raw_parent) = raw_target.parent() else {
+        return true;
+    };
+    let git_root = git_metadata_root(git_dir);
+    let mut cur = PathBuf::new();
+    for component in raw_parent.components() {
+        cur.push(component.as_os_str());
+        if matches!(component, Component::Prefix(_) | Component::RootDir) {
+            continue;
+        }
+        if !matches!(component, Component::Normal(_)) {
+            return true;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&cur) else {
+            return true;
+        };
+        if meta.file_type().is_symlink() {
+            let Ok(resolved) = std::fs::canonicalize(&cur) else {
+                return true;
+            };
+            let strictly_above_git_root =
+                path_starts_with_for(&git_root, &resolved, cfg!(windows))
+                    && !path_starts_with_for(&resolved, &git_root, cfg!(windows));
+            if !strictly_above_git_root {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn git_index_path_in(value: &str, cwd: Option<&Path>) -> bool {
     if !git_index_path(value) {
         return false;
@@ -311,7 +369,13 @@ fn git_index_path_in(value: &str, cwd: Option<&Path>) -> bool {
     }
     enclosing_git_dir(&canon_base).is_some_and(|git_dir| {
         canon_target.parent() == Some(git_dir.as_path())
-            && !has_symlink_component_inside(&git_dir, raw_target)
+            && raw_target
+                .parent()
+                .and_then(|parent| std::fs::canonicalize(parent).ok())
+                .as_deref()
+                == Some(git_dir.as_path())
+            && !has_symlink_at_or_inside_git_root(&git_dir, raw_target)
+            && !has_symlink_component_inside(&git_dir, &canon_target)
     })
 }
 
@@ -2283,5 +2347,123 @@ mod platform_tests {
         assert!(full_control("powershell.exe.."));
         assert!(held_to_its_own_rules("git.exe."));
         assert!(held_to_its_own_rules("gh.bat."));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_index_allows_symlinked_parent_prefix_for_enclosing_repo_and_worktree_while_denying_symlink_index() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let real_parent = root.join("private/var/work");
+        let link_parent = root.join("var_link");
+        std::fs::create_dir_all(&real_parent).unwrap();
+        symlink(&real_parent, &link_parent).unwrap();
+
+        // 1. Enclosing repository accessed from a nested subdirectory via symlinked parent prefix.
+        let real_repo = real_parent.join("repo");
+        let real_sub = real_repo.join("src/nested");
+        let real_git = real_repo.join(".git");
+        std::fs::create_dir_all(&real_sub).unwrap();
+        std::fs::create_dir_all(&real_git).unwrap();
+        std::fs::write(real_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let link_sub = link_parent.join("repo/src/nested");
+        let link_index = link_parent.join("repo/.git/plugin.index");
+        assert!(
+            git_index_path_in(&link_index.display().to_string(), Some(&link_sub)),
+            "enclosing repo GIT_INDEX_FILE under symlinked parent must be allowed"
+        );
+        assert!(
+            git_index_path_in(&link_index.display().to_string(), Some(&real_sub)),
+            "enclosing repo GIT_INDEX_FILE via symlinked prefix with canonical cwd must be allowed"
+        );
+        assert!(
+            env_of(&json!({ "cwd": link_sub, "env": { "GIT_INDEX_FILE": link_index } })).is_ok()
+        );
+
+        // Symlinked .index target inside git_dir must still be rejected.
+        let victim = root.join("victim.txt");
+        std::fs::write(&victim, "keep").unwrap();
+        let evil_repo_index = real_git.join("evil.index");
+        symlink(&victim, &evil_repo_index).unwrap();
+        assert!(!git_index_path_in(
+            &link_parent.join("repo/.git/evil.index").display().to_string(),
+            Some(&link_sub),
+        ));
+        assert!(
+            env_of(&json!({
+                "cwd": link_sub,
+                "env": { "GIT_INDEX_FILE": link_parent.join("repo/.git/evil.index") }
+            }))
+            .is_err()
+        );
+
+        // 2. Linked worktree accessed via symlinked parent prefix (simulating macOS /var -> /private/var).
+        let real_main_git = real_parent.join("main/.git");
+        let real_wt_git = real_main_git.join("worktrees/topic");
+        let real_wt = real_parent.join("topic");
+        let real_wt_sub = real_wt.join("src");
+        std::fs::create_dir_all(&real_wt_git).unwrap();
+        std::fs::create_dir_all(&real_wt_sub).unwrap();
+        std::fs::write(real_main_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(real_wt_git.join("HEAD"), "ref: refs/heads/topic\n").unwrap();
+        std::fs::write(real_wt_git.join("commondir"), "../..\n").unwrap();
+        std::fs::write(
+            real_wt.join(".git"),
+            format!("gitdir: {}\n", link_parent.join("main/.git/worktrees/topic").display()),
+        )
+        .unwrap();
+        std::fs::write(
+            real_wt_git.join("gitdir"),
+            format!("{}\n", link_parent.join("topic/.git").display()),
+        )
+        .unwrap();
+
+        let link_wt = link_parent.join("topic");
+        let link_wt_sub = link_parent.join("topic/src");
+        let link_wt_index = link_parent.join("main/.git/worktrees/topic/zeron-git.index");
+        assert!(
+            git_index_path_in(&link_wt_index.display().to_string(), Some(&link_wt)),
+            "linked worktree GIT_INDEX_FILE under symlinked parent must be allowed"
+        );
+        assert!(
+            git_index_path_in(&link_wt_index.display().to_string(), Some(&link_wt_sub)),
+            "linked worktree subdir GIT_INDEX_FILE under symlinked parent must be allowed"
+        );
+        assert!(
+            env_of(&json!({ "cwd": link_wt, "env": { "GIT_INDEX_FILE": link_wt_index } })).is_ok()
+        );
+
+        // Symlinked .index file and dangling symlink inside worktree git_dir must be denied.
+        let evil_wt_index = real_wt_git.join("evil.index");
+        symlink(&victim, &evil_wt_index).unwrap();
+        assert!(!git_index_path_in(
+            &link_parent
+                .join("main/.git/worktrees/topic/evil.index")
+                .display()
+                .to_string(),
+            Some(&link_wt),
+        ));
+        let dangling_wt_index = real_wt_git.join("dangling.index");
+        symlink(root.join("does-not-exist"), &dangling_wt_index).unwrap();
+        assert!(!git_index_path_in(
+            &link_parent
+                .join("main/.git/worktrees/topic/dangling.index")
+                .display()
+                .to_string(),
+            Some(&link_wt),
+        ));
+
+        // Symlink pointing directly at main/.git (not strictly above git root) must still be denied.
+        symlink(&real_main_git, real_parent.join("git_alias")).unwrap();
+        assert!(!git_index_path_in(
+            &link_parent
+                .join("git_alias/worktrees/topic/ok.index")
+                .display()
+                .to_string(),
+            Some(&link_wt),
+        ));
     }
 }

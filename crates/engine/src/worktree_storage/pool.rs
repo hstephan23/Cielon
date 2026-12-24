@@ -647,7 +647,8 @@ impl Storage {
             }
 
             // Switch branch on the warm slot without deleting disposable caches.
-            checkout::git(&slot.path, &["checkout", "-B", branch_name, &base_commit])?;
+            // Use `-b` (never `-B`) so an existing branch is never silently force-reset.
+            checkout::git(&slot.path, &["checkout", "-b", branch_name, &base_commit])?;
             let now = now_ms();
             slot.phase = SlotPhase::Leased;
             slot.active_branch = Some(branch_name.to_owned());
