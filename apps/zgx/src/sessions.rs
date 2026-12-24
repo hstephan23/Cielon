@@ -97,6 +97,18 @@ struct RowWith {
     turn: Option<String>,
     kind: Option<String>,
     navigator_avatar: Option<String>,
+    navigator_name: Option<String>,
+    navigator_accent_hue: Option<u16>,
+}
+
+fn json_accent_hue(v: &Json) -> Option<u16> {
+    v.as_u64()
+        .map(|n| (n % 360) as u16)
+        .or_else(|| {
+            v.as_f64()
+                .filter(|f| f.is_finite() && *f >= 0.0)
+                .map(|f| ((f.floor() as u64) % 360) as u16)
+        })
 }
 
 fn finished_turn(session: Option<&Session>, at: chrono::DateTime<chrono::Utc>) -> (Option<String>, bool) {
@@ -524,6 +536,8 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         turn: None,
         kind: c["kind"].as_str().map(str::to_owned),
         navigator_avatar: None,
+        navigator_name: None,
+        navigator_accent_hue: None,
     };
     if rows.get(id).is_some_and(|row| row.with == with) {
         return;
@@ -590,6 +604,8 @@ fn top_row(
         turn: finished_turn(session, at).0,
         kind: c["kind"].as_str().map(str::to_owned),
         navigator_avatar: c["navigator"]["avatar"].as_str().map(str::to_owned),
+        navigator_name: c["navigator"]["name"].as_str().map(str::to_owned),
+        navigator_accent_hue: json_accent_hue(&c["navigator"]["accentHue"]),
     };
     if let Some(row) = rows.get(id).filter(|row| row.with == with) {
         return row.value.clone();
@@ -639,6 +655,8 @@ fn top_row(
         ("turn_fresh", Value::from(finished_turn(session, at).1)),
         ("kind", opt(c["kind"].as_str())),
         ("navigator_avatar", opt(c["navigator"]["avatar"].as_str())),
+        ("navigator_name", opt(c["navigator"]["name"].as_str())),
+        ("navigator_accent_hue", with.navigator_accent_hue.map_or(Value::Nil, |h| Value::from(h as f64))),
         ("navigator", if c["navigator"].is_null() { Value::Nil } else { crate::plugins::json_value(&c["navigator"]) }),
     ]);
     rows.insert(id.to_owned(), Row { moved: moved(c), updated: updated as f64, marks, with, value: value.clone() });
@@ -831,7 +849,8 @@ fn install_actions(s: Rc<Sessions>, host: &ScriptHost) {
         let navigator = args
             .field("navigator")
             .filter(|v| !matches!(v, Value::Nil))
-            .and_then(|v| serde_json::from_str::<Json>(&v.to_json()).ok());
+            .and_then(|v| serde_json::from_str::<Json>(&v.to_json()).ok())
+            .map(|v| if v.as_array().is_some_and(Vec::is_empty) { json!({}) } else { v });
         let params = json!({
             "op": "setChatNavigator",
             "chatId": id,
@@ -2732,6 +2751,69 @@ mod tests {
         let flagged = chat(&v, "c_flag");
         assert_eq!(flagged.field("cloud"), Some(&zgx_script::Value::Bool(true)));
         assert_eq!(flagged.field("host_kind").map(crate::auth::text).as_deref(), Some("personal_cloud"));
+    }
+
+    #[test]
+    fn top_row_exposes_and_updates_navigator_name() {
+        let s = Sessions::default();
+        s.set_chats(json!([
+            {
+                "id": "nav_named",
+                "title": "Mission",
+                "kind": "navigator",
+                "deviceId": "laptop-1",
+                "navigator": { "avatar": "navigator_agent_01_glacier_blue", "name": "Captain Nova", "accentHue": 215 }
+            },
+            {
+                "id": "nav_default",
+                "title": "Mission 2",
+                "kind": "navigator",
+                "deviceId": "laptop-1",
+                "navigator": { "avatar": "navigator_agent_02_golden_amber" }
+            },
+        ]));
+        let v = s.value();
+        let named = chat(&v, "nav_named");
+        assert_eq!(named.field("navigator_name").map(crate::auth::text).as_deref(), Some("Captain Nova"));
+        assert_eq!(named.field("navigator_avatar").map(crate::auth::text).as_deref(), Some("navigator_agent_01_glacier_blue"));
+        assert_eq!(named.field("navigator_accent_hue").and_then(|v| v.as_f64()), Some(215.0));
+        let default_nav = chat(&v, "nav_default");
+        assert_eq!(default_nav.field("navigator_name"), Some(&zgx_script::Value::Nil));
+        assert_eq!(default_nav.field("navigator_accent_hue"), Some(&zgx_script::Value::Nil));
+
+        // Renaming, recoloring (wrapping mod 360), and clearing updates the emitted row cleanly.
+        s.set_chats(json!([
+            {
+                "id": "nav_named",
+                "title": "Mission",
+                "kind": "navigator",
+                "deviceId": "laptop-1",
+                "navigator": { "avatar": "navigator_agent_01_glacier_blue", "name": "Starlight", "accentHue": 725 }
+            },
+            {
+                "id": "nav_default",
+                "title": "Mission 2",
+                "kind": "navigator",
+                "deviceId": "laptop-1",
+                "navigator": { "avatar": "navigator_agent_02_golden_amber" }
+            },
+        ]));
+        let v2 = s.value();
+        assert_eq!(chat(&v2, "nav_named").field("navigator_name").map(crate::auth::text).as_deref(), Some("Starlight"));
+        assert_eq!(chat(&v2, "nav_named").field("navigator_accent_hue").and_then(|v| v.as_f64()), Some(5.0));
+
+        s.set_chats(json!([
+            {
+                "id": "nav_named",
+                "title": "Mission",
+                "kind": "navigator",
+                "deviceId": "laptop-1",
+                "navigator": { "avatar": "navigator_agent_01_glacier_blue" }
+            },
+        ]));
+        let v3 = s.value();
+        assert_eq!(chat(&v3, "nav_named").field("navigator_name"), Some(&zgx_script::Value::Nil));
+        assert_eq!(chat(&v3, "nav_named").field("navigator_accent_hue"), Some(&zgx_script::Value::Nil));
     }
 
     #[test]

@@ -70,21 +70,201 @@ export type WavingRig = {
 	glow: { number },
 }
 
+export type CardColors = {
+	light: string,
+	hi: string,
+	mid: string,
+	lo: string,
+}
+
+export type NavigatorPalette = {
+	is_custom: boolean,
+	hue: number,
+	base_hue: number,
+	hue_shift_deg: number,
+	color: string,
+	light: string,
+	hi: string,
+	mid: string,
+	lo: string,
+	glow: { number },
+	variant: string,
+}
+
+export type UsedHueEntry = {
+	hue: number,
+	same_project: boolean?,
+}
+
+export type NavigatorIdentityPatch = {
+	name: string?,
+	clear_name: boolean?,
+	accent_hue: number?,
+	clear_accent_hue: boolean?,
+}
+
 export type AvatarSpec = {
 	id: string,
 	label: string,
+	default_name: string,
 	src: string,
+	color: string,
+	colors: CardColors,
+	light: string,
+	hi: string,
+	mid: string,
+	lo: string,
+	base_hue: number,
+	glow: { number },
 	rig: WavingRig,
 }
 
+local COLOR_FAMILIES: { string } = {
+	"Ruby",
+	"Tangerine",
+	"Honey",
+	"Lime",
+	"Leaf",
+	"Mint",
+	"Lagoon",
+	"Sky",
+	"Indigo",
+	"Violet",
+	"Orchid",
+	"Rose",
+}
+
+function M.normalize_hue(raw: any): number?
+	if type(raw) ~= "number" or raw ~= raw or raw == math.huge or raw == -math.huge then
+		return nil
+	end
+	local h = math.floor(raw) % 360
+	return if h == 0 then 0 else h
+end
+
+function M.hex_to_hue(hex: string): number?
+	if type(hex) ~= "string" then
+		return nil
+	end
+	local clean = string.match(hex, "^%s*#?([0-9a-fA-F]+)%s*$")
+	if not clean then
+		return nil
+	end
+	local r: number?, g: number?, b: number? = nil, nil, nil
+	if #clean == 3 then
+		local c1, c2, c3 = string.sub(clean, 1, 1), string.sub(clean, 2, 2), string.sub(clean, 3, 3)
+		r = tonumber(c1 .. c1, 16)
+		g = tonumber(c2 .. c2, 16)
+		b = tonumber(c3 .. c3, 16)
+	elseif #clean == 6 then
+		r = tonumber(string.sub(clean, 1, 2), 16)
+		g = tonumber(string.sub(clean, 3, 4), 16)
+		b = tonumber(string.sub(clean, 5, 6), 16)
+	else
+		return nil
+	end
+	if not r or not g or not b then
+		return nil
+	end
+	local hi = math.max(r, g, b)
+	local lo = math.min(r, g, b)
+	local d = hi - lo
+	if d == 0 then
+		return 0
+	end
+	local raw: number
+	if hi == r then
+		raw = (g - b) / d
+	elseif hi == g then
+		raw = 2 + (b - r) / d
+	else
+		raw = 4 + (r - g) / d
+	end
+	local h = math.floor(360 + 60 * raw + 0.5) % 360
+	return if h == 0 then 0 else h
+end
+
+function M.hue_to_rgb(h: number, s: number, l: number): (number, number, number)
+	local hue = h % 360
+	local sat = math.clamp(s, 0, 1)
+	local lig = math.clamp(l, 0, 1)
+	local a = sat * math.min(lig, 1 - lig)
+	local function channel(n: number): number
+		local k = (n + hue / 30) % 12
+		return math.clamp(lig - a * math.max(-1, math.min(k - 3, 9 - k, 1)), 0, 1)
+	end
+	return channel(0), channel(8), channel(4)
+end
+
+function M.hue_to_hex(h: number, s: number, l: number): string
+	local r, g, b = M.hue_to_rgb(h, s, l)
+	return string.format(
+		"#%02x%02x%02x",
+		math.floor(r * 255 + 0.5),
+		math.floor(g * 255 + 0.5),
+		math.floor(b * 255 + 0.5)
+	)
+end
+
+function M.hue_distance(a: number, b: number): number
+	return math.abs(((a - b + 540) % 360) - 180)
+end
+
+function M.tone_for_hue(h: number): {
+	hue: number,
+	color: string,
+	light: string,
+	hi: string,
+	mid: string,
+	lo: string,
+	glow: { number },
+	variant: string,
+}
+	local hue = M.normalize_hue(h) or 0
+	local family = COLOR_FAMILIES[(math.floor((hue + 15) / 30) % 12) + 1]
+	local gr, gg, gb = M.hue_to_rgb(hue, 0.90, 0.64)
+	return {
+		hue = hue,
+		color = M.hue_to_hex(hue, 0.90, 0.78),
+		light = M.hue_to_hex(hue, 0.87, 0.81),
+		hi = M.hue_to_hex(hue, 0.71, 0.54),
+		mid = M.hue_to_hex((hue + 21) % 360, 0.53, 0.31),
+		lo = M.hue_to_hex(hue, 0.36, 0.115),
+		glow = { gr, gg, gb },
+		variant = string.format("%s %03d", family, hue),
+	}
+end
+
 -- Both art sets use the same identity. The hand square is half the body's
 -- width and its center meets the cuff at this normalized point in the body.
-local function avatar(id: string, label: string, x: number, y: number, glow: { number }): AvatarSpec
+local function avatar(
+	id: string,
+	label: string,
+	default_name: string,
+	x: number,
+	y: number,
+	glow: { number },
+	color: string,
+	light: string,
+	hi: string,
+	mid: string,
+	lo: string
+): AvatarSpec
 	local base = `assets/navigator_agents/waving/{id}`
+	local base_hue = M.hex_to_hue(hi) or 0
 	return {
 		id = id,
 		label = label,
+		default_name = default_name,
 		src = `assets/navigator_agents/{id}.png`,
+		color = color,
+		colors = { light = light, hi = hi, mid = mid, lo = lo },
+		light = light,
+		hi = hi,
+		mid = mid,
+		lo = lo,
+		base_hue = base_hue,
+		glow = glow,
 		rig = {
 			id = id,
 			body_src = `{base}_body.webp`,
@@ -98,22 +278,22 @@ local function avatar(id: string, label: string, x: number, y: number, glow: { n
 end
 
 M.AVATARS = {
-	avatar("navigator_agent_01_glacier_blue", "Glacier Blue", 0.79492, 0.65820, { 0.24, 0.85, 1.00 }),
-	avatar("navigator_agent_02_golden_amber", "Golden Amber", 0.80469, 0.60742, { 1.00, 0.72, 0.18 }),
-	avatar("navigator_agent_03_lime_mint", "Lime Mint", 0.80176, 0.68555, { 0.42, 0.94, 0.56 }),
-	avatar("navigator_agent_04_cyberpunk_violet", "Cyberpunk Violet", 0.78613, 0.67969, { 0.24, 0.88, 1.00 }),
-	avatar("navigator_agent_05_sakura_pink", "Sakura Pink", 0.79688, 0.69922, { 1.00, 0.45, 0.74 }),
-	avatar("navigator_agent_06_coral_sunset", "Coral Sunset", 0.79785, 0.66992, { 1.00, 0.56, 0.36 }),
-	avatar("navigator_agent_07_volcanic_ruby", "Volcanic Ruby", 0.82617, 0.65625, { 1.00, 0.32, 0.24 }),
-	avatar("navigator_agent_08_ocean_teal", "Ocean Teal", 0.79785, 0.62109, { 0.26, 0.92, 0.98 }),
-	avatar("navigator_agent_09_cyber_charcoal", "Cyber Charcoal", 0.80566, 0.62109, { 0.24, 0.82, 1.00 }),
-	avatar("navigator_agent_10_steampunk_bronze", "Steampunk Bronze", 0.78906, 0.68945, { 0.98, 0.68, 0.24 }),
-	avatar("navigator_agent_11_lavender_sky", "Lavender Sky", 0.80176, 0.66992, { 0.86, 0.56, 1.00 }),
-	avatar("navigator_agent_12_forest_moss", "Forest Moss", 0.81055, 0.61523, { 0.44, 0.92, 0.52 }),
-	avatar("navigator_agent_13_snow_white", "Snow White", 0.80273, 0.66211, { 0.45, 0.84, 1.00 }),
-	avatar("navigator_agent_14_cosmic_navy", "Cosmic Navy", 0.79395, 0.64844, { 0.28, 0.86, 1.00 }),
-	avatar("navigator_agent_15_autumn_amber", "Autumn Amber", 0.79590, 0.69336, { 0.98, 0.62, 0.24 }),
-	avatar("navigator_agent_16_matrix_green", "Matrix Green", 0.80469, 0.63770, { 0.24, 1.00, 0.38 }),
+	avatar("navigator_agent_01_glacier_blue", "Glacier Blue", "Atlas", 0.79492, 0.65820, { 0.24, 0.85, 1.00 }, "#a1d0ff", "#a1dcff", "#487ce3", "#473690", "#151933"),
+	avatar("navigator_agent_02_golden_amber", "Golden Amber", "Aurelia", 0.80469, 0.60742, { 1.00, 0.72, 0.18 }, "#ffce66", "#fff2ab", "#ffb038", "#a76319", "#42250f"),
+	avatar("navigator_agent_03_lime_mint", "Lime Mint", "Mint", 0.80176, 0.68555, { 0.42, 0.94, 0.56 }, "#c2f883", "#eaffab", "#a9de4e", "#438244", "#132f24"),
+	avatar("navigator_agent_04_cyberpunk_violet", "Cyberpunk Violet", "Iris", 0.78613, 0.67969, { 0.24, 0.88, 1.00 }, "#d4aeff", "#ffc6ea", "#b877ed", "#6d44ba", "#2c193e"),
+	avatar("navigator_agent_05_sakura_pink", "Sakura Pink", "Sakura", 0.79688, 0.69922, { 1.00, 0.45, 0.74 }, "#ffc7df", "#ffc6ed", "#fa8eb3", "#ac4865", "#451730"),
+	avatar("navigator_agent_06_coral_sunset", "Coral Sunset", "Sol", 0.79785, 0.66992, { 1.00, 0.56, 0.36 }, "#ffc28c", "#ffda91", "#fc8059", "#a43d3b", "#371e25"),
+	avatar("navigator_agent_07_volcanic_ruby", "Volcanic Ruby", "Ember", 0.82617, 0.65625, { 1.00, 0.32, 0.24 }, "#ff8f88", "#ffae80", "#f44133", "#9b1f37", "#310f1b"),
+	avatar("navigator_agent_08_ocean_teal", "Ocean Teal", "Reef", 0.79785, 0.62109, { 0.26, 0.92, 0.98 }, "#81e3c2", "#aaf7d2", "#41c89f", "#11616e", "#0d262b"),
+	avatar("navigator_agent_09_cyber_charcoal", "Cyber Charcoal", "Onyx", 0.80566, 0.62109, { 0.24, 0.82, 1.00 }, "#78ceff", "#7cd9ff", "#3274a0", "#183548", "#0e1a25"),
+	avatar("navigator_agent_10_steampunk_bronze", "Steampunk Bronze", "Brass", 0.78906, 0.68945, { 0.98, 0.68, 0.24 }, "#f4be89", "#edc695", "#b87643", "#684429", "#301f17"),
+	avatar("navigator_agent_11_lavender_sky", "Lavender Sky", "Luna", 0.80176, 0.66992, { 0.86, 0.56, 1.00 }, "#e1ccff", "#ebdeff", "#b4a1ff", "#7558b6", "#302147"),
+	avatar("navigator_agent_12_forest_moss", "Forest Moss", "Fern", 0.81055, 0.61523, { 0.44, 0.92, 0.52 }, "#beec90", "#c9e78c", "#79ad55", "#33663f", "#162a21"),
+	avatar("navigator_agent_13_snow_white", "Snow White", "Polar", 0.80273, 0.66211, { 0.45, 0.84, 1.00 }, "#daecff", "#f5faff", "#acbdde", "#5e7698", "#202936"),
+	avatar("navigator_agent_14_cosmic_navy", "Cosmic Navy", "Vega", 0.79395, 0.64844, { 0.28, 0.86, 1.00 }, "#b6b4ff", "#b9caff", "#6476d7", "#393589", "#13183a"),
+	avatar("navigator_agent_15_autumn_amber", "Autumn Amber", "Maple", 0.79590, 0.69336, { 0.98, 0.62, 0.24 }, "#ffb660", "#ffd489", "#e97b25", "#9a4512", "#412016"),
+	avatar("navigator_agent_16_matrix_green", "Matrix Green", "Neo", 0.80469, 0.63770, { 0.24, 1.00, 0.38 }, "#95f8ad", "#9effbf", "#28c274", "#105139", "#102820"),
 } :: { AvatarSpec }
 
 local AVATAR_BY_ID: { [string]: AvatarSpec } = {}
@@ -184,6 +364,205 @@ function M.avatar_label(avatar_id: string?): string
 	end
 	local spec = AVATAR_BY_ID[avatar_id]
 	return if spec then spec.label else "Random"
+end
+
+local NAME_MAX_CHARS = 48
+M.NAME_MAX_CHARS = NAME_MAX_CHARS
+
+function M.normalize_name(raw: string?): string?
+	if type(raw) ~= "string" then
+		return nil
+	end
+	local collapsed = string.gsub(raw, "[%s%c]+", " ")
+	collapsed = string.gsub(collapsed, "^ ", "")
+	collapsed = string.gsub(collapsed, " $", "")
+	if collapsed == "" then
+		return nil
+	end
+	local ok_len, n = pcall(utf8.len, collapsed)
+	if ok_len and type(n) == "number" then
+		if n > NAME_MAX_CHARS then
+			local ok_off, cut = pcall(utf8.offset, collapsed, NAME_MAX_CHARS + 1)
+			if ok_off and type(cut) == "number" then
+				collapsed = string.sub(collapsed, 1, cut - 1)
+			end
+		end
+	elseif #collapsed > NAME_MAX_CHARS then
+		collapsed = string.sub(collapsed, 1, NAME_MAX_CHARS)
+	end
+	collapsed = string.gsub(collapsed, " +$", "")
+	return if collapsed == "" then nil else collapsed
+end
+
+function M.default_name_for(avatar_id: string?, seed: string?): string
+	return M.avatar_for(avatar_id, seed).default_name
+end
+
+function M.display_name(custom_name: string?, avatar_id: string?, seed: string?): string
+	local clean = M.normalize_name(custom_name)
+	if clean then
+		return clean
+	end
+	return M.default_name_for(avatar_id, seed)
+end
+
+local function resolve_chat_avatar(chat: any?, nav_cfg: any?): (string?, string?)
+	local avatar_id: string? = nil
+	if type(nav_cfg) == "table" and type(nav_cfg.avatar) == "string" and nav_cfg.avatar ~= "" then
+		avatar_id = nav_cfg.avatar
+	elseif type(chat) == "table" then
+		if type(chat.navigator) == "table" and type(chat.navigator.avatar) == "string" and chat.navigator.avatar ~= "" then
+			avatar_id = chat.navigator.avatar
+		elseif type(chat.navigator_avatar) == "string" and chat.navigator_avatar ~= "" then
+			avatar_id = chat.navigator_avatar
+		end
+	end
+	local seed = if type(chat) == "table" and type(chat.id) == "string" then chat.id else nil
+	return avatar_id, seed
+end
+
+function M.chat_name(chat: any?, nav_cfg: any?): string
+	local custom: string? = nil
+	if type(nav_cfg) == "table" then
+		custom = M.normalize_name(nav_cfg.name)
+	end
+	if not custom and type(chat) == "table" then
+		if type(chat.navigator) == "table" then
+			custom = M.normalize_name(chat.navigator.name)
+		end
+		if not custom then
+			custom = M.normalize_name(chat.navigator_name)
+		end
+	end
+	local avatar_id, seed = resolve_chat_avatar(chat, nav_cfg)
+	return M.display_name(custom, avatar_id, seed)
+end
+
+function M.palette_for(avatar_id: string?, custom_hue: number?, seed: string?): NavigatorPalette
+	local spec = M.avatar_for(avatar_id, seed)
+	local h = M.normalize_hue(custom_hue)
+	if h == nil then
+		return {
+			is_custom = false,
+			hue = spec.base_hue,
+			base_hue = spec.base_hue,
+			hue_shift_deg = 0,
+			color = spec.color,
+			light = spec.light,
+			hi = spec.hi,
+			mid = spec.mid,
+			lo = spec.lo,
+			glow = spec.glow,
+			variant = spec.label,
+		}
+	end
+	local t = M.tone_for_hue(h)
+	local shift = ((h - spec.base_hue + 540) % 360) - 180
+	return {
+		is_custom = true,
+		hue = h,
+		base_hue = spec.base_hue,
+		hue_shift_deg = shift,
+		color = t.color,
+		light = t.light,
+		hi = t.hi,
+		mid = t.mid,
+		lo = t.lo,
+		glow = t.glow,
+		variant = t.variant,
+	}
+end
+
+function M.chat_accent_hue(chat: any?, nav_cfg: any?): number?
+	if type(nav_cfg) == "table" then
+		local h = M.normalize_hue(nav_cfg.accentHue)
+		if h ~= nil then
+			return h
+		end
+	end
+	if type(chat) == "table" then
+		if type(chat.navigator) == "table" then
+			local h = M.normalize_hue(chat.navigator.accentHue)
+			if h ~= nil then
+				return h
+			end
+		end
+		local h = M.normalize_hue(chat.navigator_accent_hue)
+		if h ~= nil then
+			return h
+		end
+	end
+	return nil
+end
+
+function M.chat_palette(chat: any?, nav_cfg: any?): NavigatorPalette
+	local avatar_id, seed = resolve_chat_avatar(chat, nav_cfg)
+	local custom_hue = M.chat_accent_hue(chat, nav_cfg)
+	return M.palette_for(avatar_id, custom_hue, seed)
+end
+
+function M.suggest_hue(
+	used_entries: { UsedHueEntry }?,
+	seed_index: number?,
+	avoid_hues: { number }?
+): number
+	local used: { { hue: number, same_project: boolean } } = {}
+	if type(used_entries) == "table" then
+		for _, entry in used_entries do
+			if type(entry) == "table" then
+				local uh = M.normalize_hue(entry.hue)
+				if uh ~= nil then
+					table.insert(used, {
+						hue = uh,
+						same_project = entry.same_project == true,
+					})
+				end
+			end
+		end
+	end
+	local avoid: { number } = {}
+	if type(avoid_hues) == "table" then
+		for _, ah in avoid_hues do
+			local nh = M.normalize_hue(ah)
+			if nh ~= nil then
+				table.insert(avoid, nh)
+			end
+		end
+	end
+	local seed = if type(seed_index) == "number" then math.floor(seed_index) else 0
+	local offset = math.floor(137.508 * (seed + 1)) % 360
+	local best = offset
+	local best_score = -1e9
+	for i = 0, 359 do
+		local h = (i + offset) % 360
+		local nearest = 180
+		local local_min = 180
+		for _, u in used do
+			local d = M.hue_distance(h, u.hue)
+			if d < nearest then
+				nearest = d
+			end
+			if u.same_project and d < local_min then
+				local_min = d
+			end
+		end
+		local alt = 180
+		for _, ah in avoid do
+			local d = M.hue_distance(h, ah)
+			if d < alt then
+				alt = d
+			end
+		end
+		local rating = math.min(22, nearest) * 2
+			+ math.min(36, local_min)
+			+ math.min(alt, 67)
+			- (if nearest == 0 then 1000 else 0)
+		if rating > best_score then
+			best = h
+			best_score = rating
+		end
+	end
+	return best
 end
 
 local DEFAULT_PRESETS: { CrewPreset } = {
@@ -370,6 +749,10 @@ M.new_kind = ui.persist("navigator_new_kind", "standard" :: "standard" | "naviga
 M.new_crew = ui.persist("navigator_new_crew", "")
 -- Session override only; persistent default lives in Settings (defaultAvatar, Random when unset).
 M.new_avatar = ui.state("navigator_new_avatar", "")
+M.new_name = ui.state("navigator_new_name", "")
+M.new_accent_hue = ui.state("navigator_new_accent_hue", nil :: number?)
+M.new_accent_explicit = ui.state("navigator_new_accent_explicit", false)
+M.new_accent_mode = ui.state("navigator_new_accent_mode", "auto" :: "auto" | "custom" | "original")
 M.random_avatar = ui.state("navigator_random_avatar", pick_random_avatar(nil))
 M.new_worker_access = ui.persist("navigator_new_worker_access", "")
 M.new_reviewer = ui.persist("navigator_new_reviewer", "" :: any)
@@ -447,6 +830,19 @@ function M.home_avatar_id(): string
 		end
 	end
 	return M.random_avatar:get()
+end
+
+function M.clear_new_name()
+	M.new_name:set("")
+end
+
+function M.clear_new_identity()
+	ui.batch(function()
+		M.new_name:set("")
+		M.new_accent_mode:set("auto")
+		M.new_accent_hue:set(nil)
+		M.new_accent_explicit:set(false)
+	end)
 end
 
 function M.select_new_avatar(id: string?)
@@ -1127,6 +1523,35 @@ function M.set_chat_navigator(chat_id: string, kind: string, cfg: { [string]: an
 	})
 end
 
+function M.update_navigator_identity(
+	chat_id: string,
+	cur_nav: any?,
+	patch: NavigatorIdentityPatch
+): any
+	local next_nav: { [string]: any } = if type(cur_nav) == "table" then table.clone(cur_nav) else {}
+	if type(patch) == "table" then
+		if patch.clear_name then
+			next_nav.name = nil
+		elseif patch.name ~= nil then
+			next_nav.name = M.normalize_name(patch.name)
+		end
+		if patch.clear_accent_hue then
+			next_nav.accentHue = nil
+		elseif patch.accent_hue ~= nil then
+			next_nav.accentHue = M.normalize_hue(patch.accent_hue)
+		end
+	end
+	return M.set_chat_navigator(chat_id, "navigator", next_nav)
+end
+
+function M.rename_navigator(chat_id: string, cur_nav: any?, raw_name: string?): any
+	local clean = M.normalize_name(raw_name)
+	return M.update_navigator_identity(chat_id, cur_nav, {
+		name = clean,
+		clear_name = clean == nil,
+	})
+end
+
 function M.preset_name(id: string?): string
 	local target = id or "auto-crew"
 	for _, p in M.presets:get() do
@@ -1153,11 +1578,20 @@ function M.new_config(): { [string]: any }
 	local wa = M.new_worker_access:peek()
 	local rev_ov = normalize_reviewer_override(M.new_reviewer:peek())
 	local max_c = M.new_max_concurrent:peek()
+	local custom_name = M.normalize_name(M.new_name:peek())
+	local accent_mode = M.new_accent_mode:peek()
+	local custom_hue = if accent_mode ~= "original" then M.normalize_hue(M.new_accent_hue:peek()) else nil
 	local cfg: { [string]: any } = {
 		crewPresetId = if crew ~= "" then crew elseif settings then settings.defaultCrewPresetId else nil,
 		avatar = if type(av) == "string" and av ~= "" then av else nil,
 		readOnlyNavigator = true,
 	}
+	if custom_name then
+		cfg.name = custom_name
+	end
+	if custom_hue ~= nil then
+		cfg.accentHue = custom_hue
+	end
 	if rev_ov == "on" then
 		cfg.requireReviewer = true
 	elseif rev_ov == "off" then

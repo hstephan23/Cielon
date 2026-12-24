@@ -11,7 +11,7 @@ use tokio::sync::{broadcast, watch};
 use cielon_proto::{
     AccessMode, AnomalyKind, Chat, CrewHarnessEligibility, CrewPreset, HarnessId, LandMode,
     MissionBoard, MissionPauseReason, MissionStatus, MissionTaskStatus, NavigatorConfig,
-    NavigatorSettings, NavigatorWritePolicy, WorkerAccessPolicy,
+    NavigatorSettings, NavigatorWritePolicy, WorkerAccessPolicy, normalize_navigator_name,
 };
 
 use crate::EngineError;
@@ -174,6 +174,7 @@ pub fn navigator_write_phase(
 
 #[derive(Debug, Clone)]
 pub struct EffectiveNavigatorConfig {
+    pub name: Option<String>,
     pub crew_preset: CrewPreset,
     pub worker_access: WorkerAccessPolicy,
     pub require_reviewer: bool,
@@ -482,6 +483,7 @@ impl NavigatorStore {
 
     pub fn effective(&self, chat_nav: Option<&NavigatorConfig>) -> EffectiveNavigatorConfig {
         let global = self.settings();
+        let name = normalize_navigator_name(chat_nav.and_then(|c| c.name.as_deref()));
         let preset_id = chat_nav.and_then(|c| c.crew_preset_id.as_deref());
         let crew_preset = global.resolve_preset(preset_id);
         let worker_access = chat_nav
@@ -513,6 +515,7 @@ impl NavigatorStore {
             .and_then(|c| c.write_policy)
             .unwrap_or(global.default_write_policy);
         EffectiveNavigatorConfig {
+            name,
             crew_preset,
             worker_access,
             require_reviewer,
@@ -873,6 +876,9 @@ pub fn format_navigator_instructions(
     ));
     if let Some(budget) = cfg.soft_budget_usd {
         out.push_str(&format!(" | SoftBudget=${budget:.2}"));
+    }
+    if let Some(name) = cfg.name.as_deref().filter(|s| !s.is_empty()) {
+        out.push_str(&format!(" | Name={name}"));
     }
     out.push('\n');
 
@@ -2019,5 +2025,45 @@ mod tests {
             );
         }
         assert!(!quiescent.contains("DELEGATING — READ-ONLY"));
+    }
+
+    #[test]
+    fn effective_config_normalizes_name_and_instructions_include_it_when_present() {
+        let store = NavigatorStore::open(
+            &std::env::temp_dir().join(format!("cielon-nav-name-{}", uuid::Uuid::new_v4())),
+        );
+
+        let unnamed = store.effective(Some(&NavigatorConfig {
+            name: Some("   \n\t  ".into()),
+            ..Default::default()
+        }));
+        assert_eq!(unnamed.name, None);
+        let unnamed_prompt = format_navigator_instructions(
+            &unnamed,
+            None,
+            &[],
+            NavigatorWritePhase::ReadOnlyDelegated,
+        );
+        assert!(!unnamed_prompt.contains("Name="));
+
+        let named = store.effective(Some(&NavigatorConfig {
+            name: Some("  Captain\n  Nova  ".into()),
+            ..Default::default()
+        }));
+        assert_eq!(named.name.as_deref(), Some("Captain Nova"));
+        let named_prompt = format_navigator_instructions(
+            &named,
+            None,
+            &[],
+            NavigatorWritePhase::ReadOnlyDelegated,
+        );
+        let guardrails_line = named_prompt
+            .lines()
+            .find(|line| line.starts_with("GUARDRAILS:"))
+            .expect("GUARDRAILS line");
+        assert!(
+            guardrails_line.contains("Name=Captain Nova"),
+            "expected Name=Captain Nova in `{guardrails_line}`"
+        );
     }
 }

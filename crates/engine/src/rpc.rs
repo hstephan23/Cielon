@@ -2872,9 +2872,17 @@ impl EngineRpc {
                             nav.avatar.as_deref(),
                             s.default_avatar.as_deref(),
                         ));
+                        nav.name = cielon_proto::normalize_navigator_name(nav.name.as_deref());
+                        nav.accent_hue = cielon_proto::normalize_navigator_hue(nav.accent_hue);
                         Some(nav)
                     }
-                    (_, nav) => nav,
+                    (_, mut nav) => {
+                        if let Some(n) = nav.as_mut() {
+                            n.name = cielon_proto::normalize_navigator_name(n.name.as_deref());
+                            n.accent_hue = cielon_proto::normalize_navigator_hue(n.accent_hue);
+                        }
+                        nav
+                    }
                 };
                 self.workspace
                     .create_chat_hosted_with_kind(
@@ -3093,12 +3101,17 @@ impl EngineRpc {
             MutateParams::SetChatNavigator {
                 chat_id,
                 kind,
-                navigator,
-            } => self
-                .workspace
-                .set_chat_navigator(&chat_id, kind, navigator.as_ref())
-                .map_err(failed)
-                .map(drop),
+                mut navigator,
+            } => {
+                if let Some(nav) = navigator.as_mut() {
+                    nav.name = cielon_proto::normalize_navigator_name(nav.name.as_deref());
+                    nav.accent_hue = cielon_proto::normalize_navigator_hue(nav.accent_hue);
+                }
+                self.workspace
+                    .set_chat_navigator(&chat_id, kind, navigator.as_ref())
+                    .map_err(failed)
+                    .map(drop)
+            }
             MutateParams::DeleteChat { chat_id } => {
                 if self.workspace.chat(&chat_id).map_err(failed)?.is_none()
                     && self
@@ -8151,6 +8164,8 @@ impl RpcService for EngineRpc {
                                 nav.avatar.as_deref(),
                                 s.default_avatar.as_deref(),
                             ));
+                            nav.name = cielon_proto::normalize_navigator_name(nav.name.as_deref());
+                            nav.accent_hue = cielon_proto::normalize_navigator_hue(nav.accent_hue);
                             let _ = self.workspace.set_chat_navigator(chat_id, *kind, Some(&nav));
                         }
                         if let Some(parent) = parent_chat_id.as_deref() {
@@ -8175,9 +8190,15 @@ impl RpcService for EngineRpc {
                             nav.avatar.as_deref(),
                             s.default_avatar.as_deref(),
                         ));
+                        nav.name = cielon_proto::normalize_navigator_name(nav.name.as_deref());
+                        nav.accent_hue = cielon_proto::normalize_navigator_hue(nav.accent_hue);
                         Some(nav)
                     } else {
-                        navigator.clone()
+                        navigator.clone().map(|mut nav| {
+                            nav.name = cielon_proto::normalize_navigator_name(nav.name.as_deref());
+                            nav.accent_hue = cielon_proto::normalize_navigator_hue(nav.accent_hue);
+                            nav
+                        })
                     };
                     self.workspace
                         .create_chat_hosted_with_kind(
