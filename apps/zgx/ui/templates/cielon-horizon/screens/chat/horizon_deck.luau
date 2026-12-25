@@ -517,7 +517,7 @@ local nav_snapshot = ui.computed(function(): any
 		preset_id = preset_id,
 		preset_label = preset_label,
 		access_label = access_label,
-		captain = navigator.chat_name(nav_chat, nav_cfg),
+		navigator_name = navigator.chat_name(nav_chat, nav_cfg),
 		avatar_src = avatar_spec.src,
 		palette = palette,
 		glow = palette.glow,
@@ -946,6 +946,8 @@ local function activity(vm: StationVM): any
 	local step, result, color = "", "", ""
 	if tool then
 		step, result, color = tool_step(tool, live and not prompt and session.running ~= false)
+		-- A finished task's summary supersedes its last successful tool call.
+		if (vm.state == "done" or vm.state == "cancelled") and result == "Done" then step = "" end
 	end
 	local model = (session and words(session.model_label)) or (m and words(m.model))
 	if not model then
@@ -957,8 +959,8 @@ local function activity(vm: StationVM): any
 		then vm.since or (if m and m.streaming then m.started else nil) else nil
 	local updated = vm.updated or (if m and m.started then m.started + (m.worked or 0) else nil)
 	local summary = excerpt(snippet or vm.snippet or "")
-	if summary == "" and not prompt and not tool then
-		summary = if session and session.state == "offline" then "Chat offline" else label
+	if summary == "" and not prompt and step == "" and session and session.state == "offline" then
+		summary = "Chat offline"
 	end
 	return {
 		title = if visible then vm.title else "Worker",
@@ -973,6 +975,24 @@ local function activity(vm: StationVM): any
 		snippet = if visible then summary else "Hidden in Streamer Mode",
 		streaming = if m and m.streaming then m.id else nil,
 	}
+end
+
+local function change_counts(current: () -> StationVM?): Node
+	local function added(): number
+		local vm = current()
+		return if vm then vm.added or 0 else 0
+	end
+	local function removed(): number
+		local vm = current()
+		return if vm then vm.removed or 0 else 0
+	end
+	return ui.show(function() return added() > 0 or removed() > 0 end, function(): Node
+		return ui.row {
+			items = "center", shrink = 0, gap = "$space.1",
+			ui.text { function() return `+{added()}` end, literal = true, tabular = true, text_size = "$font.size.xs", color = "$success" },
+			ui.text { function() return `−{removed()}` end, literal = true, tabular = true, text_size = "$font.size.xs", color = "$danger" },
+		}
+	end)
 end
 
 -- Keep one layout for the Inspector and hover preview. On a short map,
@@ -996,6 +1016,11 @@ local function activity_block(current: () -> StationVM?, room: (() -> number)?):
 	local function space(): number return if room then room() else math.huge end
 	local function has_prompt(): boolean return info:get().prompt ~= "" end
 	local function has_step(): boolean return not has_prompt() and info:get().step ~= "" end
+	local function preview_text(): string
+		-- A small marker has no title of its own. If the preview cannot fit
+		-- its header, use the available lines to identify the task.
+		return if space() < 108 then info:get().title else latest:get()
+	end
 	local function snippet(text: () -> string, lines: () -> number, color: string, mono: boolean?): Node
 		local box = ui.ref()
 		-- An ellipsis belongs at a whole word on the last visible line. The
@@ -1026,7 +1051,7 @@ local function activity_block(current: () -> StationVM?, room: (() -> number)?):
 		}
 	end
 	return ui.column {
-		w_full = true, min_w = 0, gap = ui.raw(6, "worker activity rows"),
+		w_full = true, min_w = 0, gap = if room then ui.raw(6, "worker preview rows") else "$space.3",
 		ui.show(function() return space() >= 108 end, function(): Node
 			return ui.row {
 				w_full = true, min_w = 0, items = "center", gap = "$space.2",
@@ -1038,13 +1063,15 @@ local function activity_block(current: () -> StationVM?, room: (() -> number)?):
 					end),
 				},
 				ui.column {
-					grow = 1, min_w = 0,
-					ds.FadeText {
-						function() return info:get().title end, w_full = true,
-						text_size = "$font.size.sm", weight = "$font.weight.semibold", color = "$text.primary",
+					grow = 1, basis = 0, min_w = 0, gap = "$space.1",
+					ui.text {
+						function() return info:get().title end, literal = true, w_full = true,
+						truncate = room ~= nil, wrap = room == nil,
+						text_size = if room then "$font.size.sm" else "$font.size.md",
+						weight = "$font.weight.semibold", color = "$text.primary",
 					},
-					ds.FadeText {
-						function() return info:get().identity end, w_full = true,
+					ui.text {
+						function() return info:get().identity end, literal = true, w_full = true, truncate = true,
 						text_size = "$font.size.xs", color = "$text.secondary",
 					},
 				},
@@ -1087,31 +1114,29 @@ local function activity_block(current: () -> StationVM?, room: (() -> number)?):
 			}
 		end),
 		ui.show(function()
-			return latest:get() ~= "" and ((not has_prompt() and not has_step()) or space() >= 150)
+			return preview_text() ~= "" and ((not has_prompt() and not has_step()) or space() >= 150)
 		end, function(): Node
-			return snippet(function() return latest:get() end, function()
+			return snippet(preview_text, function()
+				if not room then return 5 end
 				return if space() >= 216 then 3 elseif space() >= 72 then 2 else 1
-			end, "$text.primary")
+			end, if room then "$text.primary" else "$text.secondary")
 		end),
 		ui.show(function()
 			local a = info:get()
-			return space() >= 180 and (a.branch ~= "" or a.added > 0 or a.removed > 0 or a.at ~= nil)
+			return space() >= 180 and (a.branch ~= "" or a.at ~= nil or (room ~= nil and (a.added > 0 or a.removed > 0)))
 		end, function(): Node
 			return ui.row {
 				w_full = true, min_w = 0, items = "center", gap = "$space.1",
 				ui.show(function() return info:get().branch ~= "" end,
 					ds.Icon { name = "git-branch", size = 12, color = "$text.tertiary" }),
-				ds.FadeText {
-					function() return info:get().branch end, min_w = 0, grow = 1,
+				ui.text {
+					function() return info:get().branch end, min_w = 0, grow = 1, basis = 0, literal = true, truncate = true,
+					tooltip = if room then nil else ui.text {
+						function() return info:get().branch end, literal = true, wrap = true, max_w = ui.raw(320, "branch name"),
+					},
 					text_size = "$font.size.xs", color = "$text.secondary",
 				},
-				ui.show(function() return info:get().added > 0 or info:get().removed > 0 end, function(): Node
-					return ui.row {
-						items = "center", shrink = 0, gap = "$space.1",
-						ui.text { function() return `+{info:get().added}` end, literal = true, tabular = true, text_size = "$font.size.xs", color = "$success" },
-						ui.text { function() return `−{info:get().removed}` end, literal = true, tabular = true, text_size = "$font.size.xs", color = "$danger" },
-					}
-				end),
+				if room then change_counts(current) else nil,
 				ui.text {
 					function()
 						local a = info:get()
@@ -1137,13 +1162,12 @@ local function activity_block(current: () -> StationVM?, room: (() -> number)?):
 end
 
 local WorkerCard = ui.component(function(props: {
-	height: (() -> number)?,
+	size: (() -> { w: number, h: number })?,
 	port: number?,
 	hover: ((string, boolean) -> ())?,
 	picked: State<string>,
 	inspect: (string) -> (),
 	enter: () -> boolean,
-	narrow: () -> boolean,
 	vm: () -> StationVM?,
 	nav_id: () -> string,
 }): Node
@@ -1203,21 +1227,30 @@ local WorkerCard = ui.component(function(props: {
 			return if vm then station_text_color(vm.state) else "$text.tertiary"
 		end
 		local function compact(): Node
+			local size = assert(props.size)
+			local function marker(): boolean
+				local box = size()
+				return box.w < 68 or box.h < 38
+			end
+			local function detailed(): boolean
+				return size().w >= 180 and not marker()
+			end
 			local function hover(inside: boolean)
 				if props.hover then props.hover(tid, inside) end
 			end
 			ui.on_cleanup(function() hover(false) end)
 			return ui.row {
 				id = if (props.port or 0) <= 4 then `horizon-station-{tid}` else `horizon-orbit-extra-{tid}`,
-				w_full = true, h = props.height, min_w = 0, items = "center",
-				px = "$space.2", gap = "$space.1", rounded = "$radius.xl", border = 1,
-				bg = "$surface.overlay", cursor = "grab",
+				w_full = true, h_full = true, min_w = 0, items = "center", justify = "center",
+				px = function() return if marker() then 0 else "$space.2" end,
+				gap = "$space.2", rounded = "$radius.xl", border = 1,
+				bg = "$surface.raised", cursor = "grab", overflow = "hidden",
 				border_color = function(): string
 					local vm = cur()
 					if props.picked:get() == tid then return "$accent" end
 					return if vm and vm.state == "approval" then "$zeron.tone.warning.edge" else "$border"
 				end,
-				hover = { bg = "$surface.raised", border_color = "$accent" },
+				hover = { border_color = "$accent" },
 				on_hover = hover,
 				focus = control.ring, focusable = true, label = function(): string
 					local vm = cur()
@@ -1237,11 +1270,14 @@ local WorkerCard = ui.component(function(props: {
 					end
 					return false
 				end,
-				ui.show(function(): boolean return not props.narrow() end, function(): Node
+				ui.show(function() return marker() or detailed() end, function(): Node
 					return ui.div {
-						w = ui.raw(29, "chat badge"), h = ui.raw(29, "chat badge"),
+						w = 28, h = 28, relative = true,
 						rounded = "$radius.md", bg = "$hover", shrink = 0,
 						justify = "center", items = "center",
+						ui.show(marker, function(): Node
+							return ui.div { absolute = true, top = 1, right = 1, w = 5, h = 5, rounded = "$radius.full", bg = status }
+						end),
 						ui.presence(function(): string
 							local vm = cur()
 							return if vm and vm.mark then vm.mark else ""
@@ -1251,34 +1287,41 @@ local WorkerCard = ui.component(function(props: {
 						end),
 					}
 				end),
-				ui.column {
-					min_w = 0, grow = 1, gap = ui.raw(2, "title to status gap"),
-					ds.FadeText {
-						function(): string
-							local vm = cur()
-							return if vm then vm.title else ""
-						end,
-						w_full = true, text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.primary",
-					},
-					ui.row {
-						w_full = true, min_w = 0, items = "center", gap = "$space.1",
-						ui.div { w = 5, h = 5, shrink = 0, rounded = "$radius.full", bg = status },
-						ds.FadeText {
+				ui.show(function() return not marker() end, function(): Node
+					return ui.column {
+						min_w = 0, grow = 1, basis = 0, gap = "$space.1",
+						ui.text {
 							function(): string
 								local vm = cur()
-								if vm and vm.state ~= "approval" and ((vm.added or 0) > 0 or (vm.removed or 0) > 0) then
-									local diff = `+{vm.added or 0} −{vm.removed or 0}`
-									return if vm.can_land then `{diff} · Ready` else diff
-								end
-								return if vm then vm.sublabel else ""
+								return if vm then vm.title else ""
 							end,
-							min_w = 0, grow = 1, text_size = ui.raw(11, "orbit chat status"), color = status,
+							literal = true, w_full = true, truncate = true,
+							lines = function() return if size().h >= 58 then 2 else 1 end,
+							line_height = ui.raw(16, "two lines on a full-size station"),
+							text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.primary",
 						},
-					},
-				},
+						ui.row {
+							w_full = true, min_w = 0, items = "center", gap = "$space.1",
+							ui.div { w = 5, h = 5, shrink = 0, rounded = "$radius.full", bg = status },
+							ui.text {
+								function(): string
+									local vm = cur()
+									if not vm then return "" end
+									return if vm.can_land and vm.state ~= "approval" then "Ready" else vm.sublabel
+								end,
+								literal = true, truncate = true, min_w = 0, grow = 1,
+								text_size = "$font.size.xs", color = "$text.secondary",
+							},
+							ui.show(function(): boolean
+								local vm = cur()
+								return detailed() and vm ~= nil and vm.state ~= "approval"
+							end, function() return change_counts(cur) end),
+						},
+					}
+				end),
 				ui.show(function(): boolean
 					local vm = cur()
-					return vm ~= nil and vm.can_land
+					return vm ~= nil and vm.can_land and not marker()
 				end, function(): Node
 					return ds.IconButton {
 						id = `horizon-station-land-{tid}`, icon = "check-circle", label = "Land into main",
@@ -1290,27 +1333,11 @@ local WorkerCard = ui.component(function(props: {
 		local card_body = if props.port then compact() else ui.column {
 			id = `horizon-inspected-{tid}`,
 			w_full = true,
-			max_w = ui.raw(264, "observatory worker card max width"),
-			p = "$space.3",
-			gap = "$space.2",
-			rounded = "$radius.xl",
-			bg = "$surface.overlay",
-			border = 1,
-			border_color = function(): string
-				local vm = cur()
-				if vm and vm.state == "approval" then
-					return "$zeron.tone.warning.edge"
-				elseif vm and vm.can_land then
-					return "$zeron.status.done"
-				end
-				return "$border"
-			end,
+			min_w = 0, gap = "$space.3",
 			cursor = function(): string
 				local vm = cur()
 				return if vm and vm.chat_id then "pointer" else "default"
 			end,
-			hover = { bg = "$hover", border_color = "$accent" },
-			active = { bg = "$pressed" },
 			focus = control.ring,
 			on_click = function()
 				local vm = cur()
@@ -1320,78 +1347,24 @@ local WorkerCard = ui.component(function(props: {
 				end
 			end,
 			activity_block(cur, nil),
-			-- Footer: status + 1-click Approve / Land actions
-			ui.row {
-				w_full = true,
-				items = "center",
-				justify = "between",
-				gap = "$space.2",
-				ui.text {
-					function(): string
-						local vm = cur()
-						return if vm then vm.sublabel else ""
-					end,
-					literal = true,
-					truncate = true,
-					text_size = ui.raw(11, "worker status text"),
-					weight = "$font.weight.medium",
-					color = function(): string
-						local vm = cur()
-						return if vm then station_text_color(vm.state) else "$text.tertiary"
-					end,
-				},
-				ui.row {
-					shrink = 0,
-					items = "center",
-					gap = "$space.1",
-					ui.show(function(): boolean
-						local vm = cur()
-						return vm ~= nil and vm.state == "approval"
-					end, function(): Node
-						return ui.button {
-							id = `horizon-station-approve-{tid}`,
-							h = ui.raw(22, "inline approve chip"),
-							px = "$space.2",
-							rounded = "$radius.full",
-							cursor = "pointer",
-							bg = "$zeron.status.approval",
-							color = "$background",
-							hover = { opacity = 0.9 },
-							-- Inspect this worker’s request, even when another is first in the queue.
-							on_click = open_worker,
-							ui.text {
-								"Review",
-								literal = true,
-								text_size = ui.raw(10.5, "approve chip text"),
-								weight = "$font.weight.semibold",
-							},
-						}
-					end),
-					ui.show(function(): boolean
-						local vm = cur()
-						return vm ~= nil and vm.can_land
-					end, function(): Node
-						return ui.button {
-							id = `horizon-inspected-land-{tid}`,
-							h = ui.raw(22, "inline land chip"),
-							px = "$space.2",
-							rounded = "$radius.full",
-							cursor = "pointer",
-							bg = "$zeron.status.done",
-							color = "$background",
-							disabled = busy,
-							hover = { opacity = 0.9 },
-							on_click = do_land,
-							ui.text {
-								"Land",
-								literal = true,
-								text_size = ui.raw(10.5, "land chip text"),
-								weight = "$font.weight.semibold",
-							},
-						}
-					end),
-				},
-			},
+			ui.show(function(): boolean
+				local vm = cur()
+				return vm ~= nil and vm.state == "approval"
+			end, function(): Node
+				return ds.Button {
+					id = `horizon-station-approve-{tid}`, tone = "primary", size = "sm", w_full = true,
+					on_click = open_worker, "Review request",
+				}
+			end),
+			ui.show(function(): boolean
+				local vm = cur()
+				return vm ~= nil and vm.can_land
+			end, function(): Node
+				return ds.Button {
+					id = `horizon-inspected-land-{tid}`, tone = "primary", size = "sm", w_full = true,
+					disabled = busy, on_click = do_land, "Land into main",
+				}
+			end),
 		}
 
 		return ContextMenu {
@@ -1614,7 +1587,7 @@ M.Observatory = ui.component(function(): Node
 		local st = nav_snapshot:get()
 		if not st then return nil end
 		if captain_selected:get() then
-			return { chat_id = st.nav_id, name = words(st.captain) or "Navigator", navigator = true }
+			return { chat_id = st.nav_id, name = words(st.navigator_name) or "Navigator", navigator = true }
 		end
 		local vm = selected()
 		if vm and vm.chat_id and streamer.chat_visible(vm.chat_id) then
@@ -1743,7 +1716,7 @@ M.Observatory = ui.component(function(): Node
 				ui.text {
 					function(): string
 						local st = nav_snapshot:get()
-						return if st then st.captain else "Navigator"
+						return if st then st.navigator_name else "Navigator"
 					end,
 					absolute = true, left = "12.5%", w = "75%", align = "center",
 					top = function(): number
@@ -1862,6 +1835,20 @@ M.Observatory = ui.component(function(): Node
 			local t = target:get()
 			return if t then t.name else ""
 		end
+		local function placeholder(): string
+			local t = target:get()
+			local mission = t and t.navigator and count() == 0
+			local hint = if mission then `Describe the mission for {name()}…` else `Message {name()}…`
+			-- Long task names are already in the recipient chip. Keep the field
+			-- on one line even when a split or sidebar leaves very little space.
+			local room = (input_ref.width or 300) - 8
+			local style = { size = ui.theme.get("font.size.md") }
+			if ui.measure_text(hint, style).w <= math.min(room, 220) then return hint end
+			return if mission and room >= 180 then "Describe the mission…" else "Message…"
+		end
+		local function empty(): boolean
+			return not string.find(draft:get(), "%S")
+		end
 		local function submit()
 			local t = target:peek()
 			if not t or t.chat_id ~= chat_id or not streamer.chat_visible_peek(chat_id) then return end
@@ -1893,10 +1880,12 @@ M.Observatory = ui.component(function(): Node
 				end,
 				ui.row {
 					id = "horizon-obs-target", items = "center", gap = "$space.1",
-					rounded = "$radius.full", bg = "$zeron.tone.accent.wash",
-					border = 1, border_color = "$zeron.tone.accent.edge",
-					h = 26, px = "$space.2", max_w = "35%", min_w = 0, shrink = 0,
-					tooltip = ui.text { name, literal = true },
+					rounded = "$radius.md", bg = "$hover",
+					h = 28, px = "$space.2", min_w = 0, shrink = 0,
+					max_w = function()
+						return ui.raw(math.clamp((pane.width or 900) * 0.3, 72, 192), "composer recipient")
+					end,
+					tooltip = ui.text { name, literal = true, wrap = true, max_w = ui.raw(320, "recipient name") },
 					ui.presence(function(): string
 						local t = target:get()
 						return if t and t.navigator then "star" elseif t and t.mark then t.mark else ""
@@ -1911,13 +1900,9 @@ M.Observatory = ui.component(function(): Node
 					},
 				},
 				ui.input(field.input({
-					id = "horizon-obs-input", ref = input_ref, value = draft,
+					id = "horizon-obs-input", ref = input_ref, value = draft, basis = 0,
 					label = function(): string return `Message {name()}` end,
-					placeholder = function(): string
-						local t = target:get()
-						if t and t.navigator and count() == 0 then return `Describe the mission for {t.name}…` end
-						return `Message {name()}…`
-					end,
+					placeholder = placeholder,
 					-- A commit also fires on blur. Only Enter and Send should post.
 					on_key = function(e): boolean
 						if e.key == "Escape" then return handle_key(e) end
@@ -1929,10 +1914,12 @@ M.Observatory = ui.component(function(): Node
 				ui.button {
 					id = "horizon-obs-send", w = 28, h = 28, shrink = 0,
 					items = "center", justify = "center", rounded = "$radius.full", cursor = "pointer",
-					bg = "$text.primary", color = "$background", hover = { opacity = 0.88 },
+					disabled = empty, hover = { opacity = 0.88 },
+					bg = function() return if empty() then "$hover" else "$accent" end,
+					color = function() return if empty() then "$text.primary" else "$accent.text" end,
 					label = function(): string return `Send to {name()}` end,
 					on_click = submit,
-					ds.Icon { name = "arrow-up", size = 14, color = "$background" },
+					ds.Icon { name = "arrow-up", size = 14 },
 				},
 				ds.IconButton {
 					id = "horizon-obs-composer-close", icon = "close", label = "Close composer", size = "sm",
@@ -1959,7 +1946,7 @@ M.Observatory = ui.component(function(): Node
 		local port = preview_port:get()
 		if port == 0 or port ~= hovered_port:get() then return nil end
 		local vm = layout_vm:get().seats[port]
-		return if vm and vm.id == hovered_tid:get() then vm else nil
+		return if vm and vm.id == hovered_tid:get() and vm.id ~= axis.pick:get() then vm else nil
 	end
 	-- A timer belongs to this effect run. Leaving a station, opening a menu
 	-- or moving the orbit cancels it, including a wheel turn or inertial spin.
@@ -2017,7 +2004,7 @@ M.Observatory = ui.component(function(): Node
 				ui.column {
 					id = "horizon-orbit-hover-card", pointer_events = "none", w_full = true,
 					max_h = height, overflow = "hidden", p = "$space.3", rounded = "$radius.xl",
-					bg = "$surface.overlay", border = 1, border_color = "$border",
+					bg = "$surface.raised", border = 1, border_color = "$border",
 					inset_shadow = "$zeron.highlight", shadow = "$shadow.md",
 					on_mount = function(el: Element)
 						if not motion.reduced() then
@@ -2051,10 +2038,9 @@ M.Observatory = ui.component(function(): Node
 				WorkerCard {
 					port = i, nav_id = nav_id_getter,
 					hover = function(tid, inside) hover(i, tid, inside) end,
-					height = function(): number return ui.raw(pose:get().h, "orbit card height") end,
+					size = function() return pose:get() end,
 					vm = function(): StationVM? return layout_vm:get().seats[i] end,
 					picked = axis.pick, enter = axis.enter, inspect = axis.inspect,
-					narrow = function(): boolean return pose:get().w < 146 end,
 				},
 			}
 		end)
@@ -2062,17 +2048,33 @@ M.Observatory = ui.component(function(): Node
 
 	local function inspector(): Node
 		return ui.show(function(): boolean return selected() ~= nil end, function(): Node
-			local function compact(): boolean return (pane.width or 900) < 785 end
+			local function short(): boolean return (pane.height or 500) < 340 end
+			local function status_color(): string
+				local vm = selected()
+				return if vm then station_text_color(vm.state) else "$text.tertiary"
+			end
 			return ui.column {
 				id = "horizon-orbit-inspector",
-				absolute = compact,
-				right = function(): number return if compact() then 12 else 0 end,
-				w = ui.raw(254, "worker inspector"),
-				shrink = 0, mr = "$space.3", p = "$space.3", gap = "$space.2",
+				w = function()
+					local w = pane.width or 900
+					return ui.raw(math.min(w * 0.5, math.clamp(w * 0.28, 260, 324)), "worker inspector")
+				end,
+				shrink = 0, mr = "$space.4",
+				p = function() return if short() then "$space.3" else "$space.4" end,
+				gap = function() return if short() then "$space.2" else "$space.3" end,
 				bg = "$surface.raised", rounded = "$radius.xl", border = 1, border_color = "$border",
 				ui.row {
-					w_full = true, items = "center", justify = "between",
-					ui.text { "Agent details", literal = true, text_size = "$font.size.sm", weight = "$font.weight.semibold", color = "$text.primary" },
+					w_full = true, items = "center", gap = "$space.2",
+					ui.div { w = 6, h = 6, shrink = 0, rounded = "$radius.full", bg = status_color },
+					ui.text {
+						function()
+							local vm = selected()
+							return if vm then vm.sublabel else ""
+						end,
+						grow = 1, min_w = 0, literal = true, truncate = true,
+						text_size = "$font.size.xs", weight = "$font.weight.medium", color = status_color,
+					},
+					change_counts(selected),
 					ds.IconButton {
 						id = "horizon-orbit-close", label = "Close inspector", icon = "close", size = "sm",
 						on_click = dismiss_selection,
@@ -2081,11 +2083,12 @@ M.Observatory = ui.component(function(): Node
 				ui.scroll {
 					w_full = true,
 					max_h = function()
-						return ui.raw(math.max(48, (pane.height or 500) - 112), "keep inspector actions in the map")
+						local chrome = if short() then 108 else 128
+						return ui.raw(math.max(48, (pane.height or 500) - chrome), "keep inspector actions in the map")
 					end,
 					WorkerCard {
 						vm = selected, nav_id = nav_id_getter, picked = axis.pick,
-						enter = axis.enter, inspect = axis.inspect, narrow = function() return false end,
+						enter = axis.enter, inspect = axis.inspect,
 					},
 				},
 				ui.show(function(): boolean
@@ -2093,12 +2096,12 @@ M.Observatory = ui.component(function(): Node
 					return vm ~= nil and vm.chat_id ~= nil
 				end, function(): Node
 					return ds.Button {
-						id = "horizon-orbit-open", tone = "primary", size = "sm", w_full = true,
+						id = "horizon-orbit-open", tone = "secondary", size = "md", w_full = true,
 						on_click = function()
 							local vm = selected()
 							if vm and vm.chat_id then M.open_chat(vm.chat_id, nav_id_getter()) end
 						end,
-						"Open chat",
+						ds.Icon { name = "chat-round-line", size = 15 }, "Open chat",
 					}
 				end),
 			}
@@ -2134,19 +2137,92 @@ M.Observatory = ui.component(function(): Node
 			ui.column {
 				grow = 1,
 				min_w = 0,
-				ds.FadeText {
-					vm.title,
-					w_full = true,
-					text_size = "$font.size.xs",
-					weight = "$font.weight.medium",
-					color = "$text.primary",
+				ui.text {
+					vm.title, literal = true, w_full = true, truncate = true, lines = 2,
+					text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.primary",
 				},
 				ui.text {
 					`{vm.role} · {vm.sublabel}`,
-					literal = true,
-					text_size = ui.raw(10.5, "popover station sublabel"),
+					literal = true, w_full = true, truncate = true,
+					text_size = "$font.size.xs",
 					color = station_text_color(vm.state),
 				},
+			},
+		}
+	end
+
+	local function task_list(title: string, tasks: { StationVM }): Node
+		local rows: { Node } = {}
+		for _, vm in tasks do
+			table.insert(rows, compact_station_row(vm))
+		end
+		return ui.column {
+			w_full = true, gap = "$space.1",
+			ui.text {
+				title, literal = true, px = "$space.2", pb = "$space.1", text_size = "$font.size.xs",
+				weight = "$font.weight.semibold", color = "$text.tertiary",
+			},
+			ui.scroll {
+				w_full = true,
+				max_h = function() return ui.raw(math.min(360, (pane.height or 500) * 0.8), "visible tasks") end,
+				ui.column(rows),
+			},
+		}
+	end
+
+	local function mission_details(): string
+		local st = nav_snapshot:get()
+		if not st then return "" end
+		local details = { st.navigator_name, st.project_name or st.preset_label }
+		table.insert(details, if st.wave then `Wave {st.wave}` else st.access_label)
+		local n = st.chat_count
+		table.insert(details, if n == 1 then "1 agent chat" else `{n} agent chats`)
+		if st.active_count > 0 then table.insert(details, `{st.active_count} active`) end
+		if st.cost then table.insert(details, st.cost) end
+		return table.concat(details, "   ·   ")
+	end
+
+	local function wide_toolbar(): boolean return (pane.width or 900) >= 760 end
+	local function orbit_controls(): Node
+		return ui.row {
+			items = "center", shrink = 0, h = 32, px = "$space.1", rounded = "$radius.lg",
+			bg = "$surface.overlay", border = 1, border_color = "$border.subtle",
+			ds.IconButton {
+				id = "horizon-orbit-left", icon = "alt-arrow-left", label = "Turn chats left",
+				on_click = function() axis.step(-1) end,
+			},
+			ds.IconButton {
+				id = "horizon-orbit-right", icon = "alt-arrow-right", label = "Turn chats right",
+				on_click = function() axis.step(1) end,
+			},
+			ui.div { w = 1, h = 14, mx = "$space.1", bg = "$border" },
+			ds.IconButton {
+				id = "horizon-orbit-links", icon = "git-branch", label = "Toggle dependencies",
+				lit = axis.links,
+				on_click = function() axis.links:set(not axis.links:peek()) end,
+			},
+			ui.div { w = 1, h = 14, mx = "$space.1", bg = "$border" },
+			ds.IconButton {
+				id = "horizon-orbit-smaller", icon = "minus", label = "Zoom out",
+				on_click = function() axis.resize(-0.1) end,
+			},
+			ui.button {
+				id = "horizon-orbit-fit", cursor = "pointer", h = 24,
+				label = "Fit orbit", tooltip = "Fit orbit · Shift-drag to pan",
+				rounded = "$radius.md", hover = { bg = "$hover" }, px = "$space.2",
+				on_click = function() axis.resize(0) end,
+				ui.text {
+					function() return `{math.round(axis.zoom:get() * 100)}%` end,
+					literal = true, tabular = true, text_size = "$font.size.xs", color = "$text.secondary",
+				},
+			},
+			ds.IconButton {
+				id = "horizon-orbit-larger", icon = "plus", label = "Zoom in",
+				on_click = function() axis.resize(0.1) end,
+			},
+			ds.IconButton {
+				id = "horizon-orbit-reset", icon = "restart", label = "Reset orbit",
+				on_click = axis.reset,
 			},
 		}
 	end
@@ -2154,11 +2230,7 @@ M.Observatory = ui.component(function(): Node
 	-- Approval command peek popover anchor
 	local approval_anchor = ui.button {
 		id = "horizon-alert-bar",
-		h = ui.raw(28, "observatory approval badge"),
-		px = "$space.2",
-		gap = "$space.1",
-		items = "center",
-		rounded = "$radius.full",
+		h = 32, px = "$space.2", gap = "$space.1", items = "center", rounded = "$radius.lg",
 		cursor = "pointer",
 		bg = "$zeron.tone.warning.wash",
 		border = 1,
@@ -2186,30 +2258,18 @@ M.Observatory = ui.component(function(): Node
 
 	local landed_anchor = ui.button {
 		id = "horizon-landed-toggle",
-		h = ui.raw(28, "observatory landed summary pill"),
-		px = "$space.2",
-		gap = ui.raw(4, "landed pill gap"),
-		items = "center",
-		rounded = "$radius.full",
-		cursor = "pointer",
-		bg = "$surface.overlay",
-		border = 1,
-		border_color = "$border",
-		hover = { bg = "$hover" },
+		h = 32, px = "$space.2", gap = "$space.1", items = "center", rounded = "$radius.lg",
+		cursor = "pointer", bg = "$surface.overlay", border = 1, border_color = "$border.subtle",
+		hover = { bg = "$hover" }, focus = control.ring,
 		on_click = function()
 			landed_pop_open:set(not landed_pop_open:peek())
 		end,
 		ui.text {
-			function(): string
-				local n = #layout_vm:get().landed
-				return `{n} landed ›`
-			end,
-			literal = true,
-			text_size = "$font.size.xs",
-			weight = "$font.weight.medium",
-			color = "$zeron.status.done",
-			tabular = true,
+			function(): string return `{#layout_vm:get().landed} finished` end,
+			literal = true, text_size = "$font.size.xs", weight = "$font.weight.medium",
+			color = "$text.secondary", tabular = true,
 		},
+		ds.Icon { name = "alt-arrow-down", size = 12, color = "$text.secondary" },
 	}
 
 	local overflow_anchor = ui.button {
@@ -2262,36 +2322,33 @@ M.Observatory = ui.component(function(): Node
 					items = "center",
 					justify = "between",
 					gap = "$space.3",
-					ui.column {
-						id = "horizon-obs-mission-pill", grow = 1, min_w = 0,
-						pl = "$space.2", gap = "$space.1",
-						tooltip = ui.text {
-							function(): string
-								local st = nav_snapshot:get()
-								if not st then return "" end
-								return if st.goal ~= "" then st.goal else st.access_label
-							end,
-							literal = true, wrap = true, max_w = ui.raw(368, "mission goal preview"),
-						},
-						ds.FadeText {
-							function(): string
-								local st = nav_snapshot:get()
-								return if st then st.title else "Navigator"
-							end,
-							w_full = true, text_size = ui.raw(26, "mission title"),
-							weight = "$font.weight.medium", color = "$text.primary",
-						},
-						ds.FadeText {
-							function(): string
-								local st = nav_snapshot:get()
-								if not st then return "" end
-								local project = st.project_name or st.preset_label
-								local wave = if st.wave then `Wave {st.wave}` else st.access_label
-								local n = st.chat_count
-								local chats = if n == 1 then "1 agent chat" else `{n} agent chats`
-								return `{st.captain}   ·   {project}   ·   {chats}   ·   {wave}   ·   {st.active_count} active`
-							end,
-							w_full = true, text_size = "$font.size.xs", color = "$text.secondary",
+					ui.div {
+						id = "horizon-obs-mission-pill", grow = 1, basis = 0, min_w = 0,
+						ui.column {
+							w_full = true, min_w = 0,
+							pl = "$space.2", gap = "$space.1",
+							tooltip = ui.text {
+								function(): string
+									local st = nav_snapshot:get()
+									if not st then return "" end
+									local note = if st.goal ~= "" then st.goal else st.access_label
+									return `{mission_details()}\n{note}`
+								end,
+								literal = true, wrap = true, max_w = ui.raw(368, "mission goal preview"),
+							},
+							ui.text {
+								function(): string
+									local st = nav_snapshot:get()
+									return if st then st.title else "Navigator"
+								end,
+								w_full = true, literal = true, truncate = true,
+								text_size = function() return ui.raw(if (pane.width or 900) < 840 then 20 else 24, "mission title") end,
+								weight = "$font.weight.medium", color = "$text.primary",
+							},
+							ui.text {
+								mission_details,
+								w_full = true, literal = true, truncate = true, text_size = "$font.size.xs", color = "$text.secondary",
+							},
 						},
 					},
 					-- Navigator customization, orbit controls and mission status.
@@ -2301,8 +2358,8 @@ M.Observatory = ui.component(function(): Node
 						gap = "$space.2",
 						ui.button {
 							id = "horizon-obs-customize", label = "Customize Navigator", tooltip = "Rename or change color",
-							h = 28, px = "$space.2", gap = "$space.2", items = "center", cursor = "pointer",
-							rounded = "$radius.full", bg = "$surface.overlay", border = 1, border_color = "$border.subtle",
+							h = 32, px = "$space.2", gap = "$space.2", items = "center", cursor = "pointer",
+							rounded = "$radius.lg", bg = "$surface.overlay", border = 1, border_color = "$border.subtle",
 							hover = { bg = "$hover" }, focus = control.ring,
 							on_click = function()
 								local st = nav_snapshot:peek()
@@ -2320,41 +2377,7 @@ M.Observatory = ui.component(function(): Node
 							}),
 							ds.Icon { name = "pen", size = 12, color = "$text.secondary" },
 						},
-						ui.show(function(): boolean
-							return count() > 0 and (pane.width or 900) >= 670
-						end, function(): Node
-							return ui.row {
-								items = "center", shrink = 0, rounded = "$radius.lg", bg = "$surface.overlay",
-								border = 1, border_color = "$border.subtle", p = "$space.1",
-								ds.IconButton {
-									id = "horizon-orbit-links", icon = "git-branch", label = "Toggle dependencies",
-									lit = axis.links,
-									on_click = function() axis.links:set(not axis.links:peek()) end,
-								},
-								ds.IconButton {
-									id = "horizon-orbit-smaller", icon = "minus", label = "Zoom out",
-									on_click = function() axis.resize(-0.1) end,
-								},
-								ui.button {
-									id = "horizon-orbit-fit", cursor = "pointer",
-									label = "Fit orbit", tooltip = "Fit orbit · Shift-drag to pan",
-									rounded = "$radius.md", hover = { bg = "$hover" }, px = "$space.2",
-									on_click = function() axis.resize(0) end,
-									ui.text {
-										function() return `{math.round(axis.zoom:get() * 100)}%` end,
-										literal = true, tabular = true, text_size = "$font.size.xs", color = "$text.secondary",
-									},
-								},
-								ds.IconButton {
-									id = "horizon-orbit-larger", icon = "plus", label = "Zoom in",
-									on_click = function() axis.resize(0.1) end,
-								},
-								ds.IconButton {
-									id = "horizon-orbit-reset", icon = "restart", label = "Reset orbit",
-									on_click = axis.reset,
-								},
-							}
-						end),
+						ui.show(function() return count() > 0 and wide_toolbar() end, orbit_controls),
 						ui.show(function(): boolean
 							local st = nav_snapshot:get()
 							return st ~= nil and st.has_alert
@@ -2482,55 +2505,11 @@ M.Observatory = ui.component(function(): Node
 								open = landed_pop_open,
 								anchor = landed_anchor,
 								placement = { side = "bottom", align = "end", offset = 6 },
-								w = ui.raw(264, "landed tasks popover width"),
-								p = "$space.2",
+								w = ui.raw(320, "task list width"), p = "$space.2",
 								build = function(): Node
-									local list = layout_vm:peek().landed
-									local children: { Node } = {}
-									for _, vm in list do
-										table.insert(children, compact_station_row(vm))
-									end
-									return ui.column {
-										w_full = true,
-										gap = "$space.1",
-										ui.text {
-											"Completed in this wave",
-											literal = true,
-											px = "$space.2",
-											pb = "$space.1",
-											text_size = "$font.size.xs",
-											weight = "$font.weight.semibold",
-											color = "$text.tertiary",
-										},
-										ui.column(children),
-									}
+									return task_list("Finished tasks", layout_vm:peek().landed)
 								end,
 							})
-						end),
-						ui.show(function(): boolean
-							local st = nav_snapshot:get()
-							return st ~= nil and st.cost ~= nil
-						end, function(): Node
-							return ui.div {
-								h = ui.raw(28, "observatory cost pill"),
-								px = "$space.2",
-								items = "center",
-								justify = "center",
-								rounded = "$radius.full",
-								bg = "$surface.overlay",
-								border = 1,
-								border_color = "$border.subtle",
-								ui.text {
-									function(): string
-										local st = nav_snapshot:get()
-										return if st and st.cost then st.cost else ""
-									end,
-									literal = true,
-									text_size = "$font.size.xs",
-									color = "$text.tertiary",
-									tabular = true,
-								},
-							}
 						end),
 					},
 				},
@@ -2591,24 +2570,13 @@ M.Observatory = ui.component(function(): Node
 				ui.row {
 					w_full = true, shrink = 0, gap = "$space.2", px = "$space.3", pb = "$space.2",
 					justify = "center", items = "center",
-					ui.show(function(): boolean return count() > 0 end, function(): Node
-						return ui.row {
-							items = "center", gap = "$space.2",
-							ds.IconButton {
-								id = "horizon-orbit-left", icon = "alt-arrow-left", label = "Turn chats left",
-								on_click = function() axis.step(-1) end,
-							},
-							ui.text {
-								function(): string
-									if (pane.width or 900) < 640 then return "Drag to rotate" end
-									return "Drag to rotate · Click to message · Double-click to open"
-								end,
-								literal = true, text_size = "$font.size.xs", color = "$text.secondary",
-							},
-							ds.IconButton {
-								id = "horizon-orbit-right", icon = "alt-arrow-right", label = "Turn chats right",
-								on_click = function() axis.step(1) end,
-							},
+					ui.show(function() return count() > 0 and not wide_toolbar() end, orbit_controls),
+					ui.show(function()
+						return count() > 0 and wide_toolbar() and target:get() == nil
+					end, function(): Node
+						return ui.text {
+							"Drag to rotate  ·  Click to message  ·  Double-click to open",
+							literal = true, text_size = "$font.size.xs", color = "$text.tertiary",
 						}
 					end),
 					ui.show(function(): boolean return count() == 0 end, function(): Node
@@ -2633,28 +2601,9 @@ M.Observatory = ui.component(function(): Node
 							open = overflow_pop_open,
 							anchor = overflow_anchor,
 							placement = { side = "top", align = "center", offset = 6 },
-							w = ui.raw(264, "overflow workers popover width"),
-							p = "$space.2",
+							w = ui.raw(320, "task list width"), p = "$space.2",
 							build = function(): Node
-								local list = layout_vm:peek().overflow
-								local children: { Node } = {}
-								for _, vm in list do
-									table.insert(children, compact_station_row(vm))
-								end
-								return ui.column {
-									w_full = true,
-									gap = "$space.1",
-									ui.text {
-										"More orbiting workers",
-										literal = true,
-										px = "$space.2",
-										pb = "$space.1",
-										text_size = "$font.size.xs",
-										weight = "$font.weight.semibold",
-										color = "$text.tertiary",
-									},
-									ui.column(children),
-								}
+								return task_list("More orbiting workers", layout_vm:peek().overflow)
 							end,
 						})
 					end),
@@ -2801,7 +2750,7 @@ M.BridgePill = ui.component(function(): Node
 		end
 		local sid = route.chat:get().session
 		if not sid or sid == st.nav_id then
-			return st.captain
+			return st.navigator_name
 		end
 		for _, vm in st.stations do
 			if vm.chat_id == sid then
@@ -3050,7 +2999,7 @@ M.BridgePill = ui.component(function(): Node
 								Menu.Row {
 									id = "horizon-switch-captain",
 									lead = observatory_avatar(),
-									label = if st.title == st.captain then st.captain else `{st.captain} · {st.title}`,
+									label = if st.title == st.navigator_name then st.navigator_name else `{st.navigator_name} · {st.title}`,
 									checked = cur_sid == st.nav_id,
 									on_click = function()
 										switcher_open:set(false)

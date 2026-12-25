@@ -579,8 +579,8 @@ function M.axis(field: Ref, nav: () -> string, seats: () -> { any }, board: () -
 		local sector = math.sin(math.pi / math.max(2, n))
 		-- In the worst pose two neighboring seats are level. Restrict their
 		-- bounding box to the available chord so the labels stay legible.
-		local cw = math.min(198, w * 0.235, w * 0.54 * sector)
-		local ch = math.min(68, h * 0.53 * sector)
+		local cw = math.min(252, w * 0.235, w * 0.54 * sector)
+		local ch = math.min(76, h * 0.53 * sector)
 		local rx = math.max(1, math.min(w * 0.358, w / 2 - cw * 0.53 - 8))
 		local ry = math.max(1, math.min(h * 0.362, h / 2 - ch * 0.53 - 9))
 		local diameter = if n == 0 then math.clamp(math.min(w * 0.285, h - 72), 130, 304)

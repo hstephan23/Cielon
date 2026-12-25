@@ -1801,6 +1801,85 @@ fn cielon_horizon_observatory_sends_to_the_selected_worker_and_keeps_drafts_sepa
 }
 
 #[test]
+fn cielon_horizon_observatory_keeps_long_task_details_and_messages_in_bounds() {
+    let (mut app, _) = horizon_navigators("horizon-long-tasks");
+    app.click("#mission-card-nav1");
+    app.frames(35);
+    let title = "Resolve conflicting authentication settings in the desktop sign-in flow";
+    let branch = "cielon/update-desktop-sign-in";
+    let tasks = (0..14)
+        .map(|i| serde_json::json!({
+            "id": format!("task{i:02}"), "title": title, "role": "Implementer", "harness": "antigravity",
+            "model": "Gemini Neon", "branch": branch, "workerChatId": format!("chat{i}"), "status": "landed",
+            "diffAdded": 1203, "diffRemoved": 34
+        }))
+        .collect::<Vec<_>>();
+    let session = serde_json::json!({
+        "id": "nav1", "kind": "navigator", "state": "ready", "title": "Application Bug Review",
+        "api_usage": { "total_usd": 68.21, "usd": 68.21, "tokens": 1200, "unpriced": 0, "turns": [] },
+        "mission": { "wave": 2, "tasks": tasks }
+    });
+    let mut chats = serde_json::json!({
+        "chat0": {
+            "session": { "id": "chat0", "state": "ready" },
+            "messages": [{
+                "id": "reply", "role": "assistant",
+                "text": "Fixed the sign-in flow across desktop and web. All integration tests now pass.",
+                "tools": [{ "name": "Tool", "target": "Run update_steps", "status": "done" }]
+            }]
+        }
+    });
+    app.host.set_state("fixture.chats", crate::plugins::json_value(&chats)).unwrap();
+    app.host.set_state("chat.session", crate::plugins::json_value(&session)).unwrap();
+    app.frames(35);
+    app.click("#horizon-station-task00");
+    app.frames(35);
+    assert_eq!(app.text("#horizon-landed-toggle"), "14 finished");
+    assert!(text_box(&mut app, "#horizon-obs-mission-pill", "$68.21").is_some());
+    let details = "#horizon-orbit-inspector";
+    for part in [title, branch, "Landed", "+1203", "−34", "integration tests"] {
+        assert!(text_box(&mut app, details, part).is_some(), "missing {part} in inspector");
+    }
+    assert!(text_box(&mut app, details, "update_steps").is_none(), "omit the last successful step");
+    assert_eq!(app.text("#horizon-obs-target"), title);
+    assert_eq!(app.text("#horizon-obs-input"), "Message…");
+    for (w, h) in [(1728., 1084.), (980., 720.), (680., 560.), (480., 540.)] {
+        app.ui.scene.borrow_mut().resize(w, h);
+        app.frames(20);
+        let input = app.bounds("#horizon-obs-input");
+        let recipient = app.bounds("#horizon-obs-target");
+        let send = app.bounds("#horizon-obs-send");
+        let composer = app.bounds("#horizon-obs-composer");
+        let gap = input.x - recipient.x - recipient.width;
+        assert!((0.0..=12.0).contains(&gap), "input {input:?} after {recipient:?} at {w}");
+        assert!(input.width > composer.width * 0.4, "input {input:?} in {composer:?} at {w}");
+        assert!(input.x + input.width <= send.x);
+        assert!(composer.y + composer.height <= app.bounds("#mission-dock").y);
+        let history_button = app.bounds("#horizon-landed-toggle");
+        assert!(history_button.x + history_button.width <= w, "finished tasks must stay reachable");
+        let panel = app.bounds(details);
+        let chart = app.bounds("#horizon-chart");
+        assert!(panel.y >= chart.y && panel.y + panel.height <= chart.y + chart.height);
+        assert!(panel.x >= chart.x + chart.width, "inspector {panel:?} overlaps chart {chart:?}");
+    }
+    chats["chat0"]["messages"][0]["tools"][0]["status"] = "failed".into();
+    app.host.set_state("fixture.chats", crate::plugins::json_value(&chats)).unwrap();
+    app.frames(15);
+    assert!(text_box(&mut app, details, "update_steps").is_some(), "failures stay visible");
+    app.hover("#horizon-station-task00");
+    app.frames(20);
+    assert!(app.find("#horizon-orbit-hover-card").is_none(), "the selected task already has an inspector");
+    app.hover("#horizon-station-task02");
+    app.frames(20);
+    assert!(text_box(&mut app, "#horizon-orbit-hover-card", "Resolve").is_some(), "identify compact markers");
+    app.click("#horizon-landed-toggle");
+    app.frames(15);
+    let history = app.bounds("#horizon-landed-popover");
+    assert!(history.height > 0. && history.height < app.bounds("#horizon-observatory").height);
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
 fn cielon_horizon_observatory_inspects_unavailable_chats_and_distinguishes_clicks_from_dragging() {
     let (mut app, _) = horizon_navigators("horizon-inspect-only");
     app.click("#mission-card-nav1");
