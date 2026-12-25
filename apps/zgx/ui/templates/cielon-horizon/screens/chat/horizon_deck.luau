@@ -548,12 +548,38 @@ local function close_redundant_mission_panel()
 	end
 end
 
+local function collapse_active_splits()
+	local members = table.clone(splits.members:peek())
+	if #members < 2 then
+		return
+	end
+	local keep = splits.focused:peek() or members[1]
+	for _, mid in members do
+		if mid ~= keep then
+			splits.close(mid)
+		end
+	end
+end
+
 local function open_worker_beside(nav_id: string, worker_id: string)
+	if nav_id == worker_id then
+		M.open_chat(worker_id, nav_id)
+		return
+	end
 	M.observatory_open:set(false)
 	last_chat_by_nav[nav_id] = worker_id
+	worker_to_nav[worker_id] = nav_id
 	local members = splits.members:peek()
 	if table.find(members, worker_id) then
 		splits.focus(worker_id)
+		return
+	end
+	local focused = splits.focused:peek()
+	if focused == nav_id and #members < 2 then
+		splits.drop(worker_id, nav_id, "right", true)
+		return
+	elseif focused == worker_id and #members < 2 then
+		splits.drop(nav_id, worker_id, "left", false)
 		return
 	end
 	splits.open_many({ nav_id, worker_id }, "columns")
@@ -562,13 +588,13 @@ local function open_worker_beside(nav_id: string, worker_id: string)
 	end)
 end
 
-local function close_all_splits_for(nav_id: string, target_id: string)
-	for _, mid in table.clone(splits.members:peek()) do
-		if mid ~= target_id then
-			splits.close(mid)
-		end
+local function close_all_splits_for(nav_id: string, target_id: string, to_orbit: boolean?)
+	collapse_active_splits()
+	if to_orbit then
+		route.open_orbit(target_id)
+	else
+		route.open_session(target_id)
 	end
-	route.open_session(target_id)
 end
 
 -- Public navigation API for Constellation Rail, Shortcuts, and Observatory cards
@@ -587,8 +613,9 @@ function M.open_observatory(nav_id: string?, play_startup: boolean?)
 	if target and not streamer.chat_visible_peek(target) then return end
 	direct_chat = nil
 	if target then
-		if route.current:peek().session ~= target or #splits.members:peek() >= 2 then
-			close_all_splits_for(target, target)
+		local cur = route.current:peek()
+		if cur.name ~= "session" or cur.session ~= target or cur.orbit ~= true or #splits.members:peek() >= 2 then
+			close_all_splits_for(target, target, true)
 		end
 		seen_navs[target] = true
 	end
@@ -601,10 +628,13 @@ end
 
 function M.open_chat(session_id: string, owner_nav_id: string?)
 	if not streamer.chat_visible_peek(session_id) then return end
-	local nid = owner_nav_id or M.active_nav_id:peek()
+	local cur = route.current:peek()
+	local prev_nav = M.active_nav_id:peek()
+	local nid = owner_nav_id or prev_nav
+	local from_outside_fleet = nid ~= nil and (cur.name ~= "session" or prev_nav ~= nid)
 	-- When arriving from Mission Control, the default for a new Navigator
 	-- is the orbit. An explicit review request should go straight to chat.
-	direct_chat = if session_id == nid and nid ~= M.active_nav_id:peek() then session_id else nil
+	direct_chat = if session_id == nid and from_outside_fleet then session_id else nil
 	if nid then
 		last_chat_by_nav[nid] = session_id
 		if session_id ~= nid then
@@ -614,7 +644,10 @@ function M.open_chat(session_id: string, owner_nav_id: string?)
 	end
 	M.observatory_open:set(false)
 	if #splits.members:peek() >= 2 then
-		close_all_splits_for(nid or session_id, session_id)
+		collapse_active_splits()
+	end
+	if nid and from_outside_fleet and streamer.chat_visible_peek(nid) then
+		route.open_session_after_orbit(nid, session_id)
 	else
 		route.open_session(session_id)
 	end
@@ -1435,33 +1468,49 @@ M.Observatory = ui.component(function(): Node
 
 	local last_nav_seen: string? = nil
 
-	-- A fresh Navigator gets a longer opening sweep. Controls stay available.
+	-- Keep Observatory state synced to the route (including Back/Forward history)
+	-- and give a fresh Navigator a longer opening sweep. Controls stay available.
 	ui.effect(function()
 		local nav_id = M.active_nav_id:get()
-		local sid = route.chat:get().session
+		local rc = route.chat:get()
+		local sid = rc.session
 		if not nav_id then
 			last_nav_seen = nil
 			return
 		end
-		if nav_id ~= last_nav_seen then
+		local switched = nav_id ~= last_nav_seen
+		local explicit_chat = sid == direct_chat
+		direct_chat = nil
+		if rc.orbit == true then
 			last_nav_seen = nav_id
-			local explicit_chat = sid == direct_chat
-			direct_chat = nil
-			if sid == nav_id and not explicit_chat then
-				close_redundant_mission_panel()
+			if #splits.members:peek() >= 2 then
+				collapse_active_splits()
+			end
+			close_redundant_mission_panel()
+			if not M.observatory_open:peek() then
 				M.observatory_open:set(true)
-				local msgs = chat_store.messages:peek()
-				local st = nav_snapshot:peek()
-				local is_brand_new = not seen_navs[nav_id]
-					and (not msgs or #msgs == 0)
-					and (not st or st.total_tasks == 0)
-				seen_navs[nav_id] = true
-				if is_brand_new and not motion.reduced() then
-					startup_nonce:set(startup_nonce:peek() + 1)
+			end
+			local msgs = chat_store.messages:peek()
+			local st = nav_snapshot:peek()
+			local is_brand_new = switched
+				and not seen_navs[nav_id]
+				and (not msgs or #msgs == 0)
+				and (not st or st.total_tasks == 0)
+			seen_navs[nav_id] = true
+			if is_brand_new and not motion.reduced() then
+				startup_nonce:set(startup_nonce:peek() + 1)
+			end
+		else
+			if switched and sid == nav_id and not explicit_chat and not route.from_history() then
+				if route.current:peek().name == "session" then
+					route.open_orbit(nav_id, true)
+					return
 				end
-			else
-				seen_navs[nav_id] = true
-				last_chat_by_nav[nav_id] = sid or nav_id
+			end
+			last_nav_seen = nav_id
+			seen_navs[nav_id] = true
+			last_chat_by_nav[nav_id] = sid or nav_id
+			if M.observatory_open:peek() then
 				M.observatory_open:set(false)
 			end
 		end

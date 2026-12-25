@@ -2776,7 +2776,7 @@ fn route_session(app: &TestApp) -> Option<String> {
         zgx_script::Value::Str(s) => s.to_string(),
         _ => String::new(),
     })?;
-    path.strip_prefix("/session/").map(str::to_owned)
+    path.strip_prefix("/session/").or_else(|| path.strip_prefix("/orbit/")).map(str::to_owned)
 }
 
 fn value_of(app: &mut TestApp, target: &str) -> Option<String> {
